@@ -1,0 +1,6 @@
+test codegen: passed in <d>
+test compilation: passed in <d>, workspace test binaries
+test tests: FAILED (exit 100) in <d>
+FAIL ci_probe::fail_utf8: crates/ruex-core/tests/ci_probe.rs:3: xxxxxxxxxxxxxxxxxxxxxxxxxxxthe invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see ...
+Summary [   0.004s] 1 test run: 0 passed, 1 failed, 167 skipped
+test: FAILED (exit 100) in <d>, log tmp/ci-test.log

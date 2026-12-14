@@ -1,0 +1,3 @@
+- [x] Demonstrate the whole-Job mismatch with payload reads denied.
+- [x] Backfill retained resume presence and size with independent readiness and base invalidation.
+- [x] Verify whole-Job parity without changing resume behavior, the wire or serving.

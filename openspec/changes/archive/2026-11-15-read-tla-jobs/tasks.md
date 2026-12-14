@@ -1,0 +1,6 @@
+- [x] Parse and validate TLA job fields and configuration defaults.
+- [x] Package model and EXTENDS modules deterministically, retaining tlcq tests.
+- [x] Hash spec, files, options, expectation and engine identity.
+- [x] Submit TLA jobs through the client and coordinator; enforce run policy and size.
+- [x] Verify cache decisions and leave execution to #55.
+- [x] Verify the unit and fixture tests and complete self-review. Record the final project gate result in the Merge Request.

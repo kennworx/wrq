@@ -1,0 +1,7 @@
+## Decision
+
+Keep the ledger grant and confirmation clocks used by the ramp. Store a separate deadline only for an enabled, outstanding shared CPU grant. At expiry the coordinator asks the selected capable runner to close the exact attempt. Only non-start or cleaned-up completion lets the coordinator save the restored queue entry under a new attempt number. Live execution reconciles the current attempt instead. Missing proof leaves the reservation under the host-loss rules. An older runner keeps the ordinary observation rules. Reports from an abandoned attempt cannot update its successor.
+
+The runner advertises `start_confirmation_fence` in `runner-info`. Under the same attempt lock used by start, `runner-close-start` writes a durable fence on the exact runner instance chosen for the grant before reporting non-start, verified live execution, or cleaned-up completion. An in-flight operation or uncertain execution or cleanup returns no proof. A closed attempt cannot launch again even after restart; closing does not stop a live attempt.
+
+The optional `start_confirm_budget_secs` is the remaining launch budget measured from receipt on the runner's monotonic clock; preparation cannot renew it, placement supplies it at prepare, and the runner refuses to launch if it expires or the receipt is lost on restart. `start_confirm_deadline_ms` is ledger and reporting information only; the exact runner's proof and durable fence, not clock agreement, govern capacity release.

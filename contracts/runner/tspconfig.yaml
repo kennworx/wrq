@@ -1,0 +1,11 @@
+emit:
+  - "@martynovs/typespec-rust-api"
+options:
+  "@martynovs/typespec-rust-api":
+    rust-output-dir: "{project-root}/../../crates/wrq-api/src/generated/runner"
+    server: false
+    client: true
+    irpc: true
+    untyped-responses: allow
+    client-path: crate::runner::client
+    types-path: crate::runner::types

@@ -1,0 +1,28 @@
+[jobs.gate]
+kind = "container"
+compose = "docker.compose/ci.yml"
+service = "job-pg"
+cpus = 2
+memory = "384MiB"
+timeout = "5m"
+command = ["gate"]
+volumes = ["registry", "target"]
+outputs = ["result.txt"]
+env = { SHAPED_RUN = "${WRQ_JOB_ID}", SHAPED_INPUT = "/dev/null", SHAPED_PG_URL = "postgres://shaped:example-only@db:5432/shaped" }
+
+[jobs.gate.sidecars.db]
+
+[jobs.dtest]
+kind = "container"
+compose = "docker.compose/ci.yml"
+service = "job-dtest"
+privileged = true
+cpus = 2
+memory = "384MiB"
+timeout = "5m"
+command = ["gate"]
+volumes = ["registry", "target"]
+outputs = ["result.txt"]
+env = { SHAPED_RUN = "${WRQ_JOB_ID}", SHAPED_INPUT = "/dev/null", SHAPED_PG_URL = "postgres://shaped:example-only@db:5432/shaped" }
+
+[jobs.dtest.sidecars.db]

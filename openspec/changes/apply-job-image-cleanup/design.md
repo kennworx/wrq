@@ -1,0 +1,3 @@
+## Design
+
+The coordinator keeps the queue held and defers admission, switches, and new scheduled sweeps until the apply ends. The runner holds its alias-publisher lock and prepared image claim and reservation gate across the preview and apply. An in-flight scheduled sweep excludes manual apply via the alias lock. Each bounded batch re-inspects the preview's IDs before reserving and deleting the unchanged candidates; no parent pruning or forced removal is used. Only acknowledged batches contribute to the estimate. Direct engine writers cannot be fenced by wrq, so operator quiescence is a precondition, not a property inferred from the locks.

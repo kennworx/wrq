@@ -1,0 +1,80 @@
+# wrq's CI jobs share the generic image, tools volume and install entry. The recipe's output
+# retains the step markers read by ci-report.sh. Each job asks for 8 CPUs and 8 GiB;
+# the two shared caches persist, while the target volume is disposable per attempt.
+
+# Arguments: repository, branch, exact commit, expected version. The trusted submission
+# bypasses the ordinary container timeout and applies the host build quota.
+[jobs.runner-version]
+kind = "container"
+platforms = ["linux/amd64"]
+priority = 0
+cpus = 2
+memory = "4GiB"
+timeout = "1h"
+compose = "docker.compose/runner-version.yml"
+service = "job"
+command = ["/usr/local/share/wrq-build/runner-version-build.sh"]
+outputs = ["candidate"]
+volumes = ["cargo-registry", "sccache"]
+tools = true
+
+[jobs.clippy]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 8
+memory = "8GiB"
+timeout = "30m"
+compose = "docker.compose/clippy.yml"
+service = "job"
+command = ["clippy"]
+volumes = ["cargo-registry", "sccache"]
+tools = true
+
+# `wrq run test -- 'test(name)'`: the nextest filterset, `all()` for every test, follows `-E`.
+[jobs.test]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 8
+memory = "8GiB"
+timeout = "45m"
+compose = "docker.compose/clippy.yml"
+service = "job"
+command = ["test", "-E"]
+volumes = ["cargo-registry", "sccache"]
+tools = true
+
+[jobs.gate]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 8
+memory = "8GiB"
+timeout = "1h"
+compose = "docker.compose/clippy.yml"
+service = "job"
+command = ["gate"]
+volumes = ["cargo-registry", "sccache", "pnpm-store"]
+tools = true
+
+[jobs.coverage]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 8
+memory = "8GiB"
+timeout = "45m"
+compose = "docker.compose/clippy.yml"
+service = "job"
+command = ["coverage"]
+volumes = ["cargo-registry", "sccache"]
+tools = true
+
+[jobs.models]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 1
+memory = "1GiB"
+timeout = "5m"
+compose = "docker.compose/clippy.yml"
+service = "job"
+command = ["models-check"]
+tools = true
+volumes = ["cargo-registry", "sccache"]

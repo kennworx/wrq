@@ -1,0 +1,6 @@
+[step 1 lock: started]
+[step 1 lock: passed in 1s]
+[step 1 openspec: started]
+error: spec/broken requirements.0.text: Requirement must contain SHALL or MUST keyword
+error: openspec validate --all --strict: 1 of 1 failed
+[step 1 openspec: failed (exit 1) in 1s]

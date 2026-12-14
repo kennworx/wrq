@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  @apply bg-zinc-50 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100;
+  font-feature-settings: "cv11", "ss01";
+}
+
+@media (width < 40rem) {
+  .phone-table {
+    table-layout: fixed;
+    overflow-wrap: break-word;
+  }
+
+  .phone-table :is(td, th) {
+    padding-inline: 0.375rem;
+  }
+
+  .phone-table .whitespace-nowrap {
+    white-space: normal;
+  }
+
+  .phone-table .job-cell {
+    min-width: 0;
+  }
+
+  .phone-table .job-cell > :first-child > :is(:first-child, :nth-child(3)) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .phone-table .job-cell > :first-child > :first-child {
+    max-width: 25%;
+  }
+
+  .phone-table .job-cell > :first-child > [title]:nth-child(5) {
+    flex: 1 1 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .phone-table .job-cell > :last-child {
+    flex-wrap: wrap;
+  }
+
+  .running-phone th:nth-child(2) { width: 4.75rem; }
+  .running-phone th:nth-last-child(2) { width: 4.5rem; }
+  .running-phone th:last-child, .stopped-phone th:last-child { width: 2.5rem; }
+  .host-cpus-phone th:nth-child(1) { width: 2.75rem; }
+  .host-cpus-phone th:nth-child(2) { width: 3.75rem; }
+  .host-cpus-phone th:nth-child(n+4) { width: 3.5rem; }
+  .ended-phone th:nth-child(2) { width: 5.5rem; }
+  .ended-phone th:nth-child(3) { width: 4.25rem; }
+  .ended-phone th:last-child { width: 2.75rem; }
+  .ended-phone td:last-child > div { flex-wrap: wrap; }
+}

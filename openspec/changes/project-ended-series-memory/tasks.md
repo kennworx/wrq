@@ -1,0 +1,4 @@
+- [x] Show that payload-denied candidate parity fails before restoring aggregate sample memory.
+- [x] Verify exact values, sample positions, empty series, and absent attempts.
+- [x] Verify schema-14 upgrade, bounded backfill, and invalidation.
+- [x] Keep the whole-Job oracle and leave keyed container differences unapproved.

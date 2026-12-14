@@ -1,0 +1,1 @@
+Placement tries each host's ledger. Use queue-entry age to qualify and a separate persisted expiry to bound the hold. Keep expired records until the entry leaves the queue, and preserve arrival order in placement trials independently of priority. No running job changes.

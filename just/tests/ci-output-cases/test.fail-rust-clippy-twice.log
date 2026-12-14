@@ -1,0 +1,128 @@
+ Volume ruex-ci-66160-1794221928_exchange Creating 
+ Network ruex-ci-66160-1794221928_default Creating 
+ Network ruex-ci-66160-1794221928_default Creating 
+ Volume ruex-ci-66160-1794221928_exchange Creating 
+ Volume ruex-ci-66160-1794221928_exchange Created 
+ Volume ruex-ci-66160-1794221928_exchange Created 
+ Network ruex-ci-66160-1794221928_default Created 
+ Network ruex-ci-66160-1794221928_default Created 
+ Container ruex-ci-66160-1794221928-db-1 Creating 
+ Container ruex-ci-66160-1794221928-db-1 Created 
+ Container ruex-ci-66160-1794221928-db-1 Starting 
+ Container ruex-ci-66160-1794221928-db-1 Started 
+ Image ruex-ci-66160-1794221928-job-pg Building 
+ Image ruex-ci-66160-1794221928-job-pg Building 
+Sending build context to Docker daemon  2.622MB
+STEP 1/6: FROM localhost/ruex-ci:1.99.1-14-amd64
+STEP 2/6: ARG RUN
+--> 06befd65478d
+STEP 3/6: LABEL ruex.ci.run=${RUN}
+--> d274edebc6f5
+STEP 4/6: COPY . /work
+--> d7d1a0da9ac9
+STEP 5/6: RUN bad="$(find /work -name target -type d -prune; find /work/.cargo -mindepth 1 ! -name config.toml; ls -d /work/.git /work/tmp /work/crates/ruex-gateway/contract         /work/crates/ruex-gateway/src/contract_types.rs /work/crates/ruex-gateway/src/contract_api.rs 2>/dev/null)";     [ -z "$bad" ] || { echo "the build context holds what .dockerignore leaves out:" >&2; echo "$bad" >&2; exit 1; }
+--> 0ccd8c5d20c6
+STEP 6/6: LABEL "com.docker.compose.image.builder"="classic"
+COMMIT docker.io/library/ruex-ci-66160-1794221928-job-pg
+--> db3e6341eb2b
+Successfully tagged docker.io/library/ruex-ci-66160-1794221928-job-pg:latest
+db3e6341eb2bce21ef7b5659f1be11f97858278393e7aa58cafb08f06c3731fb
+Successfully built db3e6341eb2b
+Successfully tagged ruex-ci-66160-1794221928-job-pg
+ Image ruex-ci-66160-1794221928-job-pg Built 
+ Image ruex-ci-66160-1794221928-job-pg Built 
+ Container ruex-ci-66160-1794221928-db-1 Waiting 
+ Container ruex-ci-66160-1794221928-db-1 Healthy 
+ Container ruex-ci-66160-1794221928-job-pg-run-d10fb677f0f7 Creating 
+ Container ruex-ci-66160-1794221928-job-pg-run-d10fb677f0f7 Created 
+bun install v1.4.4 (38afee6c8)
+
++ @typespec/compiler@1.17.0
++ @typespec/events@0.87.0
++ @typespec/http@1.17.0
++ @typespec/openapi@1.17.0
++ @typespec/openapi3@1.17.0
++ @typespec/sse@0.87.0
++ @typespec/streams@0.87.0
+
+87 packages installed [45.00ms]
+TypeSpec compiler v1.17.0
+
+- Compiling...
+✔ Compiling
+- Running @typespec/openapi3...
+✔ @typespec/openapi3 97ms ../tmp/contract/
+
+Compilation completed successfully.
+
+[step 1 codegen: passed in 2s]
+using the server in RUEX_PG_URL; no database composed or destroyed
+   Compiling ruex-gateway v0.1.0 (/work/crates/ruex-gateway)
+   Compiling ruex-core v0.1.0 (/work/crates/ruex-core)
+error: used `assert!` with an equality comparison
+ --> crates/ruex-core/tests/ci_probe.rs:2:47
+  |
+2 | fn lint_one() { let v: Vec<u32> = Vec::new(); assert!(v.len() == 0); }
+  |                                               ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#manual_assert_eq
+  = note: `-D clippy::manual-assert-eq` implied by `-D warnings`
+  = help: to override `-D warnings` add `#[allow(clippy::manual_assert_eq)]`
+help: replace it with `assert_eq!(..)`
+  |
+2 - fn lint_one() { let v: Vec<u32> = Vec::new(); assert!(v.len() == 0); }
+2 + fn lint_one() { let v: Vec<u32> = Vec::new(); assert_eq!(v.len(), 0); }
+  |
+
+error: length comparison to zero
+ --> crates/ruex-core/tests/ci_probe.rs:2:55
+  |
+2 | fn lint_one() { let v: Vec<u32> = Vec::new(); assert!(v.len() == 0); }
+  |                                                       ^^^^^^^^^^^^ help: using `is_empty` is clearer and more explicit: `v.is_empty()`
+  |
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#len_zero
+  = note: `-D clippy::len-zero` implied by `-D warnings`
+  = help: to override `-D warnings` add `#[allow(clippy::len_zero)]`
+
+error: used `assert!` with an equality comparison
+ --> crates/ruex-core/tests/ci_probe.rs:4:47
+  |
+4 | fn lint_two() { let v: Vec<u32> = Vec::new(); assert!(v.len() == 0); }
+  |                                               ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#manual_assert_eq
+help: replace it with `assert_eq!(..)`
+  |
+4 - fn lint_two() { let v: Vec<u32> = Vec::new(); assert!(v.len() == 0); }
+4 + fn lint_two() { let v: Vec<u32> = Vec::new(); assert_eq!(v.len(), 0); }
+  |
+
+error: length comparison to zero
+ --> crates/ruex-core/tests/ci_probe.rs:4:55
+  |
+4 | fn lint_two() { let v: Vec<u32> = Vec::new(); assert!(v.len() == 0); }
+  |                                                       ^^^^^^^^^^^^ help: using `is_empty` is clearer and more explicit: `v.is_empty()`
+  |
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#len_zero
+
+error: could not compile `ruex-core` (test "integration") due to 4 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: command `/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo '--color=auto' test --no-run --message-format json-render-diagnostics --workspace --exclude ruex-dtest --features ruex-cli/pg-run,ruex-store-pg/pg-run,test-hooks` exited with code 101
+--- the build failed; the job's memory limit, peak and kill count (cgroup v2)
+==> /sys/fs/cgroup/memory.max <==
+6442450944
+
+==> /sys/fs/cgroup/memory.peak <==
+1297661952
+
+==> /sys/fs/cgroup/memory.events <==
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+sock_throttled 0
+Slowest 20 tests (seconds):
+[step 1 compile-and-test: failed (exit 101) in 4s]
+error: recipe `nextest` failed with exit code 101

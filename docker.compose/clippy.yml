@@ -1,0 +1,31 @@
+services:
+  job:
+    image: "localhost/${WRQ_JOB_ID}:latest"
+    build:
+      context: ..
+      dockerfile: docker.compose/clippy.Dockerfile
+      args:
+        CI_BASE_IMAGE: ${CI_BASE_IMAGE:-wrq-job:current}
+    working_dir: /work
+    environment:
+      WRQ_CI_RUN: ${WRQ_JOB_ID}
+      WRQ_CI_DEPTH: "1"
+      CARGO_BUILD_JOBS: "8"
+      NEXTEST_TEST_THREADS: "8"
+      CARGO_TARGET_DIR: /work/target
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: /var/cache/sccache
+      SCCACHE_CACHE_SIZE: 40G
+      DOCKER_HOST: tcp://127.0.0.1:1
+    volumes:
+      - cargo-registry:/opt/wrq/tools/projects/wrq/cargo/registry
+      - sccache:/var/cache/sccache
+      - pnpm-store:/var/cache/pnpm-store
+      - target:/work/target
+      - tmp:/work/tmp
+volumes:
+  cargo-registry: {external: true, name: cargo-registry}
+  sccache: {external: true, name: sccache}
+  pnpm-store: {}
+  target: {}
+  tmp: {}

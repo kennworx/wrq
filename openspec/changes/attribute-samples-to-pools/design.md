@@ -1,0 +1,5 @@
+## Decisions
+
+- The runner tracks admitted pools and local moves in memory, so attribution cannot block a start or reclaim. After a restart, live attempts recover confirmed tests-pool attribution from the saved launch or the coordinator's committed allocation. Remote reclaims use their durable placement record. A saved lent reservation alone cannot establish placement after an interrupted move. Uncertain moves and deltas that cross a move count only at host level. A change of attribution ends the current interval so buffered readings keep their own pool.
+- The SQLite column is nullable. Per-pool minute totals are retained separately so existing host and container rollups keep their keys, and a container can contribute to both pools in one minute. Throttled time is incomplete when rolled data is used or a missing counter makes a pool boundary ambiguous.
+- Stats reads its metric figures in one SQLite read transaction. The pool query uses an index of attributed samples to bound each container's timeline. It keeps intervening samples and checks the preceding counter, including samples outside those bounds.

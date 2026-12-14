@@ -1,0 +1,351 @@
+[jobs.model-admission]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "liveFixedInit"
+step = "liveStep"
+invariants = ["inv_safety"]
+temporal = "head_starts"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-deployed]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "liveDeployedInit"
+step = "liveStep"
+invariants = ["inv_safety"]
+temporal = "head_starts"
+must_fail = "head_starts"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-idle-deployed]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "idleAlternateInit"
+step = "idleAlternateStep"
+invariants = ["inv_available_head_starts", "inv_non_delaying_start"]
+must_fail = "inv_non_delaying_start"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-idle-fixed]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "idleAlternateFixedInit"
+step = "idleAlternateStep"
+invariants = ["inv_safety", "inv_available_head_starts", "inv_reservation_uses_fitting_pool", "inv_non_delaying_start"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-alternate-memory]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "alternateMemoryInit"
+step = "idleAlternateStep"
+invariants = ["inv_safety", "inv_shared_budget_preserved"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-four-lent-ids]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "fourLentIdsInit"
+step = "fourLentIdsStep"
+invariants = ["inv_safety", "inv_four_lent_ids"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-idle-gate]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "idleAlternateGateInit"
+step = "idleAlternateStep"
+invariants = ["inv_safety", "inv_available_head_starts", "inv_partial_room_reserved"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-priority]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "priorityInit"
+step = "priorityStep"
+invariants = ["inv_safety"]
+temporal = "eventually_starts"
+must_fail = "eventually_starts"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-overtakes-deployed]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "overtakeInit"
+step = "overtakeStep"
+invariants = ["inv_safety", "inv_bounded_overtakes"]
+must_fail = "inv_bounded_overtakes"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-overtakes-start]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "overtakeInit"
+step = "overtakeStep"
+invariants = ["inv_safety", "inv_unreached_start_after_k_overtakes"]
+must_fail = "inv_unreached_start_after_k_overtakes"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-overtakes-age-first]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "overtakeAgeFirstInit"
+step = "overtakeStep"
+invariants = ["inv_safety", "inv_bounded_overtakes"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-overtakes-age-first-start]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "overtakeAgeFirstInit"
+step = "overtakeStep"
+invariants = ["inv_safety", "inv_bounded_overtakes", "inv_unreached_start_ahead_of_priority"]
+must_fail = "inv_unreached_start_ahead_of_priority"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-service]
+kind = "quint"
+model = "admission.qnt"
+module = "admission_service"
+init = "serviceInit"
+step = "serviceStep"
+invariants = ["inv_live_admission"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-service-late]
+kind = "quint"
+model = "admission.qnt"
+module = "admission_service"
+init = "serviceInit"
+step = "serviceStep"
+invariants = ["inv_service_deadline"]
+must_fail = "inv_service_deadline"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-service-running]
+kind = "quint"
+model = "admission.qnt"
+module = "admission_service"
+init = "serviceInit"
+step = "serviceStep"
+invariants = ["inv_running_listing"]
+must_fail = "inv_running_listing"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-cpu-ids]
+kind = "quint"
+model = "admission.qnt"
+module = "admission_ids"
+init = "idsInit"
+step = "idsStep"
+invariants = ["inv_exclusive_ids", "inv_lent_entry"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-cpu-growth]
+kind = "quint"
+model = "admission.qnt"
+module = "admission_ids"
+init = "idsInit"
+step = "idsStep"
+invariants = ["inv_lent_kind_after_growth"]
+must_fail = "inv_lent_kind_after_growth"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-ramp-deployed]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "timedDeployedInit"
+step = "timedStep"
+invariants = ["inv_safety", "inv_bounded_head"]
+must_fail = "inv_bounded_head"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-ramp-confirmed]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "timedConfirmedInit"
+step = "timedStep"
+invariants = ["inv_safety", "inv_bounded_head"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-ramp-pending]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "timedPendingInit"
+step = "timedStep"
+invariants = ["inv_safety", "inv_bounded_head"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-ramp-start]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "timedPendingInit"
+step = "timedStep"
+invariants = ["inv_unreached_timed_start"]
+must_fail = "inv_unreached_timed_start"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-start-confirmation]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "timedDeadlineInit"
+step = "timedDeadlineStep"
+invariants = ["inv_safety", "inv_start_confirmation_deadline"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-proven-head]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "timedDeadlineInit"
+step = "timedDeadlineStep"
+invariants = ["inv_unreached_proven_head"]
+must_fail = "inv_unreached_proven_head"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-start-proof]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "timedDeadlineInit"
+step = "timedProofStep"
+invariants = ["inv_safety", "inv_start_proof"]
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-ramp-late-start]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "timedLateInit"
+step = "timedLateStep"
+invariants = ["inv_unreached_timed_start"]
+must_fail = "inv_unreached_timed_start"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-memory-deployed]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "memoryDeployedInit"
+step = "memoryIncidentStep"
+invariants = ["inv_safety"]
+temporal = "starts_or_explained"
+must_fail = "starts_or_explained"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-memory]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "memoryInit"
+step = "memoryStep"
+invariants = ["inv_safety", "inv_no_silent_wait"]
+temporal = "starts_or_explained"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-memory-pool-start]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "memoryFixedInit"
+step = "memoryIncidentStep"
+invariants = ["inv_unreached_pool_start"]
+must_fail = "inv_unreached_pool_start"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-memory-host-wait]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "memoryFixedInit"
+step = "memoryStep"
+invariants = ["inv_unreached_memory_wait"]
+must_fail = "inv_unreached_memory_wait"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-admission-memory-exclusive-start]
+kind = "quint"
+model = "admission.qnt"
+module = "admission"
+init = "memoryInit"
+step = "memoryStep"
+invariants = ["inv_unreached_exclusive_start"]
+must_fail = "inv_unreached_exclusive_start"
+engine = "tlc"
+size = "small"
+timeout = "10m"

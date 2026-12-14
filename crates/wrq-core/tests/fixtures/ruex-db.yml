@@ -1,0 +1,68 @@
+# The throwaway Postgres the `test-pg` recipe runs the suite against.
+#
+# **A test database and nothing else.** It is created and destroyed on every run
+# (`down -v`), so it holds no state worth keeping and is tuned accordingly — see the
+# `command` below. A standing dev database, if one is ever wanted, belongs in a second
+# file with its own project name and port: sharing either with this one would mean every
+# test run destroyed it.
+services:
+  db:
+    # **TimescaleDB rather than stock Postgres, because `md` needs it.** Candles are
+    # continuous aggregates over the tape, and a hypertable is what makes the tape's own
+    # retention and compression a policy rather than a cron job. Only the market-data store
+    # wants any of that — `om` and `acc` are ordinary relational schemas — but there is one
+    # container here holding one database with three schemas, so the whole test database
+    # runs on it. A deployment is free to split them: Timescale for `md`, plain Postgres for
+    # the other two, which is exactly what the separate migration directories are for.
+    #
+    # **Community edition, not `-oss`.** The Apache build has neither continuous aggregates
+    # nor compression, which is most of the reason to be here at all. It is source-available
+    # under the Timescale License rather than open source, and that licence forbids offering
+    # it *as* a database service — running an exchange on it is fine, reselling it is not.
+    #
+    # **Pinned, deliberately.** A local stack that drifts with `latest` is a debugging
+    # trap — the failure arrives on a day nothing in the repo changed. Pulled through Google's
+    # Docker Hub mirror: Docker Hub times out from the CI runner, and CI runs this same image.
+    image: ${RUEX_PG_IMAGE:-mirror.gcr.io/timescale/timescaledb:2.31.0-pg18}
+    environment:
+      POSTGRES_USER: ruex
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: ruex
+      # A test database that reports its usage to a vendor on every start is a surprise in
+      # somebody's firewall log. Nothing here is worth telling anyone about.
+      TIMESCALEDB_TELEMETRY: "off"
+    ports:
+      # A free port docker picks, on loopback only, so every checkout's database gets its own
+      # and none lands on a Postgres already on 5432 (the justfile reads it back with
+      # `docker compose port`). `RUEX_PG_PORT` pins one instead.
+      - "127.0.0.1:${RUEX_PG_PORT:-}:5432"
+    # **Durability off, because this database is disposable.** Every one of these trades
+    # crash-safety for speed, and a cluster that is destroyed after each run has no crash
+    # to be safe against. `fsync=off` alone is worth several times the rest.
+    #
+    # **`max_connections` is sized for a test thread per CPU of a 32-CPU host.** Every `#[sqlx::test]` holds a master pool and a
+    # pool of its own, and nextest runs one test per thread; the default of 100 ran out on the runner. 400 leaves 12 per thread.
+    # `just ci pins` keeps `.forgejo/workflows/ci.yml`'s database services at this value.
+    command: >
+      postgres
+      -c fsync=off
+      -c synchronous_commit=off
+      -c full_page_writes=off
+      -c max_connections=400
+    volumes:
+      # **A disk volume, never a memory-backed mount.** Data and WAL in memory are shared memory that cannot be
+      # reclaimed, so they count in full against a container's memory cap; the same data on a volume
+      # leaves only shared_buffers resident and the rest is page cache the kernel can drop.
+      # PostgreSQL 18+ images want the mount one level up, at /var/lib/postgresql, and put the cluster
+      # in a version-named subdirectory; mounting /var/lib/postgresql/data makes the entrypoint refuse
+      # to start. Anonymous, so `down -v` removes it.
+      - /var/lib/postgresql
+    healthcheck:
+      # **`-d` matters.** Without it `pg_isready` probes a database named after the user,
+      # which the image creates first — so the server reports healthy before ours exists
+      # and `--wait` returns to a suite that then cannot connect.
+      test: ["CMD-SHELL", "pg_isready -U ruex -d ruex"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+      start_period: 2s

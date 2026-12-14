@@ -1,0 +1,6 @@
+gate lock: passed in <d>, Cargo.lock up to date
+gate openspec: passed in <d>, 33 specs and changes valid
+gate no-docker: FAILED (exit 1) in <d>
+crates/wrq-runner/tests/docker.rs:931: a docker command without the fake, outside the e2e set
+1 line(s) of the gate's tests reach for a real Docker: put the test on the fake or in the e2e set
+gate: FAILED (exit 1) in <d>, log tmp/ci-gate.log

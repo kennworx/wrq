@@ -1,0 +1,15 @@
+name: tools-options-probe
+on: push
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    container:
+      image: wrq-441-probe:local
+    services:
+      check:
+        image: wrq-441-service:local
+        options: >-
+          --health-cmd "test -f /probe/service-ok"
+          --health-interval 1s --health-timeout 1s --health-retries 10
+    steps:
+      - run: test "$PROBE_VALUE" = yes && test -f /probe/service-ok && echo runner-options-ok

@@ -1,0 +1,39 @@
+pub(crate) mod deploy_hold;
+pub(crate) mod drain;
+#[cfg(test)]
+#[path = "tests/drain_tests.rs"]
+pub(crate) mod drain_tests;
+pub(crate) mod drain_view;
+#[cfg(test)]
+#[path = "tests/drain_view_tests.rs"]
+pub(crate) mod drain_view_tests;
+pub(crate) mod lend_reclaim;
+#[cfg(test)]
+#[path = "tests/lend_reclaim_tests.rs"]
+pub(crate) mod lend_reclaim_tests;
+pub(crate) mod mgr_key;
+pub(crate) mod openbao;
+#[cfg(test)]
+#[path = "tests/openbao_tests.rs"]
+pub(crate) mod openbao_tests;
+pub(crate) mod planner_bridge;
+#[cfg(test)]
+#[path = "tests/planner_bridge_tests.rs"]
+pub(crate) mod planner_bridge_tests;
+pub(crate) mod pool_config;
+#[cfg(test)]
+#[path = "tests/pool_config_tests.rs"]
+pub(crate) mod pool_config_tests;
+pub(crate) mod pool_contact;
+#[cfg(test)]
+#[path = "tests/pool_contact_tests.rs"]
+pub(crate) mod pool_contact_tests;
+pub(crate) mod pool_growth;
+pub(crate) mod pool_image_fence;
+pub(crate) mod pool_placement_lease;
+pub(crate) mod pool_reclaim;
+pub(crate) mod pool_service;
+#[cfg(test)]
+#[path = "tests/pool_service_tests.rs"]
+pub(crate) mod pool_service_tests;
+pub(crate) mod replacement;

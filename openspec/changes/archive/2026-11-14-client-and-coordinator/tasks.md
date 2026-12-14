@@ -1,0 +1,4 @@
+- [x] Add failing store, archive, protocol, command and lifecycle tests.
+- [x] Implement durable state, single-host service, source upload and client commands.
+- [x] Verify reconnect cursors, leases, scope, outcomes and interruption.
+- [x] Run clippy, gate, format and self-review; archive specifications.

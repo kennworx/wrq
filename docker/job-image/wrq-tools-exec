@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Select a tools namespace for the process that runs the whole job command.
+set -euo pipefail
+(( $# )) || { echo 'usage: wrq-tools-exec COMMAND [ARG...]' >&2; exit 64; }
+source "$(dirname "${BASH_SOURCE[0]}")/wrq-tools-env"
+"$(dirname "${BASH_SOURCE[0]}")/wrq-tools-install" --check-env
+exec -- "$@"

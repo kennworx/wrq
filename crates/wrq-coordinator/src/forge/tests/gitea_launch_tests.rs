@@ -1,0 +1,506 @@
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    os::unix::{fs::PermissionsExt, net::UnixListener},
+    path::Path,
+    thread,
+};
+
+use wrq_core::{HostConfig, JobFile, JobId, Pool, PoolHost};
+use wrq_runner::{Outcome, Phase, RunRequest, Runner, RunnerConfig};
+
+use crate::{
+    forge_adapter::{ForgeAdapter, ForgeLifecycle, ForgePolling, Forgejo, WaitingJob},
+    forgejo_ci::NamedPollers,
+    gitea::{
+        launch::{self as gitea_launch, apply_status, GiteaCiRequest},
+        Gitea,
+    },
+    Coordinator, SqliteStore,
+};
+
+struct EnvGuard(&'static str);
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        std::env::remove_var(self.0);
+    }
+}
+
+fn write_token(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("gitea-token");
+    fs::write(&path, "gitea-admin-token\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+fn gitea_host_toml(api_url: &str, token_file: &Path) -> String {
+    format!(
+        "[cpus]\ngeneral = [0, 1, 2, 3]\ntla = [4, 5, 6, 7]\n\
+         [memory]\ntotal = '16GiB'\nreserve = '2GiB'\n\
+         [forges.gitea]\n\
+         kind = 'gitea'\n\
+         api_url = '{api_url}'\n\
+         token_file = '{}'\n\
+         job_label = 'wrq-ci'\n\
+         image = 'gitea/act_runner:latest'\n\
+         job_image = 'wrq-job:current'\n\
+         cpu_values = [1, 2, 4]\n\
+         memory_values_gib = [2, 4, 8]\n\
+         default_cpus = 2\n\
+         default_memory_gib = 4\n\
+         ci_cap = '10m'\n\
+         grace = '1m'\n\
+         freeze_cap_secs = 65\n\
+         poll_interval_secs = 2\n\
+         network = 'gitea-net'\n\
+         extra_hosts = ['gitea.local:10.0.0.5']\n\
+         ca_file = '/etc/ssl/gitea-ca.crt'\n",
+        token_file.display()
+    )
+}
+
+fn serve_http_sequence(
+    listener: TcpListener,
+    replies: Vec<(&'static str, String)>,
+) -> thread::JoinHandle<Vec<String>> {
+    thread::spawn(move || {
+        let mut seen = Vec::new();
+        for (status, body) in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            reader.read_line(&mut req_line).unwrap();
+            let mut len = 0_usize;
+            loop {
+                let mut hdr = String::new();
+                reader.read_line(&mut hdr).unwrap();
+                if hdr == "\r\n" || hdr.is_empty() {
+                    break;
+                }
+                if let Some((n, v)) = hdr.split_once(':') {
+                    if n.eq_ignore_ascii_case("content-length") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut req_body = vec![0_u8; len];
+            if len > 0 {
+                reader.read_exact(&mut req_body).unwrap();
+            }
+            seen.push(format!(
+                "{}{}",
+                req_line,
+                String::from_utf8_lossy(&req_body)
+            ));
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        seen
+    })
+}
+
+#[test]
+fn gitea_ci_request_and_status_mapping() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let token = write_token(dir.path());
+    let host = HostConfig::parse(&gitea_host_toml("https://gitea.example/api/v1", &token)).unwrap();
+    let cfg = host.forges["gitea"].as_gitea().unwrap();
+
+    let opt_imgs = RunnerConfig::optional_image_references(&host);
+    assert!(opt_imgs.iter().any(|img| img == "gitea/act_runner:latest"));
+    assert!(opt_imgs.iter().any(|img| img == "wrq-job:current"));
+
+    let req = GiteaCiRequest::from_waiting(
+        cfg,
+        "org/repo",
+        100,
+        20,
+        vec!["wrq-ci".into(), "priority-low".into()],
+        2,
+        4096,
+    );
+    assert_eq!(req.priority, 0);
+    assert!(req.requires_settings_host());
+    assert!(req.compose().contains("gitea/act_runner:latest"));
+    let job_file = req.named_job_file("gate");
+    assert!(JobFile::parse(&job_file).unwrap().job("gate").is_ok());
+    let demand = req.job_request(JobId::new(&GiteaCiRequest::wrq_id(100)));
+    assert_eq!(demand.cpus, Some(2));
+    assert_eq!(demand.memory_mib, Some(4096));
+
+    // Status mapping + OOM/Timeout preservation.
+    let mut attempt = crate::pool_service_tests::ended_attempt();
+    assert!(!apply_status(&mut attempt, "running"));
+    assert!(apply_status(&mut attempt, "success"));
+    assert_eq!(attempt.outcome, Some(Outcome::Passed));
+    assert!(apply_status(&mut attempt, "skipped"));
+    assert_eq!(attempt.outcome, Some(Outcome::Passed));
+    assert!(apply_status(&mut attempt, "cancelled"));
+    assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
+    attempt.outcome = Some(Outcome::Failed(42));
+    assert!(apply_status(&mut attempt, "failure"));
+    assert_eq!(attempt.outcome, Some(Outcome::Failed(42)));
+    attempt.outcome = Some(Outcome::Passed);
+    assert!(apply_status(&mut attempt, "failure"));
+    assert_eq!(attempt.outcome, Some(Outcome::Failed(1)));
+    attempt.outcome = Some(Outcome::Oom);
+    assert!(apply_status(&mut attempt, "failure"));
+    assert_eq!(attempt.outcome, Some(Outcome::Oom));
+    attempt.outcome = Some(Outcome::Timeout);
+    assert!(apply_status(&mut attempt, "failure"));
+    assert_eq!(attempt.outcome, Some(Outcome::Timeout));
+}
+
+#[test]
+fn gitea_launch_start_read_outcome_and_views_end_to_end() {
+    let _engine = wrq_runner::MockEngine::install();
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let token = write_token(dir.path());
+    let sock_path = dir.path().join("engine.sock");
+    let engine_listener = UnixListener::bind(&sock_path).unwrap();
+    let _engine_accept = thread::spawn(move || {
+        while let Ok((mut stream, _)) = engine_listener.accept() {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
+            let mut buf = [0_u8; 512];
+            if stream.read(&mut buf).unwrap_or(0) > 0 {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    });
+    std::env::set_var("WRQ_CONTAINER_SOCKET", &sock_path);
+    let _sock_guard = EnvGuard("WRQ_CONTAINER_SOCKET");
+
+    let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_url = format!("http://{}/api/v1", api_listener.local_addr().unwrap());
+    let host = HostConfig::parse(&gitea_host_toml(&api_url, &token)).unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut coordinator =
+        Coordinator::open(store, dir.path().to_path_buf(), host.clone(), 30_000).unwrap();
+
+    let (settings, pin) = Gitea::settings_for(&coordinator.state, Some("gitea")).unwrap();
+    assert!(pin.is_none());
+    assert_eq!(Gitea::poll_interval_ms(&settings), 2_000);
+    assert_eq!(
+        Gitea::poll_credentials(&settings).as_deref(),
+        Some("gitea-admin-token")
+    );
+
+    let waiting = WaitingJob {
+        handle: "555".into(),
+        labels: vec!["wrq-ci".into(), "cpu-2".into(), "mem-4".into()],
+        repo_id: 42,
+        run_id: 99,
+        name: "gate".into(),
+        head_sha: Some("a".repeat(40)),
+        metadata: None,
+    };
+    let mut skipped = waiting.clone();
+    skipped.labels = vec!["other".into()];
+    assert!(Gitea::provision(&settings, "org/repo", &skipped)
+        .unwrap()
+        .is_none());
+    let mut unnamed = waiting.clone();
+    unnamed.name.clear();
+    assert_eq!(
+        Gitea::provision(&settings, "org/repo", &unnamed)
+            .unwrap()
+            .unwrap()
+            .name,
+        "ci"
+    );
+    // Uppercase and smaller-than-default sizing labels fold and clamp to defaults.
+    let mut upper_small = waiting.clone();
+    upper_small.labels = vec!["WRQ-CI".into(), "CPU-1".into(), "MEM-2".into()];
+    let prov = Gitea::provision(&settings, "org/repo", &upper_small)
+        .unwrap()
+        .unwrap();
+    assert_eq!(prov.demand.cpus, Some(2));
+    assert_eq!(prov.demand.memory_mib, Some(4096));
+
+    coordinator
+        .apply_named_ci_poll::<Gitea>(
+            Some("gitea"),
+            &[("org/repo".to_owned(), waiting)],
+            false,
+            1_000,
+            600_000,
+        )
+        .unwrap();
+    let job_id = coordinator.state.jobs.keys().next().unwrap().clone();
+    let job = coordinator.state.jobs.get(&job_id).unwrap().clone();
+    assert!(job.is_ci());
+    assert_eq!(job.ci_kind_label(), "Gitea CI job");
+    assert!(job.public().gitea_ci.is_none());
+    assert!(job.figures_key().is_some());
+    assert_eq!(job.waiting_figures_key(), job.figures_key());
+
+    // Exercise Gitea wording in http_views and pool_contact.
+    let mut frozen_job = job.clone();
+    let mut frozen_status = crate::AttemptStatus::from(&crate::pool_service_tests::ended_attempt());
+    frozen_status.overload_freeze = Some(wrq_runner::FreezeTime::default());
+    frozen_job.attempt = Some(frozen_status);
+    let view = crate::http_views::job(&coordinator.state, &frozen_job, "local", true).unwrap();
+    let note = view["note"].as_str().unwrap_or_default();
+    assert!(note.contains("Gitea's timeout keeps running"), "{note}");
+    assert!(note.contains("65 s"), "{note}");
+    let lost = crate::pool_contact::loss_message(
+        &job,
+        "box-a",
+        wrq_core::JobAction::EndExpiredPlacement,
+        None,
+        1,
+    );
+    assert!(
+        lost.contains("Gitea Actions job may still be running"),
+        "{lost}"
+    );
+
+    let queued_page = format!(
+        r#"{{"total_count":1,"jobs":[{{"id":555,"run_id":99,"name":"gate","labels":["wrq-ci","cpu-2","mem-4"],"head_sha":"{}","url":"{api_url}/repos/org/repo/actions/jobs/555"}}]}}"#,
+        "a".repeat(40)
+    );
+    let server = serve_http_sequence(
+        api_listener,
+        vec![
+            // 1-2. plan_launch: queued + pending pages
+            ("200 OK", queued_page.clone()),
+            ("200 OK", r#"{"total_count":0,"jobs":[]}"#.into()),
+            // 3-4. plan.start: head + registration-token
+            ("200 OK", queued_page),
+            ("200 OK", r#"{"token":"gitea-reg-tok"}"#.into()),
+            // 5-8. read_outcome: running (retry) -> runner lookup 404 -> success -> runner lookup 404
+            (
+                "200 OK",
+                r#"{"id":555,"status":"running","runner_id":1}"#.into(),
+            ),
+            ("404 Not Found", r#"{"message":"not found"}"#.into()),
+            (
+                "200 OK",
+                r#"{"id":555,"status":"success","runner_id":1}"#.into(),
+            ),
+            ("404 Not Found", r#"{"message":"not found"}"#.into()),
+            // 9-10. read_outcome claimed by a different runner (breaks immediately without retrying)
+            (
+                "200 OK",
+                r#"{"id":555,"status":"success","runner_id":99}"#.into(),
+            ),
+            (
+                "200 OK",
+                r#"{"id":99,"name":"other-runner","busy":false,"ephemeral":true}"#.into(),
+            ),
+            // 11-13. read_outcome unconfirmed (3x queued)
+            (
+                "200 OK",
+                r#"{"id":555,"status":"queued","runner_id":null}"#.into(),
+            ),
+            (
+                "200 OK",
+                r#"{"id":555,"status":"queued","runner_id":null}"#.into(),
+            ),
+            (
+                "200 OK",
+                r#"{"id":555,"status":"queued","runner_id":null}"#.into(),
+            ),
+        ],
+    );
+
+    let runner = Runner::open(dir.path().join("attempts"), RunnerConfig::default()).unwrap();
+    let admitted = coordinator.state.ledger.admit_next().unwrap();
+    let declared = JobFile::parse_saved(&job.job_file)
+        .unwrap()
+        .job(&job.name)
+        .unwrap()
+        .clone();
+    let make_req = || RunRequest {
+        id: &job.id,
+        tree: &job.tree,
+        job: &declared,
+        cpu_ids: &admitted.cpus,
+        tests_pool: admitted.tests_pool.as_ref(),
+        args: &[],
+        project: &job.source.project,
+        worktree: &job.source.worktree,
+        owner: None,
+    };
+
+    let attempt = Forgejo
+        .start(&runner, &job, make_req(), &admitted, None)
+        .unwrap();
+    runner.stop_container_api_proxy(&job.id);
+    let compose_text = fs::read_to_string(job.tree.join(&declared.compose)).unwrap();
+    assert!(
+        compose_text.contains(r#"["default","gitea-net"]"#),
+        "{compose_text}"
+    );
+    assert!(
+        compose_text.contains("gitea.local:10.0.0.5"),
+        "{compose_text}"
+    );
+    assert!(
+        compose_text.contains("/etc/ssl/gitea-ca.crt"),
+        "{compose_text}"
+    );
+    assert!(compose_text.contains("SSL_CERT_DIR"), "{compose_text}");
+
+    let mut finished = attempt;
+    finished.phase = Phase::Ended;
+    finished.cleaned = true;
+    finished.outcome = Some(Outcome::Passed);
+    let confirmed = Forgejo
+        .read_outcome(&coordinator.state, &job, finished)
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(confirmed.outcome, Some(Outcome::Passed));
+
+    // Job claimed by a different runner must not be confirmed as Passed.
+    let mut other_runner = crate::pool_service_tests::ended_attempt();
+    other_runner.phase = Phase::Ended;
+    other_runner.cleaned = true;
+    other_runner.outcome = Some(Outcome::Passed);
+    let other_res = gitea_launch::read_outcome(&job, other_runner)
+        .join()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(other_res.outcome, Some(Outcome::Error(_))));
+
+    let mut unconfirmed = crate::pool_service_tests::ended_attempt();
+    unconfirmed.phase = Phase::Ended;
+    unconfirmed.cleaned = true;
+    unconfirmed.outcome = Some(Outcome::Passed);
+    let res = gitea_launch::read_outcome(&job, unconfirmed)
+        .join()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(res.outcome, Some(Outcome::Error(_))));
+
+    // Missing token turns exit-0 Passed into Error.
+    fs::remove_file(&token).unwrap();
+    let mut no_tok = crate::pool_service_tests::ended_attempt();
+    no_tok.phase = Phase::Ended;
+    no_tok.cleaned = true;
+    no_tok.outcome = Some(Outcome::Passed);
+    let no_tok_res = gitea_launch::read_outcome(&job, no_tok)
+        .join()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(no_tok_res.outcome, Some(Outcome::Error(_))));
+
+    // Missing gitea_ci returns unchanged.
+    let mut plain = job.clone();
+    plain.gitea_ci = None;
+    let mut plain_ended = crate::pool_service_tests::ended_attempt();
+    plain_ended.phase = Phase::Ended;
+    plain_ended.cleaned = true;
+    plain_ended.outcome = Some(Outcome::Passed);
+    assert_eq!(
+        gitea_launch::read_outcome(&plain, plain_ended)
+            .join()
+            .unwrap()
+            .unwrap()
+            .outcome,
+        Some(Outcome::Passed)
+    );
+
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 13);
+}
+
+#[test]
+fn named_pollers_and_pool_mode_step_configured_gitea_forges() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let token = write_token(dir.path());
+    let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_url = format!("http://{}/api/v1", api_listener.local_addr().unwrap());
+    let queued_page = format!(
+        r#"{{"total_count":1,"jobs":[{{"id":501,"run_id":50,"name":"gate","labels":["wrq-ci","cpu-2","mem-4"],"head_sha":"{}","url":"{api_url}/repos/org/repo/actions/jobs/501"}}]}}"#,
+        "a".repeat(40)
+    );
+    let server = serve_http_sequence(
+        api_listener,
+        vec![
+            ("200 OK", queued_page),
+            ("200 OK", r#"{"total_count":0,"jobs":[]}"#.into()),
+        ],
+    );
+
+    let host = HostConfig::parse(&gitea_host_toml(&api_url, &token)).unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut coordinator =
+        Coordinator::open(store, dir.path().to_path_buf(), host.clone(), 30_000).unwrap();
+
+    let mut pollers = Box::new(NamedPollers::default());
+    pollers.step(&mut coordinator, 1_000);
+    let start = std::time::Instant::now();
+    while coordinator.state.jobs.is_empty() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        pollers.step(&mut coordinator, 1_001);
+        std::thread::yield_now();
+    }
+    assert_eq!(coordinator.state.jobs.len(), 1);
+    pollers.finish();
+
+    // Pool mode: host_config_for, settings_for, and NamedPollers find the pool host.
+    let pool = Pool::new(
+        vec![PoolHost {
+            name: "pve".into(),
+            context: "local".into(),
+            container: "wrq".into(),
+            platform: "linux/amd64".into(),
+            kinds: vec![wrq_core::JobKind::Container],
+            accept: None,
+            ledger: wrq_core::Ledger::new(host.clone()),
+            volumes: std::collections::BTreeSet::new(),
+            available: true,
+        }],
+        0,
+    )
+    .unwrap();
+    let store2 = SqliteStore::open(&dir.path().join("pool.sqlite")).unwrap();
+    let mut pool_coord =
+        Coordinator::open_pool(store2, dir.path().to_path_buf(), pool, 30_000).unwrap();
+    let (_settings, pin) = Gitea::settings_for(&pool_coord.state, Some("gitea")).unwrap();
+    assert_eq!(pin, Some(("pve".to_owned(), "linux/amd64".to_owned())));
+    let mut pool_pollers = Box::new(NamedPollers::default());
+    pool_pollers.step(&mut pool_coord, 1_000);
+    pool_pollers.finish();
+
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 2);
+
+    // Duplicate Gitea forge names across pool hosts are rejected by Pool::new.
+    assert!(Pool::new(
+        vec![
+            PoolHost {
+                name: "a".into(),
+                context: "local".into(),
+                container: "wrq".into(),
+                platform: "linux/amd64".into(),
+                kinds: vec![wrq_core::JobKind::Container],
+                accept: None,
+                ledger: wrq_core::Ledger::new(host.clone()),
+                volumes: std::collections::BTreeSet::new(),
+                available: true,
+            },
+            PoolHost {
+                name: "b".into(),
+                context: "local".into(),
+                container: "wrq".into(),
+                platform: "linux/amd64".into(),
+                kinds: vec![wrq_core::JobKind::Container],
+                accept: None,
+                ledger: wrq_core::Ledger::new(host),
+                volumes: std::collections::BTreeSet::new(),
+                available: true,
+            },
+        ],
+        0,
+    )
+    .is_err());
+}

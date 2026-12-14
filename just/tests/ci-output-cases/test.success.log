@@ -1,0 +1,83 @@
+ Network ruex-ci-32513-1794219427_default Creating 
+ Network ruex-ci-32513-1794219427_default Creating 
+ Volume ruex-ci-32513-1794219427_exchange Creating 
+ Volume ruex-ci-32513-1794219427_exchange Creating 
+ Volume ruex-ci-32513-1794219427_exchange Created 
+ Volume ruex-ci-32513-1794219427_exchange Created 
+ Network ruex-ci-32513-1794219427_default Created 
+ Network ruex-ci-32513-1794219427_default Created 
+ Container ruex-ci-32513-1794219427-db-1 Creating 
+ Container ruex-ci-32513-1794219427-db-1 Created 
+ Container ruex-ci-32513-1794219427-db-1 Starting 
+ Container ruex-ci-32513-1794219427-db-1 Started 
+ Image ruex-ci-32513-1794219427-job-pg Building 
+ Image ruex-ci-32513-1794219427-job-pg Building 
+Sending build context to Docker daemon  2.622MB
+STEP 1/6: FROM localhost/ruex-ci:1.99.1-14-amd64
+STEP 2/6: ARG RUN
+--> 15057c17858c
+STEP 3/6: LABEL ruex.ci.run=${RUN}
+--> 7b7086eac5e7
+STEP 4/6: COPY . /work
+--> e65b3c97c0bd
+STEP 5/6: RUN bad="$(find /work -name target -type d -prune; find /work/.cargo -mindepth 1 ! -name config.toml; ls -d /work/.git /work/tmp /work/crates/ruex-gateway/contract         /work/crates/ruex-gateway/src/contract_types.rs /work/crates/ruex-gateway/src/contract_api.rs 2>/dev/null)";     [ -z "$bad" ] || { echo "the build context holds what .dockerignore leaves out:" >&2; echo "$bad" >&2; exit 1; }
+--> f24de5acafb4
+STEP 6/6: LABEL "com.docker.compose.image.builder"="classic"
+COMMIT docker.io/library/ruex-ci-32513-1794219427-job-pg
+--> 78fcbcdcb201
+Successfully tagged docker.io/library/ruex-ci-32513-1794219427-job-pg:latest
+78fcbcdcb20141af206d3de7db74f5751ae376c40ad80b7a69fdfef018f775cf
+Successfully built 78fcbcdcb201
+Successfully tagged ruex-ci-32513-1794219427-job-pg
+ Image ruex-ci-32513-1794219427-job-pg Built 
+ Image ruex-ci-32513-1794219427-job-pg Built 
+ Container ruex-ci-32513-1794219427-db-1 Waiting 
+ Container ruex-ci-32513-1794219427-db-1 Healthy 
+ Container ruex-ci-32513-1794219427-job-pg-run-32c8b0512c87 Creating 
+ Container ruex-ci-32513-1794219427-job-pg-run-32c8b0512c87 Created 
+bun install v1.4.4 (38afee6c8)
+
++ @typespec/compiler@1.17.0
++ @typespec/events@0.87.0
++ @typespec/http@1.17.0
++ @typespec/openapi@1.17.0
++ @typespec/openapi3@1.17.0
++ @typespec/sse@0.87.0
++ @typespec/streams@0.87.0
+
+87 packages installed [43.00ms]
+TypeSpec compiler v1.17.0
+
+- Compiling...
+✔ Compiling
+- Running @typespec/openapi3...
+✔ @typespec/openapi3 89ms ../tmp/contract/
+
+Compilation completed successfully.
+
+[step 1 codegen: passed in 1s]
+using the server in RUEX_PG_URL; no database composed or destroyed
+   Compiling ruex-gateway v0.1.0 (/work/crates/ruex-gateway)
+   Compiling ruex-cli v0.1.0 (/work/crates/ruex-cli)
+    Finished `test` profile [unoptimized] target(s) in 44.33s
+────────────
+ Nextest run ID f2ca444f-927b-4f70-bf07-1387e061507e with nextest profile: default
+    Starting 167 tests across 2 binaries (36 binaries skipped)
+        PASS [   0.007s] (  1/167) ruex-core::integration accounts_records::cancel_asked_round_trips
+        PASS [   0.007s] (  2/167) ruex-core::integration accounts_records::an_unknown_record_kind_refuses_the_whole_transaction
+        PASS [   0.007s] (  3/167) ruex-core::integration accounts_records::every_record_kind_round_trips_in_order
+        PASS [   0.003s] (  4/167) ruex-core::integration accounts_records::kind_name_round_trips_and_an_unknown_one_parses_to_none
+        PASS [   0.003s] (  5/167) ruex-core::integration accounts_records::kind_record_carries_who_asked_back
+        PASS [   0.004s] (  6/167) ruex-core::integration accounts_records::every_record_of_a_transaction_carries_that_transactions_instant
+────────────
+     Summary [   0.172s] 167 tests run: 167 passed, 0 skipped
+Slowest 20 tests (seconds):
+0.007    ( 1/167) ruex-core::integration accounts_records::cancel_asked_round_trips
+0.007    ( 2/167) ruex-core::integration accounts_records::an_unknown_record_kind_refuses_the_whole_transaction
+0.007    ( 3/167) ruex-core::integration accounts_records::every_record_kind_round_trips_in_order
+0.006    (143/167) ruex-core::integration stop_orders::stop_market_buy_buys_with_its_budget
+0.005    (141/167) ruex-core::integration stop_orders::stop_limit_is_bounded_at_its_price
+Slow tests (over 5 s soft limit, 10 s hard limit): 2 over 5 s, 1 over 10 s
+  10.002 s  TIMEOUT  ruex-core::integration terminated_one
+   5.730 s  PASS     ruex-core::integration just_over
+[step 1 compile-and-test: passed in 45s]

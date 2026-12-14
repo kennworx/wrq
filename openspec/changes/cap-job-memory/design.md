@@ -1,0 +1,3 @@
+## Design
+
+After the existing `create` succeeds, the runner asks the helper to set `memory <slice> <bytes>` before starting containers. The helper checks ownership, sets the transient slice's `MemoryMax`, and confirms the exact value in `memory.max`. If verification fails after the write was attempted, the helper clears `MemoryMax` and checks that `memory.max` is unlimited or absent. `NO` means fallback is safe, including with a CPU-only helper that did not write: the runner logs the failure and keeps the existing CPU quota and individual memory limits. If reset cannot be confirmed, the helper sends `ER` instead. On `ER` or an invalid or missing reply, the runner ends the attempt before starting containers and uses the normal slice cleanup.

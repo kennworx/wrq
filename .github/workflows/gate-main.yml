@@ -1,0 +1,109 @@
+name: Main gate
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  group: wrq-gate-main
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: [wrq-ci, cpu-4, mem-8, priority-low]
+    timeout-minutes: 60
+    container:
+      image: wrq-job:current
+      volumes:
+        - cargo-registry:/opt/wrq/tools/projects/wrq/cargo/registry
+        - sccache:/var/cache/sccache
+    env:
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      WRQ_CI_RUN: ${{ github.run_id }}
+      WRQ_CI_DEPTH: '1'
+      CARGO_BUILD_JOBS: '4'
+      NEXTEST_TEST_THREADS: '4'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: /var/cache/sccache
+      SCCACHE_CACHE_SIZE: 40G
+      DOCKER_HOST: tcp://127.0.0.1:1
+      # Both status steps must work without a checkout.
+      PUBLISH_GATE_STATUS: |
+        state=${1:?expected pending, success or failure}
+        case "$state" in
+            pending) description='Gate running on the pushed main head' ;;
+            success) description='Gate passed on the pushed main head' ;;
+            failure) description='Gate failed on the pushed main head' ;;
+            *) echo 'gate/main: invalid status' >&2; exit 1 ;;
+        esac
+        if [[ ! ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'gate/main: expected a full pushed commit SHA' >&2
+            exit 1
+        fi
+        : "${GITHUB_TOKEN:?expected GITHUB_TOKEN from the job}"
+        target="${GITHUB_SERVER_URL%/}/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        body=$(jq -cn --arg state "$state" --arg description "$description" --arg target "$target" \
+            '{context:"gate/main", state:$state, description:$description, target_url:$target}')
+        # Keep the credential off the command line and discard the response body.
+        if ! code=$(printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" | env -u GITHUB_TOKEN curl -q \
+            --silent --show-error --proto '=https' --connect-timeout 5 --max-time 15 \
+            --header @- --header 'Accept: application/vnd.github+json' \
+            --header 'Content-Type: application/json' --data "$body" \
+            --output /dev/null --write-out '%{http_code}' \
+            "${GITHUB_API_URL%/}/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA") || [[ $code != 201 ]]; then
+            printf 'gate/main: GitHub did not accept %s for %s (HTTP %s)\n' "$state" "$GITHUB_SHA" "${code:-none}" >&2
+            exit 1
+        fi
+        printf 'gate/main: published %s for %s\n' "$state" "$GITHUB_SHA"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Publish pending
+        id: pending
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: exec bash -euo pipefail -c "$PUBLISH_GATE_STATUS" -- pending
+
+      - name: Run the gate on the pushed commit
+        id: gate
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          # The runner can own the bind-mounted workspace, not the job user.
+          config_count=${GIT_CONFIG_COUNT:-0}
+          export "GIT_CONFIG_KEY_${config_count}=safe.directory" "GIT_CONFIG_VALUE_${config_count}=$GITHUB_WORKSPACE"
+          export GIT_CONFIG_COUNT=$((config_count + 1))
+          # No remote action to prepare before pending. Bound checkout and the
+          # gate separately so a timeout still leaves time to report failure.
+          timeout --kill-after=15s 5m bash -euo pipefail <<'CHECKOUT'
+          git init -q
+          server=${GITHUB_SERVER_URL%/}
+          auth=$(printf 'x-access-token:%s' "${CHECKOUT_TOKEN:?}" | base64 -w0)
+          unset CHECKOUT_TOKEN
+          GATE_CHECKOUT_HEADER="Authorization: Basic $auth" \
+            git --config-env="http.$server/.extraHeader=GATE_CHECKOUT_HEADER" fetch --no-tags --depth=1 -- \
+            "$server/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          CHECKOUT
+          unset CHECKOUT_TOKEN
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || exit 1
+          exec timeout --kill-after=15s 50m bash just/scripts/clippy-entry.sh gate
+
+      - name: Publish the gate result
+        if: ${{ always() && !cancelled() && steps.pending.outcome == 'success' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+        run: |
+          state=failure
+          if [[ "$GATE_OUTCOME" == success ]]; then
+            state=success
+          fi
+          exec bash -euo pipefail -c "$PUBLISH_GATE_STATUS" -- "$state"

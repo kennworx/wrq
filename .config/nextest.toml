@@ -1,0 +1,28 @@
+# Per-test time limits: 5 s soft (reported SLOW), 10 s hard (terminated after 2 periods).
+# The gate runs the `limits` profile and prints tests over 5 s (`just/scripts/slow-tests.sh`).
+
+# Limit concurrency of process-heavy CLI integration tests to avoid oversubscribing gate CPUs.
+[test-groups.process-heavy]
+max-threads = 4
+
+[[profile.default.overrides]]
+filter = 'package(wrq-cli) & (binary(client) | binary(pool))'
+test-group = 'process-heavy'
+
+[profile.limits]
+slow-timeout = { period = "5s", terminate-after = 2 }
+
+# Real-engine tests live in `e2e` modules and are excluded from default/gate runs; `just e2e` runs them.
+[profile.default]
+default-filter = "not test(/(^|::)e2e/)"
+
+[profile.e2e]
+default-filter = "test(/(^|::)e2e/)"
+
+# Forgejo fixtures can create the same engine-local tools volume.
+[test-groups.forgejo-e2e]
+max-threads = 1
+
+[[profile.e2e.overrides]]
+filter = 'test(forgejo_ci_docker_tests::e2e)'
+test-group = 'forgejo-e2e'

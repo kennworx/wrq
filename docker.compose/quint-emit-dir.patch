@@ -1,0 +1,288 @@
+diff --git a/quint/src/cli.ts b/quint/src/cli.ts
+index 35e7c49..428eb26 100755
+--- a/quint/src/cli.ts
++++ b/quint/src/cli.ts
+@@ -429,39 +429,50 @@ const verifyCmd = {
+       .option('server-endpoint', {
+         desc: 'Apalache server endpoint hostname:port',
+         type: 'string',
+-        default: 'localhost:8822',
+       })
+       .option('backend', {
+         desc: "the backend to use for verification. 'veil' runs Veil's compiled model checker, which it downloads and builds on first use and which checks invariants on every core, and proves an --inductive-invariant with Veil's SMT backend",
+         type: 'string',
+         choices: ['apalache', 'tlc', 'veil'],
+         default: 'apalache',
+       })
+       .option('tlc-config', {
+         desc: 'path to a TLC configuration file (in JSON)',
+         type: 'string',
+       })
++      .option('emit-dir', {
++        desc: 'write a ready-to-check directory instead of running a checker',
++        type: 'string',
++      })
++      .option('constraint', {
++        desc: 'TLA+ state constraint',
++        type: 'string',
++      })
+       .option('state-constraints', {
+         desc: 'space separated list of state constraint definition names of the main module (veil backend only). States failing the constraints are neither counted, checked against the invariants, nor explored further.',
+         type: 'array',
+         default: [],
+       })
+       .coerce('server-endpoint', (arg: string) => {
++        if (arg === undefined) return undefined
+         const errorOrEndpoint = parseServerEndpoint(arg)
+         if (errorOrEndpoint.isLeft()) {
+           throw new Error(errorOrEndpoint.value)
+         } else {
+           return errorOrEndpoint.value
+         }
+       }),
+   // Timeouts are postponed for:
+   // https://github.com/informalsystems/quint/issues/633
+   //
+   //      .option('timeout', {
+   //        desc: 'timeout in seconds',
+   //        type: 'number',
+   //      })
+   handler: (args: any) => {
++    if (!args.serverEndpoint && !args.emitDir) {
++      args.serverEndpoint = { hostname: 'localhost', port: 8822 }
++    }
+     if (args.verbosity === undefined) {
+       args.verbosity = args.backend === 'tlc' ? 3 : verbosity.defaultLevel
+     }
+diff --git a/quint/src/cliCommands.ts b/quint/src/cliCommands.ts
+index 5b9120b..425e5a8 100644
+--- a/quint/src/cliCommands.ts
++++ b/quint/src/cliCommands.ts
+@@ -838,6 +838,10 @@ export async function verifySpec(prev: CompiledStage): Promise<CLIProcedure<Trac
+   const verifying: TracingStage = { ...prev, stage: 'verifying' as stage }
+   const verbosityLevel = deriveVerbosity(prev.args)
+ 
++  if (prev.args.constraint && !prev.args.emitDir) {
++    return cliErr('State constraints require --emit-dir', { ...verifying, errors: [] })
++  }
++
+   const veilOnly = prev.args.trustSmt
+     ? '--trust-smt'
+     : prev.args.synthesizeInvariant !== undefined
+@@ -855,7 +859,7 @@ export async function verifySpec(prev: CompiledStage): Promise<CLIProcedure<Trac
+   }
+ 
+   // Warn when using temporal properties with Apalache, which has only experimental support
+-  if (prev.args.temporal && prev.args.backend !== 'tlc' && prev.args.backend !== 'veil') {
++  if (prev.args.temporal && prev.args.backend !== 'tlc' && prev.args.backend !== 'veil' && !prev.args.emitDir) {
+     console.warn(
+       chalk.yellow(
+         '\n  WARNING: Apalache has experimental support for temporal properties and might give incorrect results.\n' +
+@@ -873,7 +877,7 @@ export async function verifySpec(prev: CompiledStage): Promise<CLIProcedure<Trac
+     }
+   }
+ 
+-  if (prev.args.backend === 'tlc') {
++  if (prev.args.backend === 'tlc' || prev.args.emitDir) {
+     return verifyWithTlcBackend(prev, verifying, verbosityLevel)
+   }
+   if (prev.args.backend === 'veil') {
+diff --git a/quint/src/compileToTlaplus.ts b/quint/src/compileToTlaplus.ts
+index 41bd6bf..6742d28 100644
+--- a/quint/src/compileToTlaplus.ts
++++ b/quint/src/compileToTlaplus.ts
+@@ -13,36 +13,52 @@
+  * @module
+  */
+ 
++import net from 'net'
+ import { ApalacheResult, ServerEndpoint, connect } from './apalache'
+ import { postprocessTlaplus } from './tlaplusPostprocessing'
+ 
++export function freeServerEndpoint(): Promise<ServerEndpoint> {
++  return new Promise((resolve, reject) => {
++    const server = net.createServer()
++    server.on('error', reject)
++    server.listen(0, '127.0.0.1', () => {
++      const port = (server.address() as net.AddressInfo).port
++      server.close(err => (err ? reject(err) : resolve({ hostname: '127.0.0.1', port })))
++    })
++  })
++}
++
+ /**
+  * Get apalache to convert quint parse data into TLA+
+  *
+  * @param serverEndpoint
+  *   a server endpoint
+  *
+  * @param apalacheVersion
+  *  the version of Apalache to use if there is no active server connection
+  *
+  * @param parseDataJson the flattened, analyzed, parse data, in as a json string
+  *
+  * @returns right(tlaString) if parsing succeeds, or left(err) explaining the failure
+  */
+ export async function compileToTlaplus(
+-  serverEndpoint: ServerEndpoint,
++  serverEndpoint: ServerEndpoint | undefined,
+   apalacheVersion: string,
+   parseDataJson: string,
+   verbosityLevel: number
+ ): Promise<ApalacheResult<string>> {
+   const config = {
+     source: {
+       kind: 'string',
+       format: 'qnt',
+       content: parseDataJson,
+     },
+   }
+-  const connectionResult = await connect(serverEndpoint, apalacheVersion, verbosityLevel)
++  const connectionResult = await connect(
++    serverEndpoint ?? (await freeServerEndpoint()),
++    apalacheVersion,
++    verbosityLevel
++  )
+   const tlaResult = await connectionResult.asyncChain(conn => conn.tla(config))
+   return tlaResult.map(postprocessTlaplus)
+ }
+diff --git a/quint/src/tlc.ts b/quint/src/tlc.ts
+index 364e580..eefb082 100644
+--- a/quint/src/tlc.ts
++++ b/quint/src/tlc.ts
+@@ -17,6 +17,7 @@ import { spawn } from 'child_process'
+ import fs, { readFileSync } from 'fs'
+ import path from 'path'
+ import os from 'os'
++import AdmZip from 'adm-zip'
+ import { apalacheDistDir } from './config'
+ import { ErrorMessage } from './ErrorMessage'
+ 
+@@ -61,7 +62,9 @@ export interface TlcConfig {
+   moduleName: string
+   /** Quint names of the invariants to check, e.g. `q::inv` */
+   invariants: string[]
++  invariantNames?: string[]
+   hasTemporal: boolean
++  constraint?: string
+ }
+ 
+ export type TlcError = {
+@@ -82,15 +85,52 @@ function tlaName(quintName: string): string {
+ export function generateCfg(config: TlcConfig): string {
+   let cfg = `INIT q_init\nNEXT q_step\n`
+ 
+-  for (const invariant of config.invariants) {
+-    cfg += `INVARIANT ${tlaName(invariant)}\n`
++  const names = config.invariantNames ?? []
++  if (names.length > 0) {
++    // TLC reports the first violated invariant in the list, so with named invariants the combined `q_inv` (their
++    // conjunction) would always be the one reported: list the names instead.
++    for (const name of names) {
++      cfg += `INVARIANT q_inv_${name}\n`
++    }
++  } else {
++    for (const invariant of config.invariants) {
++      cfg += `INVARIANT ${tlaName(invariant)}\n`
++    }
+   }
+   if (config.hasTemporal) {
+     cfg += `PROPERTY q_temporalProps\n`
+   }
++  if (config.constraint) {
++    cfg += `CONSTRAINT q_constraint\n`
++  }
+   return cfg
+ }
+ 
++/**
++ * The module that extends the compiled one and defines `q_inv_<name> == <name>` for each named invariant,
++ * and `q_constraint` when there is a constraint.
++ */
++export function namedInvariantsModule(config: TlcConfig, wrapper: string): string {
++  const definitions = (config.invariantNames ?? []).map(name => `q_inv_${name} == ${name}\n`).join('')
++  const constraint = config.constraint ? `q_constraint == ${config.constraint}\n` : ''
++  return `---- MODULE ${wrapper} ----\nEXTENDS ${config.moduleName}\n${definitions}${constraint}====\n`
++}
++
++export function emitDirectory(config: TlcConfig, directory: string, jarPath: string): string {
++  fs.mkdirSync(directory, { recursive: true })
++  fs.writeFileSync(path.join(directory, `${config.moduleName}.tla`), config.tlaCode)
++  const wrapper = `${config.moduleName}_Quint`
++  fs.writeFileSync(path.join(directory, `${wrapper}.tla`), namedInvariantsModule(config, wrapper))
++  fs.writeFileSync(path.join(directory, `${wrapper}.cfg`), generateCfg(config))
++  const jar = new AdmZip(jarPath)
++  for (const name of ['Apalache', 'Variants', 'Option']) {
++    const entry = jar.getEntry(`tla2sany/StandardModules/${name}.tla`)
++    if (!entry) throw new Error(`Missing ${name}.tla in ${jarPath}`)
++    fs.writeFileSync(path.join(directory, `${name}.tla`), entry.getData())
++  }
++  return path.join(directory, `${wrapper}.tla`)
++}
++
+ function findApalacheJar(apalacheVersion: string): Either<string, string> {
+   const jarPath = path.join(apalacheDistDir(apalacheVersion), 'apalache', 'lib', 'apalache.jar')
+   if (fs.existsSync(jarPath)) {
+@@ -116,14 +156,24 @@ export async function verify(
+   config: TlcConfig,
+   apalacheVersion: string,
+   runtimeConfig: TlcRuntimeConfig = {},
+-  verbosityLevel: number = 2
++  verbosityLevel: number = 2,
++  emitDir?: string
+ ): Promise<TlcResult<void>> {
+   const jarResult = findApalacheJar(apalacheVersion)
+   if (jarResult.isLeft()) {
+     return left(tlcErr(jarResult.value, false))
+   }
+   const jarPath = jarResult.value
+ 
++  if (emitDir) {
++    try {
++      emitDirectory(config, emitDir, jarPath)
++      return right(undefined)
++    } catch (err: any) {
++      return left(tlcErr(`Failed to emit directory: ${err.message}`, false))
++    }
++  }
++
+   const maxHeap = runtimeConfig.maxHeap ?? JVM_MAX_HEAP
+   const stackSize = runtimeConfig.stackSize ?? JVM_STACK_SIZE
+   const workers = runtimeConfig.workers ?? DEFAULT_WORKERS
+diff --git a/quint/src/verify.ts b/quint/src/verify.ts
+index ba013d6..e2c138c 100644
+--- a/quint/src/verify.ts
++++ b/quint/src/verify.ts
+@@ -89,23 +89,30 @@ export async function verifyWithTlcBackend(
+     return cliErr('error', { ...verifying, errors: distResult.value.errors })
+   }
+ 
+-  if (verbosity.hasProgress(verbosityLevel)) {
++  if (verbosity.hasProgress(verbosityLevel) && !args.emitDir) {
+     console.log(chalk.green('[TLC]') + ' Running TLC model checker...\n')
+   }
+ 
+   const startMs = Date.now()
+   const tlcResult = await runTlc(
+     {
+       tlaCode: tlaResult.value,
+       moduleName: prev.main!,
+       invariants: firstPassInvariants(prev),
++      invariantNames: args.emitDir && prev.invariants.length > 0 ? prev.invariants : undefined,
+       hasTemporal: !!args.temporal,
++      constraint: args.constraint,
+     },
+     args.apalacheVersion,
+     tlcRuntimeConfig,
+-    verbosityLevel
++    verbosityLevel,
++    args.emitDir
+   )
+ 
++  if (args.emitDir && tlcResult.isRight()) {
++    return right({ ...verifying, status: 'ok', errors: [] })
++  }
++
+   const stopping = prev.stoppingObservations.map(i => prev.observations[i])
+   const unreached = 'No reachable state satisfies'
+   if (stopping.length > 0) {

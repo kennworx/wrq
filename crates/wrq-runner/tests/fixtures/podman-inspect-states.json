@@ -1,0 +1,6 @@
+[
+  {"Status":"running","Running":true,"ExitCode":0,"FinishedAt":"0001-01-01T00:00:00Z"},
+  {"Status":"stopped","Running":false,"ExitCode":0,"FinishedAt":"2026-11-15T10:39:55.44289683Z"},
+  {"Status":"exited","Running":false,"ExitCode":0,"FinishedAt":"2026-11-15T10:39:55.44289683Z"},
+  {"Status":"created","Running":false,"ExitCode":0,"StartedAt":"0001-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"}
+]

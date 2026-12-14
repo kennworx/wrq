@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-11-15
+goal: Fix the pool review findings for cancellation refresh, checkpoint
+  retention, paused log expiration, and waiting diagnostics.

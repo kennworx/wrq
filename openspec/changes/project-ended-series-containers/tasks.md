@@ -1,0 +1,4 @@
+- [x] Show that payload-denied candidate parity fails before restoring per-container memory.
+- [x] Preserve exact keys, names, memory counts and empty maps across detail sample positions.
+- [x] Verify schema-15 upgrade, bounded backfill and invalidation.
+- [x] Require whole-Job parity on the existing fixture with an empty allowlist and legacy payload reads denied.

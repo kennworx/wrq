@@ -1,0 +1,9 @@
+[step 1 lock: started]
+[step 1 lock: passed in 1s]
+[step 1 openspec: started]
+33 specs and changes valid
+[step 1 openspec: passed in 1s]
+[step 1 no-docker: started]
+error: crates/wrq-runner/tests/docker.rs:931: a docker command without the fake, outside the e2e set
+error: 1 line(s) of the gate's tests reach for a real Docker: put the test on the fake or in the e2e set
+[step 1 no-docker: failed (exit 1) in 1s]

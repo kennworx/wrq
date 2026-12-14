@@ -1,0 +1,5 @@
+## Decisions
+
+Keep the tests pool as the first choice. When a borrower declaring at least one third of that pool uses load-aware lending, check only the lent pool for the fallback: idle IDs, its brake and load, headroom including running peaks, and settling when overbooking.
+
+Record the direct start with the admission before launching Compose. Pending direct starts reserve lent headroom, not tests headroom. A durable runner marker records the host boot before Compose create. Create success clears uncertainty, but reclaim still waits for the full start to return. A failed client and empty cleanup snapshot cannot release the IDs; the local engine's host must have rebooted and fresh cleanup must pass. Ledger schema 5 fences older runners. Reload checks both the original launch and current lent IDs. A failed reclaim restores the conservative tests reservation. Smaller and opted-in CI borrowers keep staging and use the existing tests checks. Model thaw uses the same reclaim fence as model admission.

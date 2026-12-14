@@ -1,0 +1,11 @@
+.git
+target
+**/target
+tmp
+.env*
+.DS_Store
+.orca
+.claude
+.codex
+ui/node_modules
+ui/dist

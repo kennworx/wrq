@@ -1,0 +1,3 @@
+## Design
+
+The Stats HTTP handler reads window totals and allocation records from the metric store off the coordinator loop. Samples and allocation records each report their oldest retained time. The API also reports the first included sample per host and the first included allocation record per host and scope; overlapping rollups use their minute start. Allocation records group by host and scope; declared and used CPU and memory and the other gauges report mean and maximum, and cumulative counters report last minus first, or last after a reset. Empty windows have no allocation figures. Allocation retention uses the exact raw cutoff, independently of minute rollups.

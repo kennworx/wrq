@@ -1,0 +1,3 @@
+## Decision
+
+Reuse the asynchronous run metadata lookup and its repository/run cache. A new handle gets at most one successful full metadata read on a cache miss, with the existing retry behavior while the job is live. Persist unresolved work with the job so settlement or a restart does not discard it: an ended job consumes its pending lookup on one final cache hit or API attempt. Prefer the workflow `trigger_event`; the webhook `event` can describe the push that registered a schedule. Record the original run trigger, not an inferred author or a later rerun requester. Old job records read with both fields absent. No actor check participates in admission.

@@ -1,0 +1,3 @@
+## Design
+
+Quint inputs use the TLA model-checking lifecycle and host sizes. The client hashes packaged Quint files, checking options, expectation and compiler and checker identities. The coordinator repeats validation before admission. The supervisor emits checker files inside the container before starting the checker, and checkpoint snapshots retain the emitted directory for recovery. The image pins the fork and Apalache distribution and needs no runtime downloads. The fork's named invariants map Quint expectations to checker diagnostics; the named-witness acceptance test awaits #100's fork pin.

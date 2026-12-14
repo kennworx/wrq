@@ -1,0 +1,5 @@
+gate lock: passed in <d>, Cargo.lock up to date
+gate openspec: FAILED (exit 1) in <d>
+spec/broken requirements.0.text: Requirement must contain SHALL or MUST keyword
+openspec validate --all --strict: 1 of 1 failed
+gate: FAILED (exit 1) in <d>, log tmp/ci-gate.log

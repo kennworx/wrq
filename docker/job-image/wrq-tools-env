@@ -1,0 +1,51 @@
+# Shared Bash selection for wrq-tools-exec and wrq-tools-install.
+root=/opt/wrq/tools
+project=${WRQ_TOOLS_PROJECT-default}
+valid_project() { local LC_ALL=C; [[ $project =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]]; }
+tools_refuse() { printf '%s: %s\n' "${0##*/}" "$*" >&2; exit 64; }
+valid_project || tools_refuse 'invalid WRQ_TOOLS_PROJECT (expected [a-z0-9][a-z0-9_-]{0,63})'
+namespace="$root/projects/$project"
+declare -A tools_paths=(
+    [MISE_DATA_DIR]="$namespace/mise/data"
+    [MISE_CACHE_DIR]="$namespace/mise/cache"
+    [MISE_STATE_DIR]="$namespace/mise/state"
+    [RUSTUP_HOME]="$namespace/rustup"
+    [CARGO_HOME]="$namespace/cargo"
+    [MISE_CARGO_HOME]="$namespace/cargo"
+    [MISE_RUSTUP_HOME]="$namespace/rustup"
+    [WRQ_TOOLS_COMPLETE_DIR]="$namespace/.wrq-complete"
+    [PLAYWRIGHT_BROWSERS_PATH]="$root/playwright"
+    [QUINT_HOME]="$root/quint"
+    [PUPPETEER_CACHE_DIR]="$root/puppeteer"
+    [npm_config_cache]="$root/npm"
+    [BUN_INSTALL_CACHE_DIR]="$root/bun"
+)
+for name in "${!tools_paths[@]}"; do
+    expected=${tools_paths[$name]}
+    if [[ -v $name && ${!name} != "$expected" ]]; then
+        tools_refuse "$name must be $expected"
+    fi
+    [[ $(realpath -m -- "$expected") == "$expected" ]] || tools_refuse "symlink in $expected"
+    export "$name=$expected"
+done
+for dir in "$CARGO_HOME/bin" "$RUSTUP_HOME/toolchains" "$MISE_DATA_DIR/installs/rust"; do
+    [[ $(realpath -m -- "$dir") == "$dir" ]] || tools_refuse "symlink in $dir"
+done
+# Accept ordinary system entries, but not a PATH inherited from a legacy or other namespace.
+check_tools_path() {
+    local entry resolved
+    local -a entries
+    IFS=: read -r -a entries <<<"$1"
+    for entry in "${entries[@]}"; do
+        resolved=$(realpath -m -- "$entry") || tools_refuse "cannot resolve PATH entry: $entry"
+        if [[ $resolved == "$root/"* && $resolved != "$namespace/"* ]]; then
+            tools_refuse "PATH entry outside the selected namespace: $entry"
+        fi
+    done
+}
+check_tools_path "$PATH"
+case $PATH in
+    "$CARGO_HOME/bin"|"$CARGO_HOME/bin:"*) ;;
+    *) export PATH="$CARGO_HOME/bin:$PATH" ;;
+esac
+export WRQ_TOOLS_PROJECT="$project"

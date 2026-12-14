@@ -1,0 +1,6 @@
+gate codegen: passed in <d>
+gate compilation: passed in <d>, workspace test binaries
+gate tests: FAILED (exit 100) in <d>
+error: nextest left 148/4918 tests unrun
+Summary [  42.987s] 4770/4918 tests run: 4770 passed, 0 skipped
+gate: FAILED (exit 100) in <d>, log tmp/ci-gate.log

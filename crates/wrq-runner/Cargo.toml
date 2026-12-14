@@ -1,0 +1,43 @@
+[package]
+name = "wrq-runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The wrq runner: starts, observes and cleans up jobs on one host"
+
+[features]
+test-fixture = []
+test-http = []
+
+[[bin]]
+name = "tlc-publication-fixture"
+path = "tests/support/tlc_publication_fixture.rs"
+required-features = ["test-fixture"]
+
+[dependencies]
+arc-swap = "1"
+wrq-core = { path = "../wrq-core" }
+serde = { workspace = true }
+serde_derive = { version = "1", features = ["deserialize_in_place"] }
+serde_json = "1"
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde_norway = "0.9.42"
+thiserror = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+libc = "0.2"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "sync", "io-util", "macros", "time"] }
+
+tempfile = "3"
+tar = "0.4"
+sha2 = "0.10"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
+wrq-runner = { path = ".", features = ["test-fixture", "test-http"] }
+
+[lints]
+workspace = true

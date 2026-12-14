@@ -1,0 +1,9 @@
+[jobs.tools-smoke]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 1
+memory = "1GiB"
+timeout = "5m"
+tools = true
+compose = "just/tests/tools-smoke/compose.yml"
+service = "job"

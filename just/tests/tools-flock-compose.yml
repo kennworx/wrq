@@ -1,0 +1,20 @@
+# Run as a wrq job on pve; success prints pve-volume-flock-excludes.
+services:
+  holder:
+    image: wrq-job:current
+    command: ["sh", "-c", "flock /shared/lock sh -c 'mkfifo /shared/release; touch /shared/ready; read line < /shared/release'"]
+    volumes: ["shared:/shared"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/shared/ready"]
+      interval: 1s
+      timeout: 1s
+      retries: 60
+  job:
+    image: wrq-job:current
+    depends_on:
+      holder:
+        condition: service_healthy
+    volumes: ["shared:/shared"]
+    command: ["sh", "-c", "if flock -n /shared/lock true; then echo lock-failed; exit 1; fi; echo pve-volume-flock-excludes; echo release > /shared/release; flock /shared/lock true"]
+volumes:
+  shared: {}

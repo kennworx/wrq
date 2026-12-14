@@ -1,0 +1,2 @@
+# Recorded tool output retains its original whitespace.
+just/tests/ci-output-cases/*.log -whitespace

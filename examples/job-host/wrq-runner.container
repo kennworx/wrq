@@ -1,0 +1,49 @@
+# Quadlet unit for a pool job-host execution service (`wrqd runner`).
+# Install under ~/.config/containers/systemd/wrq-runner.container, then run:
+#   printf '%s' "$WRQ_RUNNER_TOKEN" | podman secret create wrq-runner-token -
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now wrq-runner.service
+#
+# Pair with wrq-watchdog.container so orphaned job containers are killed if wrq-runner crashes.
+
+[Unit]
+Description=wrq pool job-host runner
+Requires=podman.socket
+After=podman.socket
+StartLimitIntervalSec=0
+
+[Container]
+ContainerName=wrq-runner
+Image=ghcr.io/kennworx/wrq:latest
+Entrypoint=wrqd
+# Replace 192.0.2.10:9443 with the coordinator's IP:port (`--manager` requires an IP address).
+Exec=runner --config /etc/wrq/host.toml --host job-host --manager 192.0.2.10:9443 --auth-token-file /run/secrets/wrq-runner-token
+Environment=DOCKER_HOST=unix:///var/run/docker.sock
+Environment=WRQ_ROOT=/var/lib/wrq
+Environment=WRQ_RUNNER_CONTAINER=wrq-runner
+Environment=WRQ_CGROUP_ROOT=/host-cgroup
+Environment=WRQ_JOB_LOG_HOST_DIR=/dev/shm/wrq
+Environment=DOCKER_BUILDKIT=0
+Environment=COMPOSE_BAKE=false
+SecurityLabelDisable=true
+Volume=%t/podman/podman.sock:/var/run/docker.sock
+Volume=wrq-state:/var/lib/wrq
+Volume=%h/.config/wrq:/etc/wrq:ro
+Volume=/sys/fs/cgroup:/host-cgroup:ro
+Volume=/dev/shm/wrq:/run/wrq-job-logs
+# Optional: mount a dedicated scratch disk when [storage] scratch_dir is set:
+# Volume=/srv/ci/scratch:/srv/ci/scratch
+# Podman secrets mounted at /run/secrets/<name> (mode 0600):
+Secret=wrq-runner-token,type=mount,mode=0600
+# Secret=wrq-github-token,type=mount,mode=0600
+# Secret=wrq-gitlab-token,type=mount,mode=0600
+StopTimeout=300
+
+[Service]
+ExecStartPre=/usr/bin/mkdir -m 700 -p /dev/shm/wrq
+Restart=always
+RestartSec=5
+TimeoutStopSec=330
+
+[Install]
+WantedBy=default.target

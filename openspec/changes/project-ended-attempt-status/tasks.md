@@ -1,0 +1,3 @@
+- [x] Extend payload-denied parity tests and demonstrate the missing status facts.
+- [x] Project the four scalars and reconstruct their exact optional wire forms.
+- [x] Verify upgrade, backfill, invalidation and pending behavior without changing serving.

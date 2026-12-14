@@ -1,0 +1,3 @@
+## Design
+
+Keep the publisher inline and share it across the first and last steps, so checkout is not a prerequisite for either status write. Put the bearer header on curl's stdin rather than its command line. The middle step bounds checkout and the gate separately, verifies the exact pushed SHA, and uses its outcome for the final status. The step trusts the exact bind-mounted workspace via process-scoped Git configuration, which both checkout and the gate inherit. Tests extract the workflow's shell blocks and run them against a fake curl and a local checkout with Git's ownership check forced on.

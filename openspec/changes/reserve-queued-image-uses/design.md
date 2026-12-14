@@ -1,0 +1,5 @@
+The sole queue writer captures live container inputs and an intake epoch. The sweep resolves them on its own thread with Compose and local image inspection. Keep started inputs in the view because an unconfirmed start can requeue. Opaque jobs, unstable interpolation, unsupported forms and failed lookups leave the proof unresolved.
+
+The same short guard serializes intake registration and candidate registration. A new intake advances the epoch before queue commit, invalidating earlier proofs. A prospective candidate with a current proof uses the existing engine-ID marker, distinguished from legacy reservations. An opaque new intake retries while such a marker remains; it cannot prove it does not refer to the reserved ID. A lost reply keeps the marker even across restart. The caller settles only if no delete was sent or the outcome is definitive.
+
+C2c is the first production caller. It must still establish eligibility, check current aliases/tags and claims, and remove by ID without force. Queue evidence does not replace final engine checks.

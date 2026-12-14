@@ -1,0 +1,5 @@
+services:
+  job:
+    build:
+      context: ../../..
+      dockerfile: just/tests/npm-tools-smoke/Dockerfile

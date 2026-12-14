@@ -1,0 +1,3 @@
+- [x] Prove payload-denied parity fails for a nonempty ordered list and verify absent and empty cases.
+- [x] Add schema 14, bounded backfill and invalidation tests, and restore typed step rows.
+- [x] Remove only the steps mismatch from the whole-Job parity oracle; leave the allowlist empty.

@@ -1,0 +1,2 @@
+Cannot connect to the Docker daemon at tcp://127.0.0.1:9. Is the docker daemon running?
+test: FAILED (exit 1) in <d>, log tmp/ci-test.log

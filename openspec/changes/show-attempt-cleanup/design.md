@@ -1,0 +1,3 @@
+## Design
+
+The combined service observes the runner's in-memory indication of a saved end during ordinary polling and startup recovery, without blocking on Docker or reading attempt files on the coordinator tick. A pooled coordinator uses the owning runner's saved attempt snapshot. For a sealed placement lease, the runner sends the exact attempt and verified stop as a display-only indication, without an attempt observation. The coordinator checks the existing lease identity and stop fence without acknowledging a renewal or changing settlement or take-back. Neither path releases a reservation early. The optional `cleaning_up` field qualifies the existing `Stopping` phase; missing fields and phase decoding remain compatible.

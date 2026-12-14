@@ -1,0 +1,1 @@
+The job view carries the same guidance the CLI reports; the page renders the lines without assembling commands. Older coordinators can still show the original pause text. The page hides Resume based on the pause kind even when the guidance is absent.

@@ -1,0 +1,22 @@
+services:
+  first: &job
+    image: ${TOOLS_IMAGE}
+    working_dir: /project
+    entrypoint: ["/bin/sh", "/project/run.sh"]
+    environment:
+      MISE_TRUSTED_CONFIG_PATHS: /project
+      WRQ_TOOLS_MAX_BYTES: "42949672960"
+      RUN_ID: first
+    volumes:
+      - ${TOOLS_WORK}:/project
+      - tools:/opt/wrq/tools
+  second:
+    <<: *job
+    environment:
+      MISE_TRUSTED_CONFIG_PATHS: /project
+      WRQ_TOOLS_MAX_BYTES: "42949672960"
+      RUN_ID: second
+volumes:
+  tools:
+    external: true
+    name: ${TOOLS_VOLUME}

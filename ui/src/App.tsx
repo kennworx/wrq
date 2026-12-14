@@ -1,0 +1,339 @@
+import { useAuthSessionQuery, useConfigQuery, useHostsQuery, useJobsQuery, useLogoutMutation, useQueueQuery, useStatusQuery } from "./api/queries";
+import { ChartNoAxesColumn, CircleCheck, Download, LogOut, Server, Settings } from "lucide-react";
+import clsx from "clsx";
+import { diskFigures, diskReports, worstDisk } from "./lib/disk";
+import { JobPage } from "./pages/JobPage";
+import { Front } from "./pages/Front";
+import { Hosts } from "./pages/Hosts";
+import { Ended } from "./pages/Ended";
+import { NeedsDecision } from "./components/pause";
+import { QueueBanner, QueueHoldButton } from "./components/QueueHold";
+import { Stats } from "./pages/Stats";
+import { Updates } from "./pages/Updates";
+import { navigate, usePath } from "./lib/router";
+import { shortVersion } from "./lib/version";
+import { usePhoneLayout } from "./components/primitives";
+import type { Host, HostConfig, Job } from "./api/api";
+
+const TABS = [
+  ["/hosts", "Hosts", Server],
+  ["/ended", "Ended jobs", CircleCheck],
+  ["/stats", "Stats", ChartNoAxesColumn],
+  ["/updates", "Updates", Download],
+] as const;
+
+function AppBrand({ version }: { version?: string }) {
+  return (
+    <a
+      href="/"
+      className="flex items-center gap-3 max-sm:gap-1.5 lg:min-w-0"
+      onClick={(e) => {
+        e.preventDefault();
+        navigate("/");
+      }}
+    >
+      <div className="flex size-7 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white lg:shrink-0">w</div>
+      <div>
+        <div className="text-sm leading-tight font-semibold">wrq</div>
+        <div className="text-xs leading-tight text-zinc-500 max-sm:hidden lg:wrap-anywhere dark:text-zinc-400">
+          job runner · {window.location.host}
+          {version && <span title={version}> · {shortVersion(version)}</span>}
+        </div>
+      </div>
+    </a>
+  );
+}
+
+function AppNav({ path, statsPage }: { path: string; statsPage: boolean }) {
+  return (
+    <nav className="flex flex-wrap items-center gap-1 max-sm:order-last max-sm:w-full max-sm:flex-nowrap max-sm:justify-between sm:ml-4 lg:shrink-0">
+      {TABS.map(([href, label, Icon]) => {
+        const active = href === "/stats" ? statsPage : path === href;
+        return (
+          <a
+            key={href}
+            href={href}
+            aria-current={active ? "page" : undefined}
+            className={clsx(
+              "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors max-sm:h-9 max-sm:gap-1 max-sm:px-1.5 max-sm:whitespace-nowrap",
+              active ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-white" : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white",
+            )}
+            onClick={(e) => {
+              e.preventDefault();
+              navigate(href);
+            }}
+          >
+            <Icon className="size-3.5" /> {label}
+          </a>
+        );
+      })}
+    </nav>
+  );
+}
+
+function ConnectionStatus({
+  narrow,
+  hosts,
+  version,
+  isError,
+  errorMessage,
+  dataUpdatedAt,
+  snapshotAgeSeconds,
+}: {
+  narrow: boolean;
+  hosts: Host[] | undefined;
+  version?: string;
+  isError: boolean;
+  errorMessage?: string;
+  dataUpdatedAt: number;
+  snapshotAgeSeconds?: number;
+}) {
+  const freeGiB = hosts && hosts.reduce((sum, host) => sum + host.free_memory_mib, 0) / 1024;
+  const disks = diskReports(hosts);
+  const worst = worstDisk(disks.map(({ disk }) => disk));
+  const diskDetails = [
+    "new jobs are not admitted while free space is under the floor",
+    ...disks.map(({ host, disk }) => `${host} · ${disk.filesystem}: ${diskFigures(disk)}`),
+  ];
+  const diskTone = worst?.short
+    ? "text-red-600 dark:text-red-400"
+    : worst && worst.free_bytes < 1.5 * worst.floor_bytes && "text-amber-700 dark:text-amber-400";
+
+  if (narrow) {
+    return (
+      <details className="ml-auto min-w-0 flex-1 text-right text-xs text-zinc-500 dark:text-zinc-400">
+        <summary className={clsx("cursor-pointer truncate py-2 tabular-nums", isError ? "text-red-600 dark:text-red-400" : diskTone)}>
+          {isError ? "Unreachable" : snapshotAgeSeconds !== undefined ? `snapshot: ${snapshotAgeSeconds}s old` : dataUpdatedAt ? "Live" : "connecting…"}
+        </summary>
+        <div className="absolute inset-x-3 top-full rounded-lg border border-zinc-200 bg-white p-3 text-left shadow-md dark:border-zinc-800 dark:bg-zinc-950">
+          <p>
+            job runner · {window.location.host}
+            {version && <span title={version}> · {shortVersion(version)}</span>}
+          </p>
+          {freeGiB != null && <p>memory {freeGiB.toFixed(1)} GiB free</p>}
+          {isError && <p className="wrap-anywhere">{errorMessage}</p>}
+          {worst && diskDetails.map((line) => <p key={line} className="wrap-anywhere">{line}</p>)}
+        </div>
+      </details>
+    );
+  }
+
+  return (
+    <div className="order-3 flex w-full items-center gap-2 text-xs text-zinc-500 lg:order-none lg:w-auto lg:min-w-0 lg:flex-1 lg:flex-wrap lg:justify-end lg:wrap-anywhere dark:text-zinc-400">
+      {freeGiB != null && <span className="tabular-nums">memory {freeGiB.toFixed(1)} GiB free</span>}
+      {worst && <span className={clsx("tabular-nums", diskTone)} title={diskDetails.join("\n")}>disk {diskFigures(worst)}</span>}
+      <div className="contents lg:flex lg:min-w-0 lg:items-center lg:gap-2">
+        {isError ? (
+          <>
+            <span className="size-2 rounded-full bg-red-500 ring-4 ring-red-500/15 lg:shrink-0" />
+            <span className="text-red-600 dark:text-red-400">unreachable · {errorMessage}</span>
+          </>
+        ) : (
+          <>
+            <span className="relative flex size-2 lg:shrink-0">
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+              <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+            </span>
+            {snapshotAgeSeconds === undefined && (
+              <span className="tabular-nums">live · {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "connecting…"}</span>
+            )}
+          </>
+        )}
+        {snapshotAgeSeconds !== undefined && <span className="tabular-nums">queue snapshot: {snapshotAgeSeconds}s old</span>}
+      </div>
+    </div>
+  );
+}
+
+function ConfigLink({ active }: { active: boolean }) {
+  return (
+    <a
+      href="/config"
+      aria-label="Host config"
+      title="Host config"
+      aria-current={active ? "page" : undefined}
+      className={clsx(
+        "order-2 inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors max-sm:size-9 sm:order-none sm:ml-auto lg:ml-0",
+        active ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-white" : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white",
+      )}
+      onClick={(e) => {
+        e.preventDefault();
+        navigate("/config");
+      }}
+    >
+      <Settings className="size-3.5" />
+    </a>
+  );
+}
+
+function ConfigView({ data, isPending, error }: { data?: HostConfig; isPending: boolean; error: Error | null }) {
+  if (isPending) return <p>Loading…</p>;
+  if (error || !data) return <p>Could not load host config: {error?.message}</p>;
+  return (
+    <section>
+      <h1 className="text-xl font-semibold">Host config · {data.host}</h1>
+      <p className="my-3 text-sm">Loaded {new Date(data.loaded_ms).toLocaleString()} · read only</p>
+      <pre className="overflow-auto rounded-xl border border-zinc-200 p-4 text-xs dark:border-zinc-800">
+        {JSON.stringify(data.config, null, 2)}
+      </pre>
+    </section>
+  );
+}
+
+function AppContent({
+  path,
+  statsPage,
+  job,
+  jobList,
+  jobsPending,
+  onJobsChanged,
+  hosts,
+  hostsPending,
+  hostsError,
+  config,
+  configPending,
+  configError,
+  queueHeld,
+  usage,
+  version,
+}: {
+  path: string;
+  statsPage: boolean;
+  job?: string;
+  jobList?: Job[];
+  jobsPending: boolean;
+  onJobsChanged: () => void;
+  hosts?: Host[];
+  hostsPending: boolean;
+  hostsError: Error | null;
+  config?: HostConfig;
+  configPending: boolean;
+  configError: Error | null;
+  queueHeld: boolean;
+  usage?: string | null;
+  version?: string;
+}) {
+  if (job) return <JobPage key={job} id={job} />;
+  if (path === "/hosts") {
+    if (hostsPending) return <p>Loading…</p>;
+    if (hostsError || !hosts) return <p>Could not load hosts: {hostsError?.message}</p>;
+    return <Hosts hosts={hosts} jobs={jobList} queueHeld={queueHeld} usage={usage} version={version} />;
+  }
+  if (path === "/ended") return <Ended jobs={jobList} />;
+  if (statsPage) return <Stats jobs={jobList} path={path} />;
+  if (path === "/updates") return <Updates />;
+  if (path === "/config") return <ConfigView data={config} isPending={configPending} error={configError} />;
+  return <Front jobs={jobList} hosts={hosts} pending={jobsPending} onChanged={onJobsChanged} queueHeld={queueHeld} />;
+}
+
+function SignInView({ providers }: { providers: string[] }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-zinc-50 p-6 dark:bg-zinc-950">
+      <div className="w-full max-w-sm space-y-4 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="flex items-center gap-3">
+          <div className="flex size-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">w</div>
+          <div>
+            <h1 className="text-base font-semibold">Sign in to wrq</h1>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">Choose an identity provider to continue</p>
+          </div>
+        </div>
+        <div className="space-y-2">
+          {providers.map((provider) => (
+            <a
+              key={provider}
+              href={`/auth/login?provider=${encodeURIComponent(provider)}`}
+              className="flex w-full items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+            >
+              Sign in with {provider}
+            </a>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function App() {
+  const auth = useAuthSessionQuery();
+  const logout = useLogoutMutation();
+  const path = usePath();
+  const narrow = usePhoneLayout();
+  const statsPage = path === "/stats" || path.startsWith("/stats/");
+  const jobs = useJobsQuery();
+  const jobList = jobs.data?.jobs;
+  const snapshotAgeMs = jobs.data?.snapshotAgeMs;
+  const snapshotAgeSeconds = snapshotAgeMs === undefined ? undefined : Math.floor(
+    (snapshotAgeMs + Math.max(0, Date.now() - jobs.dataUpdatedAt)) / 1000,
+  );
+  const status = useStatusQuery();
+  const recovering = status.data?.recovering;
+  const queueHold = status.data?.queue_hold;
+  // What a restart waits for is asked only while the queue is held, and an answer kept from an earlier hold is not shown.
+  const queue = useQueueQuery(Boolean(queueHold));
+  const hosts = useHostsQuery();
+  const config = useConfigQuery(path === "/config");
+  const job = path.match(/^\/jobs\/([\w-]+)\/?$/)?.[1];
+
+  if (auth.data?.enabled && !auth.data.authenticated) {
+    return <SignInView providers={auth.data.providers ?? []} />;
+  }
+
+  return (
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-40 border-b border-zinc-200 bg-white/80 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/80">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-3 gap-y-2 px-6 py-3 max-sm:gap-x-2 max-sm:px-3 max-sm:py-2 lg:flex-nowrap">
+          <AppBrand version={status.data?.version} />
+          <AppNav path={path} statsPage={statsPage} />
+          <ConnectionStatus
+            narrow={narrow}
+            hosts={hosts.data}
+            version={status.data?.version}
+            isError={jobs.isError}
+            errorMessage={jobs.error?.message}
+            dataUpdatedAt={jobs.dataUpdatedAt}
+            snapshotAgeSeconds={snapshotAgeSeconds}
+          />
+          <NeedsDecision jobs={jobList} />
+          <QueueHoldButton hold={queueHold} />
+          <ConfigLink active={path === "/config"} />
+          {auth.data?.enabled && auth.data.authenticated && (
+            <button
+              type="button"
+              title={`Sign out (${auth.data.email ?? auth.data.sub ?? "user"})`}
+              onClick={() => logout.mutate()}
+              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+            >
+              <LogOut className="size-3.5" />
+            </button>
+          )}
+        </div>
+      </header>
+      {status.data?.startup_fallback && <p role="status" className="mx-auto max-w-7xl px-4 py-2 text-sm">Runner startup: {status.data.startup_fallback}</p>}
+      {queueHold && <QueueBanner hold={queueHold} jobs={jobList} drain={queue.data?.queue_hold?.since_ms === queueHold.since_ms ? queue.data.drain : undefined} />}
+      <main className="mx-auto max-w-7xl space-y-5 px-6 py-6 max-sm:px-3 max-sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+        {recovering != null && (
+          <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+            Recovering: checking {recovering} running {recovering === 1 ? "job" : "jobs"} against Docker. The list is the ledger's and may change; nothing new starts until this is done.
+          </p>
+        )}
+        <AppContent
+          path={path}
+          statsPage={statsPage}
+          job={job}
+          jobList={jobList}
+          jobsPending={jobs.isPending}
+          onJobsChanged={() => void jobs.refetch()}
+          hosts={hosts.data}
+          hostsPending={hosts.isPending}
+          hostsError={hosts.error}
+          config={config.data}
+          configPending={config.isPending}
+          configError={config.error}
+          queueHeld={Boolean(queueHold)}
+          usage={status.data?.usage}
+          version={status.data?.version}
+        />
+      </main>
+    </div>
+  );
+}

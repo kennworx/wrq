@@ -1,0 +1,43 @@
+services:
+  db:
+    extends: { file: db.yml, service: db }
+    # Deliberately unlike the job file: wrq must replace these two values.
+    cpus: 0.5
+    mem_limit: 512m
+    cpu_shares: 128
+
+  job:
+    build:
+      context: ..
+      dockerfile: docker.compose/ci.Dockerfile
+    working_dir: /work
+    entrypoint: [sh, -eu, /work/job.sh, --ruex-shaped]
+    cpus: 0.5
+    mem_limit: 512m
+    cpu_shares: 128
+    volumes:
+      - registry:/cache/registry
+      - target:/cache/target
+      - exchange:/exchange
+      - "${SHAPED_INPUT:?}:/input"
+    healthcheck:
+      test: [CMD, test, -f, /exchange/ready]
+      interval: 1s
+      timeout: 3s
+      retries: 120
+
+  job-pg:
+    extends: job
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      SHAPED_PG_URL: ${SHAPED_PG_URL:?}
+
+  job-dtest:
+    extends: job-pg
+    privileged: true
+
+volumes:
+  registry: { external: true, name: "wrq-shaped-registry-${SHAPED_RUN:?}" }
+  target: { external: true, name: "ruex-target-${SHAPED_RUN:?}" }
+  exchange: {}

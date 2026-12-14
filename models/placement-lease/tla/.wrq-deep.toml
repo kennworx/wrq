@@ -1,0 +1,7 @@
+[jobs.model-placement-lease-deep]
+kind = "tla"
+spec = "PlacementLease"
+cfgs = ["deep/PlacementLease.cfg"]
+engine = "tlc"
+size = "medium"
+timeout = "40m"

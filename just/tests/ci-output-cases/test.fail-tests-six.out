@@ -1,0 +1,11 @@
+test codegen: passed in <d>
+test compilation: passed in <d>, workspace test binaries
+test tests: FAILED (exit 100) in <d>
+FAIL ci_probe::fail_3: crates/ruex-core/tests/ci_probe.rs:43: third failure
+FAIL ci_probe::fail_4: crates/ruex-core/tests/ci_probe.rs:47: fourth failure
+FAIL ci_probe::fail_2: crates/ruex-core/tests/ci_probe.rs:39: second failure
+FAIL ci_probe::fail_6: crates/ruex-core/tests/ci_probe.rs:55: sixth failure
+FAIL ci_probe::fail_5: crates/ruex-core/tests/ci_probe.rs:51: fifth failure
+FAIL ci_probe::fail_long: crates/ruex-core/tests/ci_probe.rs:34: report line 1: the cluster is stuck waiting for a lease | report line 2: the cluster is stuck waiting for a lease | report line 3: the cluster is stuck waiting for a lease | report line 4: the cluster is stuck waiting for a lease | ...
+Summary [   0.007s] 6 tests run: 0 passed, 6 failed, 178 skipped
+test: FAILED (exit 100) in <d>, log tmp/ci-test.log

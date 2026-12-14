@@ -1,0 +1,5 @@
+- [x] Add pure command expansion and verdict tests, observe failures, implement.
+- [x] Implement supervisor and atomic facts, test with controlled child processes.
+- [x] Integrate admission, copying and idempotent settlement.
+- [x] Build pinned checker image and run must-pass/must-fail Docker fixtures.
+- [x] Run clippy, gate and format; self-review; archive specs.

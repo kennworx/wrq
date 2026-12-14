@@ -1,0 +1,3 @@
+- [x] Demonstrate exact whole-Job mismatch with payload reads denied.
+- [x] Store and backfill retained checkpoint facts with independent readiness and base invalidation.
+- [x] Verify exact whole-Job parity with the empty allowlist and leave serving unchanged.

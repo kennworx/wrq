@@ -1,0 +1,4 @@
+test codegen: passed in <d>
+test compilation: passed in <d>, workspace test binaries
+test tests: passed in <d>, 167 tests run, slowest accounts_records::cancel_asked_round_trips 0.007s, 2 over 5 s (1 over 10 s), listed at the end of the step
+test: passed in <d>, log tmp/ci-test.log

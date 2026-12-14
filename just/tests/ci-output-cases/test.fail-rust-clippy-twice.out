@@ -1,0 +1,7 @@
+test codegen: passed in <d>
+test compilation: FAILED (exit 101) in <d>
+crates/ruex-core/tests/ci_probe.rs:2:47 clippy::manual-assert-eq: used `assert!` with an equality comparison
+crates/ruex-core/tests/ci_probe.rs:2:55 clippy::len-zero: length comparison to zero
+crates/ruex-core/tests/ci_probe.rs:4:47 clippy::manual-assert-eq: used `assert!` with an equality comparison
+crates/ruex-core/tests/ci_probe.rs:4:55 clippy::len-zero: length comparison to zero
+test: FAILED (exit 101) in <d>, log tmp/ci-test.log

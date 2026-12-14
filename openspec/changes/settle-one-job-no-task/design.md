@@ -1,0 +1,5 @@
+## Decisions
+
+- Keep the verified claim-refusal path unchanged. Require a normal exit 2 and the uninterrupted info-only launch/shutdown/no-task transcript, with no task identity, task containers or truncated output. An explicitly logged fetch fault still ends in error.
+- Persist the no-task report with the cleanup evidence so replay does not depend on retained output. Warn that a task may remain claimed: the info-only transcript is not proof of a refusal. After cleanup, cancel only the local job and do not look up or publish a task conclusion. For prepared or cleaned predecessor records without a decision, recover it only from the retained transcript, including when the old cleanup warning follows it. Task evidence still vetoes the report; an emptied cleanup list is not evidence of a refusal.
+- Continue saving admission before start and reconciling the admitted attempt after a switch. Test that boundary with a live, claimed one-job whose start reply was not observed and a stale waiting response instead of adding another start path.

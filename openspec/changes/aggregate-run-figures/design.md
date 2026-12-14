@@ -1,0 +1,3 @@
+## Decisions
+
+Read raw samples through the sample store per requested attempt and inclusive range. Align the readings by the same active-container rule used for settled figures. Look back at most ten seconds, bounded by the attempt start, to seed active containers without emitting readings before the requested range. An attempt with no samples inside its range is named as missing; no conclusion is made about retention. Combine aligned readings across attempts, including a running attempt. The recent summary uses the existing indexed `last_figures` query and does not apply admission's quota or minimum count.

@@ -1,0 +1,3 @@
+## Decisions
+
+At each sample timestamp, sum the most recent readings of active containers for at most ten seconds; a final sample contributes at its timestamp and then ends its container. A final reading and a regular reading at the same timestamp count once. Store the final marker explicitly, since its cumulative CPU counter may be unknown. When the runner confirms an attempt ended, store its figures in the metric store by job id and attempt, with a container key of project and job name independent of branch. CI figures are kept without a grouping key until #962 supplies workflow identity. Aggregate queries and presentation are later steps.

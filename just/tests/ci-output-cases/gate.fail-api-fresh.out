@@ -1,0 +1,3 @@
+gate api-fresh: FAILED (exit 1) in <d>
+generated API is stale; run just api and commit the result
+gate: FAILED (exit 1) in <d>, log tmp/ci-gate.log

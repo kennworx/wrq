@@ -1,0 +1,39 @@
+services:
+  job:
+    image: "localhost/${WRQ_JOB_ID:?submit through wrq}:latest"
+    build:
+      context: ..
+      dockerfile: docker/runner.Dockerfile
+      no_cache: true
+      args:
+        BUILD_ID: "runner-image-smoke-${WRQ_JOB_ID:?submit through wrq}"
+        WRQ_BUILD_COMMIT: ${SMOKE_COMMIT:?missing committed SHA}
+        RUST_IMAGE: ${SMOKE_RUST_IMAGE:?missing committed Rust image pin}
+        DOCKER_IMAGE: ${SMOKE_DOCKER_IMAGE:?missing committed Docker image pin}
+        RUNTIME_IMAGE: ${SMOKE_RUNTIME_IMAGE:?missing committed runtime image pin}
+    environment:
+      SMOKE_COMMIT: ${SMOKE_COMMIT:?missing committed SHA}
+    # Run only the checks, not the image entrypoint, and give them no mounts or network access.
+    network_mode: none
+    entrypoint: [/bin/sh, -exc]
+    command:
+      - |
+        started=$$(date +%s)
+        trap 'printf "Runner image smoke check took %ss\n" "$$(( $$(date +%s) - started ))"' EXIT
+        binary=/usr/local/bin/wrq
+        share=/usr/local/share/wrq
+        test -x "$$binary"
+        version_line=$$("$$binary" version --long)
+        version=$$(printf '%s\n' "$$version_line" | awk '{print $$2}')
+        case "$$version" in
+          *"-g$$SMOKE_COMMIT") ;;
+          *) echo "Unexpected runner build version: $$version_line" >&2; exit 1 ;;
+        esac
+        test -s "$$share/ui/index.html"
+        set -- "$$share"/ui/assets/*.js
+        test -s "$$1"
+        test -s "$$share/manifest.toml"
+        . "$$share/runner-version-manifest.sh"
+        expected=$$(write_manifest "$$binary" "$$version")
+        actual=$$(cat "$$share/manifest.toml")
+        test "$$actual" = "$$expected"

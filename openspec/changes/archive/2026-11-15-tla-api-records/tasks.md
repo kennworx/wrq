@@ -1,0 +1,4 @@
+- [x] Reproduce the mixed-store jobs-list failure after rebasing onto #54.
+- [x] Render TLA declaration/input facts and support kind filters in jobs and history.
+- [x] Verify selected-size rendering and backward-compatible records.
+- [x] Self-review the combined rebase and review fixes before the committed-head gate.

@@ -1,0 +1,277 @@
+//! Compact host topology output.
+use anyhow::{Context, Result};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+fn ids(value: &Value) -> Vec<u64> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect()
+}
+
+fn ranges(values: &[u64]) -> String {
+    let values: BTreeSet<_> = values.iter().copied().collect();
+    let mut runs = Vec::new();
+    let mut current = None::<(u64, u64)>;
+    for id in values {
+        match current {
+            Some((start, end)) if end.checked_add(1) == Some(id) => current = Some((start, id)),
+            Some((start, end)) => {
+                runs.push((start, end));
+                current = Some((id, id));
+            }
+            None => current = Some((id, id)),
+        }
+    }
+    if let Some(run) = current {
+        runs.push(run);
+    }
+    if runs.is_empty() {
+        return "none".into();
+    }
+    runs.into_iter()
+        .map(|(a, b)| {
+            if a == b {
+                a.to_string()
+            } else {
+                format!("{a}-{b}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn kind(cpu: &Value) -> &str {
+    cpu["kind"].as_str().unwrap_or("unknown")
+}
+fn cpu_id(cpu: &Value) -> Option<u64> {
+    cpu["id"].as_u64()
+}
+fn label(kind: &str, cpus: &[&Value]) -> String {
+    let numbers: Vec<_> = cpus.iter().filter_map(|cpu| cpu_id(cpu)).collect();
+    let mut pairs: BTreeSet<Vec<u64>> = BTreeSet::new();
+    let mut cores: BTreeSet<Vec<u64>> = BTreeSet::new();
+    for cpu in cpus {
+        let mut siblings = ids(&cpu["siblings"]);
+        if siblings.is_empty() {
+            if let Some(id) = cpu_id(cpu) {
+                siblings.push(id);
+            }
+        }
+        siblings.sort_unstable();
+        if siblings.len() > 1 {
+            pairs.insert(siblings.clone());
+        }
+        cores.insert(siblings);
+    }
+    if pairs.is_empty() {
+        return format!("{kind} {}", ranges(&numbers));
+    }
+    let pair_labels: Vec<_> = pairs.iter().map(|pair| ranges(pair)).collect();
+    let starts: Option<Vec<_>> = pairs
+        .iter()
+        .map(|pair| match pair.as_slice() {
+            [a, b] if a.checked_add(1) == Some(*b) => Some(*a),
+            _ => None,
+        })
+        .collect();
+    let consecutive = starts.as_ref().is_some_and(|starts| {
+        starts.len() > 1
+            && starts
+                .windows(2)
+                .all(|pair| matches!(pair, [a, b] if a.checked_add(2) == Some(*b)))
+    });
+    let pair_text = match (consecutive, pair_labels.first(), pair_labels.last()) {
+        (true, Some(first), Some(last)) => format!("{first}..{last}"),
+        _ => pair_labels.join(","),
+    };
+    format!(
+        "{kind} {} ({} cores, siblings {pair_text})",
+        ranges(&numbers),
+        cores.len()
+    )
+}
+
+/// Render the host record, retaining exact structured JSON for `--json`.
+pub(crate) fn output(value: &Value, json: bool) -> Result<String> {
+    if json {
+        Ok(format!("{}\n", serde_json::to_string_pretty(value)?))
+    } else {
+        render(value)
+    }
+}
+
+pub(crate) fn render(value: &Value) -> Result<String> {
+    let mut out = String::new();
+    for host in value.as_array().context("host response is not an array")? {
+        let name = host["host"].as_str().context("host has no name")?;
+        let source = match host["topology_source"].as_str() {
+            Some("host_config") => "host config",
+            Some("sysfs") => "sysfs",
+            _ => "unknown",
+        };
+        writeln!(out, "{name} ({source})")?;
+        let general = ids(&host["general_cpus"]);
+        let tla = ids(&host["tla_cpus"]);
+        let topology: Vec<_> = host["topology"].as_array().into_iter().flatten().collect();
+        let mut groups: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        for cpu in &topology {
+            groups.entry(kind(cpu)).or_default().push(cpu);
+        }
+        let mut labels = Vec::new();
+        for name in ["performance", "efficiency", "unknown"] {
+            if let Some(cpus) = groups.get(name) {
+                labels.push(label(name, cpus));
+            }
+        }
+        if labels.is_empty() {
+            labels.push(format!(
+                "unknown {}",
+                ranges(&[general.as_slice(), tla.as_slice()].concat())
+            ));
+        }
+        writeln!(out, "  {}", labels.join(", "))?;
+        for (name, side) in [("general", general), ("tla", tla)] {
+            let side: Vec<_> = side
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if side.is_empty() {
+                writeln!(out, "  {name} none")?;
+                continue;
+            }
+            let mut mixed = false;
+            let parts: Vec<_> = side
+                .chunk_by(|a, b| a.checked_add(1) == Some(*b))
+                .map(|run| {
+                    let kinds: BTreeSet<_> = run
+                        .iter()
+                        .map(|id| {
+                            topology
+                                .iter()
+                                .find(|cpu| cpu_id(cpu) == Some(*id))
+                                .map_or("unknown", |cpu| kind(cpu))
+                        })
+                        .collect();
+                    let kinds: Vec<_> = ["performance", "efficiency", "unknown"]
+                        .into_iter()
+                        .filter(|name| kinds.contains(name))
+                        .collect();
+                    mixed |= kinds.len() > 1;
+                    format!("{} ({})", ranges(run), kinds.join(", "))
+                })
+                .collect();
+            writeln!(out, "  {name} {}", parts.join(", "))?;
+            if mixed {
+                writeln!(out, "  warning: a range mixes kinds")?;
+            }
+        }
+        if let Some(disk) = host.get("disk_writes").and_then(Value::as_object) {
+            let text = disk
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("disk: unknown");
+            let alert = if disk.get("level").and_then(Value::as_str) == Some("warn") {
+                " ALERT"
+            } else {
+                ""
+            };
+            writeln!(out, "  {text}{alert}")?;
+        } else {
+            writeln!(out, "  disk: not configured")?;
+        }
+        writeln!(
+            out,
+            "  state volume: {}",
+            state_volume(&host["state_volume"])
+        )?;
+    }
+    Ok(out)
+}
+
+fn state_volume(sizes: &Value) -> String {
+    if sizes.is_null() {
+        return "unknown".into();
+    }
+    let mut line = ["database", "backups", "attempts", "archives", "samples"]
+        .map(|kind| {
+            if sizes["incomplete"][kind] == "unknown" {
+                return format!("{kind} unknown");
+            }
+            let size = sizes[format!("{kind}_bytes")]
+                .as_u64()
+                .map_or_else(|| "unknown".into(), crate::client::written_size);
+            let partial = if sizes["incomplete"][kind] == "partial" {
+                " (partial)"
+            } else {
+                ""
+            };
+            format!("{kind} {size}{partial}")
+        })
+        .join(", ");
+    if sizes["partial"] == true {
+        line.push_str(" (partial)");
+    }
+    line
+}
+
+pub(crate) fn fetch(base: &str) -> Result<Value> {
+    anyhow::ensure!(
+        !base.is_empty(),
+        "wrq hosts requires a configured coordinator URL or WRQ_URL"
+    );
+    let timeout = crate::transport::call_seconds()?;
+    let transport =
+        crate::http_transport::UreqTransport::new(std::time::Duration::from_secs(timeout));
+    crate::transport::retry(|_| {
+        let result = pollster::block_on(wrq_api::client::wrq::hosts::send(
+            &transport,
+            base,
+            &wrq_api::client::wrq::hosts::Request {},
+        ));
+        let hosts = match result {
+            Ok(hosts) => hosts,
+            Err(wrq_api::client::Error::Transport(error)) => {
+                return Err(crate::transport::HttpFault(format!(
+                    "HTTP hosts request failed: {error}"
+                ))
+                .into());
+            }
+            Err(wrq_api::client::Error::Decode {
+                status, message, ..
+            }) => {
+                return Err(crate::transport::decode_fault(
+                    "HTTP hosts response",
+                    status,
+                    &message,
+                ));
+            }
+            Err(wrq_api::client::Error::Unlisted { status, .. })
+                if matches!(status.as_u16(), 502..=504) =>
+            {
+                return Err(crate::transport::HttpFault(format!(
+                    "HTTP hosts request failed: {status}"
+                ))
+                .into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(serde_json::to_value(hosts)?)
+    })
+}
+
+pub(crate) fn run(json: bool, out: &mut impl std::io::Write) -> Result<u8> {
+    let settings = crate::config::effective()?;
+    let base = std::env::var("WRQ_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(settings.url.value);
+    let hosts = fetch(&base)?;
+    write!(out, "{}", output(&hosts, json)?)?;
+    Ok(0)
+}

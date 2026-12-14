@@ -1,0 +1,10 @@
+[jobs.model-host-contact]
+kind = "quint"
+model = "host-contact.qnt"
+module = "host_contact"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"

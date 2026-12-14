@@ -1,0 +1,6 @@
+.git
+tmp
+target
+state
+bin
+*.log

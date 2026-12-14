@@ -1,0 +1,86 @@
+# The CI job's container and the Postgres it needs, for `just ci` to run on a docker host, the CI
+# runner's or the local one. CI itself starts its job and service another way
+# (.forgejo/workflows/ci.yml); this repeats what that sets up: the image, its caches, the database,
+# and an environment that makes cargo use sccache.
+#
+# `just ci` sets every `${RUEX_CI_*}` below and names the project per run, so the network, the
+# database and the job's image of one run are never another's and `compose down --rmi local` removes
+# them. The volumes are `external`, so `down` can never remove the build output the next run starts
+# warm from.
+services:
+  # The server of db.yml: image, credentials, durability off, data volume and healthcheck. Only
+  # its published port goes (the job reaches it as `db` on the project's network), and it gets a
+  # cap that comes on top of the job's.
+  db:
+    extends: { file: db.yml, service: db }
+    ports: !reset []
+    cpus: ${RUEX_CI_DB_CPUS:?}
+    cpu_shares: ${RUEX_CI_CPU_SHARES:?}
+    mem_limit: ${RUEX_CI_DB_MEMORY:?}
+    # db.yml's healthcheck gives up after about half a minute, enough for a local `--wait`; a cold
+    # start of the server on a loaded CI host can take longer, and the job waits for it to be healthy.
+    healthcheck:
+      retries: 120
+
+  # `cpus` does not change what `nproc` reports, so cargo, nextest and the test harness are told
+  # their share.
+  job:
+    # The CI image with this checkout copied in (ci.Dockerfile), named by the project. The context
+    # is uploaded to the daemon, so it works the same on a remote one, where a bind mount would name
+    # a path on the wrong machine.
+    build:
+      context: ..
+      dockerfile: docker.compose/ci.Dockerfile
+      args: { TAG: "${RUEX_CI_TAG:?}", RUN: "${RUEX_CI_RUN:?}" }
+    working_dir: /work
+    # Without the capabilities that let root ignore file modes, as CI's Gate step runs: the event
+    # log's tests inject I/O failures through them.
+    entrypoint: [setpriv, --bounding-set, "-dac_override,-dac_read_search,-fowner", --, just]
+    cpus: ${RUEX_CI_CPUS:?}
+    cpu_shares: ${RUEX_CI_CPU_SHARES:?}
+    mem_limit: ${RUEX_CI_MEMORY:?}
+    environment:
+      CARGO_BUILD_JOBS: ${RUEX_CI_CPUS}
+      NEXTEST_TEST_THREADS: ${RUEX_CI_CPUS}
+      RUST_TEST_THREADS: ${RUEX_CI_CPUS}
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: /var/cache/sccache
+      SCCACHE_CACHE_SIZE: 40G
+      CARGO_INCREMENTAL: "0"
+      # As in CI: no download of a `stable` toolchain for sccache's rustup-proxy probe.
+      RUSTUP_AUTO_INSTALL: "0"
+      # As in CI: a fixed build time keeps turso_core cacheable.
+      SOURCE_DATE_EPOCH: "0"
+      # As in CI (.forgejo/workflows/ci.yml), so a run here builds what CI builds.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # The depth of the `just ci` run that started this job (`just/ci/ci-quiet.sh`): its steps are the depth-1 markers of the run's report.
+      RUEX_CI_DEPTH: ${RUEX_CI_DEPTH:-}
+    volumes:
+      - cargo-registry:/usr/local/cargo/registry
+      - sccache:/var/cache/sccache
+      - target:/work/.cargo/target
+      - exchange:/exchange
+
+  # The job for the recipes that need a database: it starts once the server is healthy.
+  job-pg:
+    extends: job
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      RUEX_PG_URL: postgres://ruex:devpassword@db:5432/ruex
+
+  # The deployment tests (`just dtest`): the database job made privileged, because Docker's default seccomp profile refuses `unshare`.
+  # The CI runner's podman allows it and mounts `/proc/sys` read-only, which `dtest/tests/main.rs` works around.
+  job-dtest:
+    extends: job-pg
+    privileged: true
+
+volumes:
+  # CI's own, shared with every job.
+  cargo-registry: { external: true }
+  sccache: { external: true }
+  # This checkout's build output: never shared, so no two checkouts see each other's artifacts.
+  target: { external: true, name: "ruex-target-${RUEX_CI_CHECKOUT:?}" }
+  # The run's own, removed with it: what the halves of `just ci cover` hand to its union.
+  exchange: {}

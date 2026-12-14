@@ -1,0 +1,7 @@
+emit:
+  - "@martynovs/typespec-rust-api"
+options:
+  "@martynovs/typespec-rust-api":
+    rust-output-dir: "{project-root}/../../crates/wrq-api/src/generated/api"
+    client: true
+    max-upload-bytes: 68157440

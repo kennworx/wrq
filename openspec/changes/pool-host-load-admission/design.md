@@ -1,0 +1,3 @@
+## Decision
+
+Feed the existing per-runner CPU load replies into the corresponding host ledger's brake. Advance its clock even without replies so an expired reading permits ordinary admission but cannot justify overbooking. Use the shared clean CPU history calculation with each host's settings, global waiting jobs and that host's running members. Use the coordinator's receipt of start confirmation to time both startup ramps and settling, without comparing runner and coordinator clocks. Keep deduplicated brake holds from every host's placement trial, even when no reservation from that trial is committed. Keep host ranking and load freezes unchanged.

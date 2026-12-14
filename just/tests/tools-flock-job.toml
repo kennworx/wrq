@@ -1,0 +1,8 @@
+[jobs.tools-flock]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 1
+memory = "1GiB"
+timeout = "5m"
+compose = "just/tests/tools-flock-compose.yml"
+service = "job"

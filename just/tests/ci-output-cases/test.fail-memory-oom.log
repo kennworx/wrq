@@ -1,0 +1,89 @@
+ Network ruex-ci-23306-1794219414_default Creating 
+ Volume ruex-ci-23306-1794219414_exchange Creating 
+ Volume ruex-ci-23306-1794219414_exchange Creating 
+ Network ruex-ci-23306-1794219414_default Creating 
+ Volume ruex-ci-23306-1794219414_exchange Created 
+ Volume ruex-ci-23306-1794219414_exchange Created 
+ Network ruex-ci-23306-1794219414_default Created 
+ Network ruex-ci-23306-1794219414_default Created 
+ Container ruex-ci-23306-1794219414-db-1 Creating 
+ Container ruex-ci-23306-1794219414-db-1 Created 
+ Container ruex-ci-23306-1794219414-db-1 Starting 
+ Container ruex-ci-23306-1794219414-db-1 Started 
+ Image ruex-ci-23306-1794219414-job-pg Building 
+ Image ruex-ci-23306-1794219414-job-pg Building 
+Sending build context to Docker daemon  2.622MB
+STEP 1/6: FROM localhost/ruex-ci:1.99.1-14-amd64
+STEP 2/6: ARG RUN
+--> de4c7ce2c061
+STEP 3/6: LABEL ruex.ci.run=${RUN}
+--> 1e3cbeab232a
+STEP 4/6: COPY . /work
+--> 3135e6af0e36
+STEP 5/6: RUN bad="$(find /work -name target -type d -prune; find /work/.cargo -mindepth 1 ! -name config.toml; ls -d /work/.git /work/tmp /work/crates/ruex-gateway/contract         /work/crates/ruex-gateway/src/contract_types.rs /work/crates/ruex-gateway/src/contract_api.rs 2>/dev/null)";     [ -z "$bad" ] || { echo "the build context holds what .dockerignore leaves out:" >&2; echo "$bad" >&2; exit 1; }
+--> c0477052d736
+STEP 6/6: LABEL "com.docker.compose.image.builder"="classic"
+COMMIT docker.io/library/ruex-ci-23306-1794219414-job-pg
+--> b3dad3c36583
+Successfully tagged docker.io/library/ruex-ci-23306-1794219414-job-pg:latest
+b3dad3c36583259a31ecf16ed4ecf69d8ab0e5c26cbaa4cec8c0d3c08396ef93
+Successfully built b3dad3c36583
+Successfully tagged ruex-ci-23306-1794219414-job-pg
+ Image ruex-ci-23306-1794219414-job-pg Built 
+ Image ruex-ci-23306-1794219414-job-pg Built 
+ Container ruex-ci-23306-1794219414-db-1 Waiting 
+ Container ruex-ci-23306-1794219414-db-1 Healthy 
+ Container ruex-ci-23306-1794219414-job-pg-run-0dba2a0a648b Creating 
+ Container ruex-ci-23306-1794219414-job-pg-run-0dba2a0a648b Created 
+bun install v1.4.4 (38afee6c8)
+
++ @typespec/compiler@1.17.0
++ @typespec/events@0.87.0
++ @typespec/http@1.17.0
++ @typespec/openapi@1.17.0
++ @typespec/openapi3@1.17.0
++ @typespec/sse@0.87.0
++ @typespec/streams@0.87.0
+
+87 packages installed [35.00ms]
+TypeSpec compiler v1.17.0
+
+- Compiling...
+✔ Compiling
+- Running @typespec/openapi3...
+✔ @typespec/openapi3 90ms ../tmp/contract/
+
+Compilation completed successfully.
+
+[step 1 codegen: passed in 1s]
+using the server in RUEX_PG_URL; no database composed or destroyed
+   Compiling ruex-gateway v0.1.0 (/work/crates/ruex-gateway)
+   Compiling ruex-core v0.1.0 (/work/crates/ruex-core)
+error: could not compile `ruex-gateway` (lib test)
+
+Caused by:
+  process didn't exit successfully: `sccache clippy-driver /usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name ruex_gateway --edition=2021 crates/ruex-gateway/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no '--warn=clippy::pedantic' '--warn=clippy::unwrap_used' '--warn=clippy::unwrap_in_result' '--warn=clippy::unused_result_ok' --deny=unsafe_code '--warn=clippy::unreachable' '--warn=clippy::unnecessary_safety_doc' '--warn=clippy::unnecessary_safety_comment' '--warn=clippy::unimplemented' --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--warn=clippy::unchecked_time_subtraction' '--warn=clippy::todo' '--warn=clippy::string_slice' '--allow=clippy::return_self_not_must_use' '--warn=clippy::rc_mutex' '--warn=clippy::panic_in_result_fn' '--warn=clippy::panic' '--allow=clippy::must_use_candidate' '--warn=clippy::multiple_unsafe_ops_per_block' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_errors_doc' --deny=missing_docs '--warn=clippy::mem_forget' '--warn=clippy::map_err_ignore' '--warn=clippy::lossy_float_literal' '--warn=clippy::let_underscore_must_use' '--warn=clippy::let_underscore_future' '--warn=clippy::large_futures' '--warn=clippy::iter_not_returning_iterator' '--warn=clippy::invalid_upcast_comparisons' '--warn=clippy::infallible_try_from' '--warn=clippy::indexing_slicing' '--warn=clippy::if_let_mutex' '--warn=clippy::get_unwrap' '--warn=clippy::float_cmp_const' '--warn=clippy::float_cmp' '--warn=clippy::expl_impl_clone_on_copy' '--warn=clippy::debug_assert_with_mut_call' '--warn=clippy::dbg_macro' '--warn=clippy::cast_sign_loss' '--warn=clippy::await_holding_refcell_ref' '--warn=clippy::await_holding_lock' '--warn=clippy::assertions_on_result_states' '--warn=clippy::allow_attributes_without_reason' '--warn=clippy::allow_attributes' --check-cfg 'cfg(ruex_loom)' --test --cfg 'feature="test-hooks"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values("test-hooks"))' -C metadata=255dab7082cedb81 -C extra-filename=-809b4d416b8fe2cb --out-dir /work/.cargo/target/debug/deps -C strip=debuginfo -L dependency=/work/.cargo/target/debug/deps --extern axum=/work/.cargo/target/debug/deps/libaxum-279902987ca7812e.rlib --extern base64=/work/.cargo/target/debug/deps/libbase64-dee80cf6df689f0d.rlib --extern brotli_decompressor=/work/.cargo/target/debug/deps/libbrotli_decompressor-078f770a87de4fed.rlib --extern chrono=/work/.cargo/target/debug/deps/libchrono-5b531a3444c13bd8.rlib --extern crc32c=/work/.cargo/target/debug/deps/libcrc32c-811f484b71a809d5.rlib --extern getrandom=/work/.cargo/target/debug/deps/libgetrandom-1ae85d660828d7c9.rlib --extern ipnet=/work/.cargo/target/debug/deps/libipnet-3ba9b2b84c2cc1a0.rlib --extern jsonschema=/work/.cargo/target/debug/deps/libjsonschema-54359a797d590bef.rlib --extern openidconnect=/work/.cargo/target/debug/deps/libopenidconnect-06b4abe6adf0437c.rlib --extern opentelemetry=/work/.cargo/target/debug/deps/libopentelemetry-dae44a46967a6d24.rlib --extern opentelemetry_sdk=/work/.cargo/target/debug/deps/libopentelemetry_sdk-fb0670238215f27c.rlib --extern reqwest_test=/work/.cargo/target/debug/deps/libreqwest-d2d499a7d3cd56c2.rlib --extern ruex_core=/work/.cargo/target/debug/deps/libruex_core-90433970f2615f65.rlib --extern ruex_eventlog=/work/.cargo/target/debug/deps/libruex_eventlog-2a8dfa94c83c4d1d.rlib --extern ruex_marketdata=/work/.cargo/target/debug/deps/libruex_marketdata-c7c5845164e18650.rlib --extern ruex_store=/work/.cargo/target/debug/deps/libruex_store-02be6b65dbeca35d.rlib --extern ruex_store_turso=/work/.cargo/target/debug/deps/libruex_store_turso-f5216a25f4597584.rlib --extern ruex_testkit=/work/.cargo/target/debug/deps/libruex_testkit-2fa4ba39f0ef7737.rlib --extern rust_decimal=/work/.cargo/target/debug/deps/librust_decimal-91aa28ef1b1ce854.rlib --extern serde=/work/.cargo/target/debug/deps/libserde-dc1535ed57b3ebb6.rlib --extern serde_json=/work/.cargo/target/debug/deps/libserde_json-a944cde580eb5b4b.rlib --extern sha2=/work/.cargo/target/debug/deps/libsha2-80d0a952a8205d80.rlib --extern thiserror=/work/.cargo/target/debug/deps/libthiserror-39f00b81f4284764.rlib --extern time=/work/.cargo/target/debug/deps/libtime-af6640060dd5c372.rlib --extern tokio=/work/.cargo/target/debug/deps/libtokio-50998d743e894510.rlib --extern tokio_stream=/work/.cargo/target/debug/deps/libtokio_stream-2feb8f329555cea9.rlib --extern tower=/work/.cargo/target/debug/deps/libtower-20cc4b91425e55b3.rlib --extern tracing=/work/.cargo/target/debug/deps/libtracing-5233eb9a0d4c1746.rlib --extern tracing_subscriber=/work/.cargo/target/debug/deps/libtracing_subscriber-818c75feb20fedd0.rlib --extern turso=/work/.cargo/target/debug/deps/libturso-4d3921d08268572f.rlib --extern uuid=/work/.cargo/target/debug/deps/libuuid-0ed18a608522730c.rlib --extern webauthn_authenticator_rs=/work/.cargo/target/debug/deps/libwebauthn_authenticator_rs-e0c5b9088d37622c.rlib --extern webauthn_rs=/work/.cargo/target/debug/deps/libwebauthn_rs-b31cbba7c4c93211.rlib -D warnings -L native=/work/.cargo/target/debug/build/aws-lc-sys-1a36843e832af3a0/out -L native=/work/.cargo/target/debug/build/ring-90f412fec81481df/out -L native=/work/.cargo/target/debug/build/libmimalloc-sys-03bdf7e523ff18a8/out -L native=/work/.cargo/target/debug/build/simsimd-d30e0d5c949ad9ff/out -L native=/work/.cargo/target/debug/build/zstd-sys-d2ad524f6ebeb56d/out` (exit status: 2)
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `ruex-gateway` (lib)
+
+Caused by:
+  process didn't exit successfully: `sccache clippy-driver /usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc --crate-name ruex_gateway --edition=2021 crates/ruex-gateway/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no '--warn=clippy::pedantic' '--warn=clippy::unwrap_used' '--warn=clippy::unwrap_in_result' '--warn=clippy::unused_result_ok' --deny=unsafe_code '--warn=clippy::unreachable' '--warn=clippy::unnecessary_safety_doc' '--warn=clippy::unnecessary_safety_comment' '--warn=clippy::unimplemented' --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--warn=clippy::unchecked_time_subtraction' '--warn=clippy::todo' '--warn=clippy::string_slice' '--allow=clippy::return_self_not_must_use' '--warn=clippy::rc_mutex' '--warn=clippy::panic_in_result_fn' '--warn=clippy::panic' '--allow=clippy::must_use_candidate' '--warn=clippy::multiple_unsafe_ops_per_block' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_errors_doc' --deny=missing_docs '--warn=clippy::mem_forget' '--warn=clippy::map_err_ignore' '--warn=clippy::lossy_float_literal' '--warn=clippy::let_underscore_must_use' '--warn=clippy::let_underscore_future' '--warn=clippy::large_futures' '--warn=clippy::iter_not_returning_iterator' '--warn=clippy::invalid_upcast_comparisons' '--warn=clippy::infallible_try_from' '--warn=clippy::indexing_slicing' '--warn=clippy::if_let_mutex' '--warn=clippy::get_unwrap' '--warn=clippy::float_cmp_const' '--warn=clippy::float_cmp' '--warn=clippy::expl_impl_clone_on_copy' '--warn=clippy::debug_assert_with_mut_call' '--warn=clippy::dbg_macro' '--warn=clippy::cast_sign_loss' '--warn=clippy::await_holding_refcell_ref' '--warn=clippy::await_holding_lock' '--warn=clippy::assertions_on_result_states' '--warn=clippy::allow_attributes_without_reason' '--warn=clippy::allow_attributes' --check-cfg 'cfg(ruex_loom)' --cfg 'feature="test-hooks"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values("test-hooks"))' -C metadata=8da95146062ffb23 -C extra-filename=-c78928fce03b1bc8 --out-dir /work/.cargo/target/debug/deps -C strip=debuginfo -L dependency=/work/.cargo/target/debug/deps --extern axum=/work/.cargo/target/debug/deps/libaxum-279902987ca7812e.rmeta --extern base64=/work/.cargo/target/debug/deps/libbase64-dee80cf6df689f0d.rmeta --extern brotli_decompressor=/work/.cargo/target/debug/deps/libbrotli_decompressor-078f770a87de4fed.rmeta --extern getrandom=/work/.cargo/target/debug/deps/libgetrandom-1ae85d660828d7c9.rmeta --extern ipnet=/work/.cargo/target/debug/deps/libipnet-3ba9b2b84c2cc1a0.rmeta --extern openidconnect=/work/.cargo/target/debug/deps/libopenidconnect-06b4abe6adf0437c.rmeta --extern opentelemetry=/work/.cargo/target/debug/deps/libopentelemetry-dae44a46967a6d24.rmeta --extern ruex_core=/work/.cargo/target/debug/deps/libruex_core-90433970f2615f65.rmeta --extern ruex_marketdata=/work/.cargo/target/debug/deps/libruex_marketdata-c7c5845164e18650.rmeta --extern ruex_store=/work/.cargo/target/debug/deps/libruex_store-02be6b65dbeca35d.rmeta --extern rust_decimal=/work/.cargo/target/debug/deps/librust_decimal-91aa28ef1b1ce854.rmeta --extern serde=/work/.cargo/target/debug/deps/libserde-dc1535ed57b3ebb6.rmeta --extern serde_json=/work/.cargo/target/debug/deps/libserde_json-a944cde580eb5b4b.rmeta --extern sha2=/work/.cargo/target/debug/deps/libsha2-80d0a952a8205d80.rmeta --extern thiserror=/work/.cargo/target/debug/deps/libthiserror-39f00b81f4284764.rmeta --extern time=/work/.cargo/target/debug/deps/libtime-af6640060dd5c372.rmeta --extern tokio=/work/.cargo/target/debug/deps/libtokio-50998d743e894510.rmeta --extern tokio_stream=/work/.cargo/target/debug/deps/libtokio_stream-2feb8f329555cea9.rmeta --extern tower=/work/.cargo/target/debug/deps/libtower-20cc4b91425e55b3.rmeta --extern tracing=/work/.cargo/target/debug/deps/libtracing-5233eb9a0d4c1746.rmeta --extern uuid=/work/.cargo/target/debug/deps/libuuid-0ed18a608522730c.rmeta --extern webauthn_rs=/work/.cargo/target/debug/deps/libwebauthn_rs-b31cbba7c4c93211.rmeta -D warnings -L native=/work/.cargo/target/debug/build/aws-lc-sys-1a36843e832af3a0/out -L native=/work/.cargo/target/debug/build/ring-90f412fec81481df/out` (exit status: 2)
+error: command `/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo '--color=auto' test --no-run --message-format json-render-diagnostics --workspace --exclude ruex-dtest --features ruex-cli/pg-run,ruex-store-pg/pg-run,test-hooks` exited with code 101
+--- the build failed; the job's memory limit, peak and kill count (cgroup v2)
+==> /sys/fs/cgroup/memory.max <==
+419430400
+
+==> /sys/fs/cgroup/memory.peak <==
+419430400
+
+==> /sys/fs/cgroup/memory.events <==
+low 0
+high 0
+max 32
+oom 0
+oom_kill 2
+oom_group_kill 0
+sock_throttled 6
+Slowest 20 tests (seconds):
+[step 1 compile-and-test: failed (exit 101) in 5s]
+error: recipe `nextest` failed with exit code 101

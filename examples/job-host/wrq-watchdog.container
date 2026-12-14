@@ -1,0 +1,32 @@
+# Quadlet unit for the pool job-host watchdog (`wrq placement-expiry`).
+# Runs separately from wrq-runner so that if wrq-runner crashes, hangs, or loses contact with mgr,
+# expired sibling job containers are still killed on time (preventing split-brain rescheduling).
+# Not needed for single-host `wrq serve` setups.
+#
+# Install under ~/.config/containers/systemd/wrq-watchdog.container, then run:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now wrq-watchdog.service
+
+[Unit]
+Description=wrq job-host lease watchdog
+Requires=podman.socket
+After=podman.socket
+StartLimitIntervalSec=0
+
+[Container]
+ContainerName=wrq-watchdog
+Image=ghcr.io/kennworx/wrq:latest
+Entrypoint=wrqd
+Exec=placement-expiry --state-dir /var/lib/wrq/placement-expiry
+Environment=DOCKER_HOST=unix:///var/run/docker.sock
+SecurityLabelDisable=true
+Volume=%t/podman/podman.sock:/var/run/docker.sock
+# Must share the same wrq-state volume (or placement-expiry host directory) as wrq-runner:
+Volume=wrq-state:/var/lib/wrq
+
+[Service]
+Restart=always
+RestartSec=200ms
+
+[Install]
+WantedBy=default.target

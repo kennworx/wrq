@@ -1,0 +1,2 @@
+- [x] Show failing page tests for the three system pauses.
+- [x] Render the shared job-view report and verify the page controls.

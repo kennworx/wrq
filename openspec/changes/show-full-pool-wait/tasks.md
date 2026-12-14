@@ -1,0 +1,3 @@
+- [x] Preserve both pools' room terms in the API and listing.
+- [x] Publish the queue head's explanation without changing the drain view.
+- [x] Cover HTTP, the CLI, the Queue detail, and the idle and busy ledger cases.

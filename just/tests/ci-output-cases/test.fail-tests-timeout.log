@@ -1,0 +1,83 @@
+ Network ruex-ci-53067-1794214177_default Creating 
+ Network ruex-ci-53067-1794214177_default Creating 
+ Volume ruex-ci-53067-1794214177_exchange Creating 
+ Volume ruex-ci-53067-1794214177_exchange Creating 
+ Network ruex-ci-53067-1794214177_default Created 
+ Network ruex-ci-53067-1794214177_default Created 
+ Container ruex-ci-53067-1794214177-db-1 Creating 
+ Volume ruex-ci-53067-1794214177_exchange Created 
+ Volume ruex-ci-53067-1794214177_exchange Created 
+ Container ruex-ci-53067-1794214177-db-1 Created 
+ Container ruex-ci-53067-1794214177-db-1 Starting 
+ Container ruex-ci-53067-1794214177-db-1 Started 
+ Image ruex-ci-53067-1794214177-job-pg Building 
+ Image ruex-ci-53067-1794214177-job-pg Building 
+Sending build context to Docker daemon  2.622MB
+STEP 1/6: FROM localhost/ruex-ci:1.99.1-14-amd64
+STEP 2/6: ARG RUN
+--> 418b3660a060
+STEP 3/6: LABEL ruex.ci.run=${RUN}
+--> f9fa6e2415ae
+STEP 4/6: COPY . /work
+--> cbe8a3e20247
+STEP 5/6: RUN bad="$(find /work -name target -type d -prune; find /work/.cargo -mindepth 1 ! -name config.toml; ls -d /work/.git /work/tmp /work/crates/ruex-gateway/contract         /work/crates/ruex-gateway/src/contract_types.rs /work/crates/ruex-gateway/src/contract_api.rs 2>/dev/null)";     [ -z "$bad" ] || { echo "the build context holds what .dockerignore leaves out:" >&2; echo "$bad" >&2; exit 1; }
+--> 68ffa0bf1bfb
+STEP 6/6: LABEL "com.docker.compose.image.builder"="classic"
+COMMIT docker.io/library/ruex-ci-53067-1794214177-job-pg
+--> 52643c8f9ddc
+Successfully tagged docker.io/library/ruex-ci-53067-1794214177-job-pg:latest
+52643c8f9ddcbaddf864835a4cb64ea0c53ad4c096f92fcd30b7d42ca7e46e4f
+Successfully built 52643c8f9ddc
+Successfully tagged ruex-ci-53067-1794214177-job-pg
+ Image ruex-ci-53067-1794214177-job-pg Built 
+ Image ruex-ci-53067-1794214177-job-pg Built 
+ Container ruex-ci-53067-1794214177-db-1 Waiting 
+ Container ruex-ci-53067-1794214177-db-1 Healthy 
+ Container ruex-ci-53067-1794214177-job-pg-run-9187c87bb5f0 Creating 
+ Container ruex-ci-53067-1794214177-job-pg-run-9187c87bb5f0 Created 
+bun install v1.4.4 (38afee6c8)
+
++ @typespec/compiler@1.17.0
++ @typespec/events@0.87.0
++ @typespec/http@1.17.0
++ @typespec/openapi@1.17.0
++ @typespec/openapi3@1.17.0
++ @typespec/sse@0.87.0
++ @typespec/streams@0.87.0
+
+87 packages installed [36.00ms]
+TypeSpec compiler v1.17.0
+
+- Compiling...
+✔ Compiling
+- Running @typespec/openapi3...
+✔ @typespec/openapi3 130ms ../tmp/contract/
+
+Compilation completed successfully.
+
+[step 1 codegen: passed in 1s]
+using the server in RUEX_PG_URL; no database composed or destroyed
+   Compiling ruex-gateway v0.1.0 (/work/crates/ruex-gateway)
+   Compiling ruex-core v0.1.0 (/work/crates/ruex-core)
+   Compiling ruex-cli v0.1.0 (/work/crates/ruex-cli)
+    Finished `test` profile [unoptimized] target(s) in 43.22s
+────────────
+ Nextest run ID 8bab6c61-da23-4aea-8df1-aab3e6b7c5cc with nextest profile: default
+    Starting 1 test across 2 binaries (183 tests and 36 binaries skipped)
+ TERMINATING [>  9.990s] (───) ruex-core::integration ci_probe::sleeper
+     TIMEOUT [   9.992s] (1/1) ruex-core::integration ci_probe::sleeper
+  stdout ───
+
+    running 1 test
+
+    (test timed out)
+
+────────────
+     Summary [   9.992s] 1 test run: 0 passed, 1 timed out, 183 skipped
+     TIMEOUT [   9.992s] (1/1) ruex-core::integration ci_probe::sleeper
+error: test run failed
+Slowest 20 tests (seconds):
+9.992    (1/1) ruex-core::integration ci_probe::sleeper
+9.992    (1/1) ruex-core::integration ci_probe::sleeper
+[step 1 compile-and-test: failed (exit 100) in 53s]
+error: recipe `nextest` failed with exit code 100

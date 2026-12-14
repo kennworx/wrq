@@ -1,0 +1,4 @@
+- [x] Parse and validate Quint declarations and expected results.
+- [x] Package inputs and verify content IDs at client and coordinator.
+- [x] Expand, prepare and supervise Quint checks with durable resume inputs.
+- [x] Build the pinned offline image and test the holder model; leave the named-witness check pending #100.

@@ -1,0 +1,25 @@
+[package]
+name = "wrq-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "matched-path", "multipart"] }
+bytes = "1"
+form_urlencoded = "1"
+http = "1"
+irpc = { version = "1", default-features = false, features = ["derive", "rpc"] }
+percent-encoding = "2"
+serde.workspace = true
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "sync"] }
+tokio-stream = "0.1"
+utoipa = "6"
+
+[dev-dependencies]
+postcard = { version = "1", default-features = false }
+
+[lints]
+workspace = true

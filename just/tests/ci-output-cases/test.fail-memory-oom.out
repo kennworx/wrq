@@ -1,0 +1,4 @@
+test codegen: passed in <d>
+test compilation: FAILED (exit 101) in <d>
+oom_kill 2: rustc ruex_gateway killed (signal 9, exit code 137)
+test: FAILED (exit 101) in <d>, log tmp/ci-test.log

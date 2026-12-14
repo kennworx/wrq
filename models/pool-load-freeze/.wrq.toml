@@ -1,0 +1,10 @@
+[jobs.model-pool-load-freeze]
+kind = "quint"
+model = "pool-load-freeze.qnt"
+module = "pool_load_freeze"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"

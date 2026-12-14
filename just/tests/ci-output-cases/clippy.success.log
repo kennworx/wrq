@@ -1,0 +1,4 @@
+[step 1 clippy: started]
+    Checking wrq-core v0.1.0 (/work/crates/wrq-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.05s
+[step 1 clippy: passed in 2s]

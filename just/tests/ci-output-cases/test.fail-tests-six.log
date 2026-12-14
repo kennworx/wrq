@@ -1,0 +1,395 @@
+ Network ruex-ci-78546-1794214239_default Creating 
+ Volume ruex-ci-78546-1794214239_exchange Creating 
+ Volume ruex-ci-78546-1794214239_exchange Creating 
+ Network ruex-ci-78546-1794214239_default Creating 
+ Volume ruex-ci-78546-1794214239_exchange Created 
+ Volume ruex-ci-78546-1794214239_exchange Created 
+ Network ruex-ci-78546-1794214239_default Created 
+ Network ruex-ci-78546-1794214239_default Created 
+ Container ruex-ci-78546-1794214239-db-1 Creating 
+ Container ruex-ci-78546-1794214239-db-1 Created 
+ Container ruex-ci-78546-1794214239-db-1 Starting 
+ Container ruex-ci-78546-1794214239-db-1 Started 
+ Image ruex-ci-78546-1794214239-job-pg Building 
+ Image ruex-ci-78546-1794214239-job-pg Building 
+Sending build context to Docker daemon  2.622MB
+STEP 1/6: FROM localhost/ruex-ci:1.99.1-14-amd64
+STEP 2/6: ARG RUN
+--> 7d8561ce02df
+STEP 3/6: LABEL ruex.ci.run=${RUN}
+--> d5060040a984
+STEP 4/6: COPY . /work
+--> ef440d03ae3b
+STEP 5/6: RUN bad="$(find /work -name target -type d -prune; find /work/.cargo -mindepth 1 ! -name config.toml; ls -d /work/.git /work/tmp /work/crates/ruex-gateway/contract         /work/crates/ruex-gateway/src/contract_types.rs /work/crates/ruex-gateway/src/contract_api.rs 2>/dev/null)";     [ -z "$bad" ] || { echo "the build context holds what .dockerignore leaves out:" >&2; echo "$bad" >&2; exit 1; }
+--> 044c00342234
+STEP 6/6: LABEL "com.docker.compose.image.builder"="classic"
+COMMIT docker.io/library/ruex-ci-78546-1794214239-job-pg
+--> 5d90e263a33a
+Successfully tagged docker.io/library/ruex-ci-78546-1794214239-job-pg:latest
+5d90e263a33a857b4fd1efbf6a4d32d99d83e7d34d2b897e1da27fb097349c91
+Successfully built 5d90e263a33a
+Successfully tagged ruex-ci-78546-1794214239-job-pg
+ Image ruex-ci-78546-1794214239-job-pg Built 
+ Image ruex-ci-78546-1794214239-job-pg Built 
+ Container ruex-ci-78546-1794214239-db-1 Waiting 
+ Container ruex-ci-78546-1794214239-db-1 Healthy 
+ Container ruex-ci-78546-1794214239-job-pg-run-952dfbbc3255 Creating 
+ Container ruex-ci-78546-1794214239-job-pg-run-952dfbbc3255 Created 
+bun install v1.4.4 (38afee6c8)
+
++ @typespec/compiler@1.17.0
++ @typespec/events@0.87.0
++ @typespec/http@1.17.0
++ @typespec/openapi@1.17.0
++ @typespec/openapi3@1.17.0
++ @typespec/sse@0.87.0
++ @typespec/streams@0.87.0
+
+87 packages installed [48.00ms]
+TypeSpec compiler v1.17.0
+
+- Compiling...
+✔ Compiling
+- Running @typespec/openapi3...
+✔ @typespec/openapi3 93ms ../tmp/contract/
+
+Compilation completed successfully.
+
+[step 1 codegen: passed in 2s]
+using the server in RUEX_PG_URL; no database composed or destroyed
+   Compiling ruex-gateway v0.1.0 (/work/crates/ruex-gateway)
+   Compiling ruex-cli v0.1.0 (/work/crates/ruex-cli)
+    Finished `test` profile [unoptimized] target(s) in 45.07s
+────────────
+ Nextest run ID e5fe5294-9229-4b10-82af-b8545ee11c0a with nextest profile: default
+    Starting 6 tests across 2 binaries (178 tests and 36 binaries skipped)
+        FAIL [   0.003s] (1/6) ruex-core::integration ci_probe::fail_3
+  stdout ───
+
+    running 1 test
+    test ci_probe::fail_3 ... FAILED
+
+    failures:
+
+    failures:
+        ci_probe::fail_3
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'ci_probe::fail_3' (535) panicked at crates/ruex-core/tests/ci_probe.rs:43:5:
+    third failure
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.003s] (2/6) ruex-core::integration ci_probe::fail_4
+  stdout ───
+
+    running 1 test
+    test ci_probe::fail_4 ... FAILED
+
+    failures:
+
+    failures:
+        ci_probe::fail_4
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'ci_probe::fail_4' (536) panicked at crates/ruex-core/tests/ci_probe.rs:47:5:
+    fourth failure
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.003s] (3/6) ruex-core::integration ci_probe::fail_2
+  stdout ───
+
+    running 1 test
+    test ci_probe::fail_2 ... FAILED
+
+    failures:
+
+    failures:
+        ci_probe::fail_2
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'ci_probe::fail_2' (537) panicked at crates/ruex-core/tests/ci_probe.rs:39:5:
+    second failure
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.003s] (4/6) ruex-core::integration ci_probe::fail_6
+  stdout ───
+
+    running 1 test
+    test ci_probe::fail_6 ... FAILED
+
+    failures:
+
+    failures:
+        ci_probe::fail_6
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'ci_probe::fail_6' (541) panicked at crates/ruex-core/tests/ci_probe.rs:55:5:
+    sixth failure
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.003s] (5/6) ruex-core::integration ci_probe::fail_5
+  stdout ───
+
+    running 1 test
+    test ci_probe::fail_5 ... FAILED
+
+    failures:
+
+    failures:
+        ci_probe::fail_5
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'ci_probe::fail_5' (542) panicked at crates/ruex-core/tests/ci_probe.rs:51:5:
+    fifth failure
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.003s] (6/6) ruex-core::integration ci_probe::fail_long
+  stdout ───
+
+    running 1 test
+    test ci_probe::fail_long ... FAILED
+
+    failures:
+
+    failures:
+        ci_probe::fail_long
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'ci_probe::fail_long' (543) panicked at crates/ruex-core/tests/ci_probe.rs:34:5:
+    report line 1: the cluster is stuck waiting for a lease
+    report line 2: the cluster is stuck waiting for a lease
+    report line 3: the cluster is stuck waiting for a lease
+    report line 4: the cluster is stuck waiting for a lease
+    report line 5: the cluster is stuck waiting for a lease
+    report line 6: the cluster is stuck waiting for a lease
+    report line 7: the cluster is stuck waiting for a lease
+    report line 8: the cluster is stuck waiting for a lease
+    report line 9: the cluster is stuck waiting for a lease
+    report line 10: the cluster is stuck waiting for a lease
+    report line 11: the cluster is stuck waiting for a lease
+    report line 12: the cluster is stuck waiting for a lease
+    report line 13: the cluster is stuck waiting for a lease
+    report line 14: the cluster is stuck waiting for a lease
+    report line 15: the cluster is stuck waiting for a lease
+    report line 16: the cluster is stuck waiting for a lease
+    report line 17: the cluster is stuck waiting for a lease
+    report line 18: the cluster is stuck waiting for a lease
+    report line 19: the cluster is stuck waiting for a lease
+    report line 20: the cluster is stuck waiting for a lease
+    report line 21: the cluster is stuck waiting for a lease
+    report line 22: the cluster is stuck waiting for a lease
+    report line 23: the cluster is stuck waiting for a lease
+    report line 24: the cluster is stuck waiting for a lease
+    report line 25: the cluster is stuck waiting for a lease
+    report line 26: the cluster is stuck waiting for a lease
+    report line 27: the cluster is stuck waiting for a lease
+    report line 28: the cluster is stuck waiting for a lease
+    report line 29: the cluster is stuck waiting for a lease
+    report line 30: the cluster is stuck waiting for a lease
+    report line 31: the cluster is stuck waiting for a lease
+    report line 32: the cluster is stuck waiting for a lease
+    report line 33: the cluster is stuck waiting for a lease
+    report line 34: the cluster is stuck waiting for a lease
+    report line 35: the cluster is stuck waiting for a lease
+    report line 36: the cluster is stuck waiting for a lease
+    report line 37: the cluster is stuck waiting for a lease
+    report line 38: the cluster is stuck waiting for a lease
+    report line 39: the cluster is stuck waiting for a lease
+    report line 40: the cluster is stuck waiting for a lease
+    report line 41: the cluster is stuck waiting for a lease
+    report line 42: the cluster is stuck waiting for a lease
+    report line 43: the cluster is stuck waiting for a lease
+    report line 44: the cluster is stuck waiting for a lease
+    report line 45: the cluster is stuck waiting for a lease
+    report line 46: the cluster is stuck waiting for a lease
+    report line 47: the cluster is stuck waiting for a lease
+    report line 48: the cluster is stuck waiting for a lease
+    report line 49: the cluster is stuck waiting for a lease
+    report line 50: the cluster is stuck waiting for a lease
+    report line 51: the cluster is stuck waiting for a lease
+    report line 52: the cluster is stuck waiting for a lease
+    report line 53: the cluster is stuck waiting for a lease
+    report line 54: the cluster is stuck waiting for a lease
+    report line 55: the cluster is stuck waiting for a lease
+    report line 56: the cluster is stuck waiting for a lease
+    report line 57: the cluster is stuck waiting for a lease
+    report line 58: the cluster is stuck waiting for a lease
+    report line 59: the cluster is stuck waiting for a lease
+    report line 60: the cluster is stuck waiting for a lease
+    report line 61: the cluster is stuck waiting for a lease
+    report line 62: the cluster is stuck waiting for a lease
+    report line 63: the cluster is stuck waiting for a lease
+    report line 64: the cluster is stuck waiting for a lease
+    report line 65: the cluster is stuck waiting for a lease
+    report line 66: the cluster is stuck waiting for a lease
+    report line 67: the cluster is stuck waiting for a lease
+    report line 68: the cluster is stuck waiting for a lease
+    report line 69: the cluster is stuck waiting for a lease
+    report line 70: the cluster is stuck waiting for a lease
+    report line 71: the cluster is stuck waiting for a lease
+    report line 72: the cluster is stuck waiting for a lease
+    report line 73: the cluster is stuck waiting for a lease
+    report line 74: the cluster is stuck waiting for a lease
+    report line 75: the cluster is stuck waiting for a lease
+    report line 76: the cluster is stuck waiting for a lease
+    report line 77: the cluster is stuck waiting for a lease
+    report line 78: the cluster is stuck waiting for a lease
+    report line 79: the cluster is stuck waiting for a lease
+    report line 80: the cluster is stuck waiting for a lease
+    report line 81: the cluster is stuck waiting for a lease
+    report line 82: the cluster is stuck waiting for a lease
+    report line 83: the cluster is stuck waiting for a lease
+    report line 84: the cluster is stuck waiting for a lease
+    report line 85: the cluster is stuck waiting for a lease
+    report line 86: the cluster is stuck waiting for a lease
+    report line 87: the cluster is stuck waiting for a lease
+    report line 88: the cluster is stuck waiting for a lease
+    report line 89: the cluster is stuck waiting for a lease
+    report line 90: the cluster is stuck waiting for a lease
+    report line 91: the cluster is stuck waiting for a lease
+    report line 92: the cluster is stuck waiting for a lease
+    report line 93: the cluster is stuck waiting for a lease
+    report line 94: the cluster is stuck waiting for a lease
+    report line 95: the cluster is stuck waiting for a lease
+    report line 96: the cluster is stuck waiting for a lease
+    report line 97: the cluster is stuck waiting for a lease
+    report line 98: the cluster is stuck waiting for a lease
+    report line 99: the cluster is stuck waiting for a lease
+    report line 100: the cluster is stuck waiting for a lease
+    report line 101: the cluster is stuck waiting for a lease
+    report line 102: the cluster is stuck waiting for a lease
+    report line 103: the cluster is stuck waiting for a lease
+    report line 104: the cluster is stuck waiting for a lease
+    report line 105: the cluster is stuck waiting for a lease
+    report line 106: the cluster is stuck waiting for a lease
+    report line 107: the cluster is stuck waiting for a lease
+    report line 108: the cluster is stuck waiting for a lease
+    report line 109: the cluster is stuck waiting for a lease
+    report line 110: the cluster is stuck waiting for a lease
+    report line 111: the cluster is stuck waiting for a lease
+    report line 112: the cluster is stuck waiting for a lease
+    report line 113: the cluster is stuck waiting for a lease
+    report line 114: the cluster is stuck waiting for a lease
+    report line 115: the cluster is stuck waiting for a lease
+    report line 116: the cluster is stuck waiting for a lease
+    report line 117: the cluster is stuck waiting for a lease
+    report line 118: the cluster is stuck waiting for a lease
+    report line 119: the cluster is stuck waiting for a lease
+    report line 120: the cluster is stuck waiting for a lease
+    report line 121: the cluster is stuck waiting for a lease
+    report line 122: the cluster is stuck waiting for a lease
+    report line 123: the cluster is stuck waiting for a lease
+    report line 124: the cluster is stuck waiting for a lease
+    report line 125: the cluster is stuck waiting for a lease
+    report line 126: the cluster is stuck waiting for a lease
+    report line 127: the cluster is stuck waiting for a lease
+    report line 128: the cluster is stuck waiting for a lease
+    report line 129: the cluster is stuck waiting for a lease
+    report line 130: the cluster is stuck waiting for a lease
+    report line 131: the cluster is stuck waiting for a lease
+    report line 132: the cluster is stuck waiting for a lease
+    report line 133: the cluster is stuck waiting for a lease
+    report line 134: the cluster is stuck waiting for a lease
+    report line 135: the cluster is stuck waiting for a lease
+    report line 136: the cluster is stuck waiting for a lease
+    report line 137: the cluster is stuck waiting for a lease
+    report line 138: the cluster is stuck waiting for a lease
+    report line 139: the cluster is stuck waiting for a lease
+    report line 140: the cluster is stuck waiting for a lease
+    report line 141: the cluster is stuck waiting for a lease
+    report line 142: the cluster is stuck waiting for a lease
+    report line 143: the cluster is stuck waiting for a lease
+    report line 144: the cluster is stuck waiting for a lease
+    report line 145: the cluster is stuck waiting for a lease
+    report line 146: the cluster is stuck waiting for a lease
+    report line 147: the cluster is stuck waiting for a lease
+    report line 148: the cluster is stuck waiting for a lease
+    report line 149: the cluster is stuck waiting for a lease
+    report line 150: the cluster is stuck waiting for a lease
+    report line 151: the cluster is stuck waiting for a lease
+    report line 152: the cluster is stuck waiting for a lease
+    report line 153: the cluster is stuck waiting for a lease
+    report line 154: the cluster is stuck waiting for a lease
+    report line 155: the cluster is stuck waiting for a lease
+    report line 156: the cluster is stuck waiting for a lease
+    report line 157: the cluster is stuck waiting for a lease
+    report line 158: the cluster is stuck waiting for a lease
+    report line 159: the cluster is stuck waiting for a lease
+    report line 160: the cluster is stuck waiting for a lease
+    report line 161: the cluster is stuck waiting for a lease
+    report line 162: the cluster is stuck waiting for a lease
+    report line 163: the cluster is stuck waiting for a lease
+    report line 164: the cluster is stuck waiting for a lease
+    report line 165: the cluster is stuck waiting for a lease
+    report line 166: the cluster is stuck waiting for a lease
+    report line 167: the cluster is stuck waiting for a lease
+    report line 168: the cluster is stuck waiting for a lease
+    report line 169: the cluster is stuck waiting for a lease
+    report line 170: the cluster is stuck waiting for a lease
+    report line 171: the cluster is stuck waiting for a lease
+    report line 172: the cluster is stuck waiting for a lease
+    report line 173: the cluster is stuck waiting for a lease
+    report line 174: the cluster is stuck waiting for a lease
+    report line 175: the cluster is stuck waiting for a lease
+    report line 176: the cluster is stuck waiting for a lease
+    report line 177: the cluster is stuck waiting for a lease
+    report line 178: the cluster is stuck waiting for a lease
+    report line 179: the cluster is stuck waiting for a lease
+    report line 180: the cluster is stuck waiting for a lease
+    report line 181: the cluster is stuck waiting for a lease
+    report line 182: the cluster is stuck waiting for a lease
+    report line 183: the cluster is stuck waiting for a lease
+    report line 184: the cluster is stuck waiting for a lease
+    report line 185: the cluster is stuck waiting for a lease
+    report line 186: the cluster is stuck waiting for a lease
+    report line 187: the cluster is stuck waiting for a lease
+    report line 188: the cluster is stuck waiting for a lease
+    report line 189: the cluster is stuck waiting for a lease
+    report line 190: the cluster is stuck waiting for a lease
+    report line 191: the cluster is stuck waiting for a lease
+    report line 192: the cluster is stuck waiting for a lease
+    report line 193: the cluster is stuck waiting for a lease
+    report line 194: the cluster is stuck waiting for a lease
+    report line 195: the cluster is stuck waiting for a lease
+    report line 196: the cluster is stuck waiting for a lease
+    report line 197: the cluster is stuck waiting for a lease
+    report line 198: the cluster is stuck waiting for a lease
+    report line 199: the cluster is stuck waiting for a lease
+    report line 200: the cluster is stuck waiting for a lease
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   0.007s] 6 tests run: 0 passed, 6 failed, 178 skipped
+        FAIL [   0.003s] (1/6) ruex-core::integration ci_probe::fail_3
+        FAIL [   0.003s] (2/6) ruex-core::integration ci_probe::fail_4
+        FAIL [   0.003s] (3/6) ruex-core::integration ci_probe::fail_2
+        FAIL [   0.003s] (4/6) ruex-core::integration ci_probe::fail_6
+        FAIL [   0.003s] (5/6) ruex-core::integration ci_probe::fail_5
+        FAIL [   0.003s] (6/6) ruex-core::integration ci_probe::fail_long
+error: test run failed
+Slowest 20 tests (seconds):
+0.003    (1/6) ruex-core::integration ci_probe::fail_3
+0.003    (1/6) ruex-core::integration ci_probe::fail_3
+0.003    (2/6) ruex-core::integration ci_probe::fail_4
+0.003    (2/6) ruex-core::integration ci_probe::fail_4
+0.003    (3/6) ruex-core::integration ci_probe::fail_2
+[step 1 compile-and-test: failed (exit 100) in 45s]
+error: recipe `nextest` failed with exit code 100

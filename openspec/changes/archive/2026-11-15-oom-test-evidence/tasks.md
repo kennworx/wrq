@@ -1,0 +1,5 @@
+- [x] Record host/runtime, repetition results and evidence availability on #75.
+- [x] Diagnose the failing assertion before changing its evidence policy.
+- [x] Share the live-container probe and cover cgroup discovery with fixtures.
+- [x] Permit only Oom or Failed(137) when kernel evidence is unavailable and Docker's flag is false.
+- [x] Run focused checks, self-review, clippy, gate and final formatting.

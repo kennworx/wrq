@@ -1,0 +1,5 @@
+[toolchain]
+# Pinned like ruex's, so an agent's toolchain, the CI image and this file agree. A new Rust brings
+# new lints, so moving it is a change of its own.
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]

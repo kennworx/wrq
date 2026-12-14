@@ -1,0 +1,8 @@
+## Decisions
+
+- Commit the preparation's attempt, host, runner instance and absolute deadline before sending prepare. Allow two ten-minute transport windows for preparation, independent of execution. Recovery observes preparation without replaying create.
+- Store the issued execution grant with the committed attempt before sending launch authorization. Recovery may deliver the same still-live authorization; the runner saves the transition before Compose start and does not repeat it.
+- Placement preparation records the attempt before creating containers, then acknowledges readiness only after saving their identities. It shares legacy Docker preparation bounds and never starts a container. A repeated prepare can return the saved result. Recovery never replays create; if its completion was not saved, a same-boot absence check is not cleanup proof. After a host boot change, normal attempt cleanup checks for and removes any partial resources before recording proof.
+- Fence execution reports by the runner's held deadline and cleaned reports by its separate settlement grant, with a five-second clock allowance. Only a still-live execution observation permits renewal.
+- The runner establishes the settlement grant without a round trip: verify an independently inspectable stop and journal the seal and proof together. The coordinator derives the fixed expiry from the reported stop instant; the grant fits wholly inside the existing take-back grace.
+- End the job after the issued deadline plus grace. A separate recovery reply from the original runner proves absence on the local engine without exposing expired attempt facts.

@@ -1,0 +1,9 @@
+[jobs.rust-tools-smoke]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 2
+memory = "2GiB"
+timeout = "30m"
+tools = true
+compose = "just/tests/rust-tools-smoke/compose.yml"
+service = "job"

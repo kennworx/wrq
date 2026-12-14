@@ -1,0 +1,20 @@
+[jobs.model-forge-claim-quint]
+kind = "quint"
+model = "forge-claim.qnt"
+module = "forge_claim"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+constraint = "resultsBound"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-forge-claim]
+kind = "tla"
+model_dir = "tla"
+spec = "ForgeClaim"
+cfgs = ["ForgeClaim.cfg"]
+engine = "tlc"
+size = "small"
+timeout = "10m"

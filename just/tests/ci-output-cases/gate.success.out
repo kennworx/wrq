@@ -1,0 +1,12 @@
+gate lock: passed in <d>, Cargo.lock up to date
+gate openspec: passed in <d>, 33 specs and changes valid
+gate models: passed in <d>, 1 model
+gate no-docker: passed in <d>, no test outside the e2e set reaches a real Docker
+gate checks: passed in <d>, pins, formatting, large files and CI output checked
+gate clippy: passed in <d>, workspace, all targets
+gate compilation: passed in <d>, workspace test binaries
+gate tests: passed in <d>, 10 tests run, slowest wrq-core::ledger_tests admits_when_resources_fit 0.123s
+gate crap: passed in <d>, no regressions, no new over-threshold functions
+gate coverage: passed in <d>, every function ≥90% line coverage
+gate doc: passed in <d>, workspace docs, warnings denied
+gate: passed in <d>, log tmp/ci-gate.log

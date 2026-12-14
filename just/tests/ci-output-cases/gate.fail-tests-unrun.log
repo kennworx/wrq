@@ -1,0 +1,8 @@
+[step 1 codegen: passed in 1s]
+    Starting 4918 tests across 38 binaries
+        PASS [   4.454s] (4770/4918) ruex-store-pg::integration wire::harness_counts_one_statement
+────────────
+     Summary [  42.987s] 4770/4918 tests run: 4770 passed, 0 skipped
+warning: 148/4918 tests were not run
+error: test run failed
+[step 1 compile-and-test: failed (exit 100) in 43s]

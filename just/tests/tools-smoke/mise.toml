@@ -1,0 +1,2 @@
+[tools]
+node = { version = "22.14.0", postinstall = "mkdir -p /opt/wrq/tools/quint && curl -fsSL https://example.com -o /opt/wrq/tools/quint/probe.html" }

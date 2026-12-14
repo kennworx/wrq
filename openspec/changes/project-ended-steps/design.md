@@ -1,0 +1,3 @@
+Use `(job_id, position)` as the key; timestamps and names do not identify steps. Store step depth as an integer, timestamp with the existing lossless unsigned encoding, and name and status as text. No child rows are needed for an absent attempt or an empty list: the existing parent attempt discriminator distinguishes them.
+
+The schema-14 checksum is independent of older readiness. Reset the bounded scan and write the marker and children in the same projection transaction, guarded by the unchanged payload. Reuse the base checksum's invalidation and the ready key's cleanup. Keep the typed candidate behind its readiness checks and do not switch the serving list.

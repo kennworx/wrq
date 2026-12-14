@@ -1,0 +1,25 @@
+# pve baseline, not an approved CPU reserve for either new host.
+# Measure the first host and get the owner's reserve decision before applying this file.
+exclusive_container_memory_cap_mib = 65536 # Verify 64 GiB fits alongside the host reserve.
+
+[cpus]
+tla = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] # Verify online IDs and thread siblings.
+general = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] # Verify IDs; unlisted IDs are reserved.
+
+[memory]
+total = "125GiB" # Verify memory visible to Linux; nominal 128 GB is not the usable total.
+reserve = "5GiB" # Verify enough for Podman, wrq, and the host.
+
+[container]
+memory_cap = "8GiB" # Verify against the intended container jobs.
+may_borrow_tla = true
+borrow_tla_max_cpus = 8 # Verify against the approved TLA CPU list.
+
+[storage]
+scratch_dir = "/srv/ci/scratch" # Verify the second disk is mounted here or above it and the account can write.
+
+# CPU, memory, time, and disk caps from the pve example; verify each size fits the host.
+[sizes]
+small = { cpus = 4, memory = "15GiB", time_cap = "5m", disk_cap = "20GiB", may_borrow = false }
+medium = { cpus = 8, memory = "30GiB", time_cap = "30m", disk_cap = "60GiB", may_borrow = false }
+big = { cpus = 12, memory = "70GiB", time_cap = "3h", disk_cap = "150GiB", may_borrow = false }

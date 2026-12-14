@@ -1,0 +1,42 @@
+# Quadlet unit for a multi-host wrq pool coordinator (mgr).
+# Install under ~/.config/containers/systemd/wrq-coordinate.container, then run:
+#   openssl rand -hex 32 | podman secret create wrq-runner-token -
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now wrq-coordinate.service
+
+[Unit]
+Description=wrq pool coordinator (mgr)
+Requires=podman.socket
+After=podman.socket
+StartLimitIntervalSec=0
+
+[Container]
+ContainerName=wrq-mgr
+Image=ghcr.io/kennworx/wrq:latest
+Entrypoint=wrqd
+Exec=coordinate --listen-runners 0.0.0.0:9443 --auth-token-file /run/secrets/wrq-runner-token
+# Optional: pass --pool /etc/wrq/pool.toml for static host definitions instead of dynamic registration.
+Environment=WRQ_ROOT=/var/lib/wrq
+SecurityLabelDisable=true
+Volume=wrq-mgr-state:/var/lib/wrq
+Volume=%h/.config/wrq:/etc/wrq:ro
+PublishPort=9443:9443/udp
+# PublishPort=127.0.0.1:8080:8080
+# Podman secrets mounted at /run/secrets/<name> (mode 0600):
+Secret=wrq-runner-token,type=mount,mode=0600
+# Secret=wrq-github-token,type=mount,mode=0600
+# Secret=wrq-gitlab-token,type=mount,mode=0600
+# Secret=wrq-forgejo-token,type=mount,mode=0600
+# Secret=wrq-forgejo-registration,type=mount,mode=0600
+# Secret=wrq-gitea-token,type=mount,mode=0600
+# Secret=wrq-oidc-client-secret,type=mount,mode=0600
+# Secret=wrq-session-secret,type=mount,mode=0600
+StopTimeout=60
+
+[Service]
+Restart=always
+RestartSec=5
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

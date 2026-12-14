@@ -1,0 +1,51 @@
+//! `wrq hosts` uses the generated HTTP hosts operation.
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::process::Command;
+
+#[test]
+fn hosts_command_reads_http_and_prints_text_and_json() {
+    let body = r#"[{"host":"pve","topology_source":"sysfs","topology":[{"id":0,"kind":"efficiency","core_id":0,"siblings":[0]}],"tla_cpus":[],"general_cpus":[0],"cpus":[],"free_cpus":[0],"disk":[],"tests_pool":null,"free_memory_mib":1,"usable_memory_mib":1,"state":"up","running":[],"frozen":[],"waiting":[]}]"#;
+    for json in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let n = stream.read(&mut request).unwrap();
+            assert!(std::str::from_utf8(&request[..n])
+                .unwrap()
+                .starts_with("GET /api/v1/hosts "));
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_wrq"));
+        cmd.env("WRQ_URL", format!("http://{addr}")).arg("hosts");
+        if json {
+            cmd.arg("--json");
+        }
+        let output = cmd.output().unwrap();
+        thread.join().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if json {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+                serde_json::from_str::<serde_json::Value>(body).unwrap()
+            );
+        } else {
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                "pve (sysfs)\n  efficiency 0\n  general 0 (efficiency)\n  tla none\n  disk: not configured\n  state volume: unknown\n"
+            );
+        }
+    }
+}

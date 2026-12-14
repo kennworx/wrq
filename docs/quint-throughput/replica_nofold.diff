@@ -1,0 +1,31 @@
+--- replica.qnt
++++ replica_nofold.qnt
+@@ -3,3 +3,3 @@
+ // both must find the same number of distinct states.
+-module replica {
++module replica_nofold {
+   type Status = Normal | Changing
+@@ -27,6 +27,4 @@
+   pure def votes(ms: Set[Msg], v: int): Set[Vote] =
+-    ms.fold(Set(), (acc, m) => match m {
+-      | DoView(d) => if (d.view == v) acc.union(Set(d)) else acc
+-      | _ => acc
+-    })
++    ms.filter(m => match m { | DoView(d) => d.view == v | _ => false })
++      .map(m => match m { | DoView(d) => d | _ => { src: -1, view: -1, log: [] } })
+ 
+@@ -67,5 +65,4 @@
+     val ds = votes(msgs, r.view)
+-    val longest = ds.fold(0, (a, d) => if (d.log.length() > a) d.log.length() else a)
+-    val from = ds.filter(d => d.log.length() == longest).fold(3, (a, d) => if (d.src < a) d.src else a)
+-    val best = ds.filter(d => d.src == from).fold([], (a, d) => d.log)
++    val longest = ds.filter(d => ds.forall(e => e.log.length() <= d.log.length()))
++    val best = longest.filter(d => longest.forall(e => d.src <= e.src)).map(d => d.log)
+     all {
+@@ -74,4 +71,4 @@
+       ds.size() >= QUORUM,
+-      rep' = rep.set(n, { view: r.view, status: Normal, log: best }),
+-      msgs' = msgs.union(Set(NewView({ src: n, view: r.view, log: best }))),
++      rep' = rep.set(n, { view: r.view, status: Normal, log: best.chooseSome() }),
++      msgs' = msgs.union(Set(NewView({ src: n, view: r.view, log: best.chooseSome() }))),
+       nent' = nent,

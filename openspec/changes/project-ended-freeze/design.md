@@ -1,0 +1,3 @@
+Keep the schema-10 overload-freeze presence flag as the discriminator. Store `since_ms`, `total_ms`, `last_unfreeze_ms` and `control_revision` in nullable columns using the existing unsigned encoding. `total_ms` is required when the flag is set, even for a default-valued record.
+
+Add a separate checksum and reset the indexed scan boundary rather than clearing older ready keys. Reuse the bounded backfill and install facts and checksum in the same transaction after comparing the retained payload. On schema-12-ready rows, write only the freeze extension. Keep both payload edits and legacy attempt edits on the existing invalidation path.

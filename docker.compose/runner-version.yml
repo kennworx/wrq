@@ -1,0 +1,19 @@
+services:
+  job:
+    build:
+      context: ..
+      dockerfile: docker.compose/runner-version.Dockerfile
+    working_dir: /work
+    environment:
+      CARGO_TARGET_DIR: /work/target
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: /var/cache/sccache
+      SCCACHE_CACHE_SIZE: 40G
+    volumes:
+      - cargo-registry:/opt/wrq/tools/projects/wrq/cargo/registry
+      - sccache:/var/cache/sccache
+      - target:/work/target
+volumes:
+  cargo-registry: {external: true, name: cargo-registry}
+  sccache: {external: true, name: sccache}
+  target: {}

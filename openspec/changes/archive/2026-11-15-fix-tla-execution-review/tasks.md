@@ -1,0 +1,4 @@
+- [x] Reproduce property, legacy size, retry and blocked-output findings with tests.
+- [x] Implement property parsing, selected-size recovery, durable attempt identities and bounded forwarding.
+- [x] Rebase onto current main and align coordinator/API size and log representations.
+- [x] Run focused and full checks, rebuild the checker image, self-review and archive.

@@ -1,0 +1,96 @@
+ Network ruex-ci-44167-1794222040_default Creating 
+ Volume ruex-ci-44167-1794222040_exchange Creating 
+ Volume ruex-ci-44167-1794222040_exchange Creating 
+ Network ruex-ci-44167-1794222040_default Creating 
+ Volume ruex-ci-44167-1794222040_exchange Created 
+ Volume ruex-ci-44167-1794222040_exchange Created 
+ Network ruex-ci-44167-1794222040_default Created 
+ Network ruex-ci-44167-1794222040_default Created 
+ Container ruex-ci-44167-1794222040-db-1 Creating 
+ Container ruex-ci-44167-1794222040-db-1 Created 
+ Container ruex-ci-44167-1794222040-db-1 Starting 
+ Container ruex-ci-44167-1794222040-db-1 Started 
+ Image ruex-ci-44167-1794222040-job-pg Building 
+ Image ruex-ci-44167-1794222040-job-pg Building 
+Sending build context to Docker daemon  2.622MB
+STEP 1/6: FROM localhost/ruex-ci:1.99.1-14-amd64
+STEP 2/6: ARG RUN
+--> Using cache 871908ccb1ed85dad2f81c446b2bce7d6dbb161e28a0c14a6302afef3c2e6f92
+--> 871908ccb1ed
+STEP 3/6: LABEL ruex.ci.run=${RUN}
+--> Using cache d246c463148034885601ad3f7a5254c60e6b0985c56d69dd9522c53760f4aaab
+--> d246c4631480
+STEP 4/6: COPY . /work
+--> 4bde92731520
+STEP 5/6: RUN bad="$(find /work -name target -type d -prune; find /work/.cargo -mindepth 1 ! -name config.toml; ls -d /work/.git /work/tmp /work/crates/ruex-gateway/contract         /work/crates/ruex-gateway/src/contract_types.rs /work/crates/ruex-gateway/src/contract_api.rs 2>/dev/null)";     [ -z "$bad" ] || { echo "the build context holds what .dockerignore leaves out:" >&2; echo "$bad" >&2; exit 1; }
+--> e418e694a6f3
+STEP 6/6: LABEL "com.docker.compose.image.builder"="classic"
+COMMIT docker.io/library/ruex-ci-44167-1794222040-job-pg
+--> c408c26ca5db
+Successfully tagged docker.io/library/ruex-ci-44167-1794222040-job-pg:latest
+c408c26ca5dbe926ce29d5559c94ff0c8d09d8804f7fc4a19cc2a78210413098
+Successfully built c408c26ca5db
+Successfully tagged ruex-ci-44167-1794222040-job-pg
+ Image ruex-ci-44167-1794222040-job-pg Built 
+ Image ruex-ci-44167-1794222040-job-pg Built 
+ Container ruex-ci-44167-1794222040-db-1 Waiting 
+ Container ruex-ci-44167-1794222040-db-1 Healthy 
+ Container ruex-ci-44167-1794222040-job-pg-run-c6cd0d182636 Creating 
+ Container ruex-ci-44167-1794222040-job-pg-run-c6cd0d182636 Created 
+bun install v1.4.4 (38afee6c8)
+
++ @typespec/compiler@1.17.0
++ @typespec/events@0.87.0
++ @typespec/http@1.17.0
++ @typespec/openapi@1.17.0
++ @typespec/openapi3@1.17.0
++ @typespec/sse@0.87.0
++ @typespec/streams@0.87.0
+
+87 packages installed [38.00ms]
+TypeSpec compiler v1.17.0
+
+- Compiling...
+✔ Compiling
+- Running @typespec/openapi3...
+✔ @typespec/openapi3 98ms ../tmp/contract/
+
+Compilation completed successfully.
+
+[step 1 codegen: passed in 1s]
+using the server in RUEX_PG_URL; no database composed or destroyed
+   Compiling ruex-gateway v0.1.0 (/work/crates/ruex-gateway)
+   Compiling ruex-core v0.1.0 (/work/crates/ruex-core)
+   Compiling ruex-cli v0.1.0 (/work/crates/ruex-cli)
+    Finished `test` profile [unoptimized] target(s) in 47.46s
+────────────
+ Nextest run ID f56a5734-4554-45c1-b0a2-ba30c88b6b78 with nextest profile: default
+    Starting 1 test across 2 binaries (167 tests and 36 binaries skipped)
+        FAIL [   0.003s] (1/1) ruex-core::integration ci_probe::fail_utf8
+  stdout ───
+
+    running 1 test
+    test ci_probe::fail_utf8 ... FAILED
+
+    failures:
+
+    failures:
+        ci_probe::fail_utf8
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 167 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'ci_probe::fail_utf8' (579) panicked at crates/ruex-core/tests/ci_probe.rs:3:5:
+    xxxxxxxxxxxxxxxxxxxxxxxxxxxthe invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see → the lease table the invariant ≥ the bound … see → the lease table 
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   0.004s] 1 test run: 0 passed, 1 failed, 167 skipped
+        FAIL [   0.003s] (1/1) ruex-core::integration ci_probe::fail_utf8
+error: test run failed
+Slowest 20 tests (seconds):
+0.003    (1/1) ruex-core::integration ci_probe::fail_utf8
+0.003    (1/1) ruex-core::integration ci_probe::fail_utf8
+[step 1 compile-and-test: failed (exit 100) in 48s]
+error: recipe `nextest` failed with exit code 100

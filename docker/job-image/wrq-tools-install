@@ -1,0 +1,964 @@
+#!/usr/bin/env bash
+# Install the current project's locked tools into the shared volume.
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/wrq-tools-env"
+# Probes must not implicitly install another locked tool.
+export MISE_AUTO_INSTALL=false MISE_NOT_FOUND_AUTO_INSTALL=false RUSTUP_AUTO_INSTALL=0
+
+# wrq-owned downloads and toolchain components.
+declare -A downloads=(
+    [playwright-chromium]='npm:playwright-core'
+    [quint-evaluator]='npm:@informalsystems/quint'
+    [release-nextest]='github:nextest-rs/nextest'
+    [release-llvm-cov]='github:taiki-e/cargo-llvm-cov'
+    [release-crap]='github:minikin/cargo-crap'
+    [release-sccache]='github:mozilla/sccache'
+    [release-just]='github:casey/just'
+    [rust-toolchain]='rust'
+    [node-runtime]='node'
+    [npm-openspec]='npm:@fission-ai/openspec'
+    [npm-compiler]='npm:@typespec/compiler'
+    [npm-http]='npm:@typespec/http'
+    [npm-emitter]='npm:@martynovs/typespec-rust-api'
+)
+# Read each version's options, including versions not active in mise's toolset.
+locked_rust() {
+    awk '
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        function unquote(s) {
+            s = trim(s)
+            if (substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"")
+                return substr(s, 2, length(s) - 2)
+            if (substr(s, 1, 1) == "\x27" && substr(s, length(s), 1) == "\x27")
+                return substr(s, 2, length(s) - 2)
+            return s
+        }
+        function check_name(name) {
+            if (name !~ /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/) {
+                printf "invalid Rust lock item: %s\n", name > "/dev/stderr"
+                exit 1
+            }
+        }
+        function dedup_csv(raw,    n, i, parts, seen, out, item) {
+            n = split(raw, parts, /[,[:space:]]+/)
+            out = ""
+            for (i = 1; i <= n; i++) {
+                item = parts[i]
+                if (item == "") continue
+                check_name(item)
+                if (!(item in seen)) {
+                    seen[item] = 1
+                    out = (out == "" ? item : out "," item)
+                }
+            }
+            return (out == "" ? "-" : out)
+        }
+        function flush_row() {
+            if (!in_rust || ver == "") return
+            check_name(ver)
+            # ruex\x27s contract-write runs rustfmt when mise selects this locked nightly.
+            if (ver == "nightly-2026-11-23") comps = comps ",rustfmt"
+            print ver, dedup_csv(comps), dedup_csv(targs)
+            ver = ""; comps = ""; targs = ""
+        }
+        /^[[:space:]]*\[\[tools\.rust\]\][[:space:]]*(#.*)?$/ {
+            flush_row(); in_rust = 1; in_opts = 0; next
+        }
+        /^[[:space:]]*\[tools\.rust\.options\][[:space:]]*(#.*)?$/ {
+            if (in_rust) in_opts = 1; next
+        }
+        /^[[:space:]]*\[/ {
+            flush_row(); in_rust = 0; in_opts = 0; next
+        }
+        in_rust && !in_opts && /^[[:space:]]*version[[:space:]]*=/ {
+            v = $0; sub(/^[^=]*=/, "", v); sub(/[[:space:]]*#.*$/, "", v)
+            ver = unquote(v); next
+        }
+        in_rust && !in_opts && /^[[:space:]]*options[[:space:]]*=[[:space:]]*\{/ {
+            if (match($0, /components[[:space:]]*=[[:space:]]*"[^"]*"/)) {
+                c = substr($0, RSTART, RLENGTH); sub(/^[^=]*=/, "", c); comps = unquote(c)
+            }
+            if (match($0, /targets[[:space:]]*=[[:space:]]*"[^"]*"/)) {
+                t = substr($0, RSTART, RLENGTH); sub(/^[^=]*=/, "", t); targs = unquote(t)
+            }
+            next
+        }
+        in_rust && in_opts && /^[[:space:]]*components[[:space:]]*=/ {
+            c = $0; sub(/^[^=]*=/, "", c); sub(/[[:space:]]*#.*$/, "", c)
+            comps = unquote(c); next
+        }
+        in_rust && in_opts && /^[[:space:]]*targets[[:space:]]*=/ {
+            t = $0; sub(/^[^=]*=/, "", t); sub(/[[:space:]]*#.*$/, "", t)
+            targs = unquote(t); next
+        }
+        END { flush_row() }
+    ' mise.lock
+}
+
+warn_postinstalls() {
+    local tool known id
+    while IFS= read -r tool; do
+        known=0
+        for id in "${!downloads[@]}"; do
+            [[ ${downloads[$id]} != "$tool" ]] || known=1
+        done
+        (( known )) || printf 'wrq-tools-install: warning: %s is not in the completion allowlist: a download of its postinstall is not covered by a record (adding an entry is a change to wrq)\n' "$tool" >&2
+    done < <(awk '
+        /^\[\[tools\./ { name=$0; sub(/^\[\[tools\./, "", name); sub(/\]\]$/, "", name); sub(/^"/, "", name); sub(/"$/, "", name); print name }
+    ' mise.lock | sort -u)
+}
+
+check_cap() {
+    local cap=${WRQ_TOOLS_MAX_BYTES:-} normalized size
+    if [[ ! $cap =~ ^[0-9]+$ ]]; then
+        echo 'wrq-tools-install: invalid or missing WRQ_TOOLS_MAX_BYTES' >&2; return 64
+    fi
+    normalized=${cap#"${cap%%[!0]*}"}
+    normalized=${normalized:-0}
+    size=$(du -sb --exclude=.install.lock "$root") || return 1
+    size=${size%%[[:space:]]*}
+    if (( ${#size} > ${#normalized} )) || { (( ${#size} == ${#normalized} )) && [[ $size > $normalized ]]; }; then
+        printf 'wrq-tools-install: wrq-tools uses %s bytes, above cap %s bytes; drop it with docker volume rm wrq-tools\n' "$size" "$cap" >&2
+        return 75
+    fi
+}
+
+record_key() {
+    local version=$1 name=${2##*/} suffix
+    suffix=${name#"$version"}
+    if [[ $name == "$version$suffix" && $suffix =~ ^~aube~[0-9a-f]{16}$ ]]; then printf '%s\n' "$name"; else printf '%s\n' "$version"; fi
+}
+
+record_exists() {
+    [[ -f "$WRQ_TOOLS_COMPLETE_DIR/$1-$2" ]]
+}
+
+write_record() {
+    local dir="$WRQ_TOOLS_COMPLETE_DIR" temporary
+    mkdir -p "$dir"
+    temporary=$(mktemp "$dir/.record.XXXXXXXX")
+    mv -f "$temporary" "$dir/$1-$2"
+}
+
+# Follow public aliases without following the version entry out to shared proxies.
+rust_entry_version() {
+    local parent=$1 path=$2 name target version='' hops=0
+    [[ $path == /* ]] || path=$parent/$path
+    while [[ ${path%/*} == "$parent" ]] && (( hops++ < 40 )); do
+        name=${path##*/}
+        if [[ $name =~ ^([0-9]+\.[0-9]+\.[0-9]+|nightly-[0-9]{4}-[0-9]{2}-[0-9]{2})$ ]]; then version=$name; fi
+        target=$(readlink -- "$path") || break
+        [[ $target == /* ]] || target=$parent/$target
+        path=$(realpath -ms -- "$target") || break
+    done
+    printf '%s' "$version"
+}
+
+# A shared rustup proxy must not probe the caller's unrelated toolchain.
+probe_rust_entry_cargo() {
+    local path=$1 version=$2 cargo
+    if [[ -x $path/cargo ]]; then cargo=$path/cargo; else cargo=$path/bin/cargo; fi
+    local toolchain=${RUSTUP_TOOLCHAIN:-}
+    [[ -z $version ]] || toolchain=$version-x86_64-unknown-linux-gnu
+    RUSTUP_TOOLCHAIN="$toolchain" "$cargo" --version >/dev/null 2>&1
+}
+
+# Recreate only directory entries whose recorded bin target still runs cargo.
+heal_rust_directory() {
+    local parent=$1 name=$2 target=$3 stage
+    [[ ! -e $parent/$name ]] || return 0
+    if [[ -n $target && -d $target ]]; then
+        stage=$(mktemp -d "$parent/.wrq-heal.XXXXXXXX") || return 1
+        ln -s -- "$target" "$stage/bin" || return 1
+        if probe_rust_entry_cargo "$stage" "$(rust_entry_version "$parent" "$name")"; then
+            if [[ -L $parent/$name && ! -e $parent/$name ]]; then rm -f -- "$parent/$name" || return 1; fi
+            mv -T -- "$stage" "$parent/$name" || return 1
+            printf 'wrq-tools-install: healed Rust directory entry %s\n' "$name" >&2
+            return 0
+        fi
+        rm -f -- "$stage/bin"; rmdir -- "$stage" || return 1
+    fi
+    printf 'wrq-tools-install: cannot heal Rust directory entry %s -> %s: bin target missing or cargo failed\n' "$name" "${target:-unrecorded}" >&2
+}
+
+# Heal only absent or dangling entries whose recorded targets are still usable.
+heal_rust_entries() {
+    local parent=$1 manifest=$2 name target resolved link target_path stage progress reason
+    [[ -f $manifest ]] || return 0
+    # Directory targets must exist before the alias pass, regardless of row order.
+    while IFS=$'\t' read -r name target resolved; do
+        [[ $name == dir && $target =~ ^[a-zA-Z0-9._~-]+$ && $target != . && $target != .. ]] || continue
+        heal_rust_directory "$parent" "$target" "$resolved" || return 1
+    done < "$manifest"
+    # Repeat until aliases whose targets were later in the manifest have resolved.
+    while :; do
+        progress=0
+        while IFS=$'\t' read -r name target resolved; do
+            [[ $name != dir ]] || continue
+            [[ $name =~ ^[a-zA-Z0-9._~-]+$ && $name != . && $name != .. && -n $target ]] || continue
+            link="$parent/$name"
+            [[ ! -e $link ]] || continue
+            if [[ $target == /* ]]; then target_path=$target; else target_path=$parent/$target; fi
+            resolved=$(readlink -f -- "$target_path") || continue
+            [[ -e $resolved ]] || continue
+            probe_rust_entry_cargo "$resolved" "$(rust_entry_version "$parent" "$target_path")" || continue
+            stage=$(mktemp -d "$parent/.wrq-heal.XXXXXXXX") || return 1
+            ln -s -- "$target" "$stage/link" || return 1
+            mv -fT -- "$stage/link" "$link" || return 1
+            rmdir -- "$stage" || return 1
+            printf 'wrq-tools-install: healed Rust entry %s\n' "$name" >&2
+            progress=1
+        done < "$manifest"
+        (( progress )) || break
+    done
+    while IFS=$'\t' read -r name target resolved; do
+        [[ $name != dir ]] || continue
+        [[ $name =~ ^[a-zA-Z0-9._~-]+$ && $name != . && $name != .. && -n $target ]] || continue
+        [[ ! -e $parent/$name ]] || continue
+        if [[ $target == /* ]]; then target_path=$target; else target_path=$parent/$target; fi
+        if [[ -e $target_path ]]; then reason='target cannot run cargo'; else reason='target missing or dangling'; fi
+        printf 'wrq-tools-install: cannot heal Rust entry %s -> %s: %s\n' "$name" "$target" "$reason" >&2
+    done < "$manifest"
+}
+
+# Publish the current Rust links together, only after Rust verification succeeds.
+write_rust_manifest() {
+    local parent="$MISE_DATA_DIR/installs/rust" temporary link name target resolved
+    local -A verified=()
+    restore_rust_entries || return 1
+    heal_rust_entries "$parent" "$parent/.wrq-manifest" || return 1
+    mkdir -p "$parent" || return 1
+    temporary=$(mktemp "$parent/.wrq-manifest.XXXXXXXX") || return 1
+    for link in "$parent"/*; do
+        name=${link##*/}
+        if [[ -d $link && ! -L $link ]]; then
+            if probe_rust_entry_cargo "$link" "$(rust_entry_version "$parent" "$name")"; then
+                target=
+                if [[ -L $link/bin ]]; then target=$(readlink -f -- "$link/bin") || target=; fi
+                printf 'dir\t%s\t%s\n' "$name" "$target" >> "$temporary" || { rm -f -- "$temporary"; return 1; }
+                verified[$name]=1
+            fi
+            continue
+        fi
+        [[ -L $link ]] || continue
+        target=$(readlink -- "$link") || { rm -f -- "$temporary"; return 1; }
+        resolved=$(readlink -f -- "$link") || continue
+        probe_rust_entry_cargo "$resolved" "$(rust_entry_version "$parent" "$name")" || continue
+        printf '%s\t%s\t%s\n' "$name" "$target" "$resolved" >> "$temporary" || { rm -f -- "$temporary"; return 1; }
+        verified[$name]=1
+    done
+    # Keep the last verified row until a fresh probe replaces it.
+    if [[ -f $parent/.wrq-manifest ]]; then
+        while IFS=$'\t' read -r name target resolved; do
+            link=$name; [[ $name != dir ]] || link=$target
+            [[ -z $link || ${verified[$link]:-} ]] || printf '%s\t%s\t%s\n' "$name" "$target" "$resolved" >> "$temporary" || return 1
+        done < "$parent/.wrq-manifest"
+    fi
+    mv -fT -- "$temporary" "$parent/.wrq-manifest"
+}
+
+# Capture each error without mixing it into the JSON returned on stdout.
+listing_with_retry() {
+    local attempt delay error output status tools
+    tools=$(awk '/^\[\[tools\./ { print }' mise.lock | tr '\n' ' ')
+    error=$(mktemp)
+    output=$(mktemp)
+    for attempt in 1 2 3; do
+        if guarded_mise ls --json >"$output" 2>"$error"; then cat "$output"; rm -f "$error" "$output"; return 0; else status=$?; fi
+        printf 'wrq-tools-install: mise ls --json failed (attempt %s/3, exit %s), resolving %s\n' "$attempt" "$status" "$tools" >&2
+        cat "$error" >&2
+        if (( attempt < 3 )); then
+            if (( attempt == 1 )); then delay=2; else delay=5; fi
+            sleep "$((delay * ${WRQ_TOOLS_RETRY_DELAY_SCALE:-1}))"
+        fi
+    done
+    rm -f "$error" "$output"
+    return 1
+}
+
+# Call from the project directory containing mise.lock. The active rows of mise's current
+# toolset select the project's versions, not other projects' inactive installed versions.
+selected() {
+    local id tool rows version path
+    rows=$(listing_with_retry) || return 70
+    for id in playwright-chromium quint-evaluator release-nextest release-llvm-cov release-crap release-sccache release-just rust-toolchain node-runtime npm-openspec npm-compiler npm-http npm-emitter; do
+        tool=${downloads[$id]}
+        if [[ $tool == rust ]]; then
+            for version in "${rust_versions[@]}"; do
+                printf '%s\t%s\t%s\n' "$id" "$version" "$MISE_DATA_DIR/installs/rust/$version"
+            done
+            continue
+        elif [[ $tool == node ]]; then
+            grep -Fqx '[[tools.node]]' mise.lock || grep -Fqx '[[tools."node"]]' mise.lock || continue
+        else
+            grep -Fqx "[[tools.\"$tool\"]]" mise.lock || continue
+        fi
+        local found=0
+        while IFS=$'\t' read -r version path; do
+            [[ -n $version ]] || continue
+            [[ $version =~ ^[a-zA-Z0-9._-]+$ && $version != . && $version != .. ]] || return 1
+            found=1
+            printf '%s\t%s\t%s\n' "$id" "$version" "$path"
+        done < <(jq -r --arg tool "$tool" '.[$tool][]? | select(.active == true) | [.version, .install_path] | @tsv' <<<"$rows")
+        (( found )) || [[ ${1:-} == partial ]] || return 1
+    done
+}
+
+npm_file() {
+    local root=$1 file=$2
+    if [[ -f $root/node_modules/$file ]]; then printf '%s\n' "$root/node_modules/$file";
+    else printf '%s\n' "$root/lib/node_modules/$file"; fi
+}
+
+playwright_directory() {
+    local revision
+    revision=$(jq -er '.browsers[] | select(.name == "chromium") | .revision' "$(npm_file "$1" playwright-core/browsers.json)") || {
+        echo 'playwright-chromium: missing Chromium revision' >&2; return 1;
+    }
+    [[ $revision =~ ^[0-9]+$ ]] || { echo 'playwright-chromium: invalid Chromium revision' >&2; return 1; }
+    printf '%s/chromium-%s\n' "$PLAYWRIGHT_BROWSERS_PATH" "$revision"
+}
+
+verify_playwright_chromium() {
+    local version=$1 path=$2 browser executable
+    browser=$(playwright_directory "$path") || return 1
+    [[ -f "$browser/INSTALLATION_COMPLETE" ]] || { echo 'playwright-chromium: missing INSTALLATION_COMPLETE' >&2; return 1; }
+    for executable in "$browser/chrome-linux64/chrome" "$browser/chrome-linux/chrome"; do
+        if [[ -s $executable && -x $executable ]]; then
+            printf 'playwright-chromium: %s\n' "$executable"
+            return 0
+        fi
+    done
+    printf 'playwright-chromium: missing or unusable browser executable: %s or %s\n' "$browser/chrome-linux64/chrome" "$browser/chrome-linux/chrome" >&2
+    return 1
+}
+
+quint_directory() {
+    local package=$1 home=$2 line version
+    local manager
+    manager=$(npm_file "$package" '@informalsystems/quint/dist/src/rust/binaryManager.js')
+    [[ -f $manager ]] || { echo 'quint-evaluator: missing binaryManager.js' >&2; return 1; }
+    line=$(grep -E "^exports[.]QUINT_EVALUATOR_VERSION = '[A-Za-z0-9._-]+';" "$manager") || {
+        echo 'quint-evaluator: missing evaluator version' >&2; return 1;
+    }
+    if [[ $line =~ ^exports\.QUINT_EVALUATOR_VERSION\ =\ \'([A-Za-z0-9._-]+)\'\; ]]; then
+        version=${BASH_REMATCH[1]}
+    else
+        echo 'quint-evaluator: invalid evaluator version' >&2; return 1
+    fi
+    printf '%s/rust-evaluator-%s\n' "$home" "$version"
+}
+
+verify_quint_evaluator() {
+    local directory
+    directory=$(quint_directory "$1" "$2") || return 1
+    [[ -d $directory ]] || { echo 'quint-evaluator: missing version directory' >&2; return 1; }
+    [[ -s $directory/quint_evaluator && -x $directory/quint_evaluator ]] || {
+        echo 'quint-evaluator: missing or empty executable' >&2; return 1;
+    }
+}
+
+rust_host=x86_64-unknown-linux-gnu
+
+rust_failure() {
+    local version=$1 part=$2 reason=$3
+    rm -f -- "$WRQ_TOOLS_COMPLETE_DIR/rust-$part-$version"
+    printf 'wrq-tools-install: rust@%s-%s: %s %s; left the toolchain unchanged\n' "$version" "$rust_host" "$part" "$reason" >&2
+    return 1
+}
+
+read_rust_parts() {
+    local component
+    local -a components
+    IFS=, read -ra components <<< "${rust_components[$1]}"
+    rust_parts=(rustc cargo)
+    for component in "${components[@]}"; do
+        case $component in
+            -|cargo|rustc) ;;
+            llvm-tools|llvm-tools-preview) rust_parts+=(llvm-cov llvm-profdata) ;;
+            *) rust_parts+=("$component") ;;
+        esac
+    done
+}
+
+verify_rust_components() {
+    local version=$1 base="$RUSTUP_HOME/toolchains/$1-$rust_host" part output expected path target commit='' installed
+    local commit_pattern='\(([0-9a-f]{9})[0-9a-f]*[[:space:]]'
+    local -a rust_parts targets probe
+    read_rust_parts "$version"
+    for part in "${rust_parts[@]}"; do
+        path="$base/bin/$part"
+        expected="$part"
+        probe=()
+        case $part in
+            rustc|cargo) if [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then expected="$part $version"; fi ;;
+            clippy) path="$base/bin/clippy-driver" ;;
+            llvm-cov|llvm-profdata) expected='LLVM version'; [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || expected="rust-$version"; path="$base/lib/rustlib/$rust_host/bin/$part" ;;
+            rust-src)
+                [[ -f $base/lib/rustlib/src/rust/library/Cargo.toml ]] && continue
+                rust_failure "$version" "$part" 'missing'; return 1 ;;
+            # The bare Miri driver reports rustc's version, not Miri's.
+            miri)
+                [[ -s $path && -x $path ]] || { rust_failure "$version" "$part" "missing or unusable ($path)"; return 1; }
+                path="$base/bin/cargo-miri"
+                probe=("$base/bin/cargo" miri) ;;
+            rustfmt|rust-analyzer) ;;
+            *) path= ;;
+        esac
+        if [[ -z $path ]]; then
+            installed=$("$CARGO_HOME/bin/rustup" component list --installed --toolchain "$version-$rust_host") &&
+                { grep -Fxq -- "$part-$rust_host" <<< "$installed" || grep -Fxq -- "$part" <<< "$installed"; } && continue
+            rust_failure "$version" "$part" 'not listed as installed'; return 1
+        fi
+        if (( ${#probe[@]} == 0 )); then probe=("$path"); fi
+        if ! [[ -s $path && -x $path ]] || ! output=$(
+            if [[ $part == miri ]]; then
+                # Do not let the project's Cargo config or a Cargo alias replace cargo-miri.
+                cd / || exit 1
+                unset CARGO_ALIAS_MIRI
+                export CARGO_HOME="$base" PATH="$base/bin:$PATH"
+            fi
+            "${probe[@]}" --version
+        ) ||
+            ! [[ $output == "$expected "* || ( $part != miri && $output == "$expected" ) || ( $part == llvm-* && $output == *"$expected"* ) ]]; then
+            rust_failure "$version" "$part" "missing or unusable (${probe[*]} --version)"; return 1
+        fi
+        case $part in
+            rustc) if [[ $output =~ $commit_pattern ]]; then commit=${BASH_REMATCH[1]}; fi ;;
+            miri)
+                if ! [[ $output =~ $commit_pattern && ${BASH_REMATCH[1]} == "$commit" ]]; then
+                    rust_failure "$version" "$part" 'could not verify a matching compiler commit'; return 1
+                fi ;;
+            rustfmt|clippy)
+                if [[ -n $commit && $output != *"$commit"* ]]; then rust_failure "$version" "$part" 'has a different compiler commit'; return 1; fi ;;
+        esac
+    done
+    IFS=, read -ra targets <<< "${rust_locked_targets[$version]}"
+    for target in "${targets[@]}"; do
+        [[ $target != - ]] || continue
+        if ! "$base/bin/rustc" --target "$target" --crate-type lib --emit=metadata -o /dev/null - <<< '#![no_std]'; then
+            rust_failure "$version" "target $target" 'failed a rustc no_std probe'; return 1
+        fi
+    done
+}
+
+verify_effective_rust() {
+    local version=$1 expected_cargo=$2 compiler output commit='' command
+    compiler=$("$RUSTUP_HOME/toolchains/$version-$rust_host/bin/rustc" --version) || return 1
+    if [[ $compiler =~ \(([0-9a-f]{9})[0-9a-f]*[[:space:]] ]]; then commit=${BASH_REMATCH[1]}; fi
+    for command in cargo fmt clippy; do
+        case $command in
+            fmt) [[ ,${rust_components[$version]}, == *,rustfmt,* ]] || continue ;;
+            clippy) [[ ,${rust_components[$version]}, == *,clippy,* ]] || continue ;;
+        esac
+        case $command in
+            cargo) output=$(guarded_mise exec -- cargo --version) || { echo 'rust-toolchain: mise exec -- cargo --version failed' >&2; return 1; } ;;
+            *) output=$(guarded_mise exec -- cargo "$command" --version) || { echo "rust-toolchain: cargo $command --version failed" >&2; return 1; } ;;
+        esac
+        case $command in
+            cargo) [[ $output == "$expected_cargo" ]] && continue ;;
+            fmt) [[ $output == "rustfmt "* && $output == *"$commit"* ]] && continue ;;
+            clippy) [[ $output == "clippy "* && $output == *"$commit"* ]] && continue ;;
+        esac
+        printf 'rust-toolchain: effective %s has wrong identity: %s\n' "$command" "$output" >&2
+        return 2
+    done
+}
+
+verify_rust() {
+    local version=$1 entry="$MISE_DATA_DIR/installs/rust/$1" bin tool actual expected command part base="$RUSTUP_HOME/toolchains/$1-$rust_host"
+    verify_rust_components "$version" || return 1
+    bin=$entry/bin
+    if [[ -x $entry/cargo ]]; then bin=$entry; fi
+    for tool in rustc cargo; do
+        expected=$("$RUSTUP_HOME/toolchains/$version-$rust_host/bin/$tool" --version) || return 1
+        if ! actual=$(RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN="$version-$rust_host" "$bin/$tool" --version) || [[ $actual != "$expected" ]]; then
+            printf 'wrq-tools-install: rust@%s-%s: mise entry %s cannot run locked %s; left the entry unchanged\n' "$version" "$rust_host" "$entry" "$tool" >&2
+            return 1
+        fi
+    done
+    for command in fmt clippy; do
+        part=$command; [[ $command != fmt ]] || part=rustfmt
+        [[ ,${rust_components[$version]}, == *,$part,* ]] || continue
+        if [[ ! -x $base/bin/cargo-$command ]] ||
+            ! actual=$(PATH="$base/bin:$PATH" RUSTUP_TOOLCHAIN="$version-$rust_host" "$bin/cargo" "$command" --version) || [[ $actual != "$part "* ]]; then
+            rust_failure "$version" "$part" "failed pinned cargo $command --version"; return 1
+        fi
+    done
+    # Only the project's primary version is expected to answer unqualified cargo.
+    if [[ $version == "${rust_versions[0]}" ]]; then
+        verify_effective_rust "$version" "$expected"
+    fi
+}
+
+verify_download() {
+    local binary npm_version output
+    case $1 in
+        playwright-chromium) verify_playwright_chromium "$2" "$3" ;;
+        quint-evaluator) verify_quint_evaluator "$3" "$QUINT_HOME" ;;
+        rust-toolchain) verify_rust "$2" ;;
+        node-runtime)
+            [[ -x $3/bin/node && $("$3/bin/node" --version) == "v$2" ]] || return 1
+            for binary in npm npx; do
+                [[ -x $3/bin/$binary ]] && output=$(PATH="$3/bin:$PATH" "$3/bin/$binary" --version) && [[ $output =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+                if [[ $binary == npm ]]; then npm_version=$output; else [[ $output == "$npm_version" ]] || return 1; fi
+            done ;;
+        npm-*)
+            jq -e --arg name "${downloads[$1]#npm:}" --arg version "$2" '.name == $name and .version == $version' "$(npm_file "$3" "${downloads[$1]#npm:}/package.json")" >/dev/null || return 1
+            case $1 in
+                npm-openspec|npm-compiler)
+                    if [[ $1 == npm-openspec ]]; then binary=openspec; else binary=tsp; fi
+                    if [[ -x $3/bin/$binary ]]; then binary="$3/bin/$binary"; else binary="$3/node_modules/.bin/$binary"; fi
+                    [[ -x $binary ]] && guarded_mise exec -- "$binary" --version >/dev/null 2>&1 ;;
+            esac ;;
+        release-*)
+            local -a probe
+            case $1 in
+                release-nextest) binary=cargo-nextest; probe=(--version) ;;
+                release-llvm-cov) binary=cargo-llvm-cov; probe=(llvm-cov --version) ;;
+                release-crap) binary=cargo-crap; probe=(--version) ;;
+                release-sccache) binary=sccache; probe=(--version) ;;
+                release-just) binary=just; probe=(--version) ;;
+            esac
+            local executable stderr status
+            executable=$(find "$3" -type f -name "$binary" -perm /111 -size +0c -print -quit)
+            if [[ -z $executable ]]; then
+                echo "$1: missing or unusable executable $binary" >&2; return 1
+            fi
+            stderr=$(mktemp "$namespace/.verify-output.XXXXXXXX")
+            if output=$(guarded_mise exec -- "$executable" "${probe[@]}" 2>"$stderr"); then
+                if [[ $1 == release-llvm-cov && $output != "cargo-llvm-cov $2" ]]; then
+                    echo "$1: unexpected version output: $output" >&2
+                    head -n 20 "$stderr" >&2
+                    rm -f "$stderr"
+                    return 1
+                fi
+                rm -f "$stderr"
+            else
+                status=$?
+                printf '%s: mise exec -- %s %s failed (exit %s)\n' "$1" "$executable" "${probe[*]}" "$status" >&2
+                head -n 20 "$stderr" >&2
+                rm -f "$stderr"
+                return 1
+            fi ;;
+    esac
+}
+
+probe_description() {
+    case $1 in
+        rust-toolchain) printf '%s' 'mise exec -- cargo --version and Rust component probes' ;;
+        release-llvm-cov) printf '%s' 'mise exec -- cargo-llvm-cov llvm-cov --version' ;;
+        release-nextest) printf '%s' 'mise exec -- cargo-nextest --version' ;;
+        release-crap) printf '%s' 'mise exec -- cargo-crap --version' ;;
+        release-*) printf 'mise exec -- %s --version' "${1#release-}" ;;
+        *) printf '%s verification probe' "$1" ;;
+    esac
+}
+
+warm() {
+    local entries id version path output reports=''
+    entries=$(selected) || return $?
+    while IFS=$'\t' read -r id version path; do
+        [[ -n $id ]] || continue
+        output=$(verify_download "$id" "$version" "$path" 2>/dev/null) || return 1
+        if [[ $id == rust-toolchain ]]; then
+            record_rust_parts "$version" || return 1
+        else
+            record_exists "$id" "$(record_key "$version" "$path")" || write_record "$id" "$(record_key "$version" "$path")"
+        fi
+        [[ $id != playwright-chromium ]] || reports+="$output"$'\n'
+    done <<<"$entries"
+    guarded_mise install --locked --dry-run-code >/dev/null 2>&1 || return 1
+    if (( ${#rust_versions[@]} )); then write_rust_manifest || return 1; fi
+    printf '%s' "$reports"
+}
+if [[ ${1:-} == --heal-only && ! -f $MISE_DATA_DIR/installs/rust/.wrq-manifest ]]; then
+    exit 0
+fi
+mkdir -p "$namespace"
+exec 9>>"$root/.install.lock"
+if ! flock -n 9; then
+    if [[ ${1:-} == --exec ]]; then
+        echo 'wrq-tools-install: waiting for install lock before mise exec' >&2
+    else
+        echo 'wrq-tools-install: waiting for install lock'
+    fi
+    flock 9
+fi
+# Never unlink the lock: legacy images and all namespaces share its inode.
+rust_parent="$MISE_DATA_DIR/installs/rust"
+# A selected namespace is cold-installed, not seeded with another tree's links.
+check_rust_link() {
+    local target
+    target=$(realpath -m -- "$1") || tools_refuse "cannot resolve Rust path: $1"
+    if [[ $target == "$root/"* && $target != "$namespace/"* ]]; then
+        tools_refuse "Rust path outside the selected namespace: $1 -> $target"
+    fi
+}
+for link in "$rust_parent"/* "$rust_parent"/*/bin "$CARGO_HOME/bin"/* "$RUSTUP_HOME/toolchains"/*; do
+    [[ ! -L $link ]] || check_rust_link "$link"
+done
+manifest="$rust_parent/.wrq-manifest"
+[[ ! -L $manifest ]] || tools_refuse "symlink in $manifest"
+if [[ -f $manifest ]]; then
+    while IFS=$'\t' read -r name target resolved; do
+        if [[ $name == dir ]]; then
+            [[ -z $resolved ]] || check_rust_link "$resolved"
+        elif [[ -n $target ]]; then
+            if [[ $target == /* ]]; then check_rust_link "$target"; else check_rust_link "$rust_parent/$target"; fi
+        fi
+    done < "$manifest"
+fi
+heal_rust_entries "$rust_parent" "$manifest"
+[[ ${1:-} != --heal-only ]] || exit 0
+# Save the public Rust links before even a dry-run can make mise remove them.
+declare -A rust_links rust_targets rust_pins rust_directories
+snapshot_rust_entries() {
+    local link target name
+    for link in "$rust_parent"/*; do
+        name=${link##*/}
+        if [[ -d $link && ! -L $link ]]; then
+            target=
+            if [[ -L $link/bin ]]; then target=$(readlink -f -- "$link/bin") || target=; fi
+            rust_directories["$name"]=$target
+            continue
+        fi
+        [[ -L $link ]] || continue
+        target=$(readlink -f -- "$link") || continue
+        [[ -e $target ]] || continue
+        rust_links["$name"]=$(readlink -- "$link")
+        rust_targets["$name"]=$target
+        rust_pins["$name"]=$(rust_entry_version "$rust_parent" "$name")
+    done
+}
+snapshot_rust_entries
+restore_rust_entries() {
+    local name link target reason restored=0 missing=0
+    for name in "${!rust_directories[@]}"; do
+        heal_rust_directory "$rust_parent" "$name" "${rust_directories[$name]}" || missing=1
+    done
+    # Probe the recorded resolved target, even if an intermediate link is gone.
+    for name in "${!rust_links[@]}"; do
+        link="$rust_parent/$name"; target=${rust_targets[$name]}
+        [[ ! -e $link ]] || continue
+        if ! probe_rust_entry_cargo "$target" "${rust_pins[$name]}"; then
+            if [[ -e $target ]]; then reason='target cannot run cargo'; else reason='resolved target is missing'; fi
+            printf 'wrq-tools-install: cannot restore Rust entry %s -> %s (resolved to %s): %s\n' "$name" "${rust_links[$name]}" "$target" "$reason" >&2
+            missing=1
+            continue
+        fi
+        ln -sfn -- "${rust_links[$name]}" "$link" || { missing=1; continue; }
+        restored=1
+    done
+    for name in "${!rust_links[@]}"; do
+        [[ -e $rust_parent/$name ]] && continue
+        printf 'wrq-tools-install: unresolved Rust entry %s -> %s: alias missing or dangling after restore\n' "$name" "${rust_links[$name]}" >&2
+        missing=1
+    done
+    if [[ ${rust_links[@]+set} ]]; then
+        if (( missing )); then
+            echo 'wrq-tools-install: not all previous Rust entries could be restored' >&2
+        elif (( restored )); then
+            echo 'wrq-tools-install: previous Rust entries restored where their targets remain usable' >&2
+        fi
+    fi
+    (( ! missing ))
+}
+restore_rust_links() {
+    local status=$? missing=0
+    rm -f -- "$install_marker"
+    restore_rust_entries || missing=1
+    if (( status != 0 )); then
+        echo 'wrq-tools-install: install failed or interrupted; previous Rust entries kept where still present' >&2
+    elif (( missing )); then
+        exit 70
+    fi
+}
+# Each invocation snapshots entries independently, including in command substitutions.
+guarded_mise() (
+    local rust_parent="$MISE_DATA_DIR/installs/rust"
+    local -A rust_links=() rust_targets=() rust_pins=() rust_directories=()
+    snapshot_rust_entries
+    trap 'status=$?; trap - EXIT; restore_rust_entries || { (( status != 0 )) || status=70; }; exit "$status"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    command mise "$@"
+)
+
+if [[ ${1:-} == --exec ]]; then
+    shift
+    (( $# )) || tools_refuse 'usage: wrq-tools-install --exec COMMAND [ARG...]'
+    # Only the environment goes through the pipe, not mise hook output. Wait for
+    # guarded_mise to restore public Rust entries before handing off the lock.
+    exec {env_fd}< <(guarded_mise exec -- sh -c 'exec /usr/bin/env -0 >&3' 3>&1 1>&2)
+    activation=$!
+    mapfile -d '' -t environment <&"$env_fd"
+    exec {env_fd}<&-
+    wait "$activation"
+    exec 9>&-
+    exec /usr/bin/env -i -- "${environment[@]}" "$@"
+fi
+
+# The Rust backend reads mise settings separately from the child's environment.
+settings=$(guarded_mise settings ls rust --all --json)
+for home in cargo rustup; do
+    if ! jq -e --arg key "${home}_home" --arg path "$namespace/$home" \
+        '(.rust // {}) | (has($key) | not) or .[$key] == $path' <<<"$settings" >/dev/null; then
+        tools_refuse "mise rust.${home}_home must be $namespace/$home"
+    fi
+done
+# Extended JSON identifies direct PATH assignments, but does not show removals.
+resolved=$(guarded_mise env --json-extended)
+conflict=$(jq -r --args '
+    to_entries[] | select(.key as $key |
+        (if $key == "PATH" then .value | has("source")
+         else ($ARGS.positional | index($key)) != null and .value.value != $ENV[$key] end)) | .key
+' WRQ_TOOLS_PROJECT "${!tools_paths[@]}" <<<"$resolved")
+[[ -z $conflict ]] || tools_refuse "conflicting mise environment: $conflict"
+check_effective_env() {
+    local pair key selected_path
+    local -A effective=()
+    while IFS= read -r -d '' pair; do
+        effective[${pair%%=*}]=${pair#*=}
+    done
+    for key in WRQ_TOOLS_PROJECT "${!tools_paths[@]}"; do
+        [[ ${effective[$key]-} == "${!key}" ]] || tools_refuse "conflicting mise environment: $key"
+    done
+    selected_path=${effective[PATH]-}
+    [[ :$selected_path: == *":$CARGO_HOME/bin:"* ]] || tools_refuse 'mise PATH lost the selected cargo bin'
+    check_tools_path "$selected_path"
+}
+# Do not run automatic dependency providers while holding the install lock.
+guarded_mise exec --no-deps -- /usr/bin/env -0 | check_effective_env
+[[ ${1:-} != --check-env ]] || exit 0
+
+install_marker="$namespace/.install-active"
+if [[ -e $install_marker ]]; then
+    echo 'wrq-tools-install: cleared stale install marker after acquiring the install lock' >&2
+fi
+: > "$install_marker"
+trap restore_rust_links EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Only explicitly incomplete, old stages with a free stage lock can be retired.
+# Legacy and completed stages may still be in use after their public link moves.
+rust_parent="$MISE_DATA_DIR/installs/rust"
+stage_age=${WRQ_TOOLS_STAGE_AGE_MINUTES:-60}
+if [[ ! $stage_age =~ ^[0-9]+$ ]] || (( ${#stage_age} > 6 )); then
+    echo 'wrq-tools-install: invalid WRQ_TOOLS_STAGE_AGE_MINUTES' >&2; exit 64
+fi
+for stage in "$rust_parent"/.staged-*; do
+    [[ -d $stage && ! -L $stage && ${stage##*/} =~ ^\.staged-[0-9]+- ]] || continue
+    [[ -z $(find "$stage" -mmin "-$((10#$stage_age + 1))" -print -quit) ]] || continue
+    referenced=0
+    stage_target=$(readlink -f -- "$stage") || referenced=1
+    for entry in "$rust_parent"/*; do
+        [[ -L $entry ]] || continue
+        entry_target=$(readlink -f -- "$entry") || { referenced=1; continue; }
+        [[ $entry_target != "$stage_target" && $entry_target != "$stage_target/"* ]] || referenced=1
+    done
+    if (( ! referenced )) && [[ -f $stage/.wrq-incomplete && ! -L $stage/.wrq-incomplete && ! -e $stage/.wrq-complete && ! -L $stage/.wrq-complete && -f $stage/.lock && ! -L $stage/.lock ]]; then
+        exec {stage_fd}<>"$stage/.lock"
+        if flock -n "$stage_fd"; then
+            rm -rf -- "$stage"
+            exec {stage_fd}>&-
+            continue
+        fi
+        exec {stage_fd}>&-
+    fi
+    size=$(du -sb -- "$stage"); size=${size%%[[:space:]]*}
+    modified=$(stat -c %Y -- "$stage")
+    age=$(( ($(date +%s) - modified) / 60 ))
+    printf 'wrq-tools-install: keeping old stage %s: %s bytes, %s minutes old\n' "$stage" "$size" "$age"
+done
+declare -a rust_versions=()
+declare -A rust_components=() rust_locked_targets=()
+rust_rows=$(locked_rust) || { echo 'wrq-tools-install: cannot read Rust requirements from mise.lock' >&2; exit 70; }
+while read -r version components targets; do
+    [[ -n $version ]] || continue
+    rust_versions+=("$version")
+    rust_components[$version]=$components
+    rust_locked_targets[$version]=$targets
+done <<< "$rust_rows"
+
+record_rust_parts() {
+    local part
+    local -a rust_parts
+    read_rust_parts "$1"
+    for part in "${rust_parts[@]}"; do record_exists "rust-$part" "$1" || write_record "rust-$part" "$1" || return 1; done
+}
+
+# Replace only an absent or dangling mise entry, using the verified pinned toolchain.
+restore_locked_rust_entry() {
+    local version=$1 entry="$rust_parent/$1"
+    [[ ! -e $entry && -d $RUSTUP_HOME/toolchains/$version-$rust_host ]] || return 0
+    verify_rust_components "$version" || return 1
+    mkdir -p "$rust_parent" || return 1
+    heal_rust_directory "$rust_parent" "$version" "$CARGO_HOME/bin" || return 1
+    [[ -e $entry ]] || return 1
+    printf 'wrq-tools-install: rust@%s components verified; restored missing mise entry\n' "$version"
+}
+for version in "${rust_versions[@]}"; do
+    printf 'wrq-tools-install: checking Rust entry %s after acquiring the install lock\n' "$rust_parent/$version" >&2
+    restore_locked_rust_entry "$version" || { printf 'wrq-tools-install: refusing to repair Rust entry %s\n' "$version" >&2; exit 70; }
+done
+if (( ${#rust_versions[@]} )); then heal_rust_entries "$rust_parent" "$rust_parent/.wrq-manifest"; fi
+if warm; then exit 0; else status=$?; [[ $status != 70 ]] || exit 70; fi
+check_cap
+# A marker outlives a killed container. Do not trust backend-specific retry cleanup.
+if [[ -d $MISE_CACHE_DIR ]]; then
+    while IFS= read -r -d '' marker; do
+        relative=${marker#"$MISE_CACHE_DIR/"}
+        tool=${relative%%/*}
+        rest=${relative#*/}
+        version=${rest%%/*}
+        case $tool in
+            rust)
+                if [[ -n ${rust_components[$version]:-} ]] && verify_rust_components "$version"; then
+                    rm -f -- "$marker"
+                    continue
+                fi ;;
+            node) continue ;;
+            npm-playwright-core) record_exists playwright-chromium "$version" && continue ;;
+            npm-informalsystems-quint) record_exists quint-evaluator "$version" && continue ;;
+        esac
+        parent="$MISE_DATA_DIR/installs/$tool"
+        if [[ -L $MISE_DATA_DIR/installs || -L $parent ]]; then
+            echo "wrq-tools-install: refusing symlink in install path for $tool" >&2
+            exit 70
+        fi
+        if [[ -e $parent/$version || -L $parent/$version ]]; then
+            printf 'wrq-tools-install: refusing to remove %s@%s after an incomplete install; manual intervention required\n' "$tool" "$version" >&2
+            exit 70
+        fi
+    done < <(find "$MISE_CACHE_DIR" -mindepth 3 -maxdepth 3 -type f -name incomplete -print0)
+fi
+install_locked() {
+    local label=$1 attempt delay log status rows tool version url
+    shift
+    log=$(mktemp "$namespace/.install-output.XXXXXXXX")
+    for attempt in 1 2 3; do
+        if { if [[ $label == cold ]]; then guarded_mise install "$@"; else guarded_mise install --locked "$@"; fi; } 2>&1 | tee "$log"; then
+            rm -f "$log"
+            return 0
+        else
+            status=${PIPESTATUS[0]}
+        fi
+        printf 'wrq-tools-install: %s install failed (attempt %s/3, exit %s)\n' "$label" "$attempt" "$status" >&2
+        if (( attempt < 3 )); then
+            if (( attempt == 1 )); then delay=2; else delay=5; fi
+            sleep "$((delay * ${WRQ_TOOLS_RETRY_DELAY_SCALE:-1}))"
+        fi
+    done
+    echo 'wrq-tools-install: last install error:' >&2
+    cat "$log" >&2
+    if ! rows=$(listing_with_retry); then
+        echo 'wrq-tools-install: installed status unknown (mise ls failed)' >&2
+        rows=''
+    fi
+    echo 'wrq-tools-install: locked tools, versions and URLs:' >&2
+    while IFS=$'\t' read -r tool version url; do
+        printf '%s %s %s\n' "$tool" "$version" "$url" >&2
+        if [[ -n $rows ]] && ! jq -e --arg tool "$tool" --arg version "$version" '.[$tool][]? | select(.version == $version and .installed == true)' <<<"$rows" >/dev/null; then
+            printf 'wrq-tools-install: not installed: %s %s\n' "$tool" "$version" >&2
+        fi
+    done < <(awk '
+        function emit() { if (tool != "" && version != "") print tool "\t" version "\t" (url == "" ? "unknown" : url) }
+        /^\[\[tools\./ { emit(); tool=$0; sub(/^\[\[tools\./, "", tool); sub(/\]\]$/, "", tool); gsub(/^"|"$/, "", tool); version=""; url=""; next }
+        /^version = / && version == "" { version=$0; sub(/^version = "/, "", version); sub(/"$/, "", version) }
+        /^url = / && url == "" { url=$0; sub(/^url = "/, "", url); sub(/"$/, "", url) }
+        END { emit() }
+    ' mise.lock)
+    rm -f "$log"
+    return 70
+}
+# Fail closed before installing any cold tool if a selected tool fails verification.
+if entries=$(selected partial); then :; else
+    status=$?
+    if [[ $status == 70 ]]; then echo 'wrq-tools-install: cannot resolve locked downloads' >&2; exit 70; fi
+    entries=''
+fi
+while IFS=$'\t' read -r id version path; do
+    [[ -n $id ]] || continue
+    verification_error=$(verify_download "$id" "$version" "$path" 2>&1 >/dev/null) || {
+        status=$?
+        if [[ -e $path || -L $path ]] || { [[ $id == rust-toolchain ]] && [[ -e $RUSTUP_HOME/toolchains/$version-x86_64-unknown-linux-gnu ]]; }; then
+            printf 'wrq-tools-install: refusing to repair %s@%s after verification failed (%s):\n%s\n' "$id" "$version" "$(probe_description "$id")" "${verification_error:-probe failed}" >&2
+            exit 70
+        fi
+    }
+done <<<"$entries"
+echo 'wrq-tools-install: installing locked tools'
+# The lock names cold versions even when mise lists them as inactive. Install cargo
+# tools last so mise can find their locked dependencies (such as sccache).
+while IFS=$'\t' read -r tool version; do
+    [[ $tool =~ ^[a-zA-Z0-9._:@/-]+$ && $version =~ ^[a-zA-Z0-9._:-]+$ && $version != . && $version != .. ]] || { echo 'wrq-tools-install: invalid locked tool or version' >&2; exit 70; }
+    directory=$tool
+    if [[ $tool == *://* ]]; then
+        directory=${directory//:\/\//-}
+        directory=${directory//./-}
+    fi
+    directory=${directory//[:\/]/-}
+    directory=${directory//@/}
+    parent="$MISE_DATA_DIR/installs/$directory"
+    shopt -s nullglob
+    install_version=${version//:/-}
+    existing=("$parent/$install_version" "$parent/$install_version"~aube~*)
+    shopt -u nullglob
+    present=0
+    for path in "${existing[@]}"; do [[ ! -e $path && ! -L $path ]] || present=1; done
+    if [[ $tool == rust && -e $RUSTUP_HOME/toolchains/$version-$rust_host ]]; then present=1; fi
+    if (( ! present )); then
+        install_locked cold "$tool@$version"
+        if [[ $tool@$version == rust@nightly-2026-11-23 ]]; then
+            "$CARGO_HOME/bin/rustup" component add --toolchain "$version-$rust_host" rustfmt || {
+                rust_failure "$version" rustfmt 'could not add component after cold install'; exit 70;
+            }
+        fi
+    fi
+    [[ $tool != rust ]] || restore_locked_rust_entry "$version" || { printf 'wrq-tools-install: cannot restore locked Rust entry %s\n' "$version" >&2; exit 70; }
+done < <(awk '
+    function emit() {
+        if (tool == "" || version == "") return
+        if (tool ~ /^cargo:/) cargo[++count] = tool "\t" version
+        else print tool "\t" version
+    }
+    /^\[\[tools\./ { emit(); tool=$0; sub(/^\[\[tools\./, "", tool); sub(/\]\]$/, "", tool); gsub(/^"|"$/, "", tool); version=""; next }
+    /^version = / && version == "" { version=$0; sub(/^version = "/, "", version); sub(/"$/, "", version) }
+    END { emit(); for (i = 1; i <= count; i++) print cargo[i] }
+' mise.lock)
+entries=$(selected) || { echo 'wrq-tools-install: cannot resolve locked downloads' >&2; exit 70; }
+while IFS=$'\t' read -r id version path; do
+    [[ -n $id ]] || continue
+    case $id in
+        playwright-chromium) expected="$MISE_DATA_DIR/installs/npm-playwright-core/$version" ;;
+        quint-evaluator) expected="$MISE_DATA_DIR/installs/npm-informalsystems-quint/$version" ;;
+        release-nextest) expected="$MISE_DATA_DIR/installs/github-nextest-rs-nextest/$version" ;;
+        release-llvm-cov) expected="$MISE_DATA_DIR/installs/github-taiki-e-cargo-llvm-cov/$version" ;;
+        release-crap) expected="$MISE_DATA_DIR/installs/github-minikin-cargo-crap/$version" ;;
+        release-sccache) expected="$MISE_DATA_DIR/installs/github-mozilla-sccache/$version" ;;
+        release-just) expected="$MISE_DATA_DIR/installs/github-casey-just/$version" ;;
+        rust-toolchain) expected="$MISE_DATA_DIR/installs/rust/$version" ;;
+        node-runtime) expected="$MISE_DATA_DIR/installs/node/$version" ;;
+        npm-openspec) expected="$MISE_DATA_DIR/installs/npm-fission-ai-openspec/$version" ;;
+        npm-compiler) expected="$MISE_DATA_DIR/installs/npm-typespec-compiler/$version" ;;
+        npm-http) expected="$MISE_DATA_DIR/installs/npm-typespec-http/$version" ;;
+        npm-emitter) expected="$MISE_DATA_DIR/installs/npm-martynovs-typespec-rust-api/$version" ;;
+    esac
+    suffix=${path#"$expected"}
+    if [[ $path != "$expected" ]] && ! { [[ ${downloads[$id]} == npm:* && $suffix =~ ^~aube~[0-9a-f]{16}$ ]] && [[ $path == "$expected$suffix" ]]; }; then
+        echo "$id: unexpected tool path" >&2; exit 70
+    fi
+    if ! verify_download "$id" "$version" "$path"; then
+        printf 'wrq-tools-install: refusing to repair %s@%s after verification failed (%s)\n' "$id" "$version" "$(probe_description "$id")" >&2
+        exit 70
+    fi
+    if [[ $id == rust-toolchain ]]; then
+        record_rust_parts "$version"
+    else
+        write_record "$id" "$(record_key "$version" "$path")"
+    fi
+done <<<"$entries"
+if (( ${#rust_versions[@]} )); then write_rust_manifest || exit 70; fi
+warn_postinstalls

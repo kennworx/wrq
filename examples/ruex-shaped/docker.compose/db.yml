@@ -1,0 +1,17 @@
+services:
+  db:
+    image: mirror.gcr.io/library/postgres:17-alpine
+    environment:
+      POSTGRES_USER: shaped
+      POSTGRES_PASSWORD: example-only
+      POSTGRES_DB: shaped
+    command: [postgres, -c, fsync=off, -c, synchronous_commit=off, -c, full_page_writes=off]
+    volumes:
+      - /var/lib/postgresql/data
+    healthcheck:
+      # TCP avoids the temporary Unix-socket server used while initializing.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, shaped, -d, shaped]
+      interval: 1s
+      timeout: 3s
+      retries: 120
+      start_period: 2s

@@ -1,0 +1,5 @@
+## Design
+
+Mount the generated `clientRuns` operation with the same handler used by the legacy adapter. Give it four private read permits, separate from status, list and published reads, and include them in the blocking thread limit. Reuse the buffered dispatcher so validation, the synchronous tick reply wait, response projection, serialization and size checking run off the executor. Hold the permit through that work even if the peer disconnects. Apply the ordinary private deadline while draining the request and give the completed response a fresh write deadline; admitted runs work can wait for the tick as on the legacy listener.
+
+No change to the contract, SQL, series, legacy listener or deployment. The legacy listener dispatches `/api/v1/client/runs` to the generated adapter regardless of method, before the global preflight handler. When admission is available, both listeners return 405 for `OPTIONS` on this path. Broader preflight policy remains outside this operation's move (#1743).

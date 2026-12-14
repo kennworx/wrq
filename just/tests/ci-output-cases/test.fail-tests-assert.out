@@ -1,0 +1,6 @@
+test codegen: passed in <d>
+test compilation: passed in <d>, workspace test binaries
+test tests: FAILED (exit 100) in <d>
+FAIL ci_probe::fail_assert: crates/ruex-core/tests/ci_probe.rs:28: assertion `left == right` failed: two plus one | left: 3 | right: 4
+Summary [   0.012s] 10 tests run: 9 passed, 1 failed, 174 skipped
+test: FAILED (exit 100) in <d>, log tmp/ci-test.log

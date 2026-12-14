@@ -1,0 +1,6 @@
+test codegen: passed in <d>
+test compilation: passed in <d>, workspace test binaries
+test tests: FAILED (exit 100) in <d>
+TIMEOUT ci_probe::sleeper after 9.992s
+Summary [   9.992s] 1 test run: 0 passed, 1 timed out, 183 skipped
+test: FAILED (exit 100) in <d>, log tmp/ci-test.log

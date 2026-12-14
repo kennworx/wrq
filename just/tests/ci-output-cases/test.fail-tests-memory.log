@@ -1,0 +1,6 @@
+[step 1 compile-and-test: started]
+    Starting 1 test across 1 binary
+     SIGKILL [  0.010s] wrq-core test_memory
+     Summary [  0.020s] 1 test run: 0 passed, 1 failed
+oom_kill 1
+[step 1 compile-and-test: failed (exit 100) in 1s]

@@ -1,0 +1,216 @@
+# Example: verify the guest's CPU ids and memory before using it on pve.
+allow_privileged = false
+
+[cpus]
+tla = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+general = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+# Core kind policy does not apply to the tests pool's general CPUs.
+# policy = "any" # or prefer-performance, prefer-efficiency, require-performance, require-efficiency
+# mix = true # false asks for one kind; Require always stays strict
+# Optional topology override (the complete list must cover all TLA and general CPUs):
+# topology = [{ id = 4, kind = "performance", core_id = 2, siblings = [4, 5] },...]
+# Each sibling must have the same kind, core id and complete sibling list. Admission uses them
+# only through the policy settings above. Do not uncomment the incomplete example above.
+# CPU ids 0 to 3 are reserved by the owner (decided 2026-11-17): never list them, here or in
+# a CI cpuset. 12 ids (4 to 15) are TLA-affined, 16 ids (16 to 31) general (owner, 2026-11-18): four
+# 4-CPU test jobs fit the general ids at once. Container jobs may borrow idle TLA ids as capped
+# below. TLA and Quint sizes all set may_borrow = false, so they do not borrow general ids.
+# A [cpus.jobs] table must come after every other [cpus] key, topology included:
+# [cpus.jobs]
+# gate = "prefer-performance" # job-file name overrides the host default
+
+[memory]
+total = "125GiB"
+reserve = "5GiB"
+
+# Every container job runs with at most 8 GiB, whatever its job file or compose limits declare
+# (decided 2026-11-18): over 1,000 finished jobs they declared far more than they used (`test`
+# 8 GiB for a 1.3 GiB peak, `cover` 22 GiB for 5.6 GiB), and a declaration is reserved for the whole
+# run, so large ones left the 120 GiB idle while jobs waited for memory. A job above it is admitted
+# with the cap as its memory, not refused; to go higher, raise this key (no job file can).
+[container]
+memory_cap = "8GiB"
+# When the pool cannot admit a job, lend at most eight idle TLA CPUs to exclusive container jobs.
+# Lending defaults to false and the cap to zero; a zero cap lends nothing even when enabled.
+may_borrow_tla = true
+borrow_tla_max_cpus = 8
+
+# Shared tools volume cap, used before a cold install (default 40 GiB).
+# [tools]
+# max_size = "40GiB"
+
+# A runner that stops answering: silent after 30 s, down 2 m later; a running job on it is kept
+# as lost contact for 10 m, then ends `error: host lost`.
+[contact]
+silent_after = "30s"
+down_after = "2m"
+lost_grace = "10m"
+
+# The TLA run history: the newest 50 runs of each configuration (the latest complete run and the
+# longest run are kept besides) and at most 1 GiB of stored entries and level series.
+[history]
+keep_runs = 50
+max_disk = "1GiB"
+
+# No new job is admitted while a runner's filesystem (its state directory, and the Docker root when
+# the runner can see it) has less free space than the larger of 50 GiB and 10% of its size.
+# Running jobs are left alone.
+[disk]
+min_free = "50GiB"
+min_free_percent = 10
+
+# The `[tla]` engine identities (`tlx_rev`, `jar_version`) are not written here: they change with
+# every engine pin move, so `just runner-up` computes them from the repo pins
+# (`bash just/scripts/engine-identity.sh`) and adds them when it loads this file.
+
+# `disk_cap` bounds one model check's engine data (its scratch, its recovery copy and, for Quint, its
+# emitted model together): the supervisor stops the engine there, and the job pauses (`paused: disk
+# cap`) if a complete checkpoint exists, else ends with an error. A size without the key has no cap
+# (after the disk-full of 2026-11-17). `wrq reload` applies a change to jobs admitted later.
+[sizes.small]
+cpus = 4
+memory = "15GiB"
+time_cap = "5m"
+may_borrow = false
+disk_cap = "20GiB"
+
+[sizes.medium]
+cpus = 8
+memory = "30GiB"
+time_cap = "30m"
+may_borrow = false
+disk_cap = "60GiB"
+
+[sizes.big]
+cpus = 12
+memory = "70GiB"
+time_cap = "3h"
+may_borrow = false
+disk_cap = "150GiB"
+
+# GitHub Actions CI through wrq.
+# Store the API token as a Podman secret so it is mounted at `/run/secrets/<name>` with mode 0600:
+#   printf '%s' "$GITHUB_TOKEN" | podman secret create wrq-github-token -
+#   WRQ_RUNNER_SECRETS="wrq-github-token" just runner-up
+#
+# [forges.github]
+# kind = "github"
+# organization = "kennworx"   # or repositories = ["kennworx/wrq"]
+# token_file = "/run/secrets/wrq-github-token"
+# job_label = "wrq-ci"
+# image = "ghcr.io/actions/actions-runner:latest"
+# cpu_values = [1, 2, 4, 8, 16]
+# memory_values_gib = [2, 4, 8]
+# default_cpus = 4
+# default_memory_gib = 8
+# poll_interval_secs = 5
+# accept_actors = ["martynovs"]
+# accept_branches = ["main"]
+# valid_volumes = ["cargo-registry", "sccache"]
+
+# GitLab CI through wrq.
+# Store the GitLab token (Personal, Group, or Project Access Token with `api` + `create_runner`)
+# as a Podman secret and mount it via `WRQ_RUNNER_SECRETS`:
+#   printf '%s' "$GITLAB_TOKEN" | podman secret create wrq-gitlab-token -
+#   WRQ_RUNNER_SECRETS="wrq-gitlab-token" just runner-up
+#
+# [forges.gitlab]
+# kind = "gitlab"
+# api_url = "https://gitlab.com/api/v4"
+# projects = ["group/project"]
+# token_file = "/run/secrets/wrq-gitlab-token"
+# job_label = "wrq-ci"
+# image = "registry.gitlab.com/gitlab-org/gitlab-runner:latest"
+# default_job_image = "alpine:latest"
+# cpu_values = [1, 2, 4, 8, 16]
+# memory_values_gib = [2, 4, 8]
+# default_cpus = 4
+# default_memory_gib = 8
+# poll_interval_secs = 5
+# accept_actors = ["martynovs"]
+# accept_branches = ["main"]
+# valid_volumes = ["cargo-registry", "sccache"]
+
+# Forgejo CI through wrq. wrq polls the instance for waiting jobs and runs each in a
+# `forgejo-runner one-job` container job sized by the job's `runs-on` labels. Only a job that also
+# asks for `job_label` is taken, so the daemon runner keeps every other job until the cutover.
+# Store the token and registration as Podman secrets so `just runner-up` mounts them at
+# `/run/secrets/<name>` with mode 0600 (no token is ever written here):
+#   printf '%s' "$FORGEJO_TOKEN" | podman secret create wrq-forgejo-token -
+#   podman secret create wrq-forgejo-registration /path/to/.runner
+#   WRQ_RUNNER_SECRETS="wrq-forgejo-token wrq-forgejo-registration" just runner-up
+[forges.forgejo]
+kind = "forgejo"
+api_url = "https://git.example.com/api/v1"
+# The whole instance: one request to the admin route per interval, so every repository, present and
+# future, is served and none is listed here. (`scope = "repositories"` with a `repositories` list
+# polls only those, with a token of their owner and a runner registered for them.)
+scope = "instance"
+poll_interval_secs = 2
+job_label = "wrq-ci"
+# A read-only API token of a site administrator (scopes `read:admin` for the instance poll and
+# `read:repository` to resolve CI job repository names through the API; without it, early one-job logs
+# can supply names after start), and the INSTANCE runner's
+# registration (the connections YAML of the UI, or a `.runner` file).
+token_file = "/run/secrets/wrq-forgejo-token"
+registration_file = "/run/secrets/wrq-forgejo-registration"
+# The registration secret is only the connection (url, uuid, token), so the labels are here: wrq
+# announces `job_label` and the profiles below as `<label>:docker://<job_image>`, `job_image` being
+# the image of the job container. The moving alias lets `just ci image` update its pinned content
+# without changing this config. Podman resolves the short name to localhost/wrq-job:current;
+# keep the runner's force_pull false so it uses the local image.
+job_image = "wrq-job:current"
+# The profiles a label may ask for. CPUs come from the 16 general ids, so `cpu-16` is the most one job
+# can hold (all of them); a memory above `[container] memory_cap` would be clamped to it, so a job
+# would run with less than its `mem-N` says. Raise the cap before offering more than 8 GiB.
+cpu_values = [1, 2, 4, 8, 16]
+memory_values_gib = [2, 4, 8]
+default_cpus = 4
+default_memory_gib = 8
+# The longest a task runs (the runner's `runner.timeout`), and how long wrq waits past it before it
+# stops the one-job itself. The runner's pin is the version the one-job config was written for.
+ci_cap = "3h"
+grace = "2m"
+image = "code.forgejo.org/forgejo/runner:13.2.0"
+# The container engine socket on the host (the file `just runner-up` mounts into wrq).
+docker_socket = "/run/user/1000/podman/podman.sock"
+# Optional: if your forge uses a private network, local hostname, or private CA:
+# network = "ci"
+# extra_hosts = ["git.example.com:host-gateway"]
+# ca_file = "/etc/ssl/certs/custom-ca.crt"
+# Shared read-write across every repository and concurrent job; both caches support concurrent builds.
+valid_volumes = ["cargo-registry", "sccache"]
+
+# Gitea Actions CI through wrq.
+# Store the Gitea admin API token as a Podman secret and mount it via `WRQ_RUNNER_SECRETS`:
+#   printf '%s' "$GITEA_TOKEN" | podman secret create wrq-gitea-token -
+#   WRQ_RUNNER_SECRETS="wrq-gitea-token" just runner-up
+#
+# [forges.gitea]
+# kind = "gitea"
+# api_url = "https://gitea.example.com/api/v1"
+# token_file = "/run/secrets/wrq-gitea-token"
+# job_label = "wrq-ci"
+# image = "gitea/act_runner:latest"
+# job_image = "wrq-job:current"
+# cpu_values = [1, 2, 4, 8, 16]
+# memory_values_gib = [2, 4, 8]
+# default_cpus = 4
+# default_memory_gib = 8
+# poll_interval_secs = 5
+# valid_volumes = ["cargo-registry", "sccache"]
+
+# Web UI / HTTP API / MCP OIDC authentication.
+# Store the OIDC client secret and session signing key as Podman secrets and mount them via
+# `WRQ_RUNNER_SECRETS="wrq-oidc-client-secret wrq-session-secret" just runner-up`:
+#   printf '%s' "$OIDC_CLIENT_SECRET" | podman secret create wrq-oidc-client-secret -
+#   openssl rand -hex 32 | podman secret create wrq-session-secret -
+#
+# [auth]
+# public_url = "https://wrq.example.com"
+# session_secret_file = "/run/secrets/wrq-session-secret"
+# [[auth.providers]]
+# name = "gitlab"
+# issuer = "https://gitlab.com"
+# client_id = "your-client-id"
+# client_secret_file = "/run/secrets/wrq-oidc-client-secret"

@@ -1,0 +1,35 @@
+[step 1 lock: started]
+[step 1 lock: passed in 1s]
+[step 1 openspec: started]
+33 specs and changes valid
+[step 1 openspec: passed in 1s]
+[step 1 models: started]
+Typechecking models/counter/counter.qnt
+Simulating models/counter/counter.qnt
+Model passed: models/counter/counter.qnt
+[step 1 models: passed in 1s]
+[step 1 no-docker: started]
+no test outside the e2e set reaches a real Docker
+[step 1 no-docker: passed in 1s]
+[step 1 checks: started]
+pins, formatting, large files and CI output checked
+[step 1 checks: passed in 1s]
+[step 1 clippy: started]
+    Checking wrq-core v0.1.0 (/work/crates/wrq-core)
+[step 1 clippy: passed in 2s]
+[step 1 compile-and-test: started]
+    Starting 10 tests across 2 binaries
+        PASS [   0.123s] wrq-core::ledger_tests admits_when_resources_fit
+     Summary [   0.123s] 10 tests run: 10 passed, 0 skipped
+Slowest 20 tests (seconds):
+0.123    wrq-core::ledger_tests admits_when_resources_fit
+[step 1 compile-and-test: passed in 3s]
+[step 1 crap: started]
+CRAP gate PASSED: no regressions, no new over-threshold functions
+[step 1 crap: passed in 1s]
+[step 1 coverage: started]
+Coverage floor PASSED: every function ≥90% line coverage
+[step 1 coverage: passed in 1s]
+[step 1 doc: started]
+    Documenting wrq-core v0.1.0 (/work/crates/wrq-core)
+[step 1 doc: passed in 1s]

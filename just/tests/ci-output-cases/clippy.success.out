@@ -1,0 +1,2 @@
+clippy clippy: passed in <d>, workspace, all targets
+clippy: passed in <d>, log tmp/ci-clippy.log

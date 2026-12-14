@@ -1,0 +1,20 @@
+--- replica.qnt
++++ replica_bound.qnt
+@@ -3,3 +3,3 @@
+ // both must find the same number of distinct states.
+-module replica {
++module replica_bound {
+   type Status = Normal | Changing
+@@ -44,3 +44,2 @@
+       primary(r.view) == n,
+-      nent < MAX_ENT,
+       rep' = rep.set(n, { ...r, log: r.log.append(nent) }),
+@@ -117,3 +116,2 @@
+     all {
+-      nlost < MAX_LOST,
+       rep' = rep,
+@@ -143,2 +141,4 @@
+   val ViewBounded = NODES.forall(n => rep.get(n).view <= MAX_VIEW)
++  // The bounds as a TLC constraint, as the ruex models' StateBound does, instead of guards.
++  val StateBound = nent <= MAX_ENT and nlost <= MAX_LOST
+ }

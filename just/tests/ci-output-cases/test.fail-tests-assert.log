@@ -1,0 +1,106 @@
+ Network ruex-ci-72822-1794214031_default Creating 
+ Network ruex-ci-72822-1794214031_default Creating 
+ Volume ruex-ci-72822-1794214031_exchange Creating 
+ Volume ruex-ci-72822-1794214031_exchange Creating 
+ Network ruex-ci-72822-1794214031_default Created 
+ Network ruex-ci-72822-1794214031_default Created 
+ Container ruex-ci-72822-1794214031-db-1 Creating 
+ Volume ruex-ci-72822-1794214031_exchange Created 
+ Volume ruex-ci-72822-1794214031_exchange Created 
+ Container ruex-ci-72822-1794214031-db-1 Created 
+ Container ruex-ci-72822-1794214031-db-1 Starting 
+ Container ruex-ci-72822-1794214031-db-1 Started 
+ Image ruex-ci-72822-1794214031-job-pg Building 
+ Image ruex-ci-72822-1794214031-job-pg Building 
+Sending build context to Docker daemon  2.622MB
+STEP 1/6: FROM localhost/ruex-ci:1.99.1-14-amd64
+STEP 2/6: ARG RUN
+--> Using cache e67fc15285623b468dc7742c329e61f8b593dc860aea9e6f3d0abe41cfe14e56
+--> e67fc1528562
+STEP 3/6: LABEL ruex.ci.run=${RUN}
+--> Using cache fcfa1fff083cac43f40ad35cc6682f51e6535ac6ef4fd658c14474bf81da494c
+--> fcfa1fff083c
+STEP 4/6: COPY . /work
+--> e070a09c25dc
+STEP 5/6: RUN bad="$(find /work -name target -type d -prune; find /work/.cargo -mindepth 1 ! -name config.toml; ls -d /work/.git /work/tmp /work/crates/ruex-gateway/contract         /work/crates/ruex-gateway/src/contract_types.rs /work/crates/ruex-gateway/src/contract_api.rs 2>/dev/null)";     [ -z "$bad" ] || { echo "the build context holds what .dockerignore leaves out:" >&2; echo "$bad" >&2; exit 1; }
+--> 0cfd5bd33c8f
+STEP 6/6: LABEL "com.docker.compose.image.builder"="classic"
+COMMIT docker.io/library/ruex-ci-72822-1794214031-job-pg
+--> d2305451b536
+Successfully tagged docker.io/library/ruex-ci-72822-1794214031-job-pg:latest
+d2305451b536efb3f8319f75cbe612c8c780afb19a4ec8fd02be9e40a6d294b1
+Successfully built d2305451b536
+Successfully tagged ruex-ci-72822-1794214031-job-pg
+ Image ruex-ci-72822-1794214031-job-pg Built 
+ Image ruex-ci-72822-1794214031-job-pg Built 
+ Container ruex-ci-72822-1794214031-db-1 Waiting 
+ Container ruex-ci-72822-1794214031-db-1 Healthy 
+ Container ruex-ci-72822-1794214031-job-pg-run-f2fef0807c82 Creating 
+ Container ruex-ci-72822-1794214031-job-pg-run-f2fef0807c82 Created 
+bun install v1.4.4 (38afee6c8)
+
++ @typespec/compiler@1.17.0
++ @typespec/events@0.87.0
++ @typespec/http@1.17.0
++ @typespec/openapi@1.17.0
++ @typespec/openapi3@1.17.0
++ @typespec/sse@0.87.0
++ @typespec/streams@0.87.0
+
+87 packages installed [46.00ms]
+TypeSpec compiler v1.17.0
+
+- Compiling...
+✔ Compiling
+- Running @typespec/openapi3...
+✔ @typespec/openapi3 93ms ../tmp/contract/
+
+Compilation completed successfully.
+
+[step 1 codegen: passed in 1s]
+using the server in RUEX_PG_URL; no database composed or destroyed
+   Compiling ruex-gateway v0.1.0 (/work/crates/ruex-gateway)
+   Compiling ruex-cli v0.1.0 (/work/crates/ruex-cli)
+    Finished `test` profile [unoptimized] target(s) in 49.29s
+────────────
+ Nextest run ID 55219df3-1790-40eb-8734-04320dab5720 with nextest profile: default
+    Starting 10 tests across 2 binaries (174 tests and 36 binaries skipped)
+        PASS [   0.003s] ( 1/10) ruex-core::integration ci_probe::passing_1
+        PASS [   0.003s] ( 2/10) ruex-core::integration ci_probe::passing_2
+        FAIL [   0.004s] ( 3/10) ruex-core::integration ci_probe::fail_assert
+  stdout ───
+
+    running 1 test
+    test ci_probe::fail_assert ... FAILED
+
+    failures:
+
+    failures:
+        ci_probe::fail_assert
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'ci_probe::fail_assert' (536) panicked at crates/ruex-core/tests/ci_probe.rs:28:5:
+    assertion `left == right` failed: two plus one
+      left: 3
+     right: 4
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        PASS [   0.003s] ( 4/10) ruex-core::integration ci_probe::passing_3
+        PASS [   0.003s] ( 5/10) ruex-core::integration ci_probe::passing_4
+        PASS [   0.003s] ( 6/10) ruex-core::integration ci_probe::passing_5
+        PASS [   0.003s] ( 7/10) ruex-core::integration ci_probe::passing_6
+────────────
+     Summary [   0.012s] 10 tests run: 9 passed, 1 failed, 174 skipped
+        FAIL [   0.004s] ( 3/10) ruex-core::integration ci_probe::fail_assert
+error: test run failed
+Slowest 20 tests (seconds):
+0.004    ( 3/10) ruex-core::integration ci_probe::fail_assert
+0.004    ( 3/10) ruex-core::integration ci_probe::fail_assert
+0.003    ( 1/10) ruex-core::integration ci_probe::passing_1
+0.003    ( 2/10) ruex-core::integration ci_probe::passing_2
+0.003    ( 4/10) ruex-core::integration ci_probe::passing_3
+[step 1 compile-and-test: failed (exit 100) in 50s]
+error: recipe `nextest` failed with exit code 100

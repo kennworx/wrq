@@ -1,0 +1,3 @@
+- [x] Demonstrate the run mismatch with payload reads denied.
+- [x] Store and backfill typed run facts with independent readiness and base invalidation.
+- [x] Require exact whole-Job parity with an empty allowlist and leave serving unchanged.

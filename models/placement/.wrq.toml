@@ -1,0 +1,10 @@
+[jobs.model-placement]
+kind = "quint"
+model = "placement.qnt"
+module = "placement"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"

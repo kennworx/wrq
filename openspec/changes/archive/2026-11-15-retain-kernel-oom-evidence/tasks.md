@@ -1,0 +1,8 @@
+- [x] Reproduce alone and under concurrent Docker load; prove missing runtime evidence
+- [x] Verify unprivileged cgroup access and document the bounded design on #47
+- [x] Demonstrate the retained-evidence regression fails before implementation
+- [x] Implement best-effort observation and durable per-container evidence
+- [x] Verify recovery, unavailable evidence, stop precedence and plain exit 137
+- [x] Run labelled concurrent Docker regressions and self-review
+- [x] Run clippy, the gate and format; archive the completed change
+- [x] F1: publish only complete synced snapshots; regress sync/rename failures and interrupted staging

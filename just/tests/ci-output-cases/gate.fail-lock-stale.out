@@ -1,0 +1,3 @@
+gate lock: FAILED (exit 101) in <d>
+cannot update the lock file /work/Cargo.lock because --locked was passed to prevent this
+gate: FAILED (exit 101) in <d>, log tmp/ci-gate.log

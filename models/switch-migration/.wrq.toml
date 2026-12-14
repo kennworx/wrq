@@ -1,0 +1,10 @@
+[jobs.model-switch-migration]
+kind = "quint"
+model = "switch-migration.qnt"
+module = "switch_migration"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"

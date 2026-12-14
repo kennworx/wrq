@@ -1,0 +1,20 @@
+[jobs.model-placement-lease-quint]
+kind = "quint"
+model = "placement-lease.qnt"
+module = "placement_lease"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+constraint = "resultsBound"
+engine = "tlc"
+size = "small"
+timeout = "15m"
+
+[jobs.model-placement-lease]
+kind = "tla"
+model_dir = "tla"
+spec = "PlacementLease"
+cfgs = ["PlacementLease.cfg"]
+engine = "tlc"
+size = "small"
+timeout = "30m"

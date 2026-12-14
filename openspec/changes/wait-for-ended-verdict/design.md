@@ -1,0 +1,3 @@
+## Design
+
+The first request of a standalone wait without `--replay` opts into a verdict-only response if the job already ended. The HTTP verdict reply carries the exit code and a bounded projection of the job fields used to explain the outcome; no status response is required. Docker exec checks retention on the job's runner. Both check log availability without reading output records: deliberate expiration produces a notice, while an unexpectedly missing log is a host fault. Live jobs and paused model checks continue through the existing follower. Older coordinators may ignore the opt-in and replay as before. Explicit replay and foreground `wrq run` do not opt in: `just ci` still captures full output in `tmp/ci-<recipe>.log` and reads step markers from that file.

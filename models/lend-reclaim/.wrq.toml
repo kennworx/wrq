@@ -1,0 +1,10 @@
+[jobs.model-lend-reclaim]
+kind = "quint"
+model = "lend-reclaim.qnt"
+module = "lend_reclaim"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"

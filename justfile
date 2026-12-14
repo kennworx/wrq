@@ -1,0 +1,343 @@
+mod ci 'just/ci.justfile'
+import 'just/web.justfile'
+
+# Build the page and serve the fixture API using local Docker.
+dev:
+    @bash just/scripts/dev.sh dev
+
+# Capture queue, job, hosts and ended jobs at narrow and wide widths using local Docker.
+shots:
+    @bash just/scripts/dev.sh shots
+
+# Build and operate the runner on the configured Docker host.
+runner-image tag:
+    bash just/scripts/runner.sh image {{ quote(tag) }}
+
+# Queue a fresh runner image build and runtime smoke check of HEAD; print the job id.
+runner-image-smoke:
+    @bash just/scripts/runner-image-smoke.sh
+
+# Switch the runner to a build of HEAD without stopping jobs. Verify CPU before and after (docs/pve-operator.md#verify-coordinator-cpu-after-a-deploy).
+[positional-arguments]
+runner-deploy *args:
+    bash just/scripts/runner.sh deploy "$@"
+
+runner-up:
+    bash just/scripts/runner.sh up
+
+# Restart the local Quadlet with admission held; for a pool pass its coordinator context and container.
+[positional-arguments]
+runner-restart *args:
+    bash just/scripts/runner.sh restart "$@"
+
+runner-down:
+    bash just/scripts/runner.sh down
+
+# Say whether the runner would start after a host restart (exit 0 if so).
+runner-status:
+    bash just/scripts/runner.sh status
+
+# Remove wrq-labelled Docker objects nothing uses and older than N days (default 2); --dry-run lists them.
+[positional-arguments]
+docker-clean *args:
+    @bash just/scripts/docker-clean.sh "$@"
+
+# Build the TLA checker image on the CI Docker host; jars are checksum-pinned.
+tla-image jars="":
+    bash just/scripts/tla-image.sh {{ quote(jars) }}
+
+# Build the offline Quint checker image from the matching TLA image.
+quint-image:
+    bash just/scripts/quint-image.sh
+
+# cargo-crap file excludes (globs are workspace-relative). Test code is not
+# subject to the CRAP/coverage gates: integration tests (`**/tests/**`), split-out
+# unit-test modules (`**/*_tests.rs`), examples and benches. NOTE: `**/main.rs` is
+# deliberately NOT excluded — `main` is covered end-to-end by the integration tests
+# that spawn the built binary (see the seed crate's tests/cli.rs), which is exactly
+# the coverage the per-function floor expects.
+crap_excludes := "--exclude '**/tests/**' --exclude '**/examples/**' --exclude '**/benches/**' --exclude '**/*_tests.rs' --exclude 'crates/wrq-api/src/generated/**' --exclude 'just/**'"
+
+# CRAP threshold read straight from.cargo-crap.toml (the same source cargo-crap
+# uses), so the gate predicate can't drift from the report. Falls back to 30.
+# NB: extract only the value's first integer — a stray `s/[^0-9]+//g` would
+# concatenate digits from trailing comments (`threshold = 25 # was 30` → 2530).
+crap_threshold := shell("v=$(sed -nE 's/^threshold[[:space:]]*=[[:space:]]*([0-9]+).*/\\1/p' .cargo-crap.toml 2>/dev/null | head -n1); echo ${v:-30}")
+
+# Per-function line-coverage floor (percent).
+cov_floor := "90"
+
+# Shared preamble for the coverage recipes (interpolated as `{{ cov_setup }}`):
+# ensure./tmp exists, and on toolchains whose rustc lacks llvm-tools (e.g. Homebrew
+# rust) point cargo-llvm-cov at a standalone llvm-profdata/llvm-cov if one is on PATH.
+cov_setup := '''mkdir -p tmp
+. just/scripts/ci-step.sh
+. just/scripts/ci-tools.sh
+if command -v llvm-profdata >/dev/null 2>&1; then
+  export LLVM_COV="$(command -v llvm-cov)"
+  export LLVM_PROFDATA="$(command -v llvm-profdata)"
+fi'''
+
+# List available recipes.
+default:
+    @just --list
+
+# Install the wrq client from this tree into ~/.cargo/bin.
+install:
+    WRQ_BUILD_ID="$(git rev-parse --short HEAD)" cargo install --path crates/wrq-cli --locked --force
+
+# Run the CLI, e.g. `just run --name Ada`.
+run *args:
+    @cargo run --quiet -- {{ args }}
+
+# Run tests with nextest.
+[positional-arguments]
+test *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ cov_setup }}
+    step compile-and-test run_nextest cargo nextest run --workspace "$@"
+
+# Run the real-Docker e2e set on orca:agents (Linux x86-64), using its local Docker; the run removes what the tests leave.
+[positional-arguments]
+e2e *args:
+    @bash just/scripts/e2e.sh "$@"
+
+# Check the installer against real locked Rust components in a disposable tools directory.
+e2e-rust-components ruex_lock:
+    bash just/tests/e2e-rust-components-test.sh {{ quote(ruex_lock) }}
+
+# Generate the API contract with the pinned TypeSpec tools.
+api:
+    @bash just/scripts/api.sh
+
+# Lint the workspace (pedantic + strict).
+clippy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . just/scripts/ci-step.sh
+    step clippy cargo clippy --workspace --all-targets
+
+# Format all code (run last).
+fmt:
+    cargo fmt --all
+
+# **In the gate because nothing else can see this fail.** Broken intra-doc links, a `[`Name`]`
+# pointing at a type that was renamed, a code fence rustdoc tries to compile — none of it stops
+# `cargo build`, `clippy` or the tests, so a doc rots silently between the times somebody happens to
+# run `cargo doc` by hand.
+#
+# **`--document-private-items` earns its place the moment a library crate appears**, and not
+# before. The seed is a single binary, where rustdoc has no public API to narrow to and documents
+# everything anyway — measured, by breaking a link on a private `fn` and watching the run fail
+# with the flag and without it alike. A library is the opposite: rustdoc skips private items
+# unless asked, so prose hanging off private modules goes unchecked and its links rot behind a
+# green gate. The flag is here from the start so that growing a `lib.rs` does not quietly narrow
+# what this recipe covers.
+#
+# `-D warnings` rather than reading the output: rustdoc's warnings are the whole signal, and a check
+# whose result has to be eyeballed is one that passes on a busy day.
+#
+# `[doc]` rather than letting the comment above serve: `just --list` shows only the *last*
+# comment line, so a multi-paragraph rationale renders as a sentence fragment.
+[doc("Check the docs build with no warnings.")]
+doc:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
+
+# Generate a CRAP report.
+crap:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ cov_setup }}
+    cargo llvm-cov --workspace --lcov --output-path tmp/lcov.info
+    cargo crap --lcov tmp/lcov.info {{ crap_excludes }}
+
+# Gate CRAP against the committed baseline.
+crap-ci:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ cov_setup }}
+    # Reuse an already-collected tmp/lcov.info when REUSE_LCOV is set (see `gate`).
+    if [ -z "${REUSE_LCOV:-}" ]; then
+        cargo llvm-cov --workspace --lcov --output-path tmp/lcov.info
+    fi
+    cargo crap --lcov tmp/lcov.info {{ crap_excludes }} \
+        --baseline .cargo-crap.json --format json --output tmp/crap-delta.json
+    BAD=$(jq --argjson t {{ crap_threshold }} \
+        '[.entries[] | select(.status == "regressed" or (.status == "new" and .crap > $t))] | length' \
+        tmp/crap-delta.json)
+    if [ "$BAD" -gt 0 ]; then
+        echo "CRAP gate FAILED: $BAD offending entries (regressed or new-over-threshold)"
+        jq --argjson t {{ crap_threshold }} \
+            '.entries | map(select(.status == "regressed" or (.status == "new" and .crap > $t))) | sort_by(-.crap) | .[] | {status, function, file, line, crap, cyclomatic, coverage}' \
+            tmp/crap-delta.json
+        exit 1
+    fi
+    echo "CRAP gate PASSED: no regressions, no new over-threshold functions"
+
+# Queue the short Quint typecheck and simulation job.
+models:
+    wrq run models
+
+[private]
+models-check:
+    bash just/tests/models-retry-test.sh
+    bash just/scripts/models.sh
+
+# Queue native model checks and wait for their outcomes.
+models-deep:
+    bash just/scripts/models-deep.sh
+
+# Record each model configuration's last queue outcome.
+models-results model=".":
+    node just/scripts/models-results.ts -- {{ quote(model) }}
+
+# Run the web and workspace checks in parallel.
+gate:
+    @bash just/scripts/gate-web.sh just gate-core
+
+[private]
+gate-core:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ cov_setup }}
+    # Run Stage 1 as two balanced tracks (~4 cores each = 8 cores total, avoiding
+    # oversubscription): Track A runs Rust `clippy` + `doc` (`CARGO_BUILD_JOBS=4`),
+    # while Track B runs fast checks, parallel `models` + `api-fresh`, and `checks`
+    # (`WRQ_CHECKS_JOBS=4`). Each track buffers output and replays contiguously for
+    # `ci-report.awk` before Stage 2 (`compile-and-test`) claims all 8 cores / 8 GiB.
+    stage1_non_rust() {
+        step lock bash just/scripts/lock-check.sh || return
+        step openspec bash just/scripts/openspec-check.sh || return
+        step no-docker bash just/scripts/no-docker-check.sh || return
+        step web-inputs node just/scripts/web-inputs-check.ts || return
+        step model-image-inputs node just/scripts/model-image-inputs-check.ts || return
+        step api-generated bash just/scripts/api-generated-check.sh || return
+        (WRQ_MODELS_JOBS=3 step models just models-check && step models-results node just/scripts/models-results.ts --check) >tmp/gate-models.log 2>&1 &
+        local m_pid=$!
+        (step api-fresh bash just/scripts/api-fresh-check.sh) >tmp/gate-api-fresh.log 2>&1 &
+        local a_pid=$!
+        local m_st=0 a_st=0
+        wait "$m_pid" || m_st=$?
+        wait "$a_pid" || a_st=$?
+        cat tmp/gate-models.log
+        cat tmp/gate-api-fresh.log
+        if [ "$m_st" -ne 0 ]; then return "$m_st"; fi
+        if [ "$a_st" -ne 0 ]; then return "$a_st"; fi
+        if [ -n "${WRQ_CI_RUN:-}" ]; then
+            WRQ_CHECKS_JOBS=4 step checks bash just/scripts/ci-checks.sh || return
+        fi
+    }
+    stage1_rust_lint() {
+        if [ -n "${WRQ_CI_RUN:-}" ]; then
+            CARGO_BUILD_JOBS=4 just clippy || return
+        fi
+        CARGO_BUILD_JOBS=4 step doc just doc
+    }
+    (stage1_non_rust) >tmp/gate-non-rust.log 2>&1 &
+    p_non_rust=$!
+    (stage1_rust_lint) >tmp/gate-rust-lint.log 2>&1 &
+    p_lint=$!
+    s_non_rust=0 s_lint=0
+    wait "$p_non_rust" || s_non_rust=$?
+    wait "$p_lint" || s_lint=$?
+    cat tmp/gate-non-rust.log
+    cat tmp/gate-rust-lint.log
+    if [ "$s_non_rust" -ne 0 ]; then exit "$s_non_rust"; fi
+    if [ "$s_lint" -ne 0 ]; then exit "$s_lint"; fi
+    # A FULL clean, profraw and instrumented objects both, which costs a
+    # recompile and is not optional.
+    #
+    # Dropping only the profraw is not enough, and the way it fails is a trap.
+    # `llvm-cov report` merges every instrumented object it finds, including
+    # ones an earlier build left behind — and those carry the LINE TABLE they
+    # were compiled with. After any edit that shifts lines, coverage is
+    # attributed to where code USED to be, so the report blames comments,
+    # blank lines, and `impl` headers, and functions nobody touched drop below
+    # the floor. The tell is one function reported at several different line
+    # numbers in tmp/lcov.info:
+    #
+    # grep -E '^FN:[0-9]+,.*<name>$' tmp/lcov.info | cut -d, -f1 | sort -u
+    #
+    # More than one line there means the report is measuring a mix of builds.
+    # (`clean --workspace --profraw-only` also warns the flags conflict.)
+    build_and_test() {
+        cargo llvm-cov clean --workspace || return
+        RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" LLVM_PROFILE_FILE_NAME='wrq-%p-%m.profraw' run_nextest cargo llvm-cov nextest --workspace --profile limits --no-fail-fast --no-report
+    }
+    check_crap() {
+        local target_dir
+        target_dir=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory) || return
+        target_dir=${CARGO_LLVM_COV_TARGET_DIR:-$target_dir/llvm-cov-target}
+        bash just/scripts/coverage-profiles.sh "$target_dir" || return
+        cargo llvm-cov report --lcov --output-path tmp/lcov.info && REUSE_LCOV=1 just crap-ci
+    }
+    # No test of the gate reaches a real Docker: the tests run the fake Docker, a leak fails the test that
+    # made it, and the gate's container has no socket. `just e2e` runs the tests that need a real one.
+    step compile-and-test build_and_test
+    step crap check_crap
+    step coverage env REUSE_LCOV=1 just coverage
+
+# Regenerate the committed CRAP baseline.
+crap-baseline:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ cov_setup }}
+    cargo llvm-cov --workspace --lcov --output-path tmp/lcov.info
+    cargo crap --lcov tmp/lcov.info {{ crap_excludes }} \
+        --format json --output tmp/crap-full.json
+    WS_ROOT="$(pwd)"
+    # Paths are made workspace-relative on the way in, diagnostics included.
+    # cargo-crap 0.4+ reports the files it saw in LCOV but did not analyze, by
+    # absolute path — committing that would put a developer's home directory in
+    # the repo and churn the baseline on every machine that regenerates it.
+    jq --argjson t {{ crap_threshold }} --arg ws "$WS_ROOT/" \
+        '.entries |= (map(select(.crap > $t)) | map(.file |= sub("^" + $ws; "")))
+         | if has("diagnostics") then
+               .diagnostics.lcov_only.examples |= map(sub("^" + $ws; ""))
+             | .diagnostics.source_only.examples |= map(sub("^" + $ws; ""))
+           else . end' \
+        tmp/crap-full.json > .cargo-crap.json
+    echo "Wrote .cargo-crap.json with $(jq '.entries | length' .cargo-crap.json) over-threshold entries"
+
+# Check the per-function coverage floor.
+coverage:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # GOTCHA: cargo-crap's `coverage` column is a PERCENTAGE (0-100), not a
+    # fraction — the predicate is `.coverage < 90`, NOT `< 0.90` (which would
+    # test 0.9% and pass everything).
+    {{ cov_setup }}
+    if [ -z "${REUSE_LCOV:-}" ]; then
+        cargo llvm-cov clean --workspace
+        LLVM_PROFILE_FILE_NAME='wrq-%p-%m.profraw' cargo llvm-cov nextest --workspace --profile limits --no-fail-fast --no-report
+        target_dir=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
+        target_dir=${CARGO_LLVM_COV_TARGET_DIR:-$target_dir/llvm-cov-target}
+        bash just/scripts/coverage-profiles.sh "$target_dir"
+        cargo llvm-cov report --lcov --output-path tmp/lcov.info >/dev/null
+    fi
+    cargo crap --lcov tmp/lcov.info {{ crap_excludes }} --format json --output tmp/crap-now.json >/dev/null
+    UNDER=$(jq --argjson f {{ cov_floor }} -r '[.entries[]|select(.coverage<$f)]|length' tmp/crap-now.json)
+    if [ "$UNDER" -gt 0 ]; then
+        echo "Coverage floor FAILED: $UNDER function(s) below {{ cov_floor }}%"
+        jq --argjson f {{ cov_floor }} -r '.entries[]|select(.coverage<$f)|"  \(.coverage)%  \(.function)  [\(.file|sub(".*/";""))]"' tmp/crap-now.json | sort -n
+        exit 1
+    fi
+    echo "Coverage floor PASSED: every function ≥{{ cov_floor }}% line coverage"
+
+# List source files over 30k.
+large-files:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    found=$(find crates -type f -name '*.rs' -not -path '*/target/*' -size +30k || true)
+    if [ -z "$found" ]; then
+        echo "(no source files over 30k)"
+    else
+        echo "$found" | xargs wc -lc | grep -v ' total$' | sort -rnk2 \
+            | awk '{printf "  %6s lines  %7.1f KB  %s\n",$1,$2/1024,$3}'
+    fi
+
+# Clear files from./tmp. Careful:./tmp also holds scratch that is worth keeping while a task is open.
+tmp:
+    @mkdir -p tmp
+    @find tmp -maxdepth 1 -type f -delete

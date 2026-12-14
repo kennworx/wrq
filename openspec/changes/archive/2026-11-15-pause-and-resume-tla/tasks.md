@@ -1,0 +1,6 @@
+- [x] Wait for a completed checkpoint and report its queue probe.
+- [x] Preserve host-local checkpoints and settle interrupted attempts idempotently.
+- [x] Requeue explicit resumes first with validated overrides and a new attempt identity.
+- [x] Expose CLI resume and actionable wait/OOM reporting.
+- [x] Test Docker pause/recovery, failed recovery, restarts and fresh resubmissions.
+- [x] Run clippy, gate, format and self-review; archive the change.

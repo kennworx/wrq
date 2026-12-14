@@ -1,0 +1,18 @@
+# Rust build output
+/target
+
+# Throwaway: logs, coverage artifacts, scratch, cloned reference repos
+/tmp
+/ui/node_modules
+/ui/dist
+/contracts/node_modules
+# Raw coverage profiles an instrumented binary writes where LLVM_PROFILE_FILE is unset
+*.profraw
+
+# Editor / OS cruft
+*.rs.bk
+.DS_Store
+/.vscode
+
+# Claude Code workspace (commands, skills, local settings): kept local, not committed
+/.claude

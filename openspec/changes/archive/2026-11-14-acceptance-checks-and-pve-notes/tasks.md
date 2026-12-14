@@ -1,0 +1,6 @@
+- [x] Audit #29–#32 tests against acceptance checks 1–3.
+- [x] Observe the pve-layout test fail without the example host config.
+- [x] Add named Docker groups for cross-job/sidecar inspection and queue rules.
+- [x] Extend the existing client outcome/interrupt tests with labelled cleanup.
+- [x] Add the pve example config and operator/status notes.
+- [x] Verify named groups, clippy, gate and format; self-review and archive.

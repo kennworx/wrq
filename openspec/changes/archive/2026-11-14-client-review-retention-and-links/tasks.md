@@ -1,0 +1,5 @@
+- [x] Reproduce all three review findings with failing archive, service and CLI tests.
+- [x] Validate complete symlink chains, including cached archives and leading ./ paths.
+- [x] Preserve recorded outcomes for age/disk-floor eviction and distinguish unexpected loss.
+- [x] Report new reconnect gaps once, including records dropped before capture is appended.
+- [x] Run checks and self-review; archive the completed behavior changes.

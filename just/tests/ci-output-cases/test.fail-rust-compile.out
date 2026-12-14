@@ -1,0 +1,6 @@
+test codegen: passed in <d>
+test compilation: FAILED (exit 101) in <d>
+crates/ruex-core/tests/ci_probe.rs:63:29 E0308: mismatched types
+crates/ruex-core/tests/ci_probe.rs:63:47 E0308: mismatched types
+crates/ruex-core/tests/ci_probe.rs:63:65 E0308: mismatched types
+test: FAILED (exit 101) in <d>, log tmp/ci-test.log

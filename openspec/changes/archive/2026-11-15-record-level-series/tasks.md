@@ -1,0 +1,4 @@
+- [x] Parse live progress and record bounded transactional samples with heartbeat and resolution.
+- [x] Record memory and bounded disk measurements and tlx's reported accounted memory.
+- [x] Observe the database, retain it with checkpoints and continue it on resume.
+- [x] Exercise the real checker, pause, resume and interruption.

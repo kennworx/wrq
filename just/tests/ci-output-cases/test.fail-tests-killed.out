@@ -1,0 +1,5 @@
+test compilation: passed in <d>, workspace test binaries
+test tests: FAILED (exit 100) in <d>
+SIGKILL test_memory
+Summary [  0.020s] 1 test run: 0 passed, 1 failed
+test: FAILED (exit 100) in <d>, log tmp/ci-test.log
