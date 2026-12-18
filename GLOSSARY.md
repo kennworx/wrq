@@ -9,20 +9,20 @@ A single queue that schedules every job developers, agents, and CI need to run o
   - **B**: Build-to-attempt feed, Base image alias, Brake, Burst reservation, Bilateral capacity balance
   - **C**: Critical job, Container job, Cleaning up, CI run, CI profile, CI slot, CI cleanup owner, Compose image receipt, CPU quota helper, Compose override, Compose project name, Coverage, Claim issuance coverage, Container memory cap, CI freeze cap, Contended run, Counted use, CI container control, CPU topology, Core kind policy, Client config, Coordinator, CPU reservation, Content id, Checkpoint, CI job request, Container API proxy, CI cap, Comparable run, Capacity statement
   - **D**: Declared base image, Disk cap, Drain view, Direct lent start, Device writes
-  - **E**: Ended-job summary, Ended-job projection, Engine log file, Engine log reserve, e2e set, Exclusive-CPU cap, Expected CPU use, Engine identity, Estimate, Expected start, Exit note
+  - **E**: Elastic group, Elastic host, Ended-job summary, Ended-job projection, Engine log file, Engine log reserve, e2e set, Exclusive-CPU cap, Expected CPU use, Engine identity, Estimate, Expected start, Exit note
   - **F**: Foreground lease, Fenced successor, Fake Docker, Freeze, Freeze-ready, Forge name, Forge kind, Forge adapter, Forgejo handle, Forgejo scope, Forge source, Forgejo job source, Forgejo actor, Forgejo claim refusal, Forgejo task conclusion, Forgejo poll, Forgejo reach
   - **G**: Generic job image
-  - **H**: Host image report, Hold, Home CPUs, Host config, Host, Host state, Host-loss CPU hold, Host load, Host pressure, Historical CPU peak, History estimate, History cap, Host totals, HTTP route cost report
+  - **H**: Host enrollment, Host image report, Hold, Home CPUs, Host config, Host, Host state, Host-loss CPU hold, Host load, Host pressure, Historical CPU peak, History estimate, History cap, Host totals, HTTP route cost report
   - **I**: Image build, Image build generation, Image teardown grace, Image use, Image-use coverage, Image retention inputs, Image sweep, Image sweep reservation, Image prune fence, Install script, Instance id
   - **J**: Job, Job owner label, Job kind, Job file, Job tree, Job image cleanup preview, Job image cleanup apply, Job quota, Job environment, Job reference, Job label, Job meter, Job group
   - **K**: Kernel OOM evidence, Known-good build pin
   - **L**: Launch authorization, Log cursor, Log window, Lent pool, Load freeze, Ledger, Lost contact, Lent pool load, Level series
   - **M**: MCP server, Mgr identity, Manager credential, Main gate publisher, Metric store, Measured demand, Model non-start fence, Model
   - **O**: Outcome, Overload freeze, Overrun margin, Overcommit ratio, Overtake, Overbooking, Original selection, One-job no-task report, Observation
-  - **P**: Peer allowlist, Peer policy selector, Placement lease, Placement preparation, Placement take-back, Placement expiry enforcer, Private replay backend, Preparation refusal, Pre-schema ledger backup, Privileged service, Prepared image claim, Pool intake reservation epoch, Priority, Pool, Placement generation, Pool load, Platform contract, Pause kind, Probe, Pool job source, Progress, Progress panel, Poll round
+  - **P**: Peer allowlist, Peer policy selector, Peer queue, Placement lease, Placement preparation, Placement take-back, Placement expiry enforcer, Private replay backend, Preparation refusal, Pre-schema ledger backup, Privileged service, Prepared image claim, Pool intake reservation epoch, Priority, Pool, Placement generation, Pool load, Platform contract, Pause kind, Probe, Pool job source, Progress, Progress panel, Poll round
   - **Q**: Quiet moment, Queue hold, Queue snapshot
-  - **R**: Rerun on loss, Replay cursor, Runner stop, Recovering, Runner launcher, Runner handover record, Runner version fetch credential, Runner version candidate, Runner update check, Runner update hold, Runner update ledger backup, Runner update intent, Runner update rollback, Runner image smoke check, Reserve, Reclaim, Reclaim deadline, Runner usage minute, Run figures, Ramp, Refused run, Runner registration, Registration reference, Run comparison, Runner fact, Run history, Run entry, Runner use
-  - **S**: Supervisor, Settlement grant, Startup step, Staged runner version, Schema-changing runner version, Step, Sidecar, Selected job image, Start number, Slot, Size, Split job, Sample, State volume size, State split, Staged borrower, Start confirmation deadline, Start confirmation fence
+  - **R**: Rerun on loss, Replay cursor, Runner stop, Recovering, Runner launcher, Runner handover record, Runner version fetch credential, Runner version candidate, Runner update check, Runner update hold, Runner update ledger backup, Runner update intent, Runner update rollback, Runner image smoke check, Reserve, Reclaim, Reclaim deadline, Runner usage minute, Run figures, Ramp, Refused run, Runner endpoint identity, Runner registration, Registration reference, Run comparison, Runner fact, Run history, Run entry, Runner use
+  - **S**: Site, Spill order, Steal claim, Steal placeholder, Supervisor, Settlement grant, Startup step, Staged runner version, Schema-changing runner version, Step, Sidecar, Selected job image, Start number, Slot, Size, Split job, Sample, State volume size, State split, Staged borrower, Start confirmation deadline, Start confirmation fence
   - **T**: Tools volume, Tools namespace, Tmpfs reservation, Tests pool, Typical duration, Thread CPU report
   - **U**: Upkeep identity fence, Unsettled volume-name reservation, Usage profile
   - **V**: Version switch, Volume margin
@@ -109,6 +109,24 @@ capacity limits. This is separate from the pool's list of hosts.
 **Peer policy selector**:
 An opaque reference to a project or job for a peer's accept policy, scoped to the two mgrs.
 It is not the local name or worktree path.
+
+**Peer queue**:
+The filtered view of a site's stealable waiting jobs that the owner site pushes (snapshot on reconnect, deltas, and heartbeats) to one allowlisted peer; it expires as stale if the owner stops pushing.
+Entries carry display names (`project` as canonical forge URL + full project path, `job_name`, optional `branch`) and resource specs, never local worktree paths, owner labels, tokens, or hostnames.
+
+**Site**:
+One owner's mgr with its hosts. A friend's mgr is a peer site.
+_Avoid_: Cluster, region (except when referring to a cloud region)
+
+**Spill order**:
+The configurable order of destinations for a waiting job (default: local hosts, then stealing by peer sites, then elastic hosts).
+
+**Steal claim**:
+A site's request to take one entry from a peer queue. The owner site grants at most one claim per entry.
+
+**Steal placeholder**:
+The local host ledger item that reserves capacity for a steal before the claim and tracks its stages until the stolen attempt ends (after confirmed cleanup) or the steal is released.
+_Avoid_: Borrower, lent job (these are the tests-pool lending terms)
 
 **Manager credential**:
 A private file-backed secret the coordinator checks for cross-worktree cancel, pause and resume,
@@ -757,6 +775,16 @@ _Avoid_: Scheduler, master, leader
 The set of hosts the queue places jobs across.
 _Avoid_: Cluster, fleet
 
+**Elastic group**:
+A configured set of cloud hosts the coordinator grows and shrinks.
+
+**Elastic host**:
+A host of an elastic group. It is enrolled at runtime and removed only after it drains.
+_Avoid_: Node, instance (except when referring to the cloud VM)
+
+**Host enrollment**:
+Admitting a host of an elastic group at runtime with a verified enrollment credential (such as a GCE instance identity JWT).
+
 **State split**:
 Offline preparation of separate coordinator and runner state from a combined snapshot. The coordinator
 keeps the queue, ledger and history; the runner keeps its instance identity and attempt files.
@@ -1031,6 +1059,9 @@ A per-job Unix socket for Forgejo one-job. It reads the job's current published 
 
 **Forgejo reach**:
 What the one-job and the containers its runner creates need to reach an instance with a private name and CA, set by the `network`, `extra_hosts` and `ca_file` keys of `[forgejo]`: the network the one-job joins, `--add-host` options, and the CA mounted read-only with the variables that make the runner, Node and git trust it.
+
+**Runner endpoint identity**:
+A runner's stable iroh public key. The coordinator binds it to a host in the pool file or at enrollment; the runner proves it on every connection.
 
 **Runner registration**:
 The secret that says which Forgejo runner a CI job's one-job is: the `server.connections` YAML the Forgejo
