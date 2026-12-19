@@ -190,14 +190,14 @@ pub(crate) fn remove_by_id(id: &str) -> Result<()> {
 }
 
 fn prune_stale_dangling() -> Result<()> {
-    let args = docker::words(&["image", "prune", "--force", "--filter", "until=24h"]);
+    let args = docker::words(&["image", "prune", "--force", "--filter", "until=3h"]);
     docker::with_read_deadline(Duration::from_secs(docker::READ_BOUND), || {
         docker::command_within(docker::READ_BOUND, &args).map(|_| ())
     })
 }
 
 fn remove_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
-    let mut args = docker::words(&["image", "rm", "--no-prune"]);
+    let mut args = docker::words(&["image", "rm"]);
     args.extend(ids.into_iter().map(str::to_owned));
     // Do not cancel writes on stop. A timeout bounds the CLI, not the daemon;
     // the durable claim reservation remains if the command does not succeed.

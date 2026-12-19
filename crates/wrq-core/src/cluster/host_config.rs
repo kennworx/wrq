@@ -1355,7 +1355,7 @@ const fn default_image_job_min_age() -> u64 {
 }
 
 const fn default_image_prepared_min_age() -> u64 {
-    24 * 60 * 60
+    3 * 60 * 60
 }
 
 const fn default_image_teardown_grace() -> u64 {

@@ -160,7 +160,7 @@ fn declared_base_image_retention_has_its_own_limit() {
     assert_eq!(config.image_keep_base_versions, 5);
     assert_eq!(config.image_keep_versions, 2);
     assert_eq!(config.image_sweep_interval_secs, 600);
-    assert_eq!(config.image_prepared_min_age_secs, 86_400);
+    assert_eq!(config.image_prepared_min_age_secs, 10_800);
     assert_eq!(config.image_count_warn, 300);
     assert_eq!(config.image_inspect_batch.get(), 100);
     assert_eq!(config.image_job_min_age_secs, 3600);

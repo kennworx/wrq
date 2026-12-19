@@ -434,13 +434,13 @@ pub(crate) async fn dangling_image_ids(socket: &Path, bound: Duration) -> io::Re
     Ok(items.into_iter().map(|item| item.id).collect())
 }
 
-/// Removes an image by ID via `DELETE /images/{id}?noprune=true`.
+/// Removes an image by ID via `DELETE /images/{id}`, pruning newly orphaned untagged parent layers.
 pub(crate) async fn delete_image(
     socket: &Path,
     id: &str,
     bound: Duration,
 ) -> io::Result<StatusCode> {
-    let path = format!("/images/{id}?noprune=true");
+    let path = format!("/images/{id}");
     let (status, bytes) = timed_request(
         socket,
         Method::DELETE,
