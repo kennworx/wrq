@@ -22,6 +22,27 @@ model ElasticGroupTarget {
   reason: string;
 }
 
+model PeerQueueEntry {
+  entry_id: string;
+  project: string;
+  job_name: string;
+  branch?: string;
+  kind: string;
+  platform: string;
+  cpus: uint32;
+  memory_mib: uint64;
+  timeout_secs: uint64;
+  wait_secs: uint64;
+}
+
+model PeerQueueView {
+  peer_id: string;
+  peer_name: string;
+  stale: boolean;
+  last_fresh_ms: uint64;
+  entries: PeerQueueEntry[];
+}
+
 model Status {
   recovering: uint64 | null;
   queue_hold: QueueHold | null;
@@ -29,6 +50,7 @@ model Status {
   usage: string | null;
   startup_fallback?: string | null;
   elastic_targets?: ElasticGroupTarget[];
+  peer_queues?: PeerQueueView[];
 }
 
 model DiskSpace {

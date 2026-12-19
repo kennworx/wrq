@@ -1,8 +1,7 @@
 use crate::{
     peer_link::{
         decode_policy_reply, decode_queue_sync_reply, encode_peer_frame, PeerHandler, PeerLink,
-        PeerRpcReply, PeerRpcRequest, QueueSyncAck, QueueSyncEntry, QueueSyncSnapshot, PEER_ALPN,
-        PEER_CALL_FAILED, PEER_MAX_RPC_BYTES,
+        PeerRpcReply, PeerRpcRequest, PEER_ALPN, PEER_CALL_FAILED, PEER_MAX_RPC_BYTES,
     },
     pool_config::IrohRelayConfig,
     runner_iroh::build_iroh_endpoint_with_alpns,
@@ -16,13 +15,15 @@ use std::{
         Arc, Mutex,
     },
 };
-use wrq_api::peer::types::{Kind as PeerKind, PolicySummary};
+use wrq_api::peer::types::{
+    Kind as PeerKind, PolicySummary, QueueSyncAck, QueueSyncEntry, QueueSyncKind, QueueSyncPush,
+};
 
 struct StubPeerHandler {
     calls: AtomicUsize,
     fail_policy: bool,
     fail_sync: bool,
-    received_snapshots: Mutex<Vec<(EndpointId, QueueSyncSnapshot)>>,
+    received_snapshots: Mutex<Vec<(EndpointId, QueueSyncPush)>>,
 }
 
 impl StubPeerHandler {
@@ -61,16 +62,13 @@ impl PeerHandler for StubPeerHandler {
         })
     }
 
-    fn queue_sync(&self, caller: EndpointId, snapshot: QueueSyncSnapshot) -> Result<QueueSyncAck> {
+    fn queue_sync(&self, caller: EndpointId, push: QueueSyncPush) -> Result<QueueSyncAck> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.fail_sync {
             bail!("internal secret diagnostic");
         }
-        let seq = snapshot.seq;
-        self.received_snapshots
-            .lock()
-            .unwrap()
-            .push((caller, snapshot));
+        let seq = push.seq;
+        self.received_snapshots.lock().unwrap().push((caller, push));
         Ok(QueueSyncAck {
             applied_seq: seq,
             needs_snapshot: false,
@@ -117,8 +115,9 @@ async fn peer_link_round_trips_policy_and_queue_sync_with_mutual_allowlist() {
     assert!(!policy.privileged);
 
     // 2. Owner-pushed queue_sync snapshot round-trip A -> B.
-    let snapshot = QueueSyncSnapshot {
+    let snapshot = QueueSyncPush {
         seq: 1,
+        kind: QueueSyncKind::Snapshot,
         entries: vec![QueueSyncEntry {
             entry_id: "ent-001".to_owned(),
             project: "https://github.com/kennworx/wrq".to_owned(),
@@ -131,6 +130,7 @@ async fn peer_link_round_trips_policy_and_queue_sync_with_mutual_allowlist() {
             timeout_secs: 600,
             wait_secs: 35,
         }],
+        removed_entry_ids: Vec::new(),
     };
     let ack = peer_a
         .push_queue_sync(peer_b.addr(), snapshot.clone())
@@ -220,9 +220,11 @@ async fn peer_link_rejects_unallowlisted_wrong_alpn_and_sanitizes_failures() {
     let sync_err = allowed
         .push_queue_sync(
             server.addr(),
-            QueueSyncSnapshot {
+            QueueSyncPush {
                 seq: 1,
+                kind: QueueSyncKind::Snapshot,
                 entries: Vec::new(),
+                removed_entry_ids: Vec::new(),
             },
         )
         .await
@@ -250,8 +252,9 @@ async fn peer_link_rejects_unallowlisted_wrong_alpn_and_sanitizes_failures() {
     raw_ep.close().await;
 
     // 6. Outbound frame cap rejects payloads exceeding 16 MiB, and reply decoders reject mismatched variants.
-    let huge = PeerRpcRequest::QueueSync(QueueSyncSnapshot {
+    let huge = PeerRpcRequest::QueueSync(QueueSyncPush {
         seq: 1,
+        kind: QueueSyncKind::Snapshot,
         entries: vec![QueueSyncEntry {
             entry_id: "x".repeat(PEER_MAX_RPC_BYTES + 1),
             project: "p".into(),
@@ -264,6 +267,7 @@ async fn peer_link_rejects_unallowlisted_wrong_alpn_and_sanitizes_failures() {
             timeout_secs: 60,
             wait_secs: 0,
         }],
+        removed_entry_ids: Vec::new(),
     });
     assert!(encode_peer_frame(&huge).is_err());
     assert!(

@@ -2462,6 +2462,13 @@ fn route(request: &LegacyRequest, context: &ContextData) -> Result<serde_json::V
         {
             status["elastic_targets"] = serde_json::json!(targets);
         }
+        if let Some(peers) = snapshot
+            .as_ref()
+            .filter(|snapshot| !snapshot.peer_queues.is_empty())
+            .map(|snapshot| &snapshot.peer_queues)
+        {
+            status["peer_queues"] = serde_json::json!(peers);
+        }
         return Ok(status);
     }
     if let Some(history) = history_route(context, method, path, &query)? {

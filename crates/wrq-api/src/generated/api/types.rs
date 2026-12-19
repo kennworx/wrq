@@ -87,6 +87,13 @@ pub struct Status {
         skip_serializing_if = "Option::is_none"
     )]
     pub elastic_targets: Option<Vec<ElasticGroupTarget>>,
+    #[schema(value_type = Vec<PeerQueueView>, required = false)]
+    #[serde(
+        rename = "peer_queues",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub peer_queues: Option<Vec<PeerQueueView>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -123,6 +130,45 @@ pub struct ElasticGroupTarget {
     pub dry_run: bool,
     #[serde(rename = "reason")]
     pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PeerQueueView {
+    #[serde(rename = "peer_id")]
+    pub peer_id: String,
+    #[serde(rename = "peer_name")]
+    pub peer_name: String,
+    #[serde(rename = "stale")]
+    pub stale: bool,
+    #[serde(rename = "last_fresh_ms")]
+    pub last_fresh_ms: u64,
+    #[serde(rename = "entries")]
+    pub entries: Vec<PeerQueueEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PeerQueueEntry {
+    #[serde(rename = "entry_id")]
+    pub entry_id: String,
+    #[serde(rename = "project")]
+    pub project: String,
+    #[serde(rename = "job_name")]
+    pub job_name: String,
+    #[schema(value_type = String, required = false)]
+    #[serde(rename = "branch", default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(rename = "kind")]
+    pub kind: String,
+    #[serde(rename = "platform")]
+    pub platform: String,
+    #[serde(rename = "cpus")]
+    pub cpus: u32,
+    #[serde(rename = "memory_mib")]
+    pub memory_mib: u64,
+    #[serde(rename = "timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(rename = "wait_secs")]
+    pub wait_secs: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]

@@ -86,6 +86,13 @@ impl Status for Api {
                 {
                     value["elastic_targets"] = serde_json::json!(targets);
                 }
+                if let Some(peers) = snapshot
+                    .as_ref()
+                    .filter(|snapshot| !snapshot.peer_queues.is_empty())
+                    .map(|snapshot| &snapshot.peer_queues)
+                {
+                    value["peer_queues"] = serde_json::json!(peers);
+                }
                 serde_json::from_value(value).map_err(|error| refuse(error.into()))
             },
         ))

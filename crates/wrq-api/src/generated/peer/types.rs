@@ -60,37 +60,6 @@ fn double_option<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CapacityReply {
-    #[serde(rename = "free")]
-    pub free: Vec<Capacity>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Capacity {
-    #[serde(rename = "kind")]
-    pub kind: Kind,
-    #[serde(rename = "platform")]
-    pub platform: String,
-    #[serde(rename = "cpus")]
-    pub cpus: u32,
-    #[serde(rename = "memory_mib")]
-    pub memory_mib: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Kind {
-    #[serde(rename = "container")]
-    Container,
-    #[serde(rename = "tla")]
-    Tla,
-    #[serde(rename = "quint")]
-    Quint,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Query {}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Accepted {
     /// Opaque identity scoped to the executing mgr.
     #[serde(rename = "host_id")]
@@ -192,6 +161,16 @@ pub struct Attempt {
 impl Attempt {
     pub const ATTEMPT_ID_DESCRIPTION: &'static str =
         r#"Opaque attempt identity scoped to the authenticated origin mgr, not a job name."#;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    #[serde(rename = "container")]
+    Container,
+    #[serde(rename = "tla")]
+    Tla,
+    #[serde(rename = "quint")]
+    Quint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,4 +294,93 @@ pub struct PolicySummary {
     pub forge_jobs: bool,
     #[serde(rename = "privileged")]
     pub privileged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Query {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueSyncAck {
+    /// Highest contiguous sequence number applied by the receiver.
+    #[serde(rename = "applied_seq")]
+    pub applied_seq: u64,
+    /// True when the receiver detected a sequence gap or staleness and needs a fresh snapshot.
+    #[serde(rename = "needs_snapshot")]
+    pub needs_snapshot: bool,
+}
+
+impl QueueSyncAck {
+    pub const APPLIED_SEQ_DESCRIPTION: &'static str =
+        r#"Highest contiguous sequence number applied by the receiver."#;
+    pub const NEEDS_SNAPSHOT_DESCRIPTION: &'static str = r#"True when the receiver detected a sequence gap or staleness and needs a fresh snapshot."#;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueSyncPush {
+    /// Monotonic per-peer sequence number.
+    #[serde(rename = "seq")]
+    pub seq: u64,
+    #[serde(rename = "kind")]
+    pub kind: QueueSyncKind,
+    /// Full filtered snapshot (for snapshot) or added/updated entries (for delta); empty for heartbeat.
+    #[serde(rename = "entries")]
+    pub entries: Vec<QueueSyncEntry>,
+    /// Opaque entry IDs removed since the previous sequence (for delta); empty otherwise.
+    #[serde(rename = "removed_entry_ids")]
+    pub removed_entry_ids: Vec<String>,
+}
+
+impl QueueSyncPush {
+    pub const SEQ_DESCRIPTION: &'static str = r#"Monotonic per-peer sequence number."#;
+    pub const ENTRIES_DESCRIPTION: &'static str = r#"Full filtered snapshot (for snapshot) or added/updated entries (for delta); empty for heartbeat."#;
+    pub const REMOVED_ENTRY_IDS_DESCRIPTION: &'static str =
+        r#"Opaque entry IDs removed since the previous sequence (for delta); empty otherwise."#;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueueSyncKind {
+    #[serde(rename = "snapshot")]
+    Snapshot,
+    #[serde(rename = "delta")]
+    Delta,
+    #[serde(rename = "heartbeat")]
+    Heartbeat,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueSyncEntry {
+    /// Opaque per-peer entry identity; never a local path or internal host label.
+    #[serde(rename = "entry_id")]
+    pub entry_id: String,
+    /// Canonical forge URL + full project path (e.g. `https://github.com/kennworx/wrq`), or bare project name when no remote exists.
+    #[serde(rename = "project")]
+    pub project: String,
+    /// Display job name from the job declaration.
+    #[serde(rename = "job_name")]
+    pub job_name: String,
+    /// Optional git branch display name.
+    #[serde(rename = "branch", default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(rename = "kind")]
+    pub kind: Kind,
+    #[serde(rename = "platform")]
+    pub platform: String,
+    #[serde(rename = "cpus")]
+    pub cpus: u32,
+    #[serde(rename = "memory_mib")]
+    pub memory_mib: u64,
+    #[serde(rename = "timeout_secs")]
+    pub timeout_secs: u64,
+    /// Coarse wait age in seconds.
+    #[serde(rename = "wait_secs")]
+    pub wait_secs: u64,
+}
+
+impl QueueSyncEntry {
+    pub const ENTRY_ID_DESCRIPTION: &'static str =
+        r#"Opaque per-peer entry identity; never a local path or internal host label."#;
+    pub const PROJECT_DESCRIPTION: &'static str = r#"Canonical forge URL + full project path (e.g. `https://github.com/kennworx/wrq`), or bare project name when no remote exists."#;
+    pub const JOB_NAME_DESCRIPTION: &'static str = r#"Display job name from the job declaration."#;
+    pub const BRANCH_DESCRIPTION: &'static str = r#"Optional git branch display name."#;
+    pub const WAIT_SECS_DESCRIPTION: &'static str = r#"Coarse wait age in seconds."#;
 }

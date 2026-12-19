@@ -83,6 +83,11 @@ pub(crate) use cluster::peer_link;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use cluster::peer_queue_sync;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use cluster::planner_bridge;
 #[cfg(test)]
 #[allow(
@@ -1161,8 +1166,13 @@ pub use model::{
 };
 pub use openbao::{fetch_kv2_from_env, OpenBaoClient, OpenBaoSpec};
 pub use peer_link::{
-    PeerHandler, PeerLink, PeerRpcReply, PeerRpcRequest, QueueSyncAck, QueueSyncEntry,
-    QueueSyncSnapshot, PEER_ALPN, PEER_CALL_FAILED, PEER_MAX_RPC_BYTES,
+    PeerHandler, PeerLink, PeerRpcReply, PeerRpcRequest, PEER_ALPN, PEER_CALL_FAILED,
+    PEER_MAX_RPC_BYTES,
+};
+pub use peer_queue_sync::{
+    canonical_project_display, opaque_entry_id, OwnerQueueCandidate, PeerQueueCache,
+    PeerQueuePublisher, PeerQueueSyncConfig, ReadOnlyPeerHandler,
+    DEFAULT_MAX_STEAL_FAILURES_PER_PEER, DEFAULT_PEER_AFTER_SECS, DEFAULT_PEER_QUEUE_STALE_SECS,
 };
 pub use planner_bridge::{
     ordered_waiting_ids, plan_state, snapshot_machine_from_ledger, snapshot_machines,

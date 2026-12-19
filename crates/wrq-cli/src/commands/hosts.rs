@@ -265,6 +265,50 @@ pub(crate) fn fetch(base: &str) -> Result<Value> {
     })
 }
 
+/// Render read-only cached peer queues for `wrq hosts` text output.
+pub(crate) fn peer_queues_text(peers: &[wrq_api::types::PeerQueueView]) -> String {
+    let mut out = String::new();
+    for peer in peers {
+        let state = if peer.stale { "stale" } else { "fresh" };
+        out.push_str(&format!(
+            "peer {} ({state}, {} queued)\n",
+            peer.peer_name,
+            peer.entries.len()
+        ));
+        for entry in &peer.entries {
+            let branch = entry
+                .branch
+                .as_deref()
+                .map_or_else(String::new, |b| format!(" ({b})"));
+            out.push_str(&format!(
+                "  {} {}{branch} {} {} {}c {}MiB cap={}s wait={}s\n",
+                entry.project,
+                entry.job_name,
+                entry.kind,
+                entry.platform,
+                entry.cpus,
+                entry.memory_mib,
+                entry.timeout_secs,
+                entry.wait_secs,
+            ));
+        }
+    }
+    out
+}
+
+fn fetch_peer_queues(base: &str, timeout: u64) -> Vec<wrq_api::types::PeerQueueView> {
+    let transport =
+        crate::http_transport::UreqTransport::new(std::time::Duration::from_secs(timeout));
+    pollster::block_on(wrq_api::client::wrq::status::send(
+        &transport,
+        base,
+        &wrq_api::client::wrq::status::Request {},
+    ))
+    .ok()
+    .and_then(|status| status.peer_queues)
+    .unwrap_or_default()
+}
+
 pub(crate) fn run(json: bool, out: &mut impl std::io::Write) -> Result<u8> {
     let settings = crate::config::effective()?;
     let base = std::env::var("WRQ_URL")
@@ -273,5 +317,12 @@ pub(crate) fn run(json: bool, out: &mut impl std::io::Write) -> Result<u8> {
         .unwrap_or(settings.url.value);
     let hosts = fetch(&base)?;
     write!(out, "{}", output(&hosts, json)?)?;
+    if !json {
+        let timeout = crate::transport::call_seconds()?;
+        let peers = fetch_peer_queues(&base, timeout);
+        if !peers.is_empty() {
+            write!(out, "{}", peer_queues_text(&peers))?;
+        }
+    }
     Ok(0)
 }

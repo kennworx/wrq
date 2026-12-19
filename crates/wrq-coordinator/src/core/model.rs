@@ -1311,6 +1311,9 @@ pub struct State {
     /// Latest dry-run elastic group sizing targets, never stored.
     #[serde(skip)]
     pub elastic_targets: Vec<wrq_api::types::ElasticGroupTarget>,
+    /// Latest read-only cached peer queues from allowlisted peer sites, never stored.
+    #[serde(skip)]
+    pub peer_queues: Vec<wrq_api::types::PeerQueueView>,
 }
 
 /// A Forgejo handle that was placed: its job, and when a poll last saw it waiting (Unix ms).

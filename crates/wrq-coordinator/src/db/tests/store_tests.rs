@@ -462,6 +462,7 @@ pub(crate) fn state() -> State {
         ci_handles: BTreeMap::new(),
         enrolled_hosts: Default::default(),
         elastic_targets: Vec::new(),
+        peer_queues: Vec::new(),
         legacy_ci: crate::forge_adapter::LegacyCi::Unassigned,
         history: None,
         service_waits: Default::default(),

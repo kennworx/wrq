@@ -39,13 +39,46 @@ enum Reason {
 
 model Query {}
 
-model Capacity {
+enum QueueSyncKind {
+  Snapshot: "snapshot",
+  Delta: "delta",
+  Heartbeat: "heartbeat",
+}
+
+model QueueSyncEntry {
+  @doc("Opaque per-peer entry identity; never a local path or internal host label.")
+  entry_id: string;
+  @doc("Canonical forge URL + full project path (e.g. `https://github.com/kennworx/wrq`), or bare project name when no remote exists.")
+  project: string;
+  @doc("Display job name from the job declaration.")
+  job_name: string;
+  @doc("Optional git branch display name.")
+  branch?: string;
   kind: Kind;
   platform: string;
   cpus: uint32;
   memory_mib: uint64;
+  timeout_secs: uint64;
+  @doc("Coarse wait age in seconds.")
+  wait_secs: uint64;
 }
-model CapacityReply { free: Capacity[]; }
+
+model QueueSyncPush {
+  @doc("Monotonic per-peer sequence number.")
+  seq: uint64;
+  kind: QueueSyncKind;
+  @doc("Full filtered snapshot (for snapshot) or added/updated entries (for delta); empty for heartbeat.")
+  entries: QueueSyncEntry[];
+  @doc("Opaque entry IDs removed since the previous sequence (for delta); empty otherwise.")
+  removed_entry_ids: string[];
+}
+
+model QueueSyncAck {
+  @doc("Highest contiguous sequence number applied by the receiver.")
+  applied_seq: uint64;
+  @doc("True when the receiver detected a sequence gap or staleness and needs a fresh snapshot.")
+  needs_snapshot: boolean;
+}
 
 model ForgeFacts {
   forge: string;
@@ -119,9 +152,9 @@ model PolicySummary {
   privileged: boolean;
 }
 
-@post @route("/capacity") op capacity(@body body: Query): CapacityReply;
 @post @route("/offer") op offer(@body body: Offer): Accepted | Refusal;
 @post @route("/renew") op renew(@body body: Renew): Grant | Refusal;
 @post @route("/status") op status(@body body: Attempt): Status | Refusal;
 @post @route("/cancel") op cancel(@body body: Attempt): Status | Refusal;
 @post @route("/policy") op policy(@body body: Query): PolicySummary;
+@post @route("/queue_sync") op queueSync(@body body: QueueSyncPush): QueueSyncAck;

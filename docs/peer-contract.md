@@ -29,7 +29,7 @@ client and irpc protocol in `crates/wrq-api/src/generated/peer`. It generates no
   Refuse a connection without a common supported ALPN before decoding requests. Never guess a version from a body.
 - Within a published major version, the irpc operation list must preserve existing enum discriminants.
   The pinned emitter sorts operations by **operation ID**, and postcard encodes their positions
-  (draft v1 order: `cancel=0`, `capacity=1`, `offer=2`, `policy=3`, `renew=4`, `status=5`).
+  (draft v1 order: `cancel=0`, `offer=1`, `policy=2`, `queue_sync=3`, `renew=4`, `status=5`).
   Once published, do not reorder, rename, delete or reuse a slot; never call a new slot without knowing the peer supports it.
   Preserve existing wire field names, types and meanings. New optional fields must work when absent and be ignored
   by old peers; do not send new enum values to a peer that cannot read them. Breaking changes need a new ALPN.
@@ -44,11 +44,11 @@ client and irpc protocol in `crates/wrq-api/src/generated/peer`. It generates no
 Only configured trusted peers may make these calls. Identify the origin and executor by their authenticated
 [mgr identities](../GLOSSARY.md#language), not by a supplied label, address or key in the body. Check the receiver's
 own allowlist, accept policy and capacity limits for every offer; local jobs come first. A policy summary and
-capacity reading are hints, not authorization, a reservation or a promise to accept.
+pushed peer queue entries are hints, not authorization, a reservation or a promise to accept.
 
 | Call | Request and reply |
 | --- | --- |
-| Capacity | Coarse free logical CPUs and MiB by kind and platform, for the caller. Entries can describe the same resources and are not additive. No queue contents or host breakdown. |
+| QueueSync | Owner-pushed `snapshot`, incremental `delta` (added/updated entries + removed entry IDs), or freshness `heartbeat` carrying monotonic `seq` and filtered stealable entries. Reply with `QueueSyncAck { applied_seq, needs_snapshot }`. No long-poll. |
 | Offer | An opaque attempt and lease ID, initial grant, kind, model size if applicable, platform, CPUs, MiB, content hash and policy facts. Reply with the held grant and opaque executing host ID, or a bounded refusal reason. A definitive refusal carries the grant recorded with the decision. |
 | Renew | The same attempt and lease plus a newer grant. Reply with the held grant or a refusal. |
 | Status | Read one attempt on its lease. Reply with state and the grant used for that report; a finished report also carries its outcome. `unexpected` is distinct from `failed` and `error`. Loss is not an execution outcome. |
@@ -61,8 +61,11 @@ or unknown mapping cannot satisfy a name restriction. For forge jobs disclose on
 repository, forge-authenticated actor, branch, event and ref. These are assertions from the authenticated
 origin; labels are not proof. Refuse an offer that cannot supply the required facts.
 
-Never disclose job names, worktree paths, owner labels, private keys, tokens, raw logs or hostnames through
-this contract. Keep refusal and outcome fields to defined values; never copy local diagnostics into them.
+For `queue_sync` entries, disclose only the opaque per-peer `entry_id`, display metadata (`project` as canonical
+forge URL + full project path, e.g. `https://github.com/kennworx/wrq`, falling back to bare project name when no
+remote exists; `job_name`; optional `branch`), `kind`, `platform`, `cpus`, `memory_mib`, `timeout_secs`, and
+coarse `wait_secs`. Never disclose local worktree paths, owner labels, private keys, tokens, raw logs, hostnames,
+host breakdowns, accept lists, or details of other peers through this contract. Keep refusal and outcome fields to defined values; never copy local diagnostics into them.
 The only permitted generated `Reply::Failed` is `Failure::Transport("peer call failed")` with that exact text.
 Sanitize before serialization; never forward `Api` errors through the generated failure conversion unchanged.
 If the boundary cannot ensure the fixed failure, abort the call without a diagnostic payload. Keep the underlying

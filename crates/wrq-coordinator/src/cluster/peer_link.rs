@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Semaphore;
-use wrq_api::peer::types::{Kind as PeerKind, PolicySummary};
+use wrq_api::peer::types::{PolicySummary, QueueSyncAck, QueueSyncPush};
 
 /// Dedicated ALPN for mgr-to-mgr peer links (distinct from runner ALPN `wrq/runner/1`).
 pub const PEER_ALPN: &[u8] = b"wrq/peer/1";
@@ -32,59 +32,16 @@ pub const PEER_CALL_FAILED: &str = "peer call failed";
 const PEER_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONCURRENT_PEER_STREAMS: usize = 32;
 
-/// One stealable waiting job entry pushed by an owner site to an allowlisted peer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueueSyncEntry {
-    /// Opaque per-peer entry identity (never a local path or internal host label).
-    pub entry_id: String,
-    /// Canonical forge URL + full project path (or bare project name when no remote exists).
-    pub project: String,
-    /// Display job name.
-    pub job_name: String,
-    /// Optional git branch display name.
-    pub branch: Option<String>,
-    /// Job kind (`container`, `tla`, or `quint`).
-    pub kind: PeerKind,
-    /// Target platform (e.g. `"linux/amd64"`).
-    pub platform: String,
-    /// Required logical CPUs.
-    pub cpus: u32,
-    /// Required memory in MiB.
-    pub memory_mib: u64,
-    /// Job timeout cap in seconds.
-    pub timeout_secs: u64,
-    /// Coarse waiting age in seconds.
-    pub wait_secs: u64,
-}
-
-/// Owner-pushed queue snapshot carrying a monotonic sequence number and filtered entries.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueueSyncSnapshot {
-    /// Monotonic per-peer sequence number.
-    pub seq: u64,
-    /// Filtered stealable waiting entries matching the receiving peer's policy.
-    pub entries: Vec<QueueSyncEntry>,
-}
-
-/// Receiver acknowledgement for an owner-pushed `queue_sync` message.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueueSyncAck {
-    /// Highest contiguous sequence number applied by the receiver.
-    pub applied_seq: u64,
-    /// Set when the receiver detected a sequence gap and needs a fresh full snapshot.
-    pub needs_snapshot: bool,
-}
-
-/// Prototype peer RPC request envelope over `wrq/peer/1` bi-streams.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Peer RPC request envelope over `wrq/peer/1` bi-streams.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PeerRpcRequest {
     /// Request the peer's read-only coarse policy summary for the authenticated caller.
     Policy,
-    /// Owner-pushed queue snapshot reconciliation (`queue_sync` push-RPC).
-    QueueSync(QueueSyncSnapshot),
+    /// Owner-pushed `queue_sync` snapshot, delta, or freshness heartbeat.
+    QueueSync(QueueSyncPush),
 }
 
-/// Prototype peer RPC reply envelope over `wrq/peer/1` bi-streams.
+/// Peer RPC reply envelope over `wrq/peer/1` bi-streams.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PeerRpcReply {
     /// Coarse read-only policy summary for the caller.
@@ -99,8 +56,8 @@ pub enum PeerRpcReply {
 pub trait PeerHandler: Send + Sync + 'static {
     /// Return the coarse read-only policy summary for `caller`.
     fn policy(&self, caller: EndpointId) -> Result<PolicySummary>;
-    /// Apply an owner-pushed `queue_sync` snapshot from `caller`.
-    fn queue_sync(&self, caller: EndpointId, snapshot: QueueSyncSnapshot) -> Result<QueueSyncAck>;
+    /// Apply an owner-pushed `queue_sync` message from `caller`.
+    fn queue_sync(&self, caller: EndpointId, push: QueueSyncPush) -> Result<QueueSyncAck>;
 }
 
 /// Bidirectional authenticated iroh peer link on ALPN `wrq/peer/1`.
@@ -171,14 +128,14 @@ impl PeerLink {
         decode_policy_reply(reply)
     }
 
-    /// Push a filtered `queue_sync` snapshot to an allowlisted peer and await its ack.
+    /// Push a filtered `queue_sync` snapshot, delta, or heartbeat to an allowlisted peer.
     pub async fn push_queue_sync(
         &self,
         peer: impl Into<EndpointAddr>,
-        snapshot: QueueSyncSnapshot,
+        push: QueueSyncPush,
     ) -> Result<QueueSyncAck> {
         let reply = self
-            .round_trip(peer.into(), &PeerRpcRequest::QueueSync(snapshot))
+            .round_trip(peer.into(), &PeerRpcRequest::QueueSync(push))
             .await?;
         decode_queue_sync_reply(reply)
     }
@@ -298,7 +255,7 @@ fn dispatch_peer_rpc(
             Ok(summary) => PeerRpcReply::Policy(summary),
             Err(_) => PeerRpcReply::Failed(PEER_CALL_FAILED.to_owned()),
         },
-        PeerRpcRequest::QueueSync(snapshot) => match handler.queue_sync(caller, snapshot) {
+        PeerRpcRequest::QueueSync(push) => match handler.queue_sync(caller, push) {
             Ok(ack) => PeerRpcReply::QueueSyncAck(ack),
             Err(_) => PeerRpcReply::Failed(PEER_CALL_FAILED.to_owned()),
         },

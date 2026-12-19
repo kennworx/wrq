@@ -447,89 +447,6 @@ pub mod peer {
         }
     }
 
-    pub mod capacity {
-        use super::*;
-
-        /// What the operation is called with: its parameters, as text, and its body.
-        #[derive(Debug, serde::Serialize, serde::Deserialize)]
-        pub struct Request {
-            pub body: crate::peer::types::Query,
-        }
-
-        pub type Answer = crate::peer::types::CapacityReply;
-
-        /// The refusals this operation lists, by status, with the body each carries.
-        #[derive(Debug, serde::Serialize, serde::Deserialize)]
-        pub enum Refusal {}
-
-        pub type Error = super::super::Error<Refusal>;
-
-        /// The HTTP request for this operation, to send as it is or to change first (sign it, say).
-        pub fn request(base: &str, input: &Request) -> Result<http::Request<Bytes>, Error> {
-            if base.contains(['?', '#']) {
-                return Err(Error::Request(
-                    "the base address has a query or a fragment: give it as scheme://host[/prefix]"
-                        .to_owned(),
-                ));
-            }
-            let mut uri = String::from(base.trim_end_matches('/'));
-            uri.push_str("/peer");
-            uri.push_str("/v1");
-            uri.push_str("/capacity");
-            let mut query = String::new();
-
-            if !query.is_empty() {
-                uri.push('?');
-                uri.push_str(&query);
-            }
-            let mut builder = http::Request::builder()
-                .method(http::Method::POST)
-                .uri(uri)
-                .header(http::header::ACCEPT, "application/json");
-
-            let body = &input.body;
-            builder = builder.header(http::header::CONTENT_TYPE, "application/json");
-            let payload = Bytes::from(
-                serde_json::to_vec(body).map_err(|error| Error::Request(error.to_string()))?,
-            );
-            builder
-                .body(payload)
-                .map_err(|error| Error::Request(error.to_string()))
-        }
-
-        /// Reads the response to this operation into its answer, or the way it failed.
-        pub async fn response(response: http::Response<ByteStream>) -> Result<Answer, Error> {
-            let (parts, body) = response.into_parts();
-            match parts.status.as_u16() {
-                200 => {
-                    let bytes = collect(body).await.map_err(Error::Transport)?;
-                    let value = serde_json::from_slice::<crate::peer::types::CapacityReply>(&bytes)
-                        .map_err(|error| decode_error(parts.status, error, &bytes))?;
-                    Ok(value)
-                }
-
-                _ => {
-                    let bytes = collect(body).await.map_err(Error::Transport)?;
-                    Err(Error::Unlisted {
-                        status: parts.status,
-                        body: bytes,
-                    })
-                }
-            }
-        }
-
-        /// Sends the request through the transport and reads the response.
-        pub async fn send<T: Transport>(
-            transport: &T,
-            base: &str,
-            input: &Request,
-        ) -> Result<Answer, Error> {
-            let request = request(base, input)?;
-            let response = transport.send(request).await.map_err(Error::Transport)?;
-            self::response(response).await
-        }
-    }
-
     pub mod offer {
         use super::*;
 
@@ -677,6 +594,89 @@ pub mod peer {
                 200 => {
                     let bytes = collect(body).await.map_err(Error::Transport)?;
                     let value = serde_json::from_slice::<crate::peer::types::PolicySummary>(&bytes)
+                        .map_err(|error| decode_error(parts.status, error, &bytes))?;
+                    Ok(value)
+                }
+
+                _ => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    Err(Error::Unlisted {
+                        status: parts.status,
+                        body: bytes,
+                    })
+                }
+            }
+        }
+
+        /// Sends the request through the transport and reads the response.
+        pub async fn send<T: Transport>(
+            transport: &T,
+            base: &str,
+            input: &Request,
+        ) -> Result<Answer, Error> {
+            let request = request(base, input)?;
+            let response = transport.send(request).await.map_err(Error::Transport)?;
+            self::response(response).await
+        }
+    }
+
+    pub mod queue_sync {
+        use super::*;
+
+        /// What the operation is called with: its parameters, as text, and its body.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub struct Request {
+            pub body: crate::peer::types::QueueSyncPush,
+        }
+
+        pub type Answer = crate::peer::types::QueueSyncAck;
+
+        /// The refusals this operation lists, by status, with the body each carries.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub enum Refusal {}
+
+        pub type Error = super::super::Error<Refusal>;
+
+        /// The HTTP request for this operation, to send as it is or to change first (sign it, say).
+        pub fn request(base: &str, input: &Request) -> Result<http::Request<Bytes>, Error> {
+            if base.contains(['?', '#']) {
+                return Err(Error::Request(
+                    "the base address has a query or a fragment: give it as scheme://host[/prefix]"
+                        .to_owned(),
+                ));
+            }
+            let mut uri = String::from(base.trim_end_matches('/'));
+            uri.push_str("/peer");
+            uri.push_str("/v1");
+            uri.push_str("/queue_sync");
+            let mut query = String::new();
+
+            if !query.is_empty() {
+                uri.push('?');
+                uri.push_str(&query);
+            }
+            let mut builder = http::Request::builder()
+                .method(http::Method::POST)
+                .uri(uri)
+                .header(http::header::ACCEPT, "application/json");
+
+            let body = &input.body;
+            builder = builder.header(http::header::CONTENT_TYPE, "application/json");
+            let payload = Bytes::from(
+                serde_json::to_vec(body).map_err(|error| Error::Request(error.to_string()))?,
+            );
+            builder
+                .body(payload)
+                .map_err(|error| Error::Request(error.to_string()))
+        }
+
+        /// Reads the response to this operation into its answer, or the way it failed.
+        pub async fn response(response: http::Response<ByteStream>) -> Result<Answer, Error> {
+            let (parts, body) = response.into_parts();
+            match parts.status.as_u16() {
+                200 => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    let value = serde_json::from_slice::<crate::peer::types::QueueSyncAck>(&bytes)
                         .map_err(|error| decode_error(parts.status, error, &bytes))?;
                     Ok(value)
                 }
@@ -889,10 +889,6 @@ pub mod peer {
             &self,
             request: cancel::Request,
         ) -> impl Future<Output = Result<cancel::Answer, cancel::Error>> + Send;
-        fn capacity(
-            &self,
-            request: capacity::Request,
-        ) -> impl Future<Output = Result<capacity::Answer, capacity::Error>> + Send;
         fn offer(
             &self,
             request: offer::Request,
@@ -901,6 +897,10 @@ pub mod peer {
             &self,
             request: policy::Request,
         ) -> impl Future<Output = Result<policy::Answer, policy::Error>> + Send;
+        fn queue_sync(
+            &self,
+            request: queue_sync::Request,
+        ) -> impl Future<Output = Result<queue_sync::Answer, queue_sync::Error>> + Send;
         fn renew(
             &self,
             request: renew::Request,
@@ -918,12 +918,6 @@ pub mod peer {
         ) -> impl Future<Output = Result<cancel::Answer, cancel::Error>> + Send {
             async move { cancel::send(&self.transport, &self.base, &request).await }
         }
-        fn capacity(
-            &self,
-            request: capacity::Request,
-        ) -> impl Future<Output = Result<capacity::Answer, capacity::Error>> + Send {
-            async move { capacity::send(&self.transport, &self.base, &request).await }
-        }
         fn offer(
             &self,
             request: offer::Request,
@@ -935,6 +929,12 @@ pub mod peer {
             request: policy::Request,
         ) -> impl Future<Output = Result<policy::Answer, policy::Error>> + Send {
             async move { policy::send(&self.transport, &self.base, &request).await }
+        }
+        fn queue_sync(
+            &self,
+            request: queue_sync::Request,
+        ) -> impl Future<Output = Result<queue_sync::Answer, queue_sync::Error>> + Send {
+            async move { queue_sync::send(&self.transport, &self.base, &request).await }
         }
         fn renew(
             &self,
@@ -980,13 +980,6 @@ pub mod peer {
             cancel::send(&self.transport, &self.base, &request).await
         }
 
-        pub async fn capacity(
-            &self,
-            request: capacity::Request,
-        ) -> Result<capacity::Answer, capacity::Error> {
-            capacity::send(&self.transport, &self.base, &request).await
-        }
-
         pub async fn offer(&self, request: offer::Request) -> Result<offer::Answer, offer::Error> {
             offer::send(&self.transport, &self.base, &request).await
         }
@@ -996,6 +989,13 @@ pub mod peer {
             request: policy::Request,
         ) -> Result<policy::Answer, policy::Error> {
             policy::send(&self.transport, &self.base, &request).await
+        }
+
+        pub async fn queue_sync(
+            &self,
+            request: queue_sync::Request,
+        ) -> Result<queue_sync::Answer, queue_sync::Error> {
+            queue_sync::send(&self.transport, &self.base, &request).await
         }
 
         pub async fn renew(&self, request: renew::Request) -> Result<renew::Answer, renew::Error> {

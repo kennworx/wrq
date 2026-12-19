@@ -1,5 +1,5 @@
-import { generatedApi, type ElasticGroupTarget, type UpdateRequest } from "./generated/apiClient";
-export type { ElasticGroupTarget };
+import { generatedApi, type ElasticGroupTarget, type PeerQueueView, type UpdateRequest } from "./generated/apiClient";
+export type { ElasticGroupTarget, PeerQueueView };
 
 /** Publication order is meaningful only within the same coordinator process. */
 export type SnapshotOrder = { epoch: string; seq: number };
@@ -344,7 +344,7 @@ export const api = {
    * `version` is the one the runner runs (absent from a runner that predates it).
    * `usage` is the line that says what the runner process uses of its own (absent where it cannot be read).
    */
-  status: () => generatedApi.status() as Promise<{ recovering: number | null; queue_hold?: QueueHold | null; version?: string; usage?: string | null; startup_fallback?: string | null; elastic_targets?: ElasticGroupTarget[] }>,
+  status: () => generatedApi.status() as Promise<{ recovering: number | null; queue_hold?: QueueHold | null; version?: string; usage?: string | null; startup_fallback?: string | null; elastic_targets?: ElasticGroupTarget[]; peer_queues?: PeerQueueView[] }>,
   /** The hold of the whole queue, and what a restart waits for. */
   queue: () => generatedApi.queue() as Promise<{ queue_hold: QueueHold | null; drain: Drain }>,
   hosts: async () => snapshotRows<Host>(await generatedApi.hostsRaw()),

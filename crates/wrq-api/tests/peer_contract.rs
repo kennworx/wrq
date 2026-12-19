@@ -90,20 +90,36 @@ fn grant(sequence: u64) -> Value {
 }
 
 message!(
-    peer_wire_capacity,
-    capacity,
-    Capacity,
-    1,
-    json!({}),
+    peer_wire_queue_sync,
+    queue_sync,
+    QueueSync,
+    3,
+    json!({
+        "seq": 1,
+        "kind": "snapshot",
+        "entries": [{
+            "entry_id": "e1",
+            "project": "https://github.com/kennworx/wrq",
+            "job_name": "gate",
+            "branch": "main",
+            "kind": "container",
+            "platform": "linux/amd64",
+            "cpus": 4,
+            "memory_mib": 4096,
+            "timeout_secs": 1800,
+            "wait_secs": 20
+        }],
+        "removed_entry_ids": []
+    }),
     Answer,
     Answer,
-    json!({"free": [{"kind": "tla", "platform": "linux/amd64", "cpus": 8, "memory_mib": 20_480}]})
+    json!({"applied_seq": 1, "needs_snapshot": false})
 );
 message!(
     peer_wire_accept,
     offer,
     Offer,
-    2,
+    1,
     offer(1),
     Answer,
     Answer,
@@ -113,7 +129,7 @@ message!(
     peer_wire_refreshed_offer,
     offer,
     Offer,
-    2,
+    1,
     offer(2),
     Answer,
     Answer,
@@ -123,7 +139,7 @@ message!(
     peer_wire_refuse,
     offer,
     Offer,
-    2,
+    1,
     offer(2),
     Refused,
     Refusal,
@@ -133,7 +149,7 @@ message!(
     peer_wire_expired_offer,
     offer,
     Offer,
-    2,
+    1,
     offer(2),
     Refused,
     Refusal,
@@ -223,7 +239,7 @@ message!(
     peer_wire_policy,
     policy,
     Policy,
-    3,
+    2,
     json!({}),
     Answer,
     Answer,

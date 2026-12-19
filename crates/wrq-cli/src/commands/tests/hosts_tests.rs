@@ -233,3 +233,51 @@ fn hosts_unknown_and_mixed_ranges() {
     assert!(crate::hosts::render(&json!({})).is_err());
     assert!(crate::hosts::render(&json!([{}])).is_err());
 }
+
+#[test]
+fn peer_queues_text_renders_fresh_and_stale_peers() {
+    let text = crate::hosts::peer_queues_text(&[
+        wrq_api::types::PeerQueueView {
+            peer_id: "peer-1".into(),
+            peer_name: "friend-lab".into(),
+            stale: false,
+            last_fresh_ms: 100_000,
+            entries: vec![wrq_api::types::PeerQueueEntry {
+                entry_id: "e1".into(),
+                project: "https://github.com/kennworx/wrq".into(),
+                job_name: "gate".into(),
+                branch: Some("main".into()),
+                kind: "container".into(),
+                platform: "linux/amd64".into(),
+                cpus: 4,
+                memory_mib: 4096,
+                timeout_secs: 1800,
+                wait_secs: 25,
+            }],
+        },
+        wrq_api::types::PeerQueueView {
+            peer_id: "peer-2".into(),
+            peer_name: "silent-site".into(),
+            stale: true,
+            last_fresh_ms: 10_000,
+            entries: vec![wrq_api::types::PeerQueueEntry {
+                entry_id: "e2".into(),
+                project: "local-proj".into(),
+                job_name: "test".into(),
+                branch: None,
+                kind: "container".into(),
+                platform: "linux/amd64".into(),
+                cpus: 2,
+                memory_mib: 2048,
+                timeout_secs: 600,
+                wait_secs: 45,
+            }],
+        },
+    ]);
+    assert!(text.contains("peer friend-lab (fresh, 1 queued)\n"));
+    assert!(text.contains(
+        "  https://github.com/kennworx/wrq gate (main) container linux/amd64 4c 4096MiB cap=1800s wait=25s\n"
+    ));
+    assert!(text.contains("peer silent-site (stale, 1 queued)\n"));
+    assert!(text.contains("  local-proj test container linux/amd64 2c 2048MiB cap=600s wait=45s\n"));
+}

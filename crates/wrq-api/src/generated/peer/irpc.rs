@@ -250,15 +250,15 @@ pub mod peer {
         #[rpc(tx = oneshot::Sender<Reply<api::cancel::Answer, api::cancel::Refusal>>)]
         #[wrap(Cancel)]
         Cancel(Wire<api::cancel::Request>, String),
-        #[rpc(tx = oneshot::Sender<Reply<api::capacity::Answer, api::capacity::Refusal>>)]
-        #[wrap(Capacity)]
-        Capacity(Wire<api::capacity::Request>, String),
         #[rpc(tx = oneshot::Sender<Reply<api::offer::Answer, api::offer::Refusal>>)]
         #[wrap(Offer)]
         Offer(Wire<api::offer::Request>, String),
         #[rpc(tx = oneshot::Sender<Reply<api::policy::Answer, api::policy::Refusal>>)]
         #[wrap(Policy)]
         Policy(Wire<api::policy::Request>, String),
+        #[rpc(tx = oneshot::Sender<Reply<api::queue_sync::Answer, api::queue_sync::Refusal>>)]
+        #[wrap(QueueSync)]
+        QueueSync(Wire<api::queue_sync::Request>, String),
         #[rpc(tx = oneshot::Sender<Reply<api::renew::Answer, api::renew::Refusal>>)]
         #[wrap(Renew)]
         Renew(Wire<api::renew::Request>, String),
@@ -280,21 +280,6 @@ pub mod peer {
             async move {
                 let reply: Reply<_, _> = client
                     .rpc(Cancel(Wire(request), "cancel".to_owned()))
-                    .await
-                    .map_err(|error| Error::Transport(TransportError::new(error)))?;
-                reply.into()
-            }
-        }
-
-        fn capacity(
-            &self,
-            request: api::capacity::Request,
-        ) -> impl Future<Output = Result<api::capacity::Answer, api::capacity::Error>> + Send
-        {
-            let client = self.0.clone();
-            async move {
-                let reply: Reply<_, _> = client
-                    .rpc(Capacity(Wire(request), "capacity".to_owned()))
                     .await
                     .map_err(|error| Error::Transport(TransportError::new(error)))?;
                 reply.into()
@@ -323,6 +308,21 @@ pub mod peer {
             async move {
                 let reply: Reply<_, _> = client
                     .rpc(Policy(Wire(request), "policy".to_owned()))
+                    .await
+                    .map_err(|error| Error::Transport(TransportError::new(error)))?;
+                reply.into()
+            }
+        }
+
+        fn queue_sync(
+            &self,
+            request: api::queue_sync::Request,
+        ) -> impl Future<Output = Result<api::queue_sync::Answer, api::queue_sync::Error>> + Send
+        {
+            let client = self.0.clone();
+            async move {
+                let reply: Reply<_, _> = client
+                    .rpc(QueueSync(Wire(request), "queue_sync".to_owned()))
                     .await
                     .map_err(|error| Error::Transport(TransportError::new(error)))?;
                 reply.into()
@@ -381,20 +381,6 @@ pub mod peer {
                         tx.send(Reply::from(api.cancel(request).await)).await.ok();
                     });
                 }
-                Message::Capacity(WithChannels { inner, tx, .. }) => {
-                    let Capacity(Wire(request), operation) = inner;
-                    tokio::spawn(async move {
-                        if operation != "capacity" {
-                            tx.send(Reply::Failed(Failure::Request(wrong_contract(
-                                &operation, "capacity",
-                            ))))
-                            .await
-                            .ok();
-                            return;
-                        }
-                        tx.send(Reply::from(api.capacity(request).await)).await.ok();
-                    });
-                }
                 Message::Offer(WithChannels { inner, tx, .. }) => {
                     let Offer(Wire(request), operation) = inner;
                     tokio::spawn(async move {
@@ -421,6 +407,23 @@ pub mod peer {
                             return;
                         }
                         tx.send(Reply::from(api.policy(request).await)).await.ok();
+                    });
+                }
+                Message::QueueSync(WithChannels { inner, tx, .. }) => {
+                    let QueueSync(Wire(request), operation) = inner;
+                    tokio::spawn(async move {
+                        if operation != "queue_sync" {
+                            tx.send(Reply::Failed(Failure::Request(wrong_contract(
+                                &operation,
+                                "queue_sync",
+                            ))))
+                            .await
+                            .ok();
+                            return;
+                        }
+                        tx.send(Reply::from(api.queue_sync(request).await))
+                            .await
+                            .ok();
                     });
                 }
                 Message::Renew(WithChannels { inner, tx, .. }) => {
