@@ -896,7 +896,17 @@ fn try_depart_if_idle<S: Store>(
     host: &str,
     events: &mut Vec<ElasticReconcileEvent>,
 ) {
-    if coordinator.host_has_active_work(host) {
+    let phase = coordinator
+        .state
+        .enrolled_hosts
+        .hosts
+        .get(host)
+        .map(crate::enrollment::EnrolledHost::effective_phase);
+    let blocked = match phase {
+        Some(ElasticHostPhase::Lost) => coordinator.host_has_live_jobs(host),
+        _ => coordinator.host_has_active_work(host),
+    };
+    if blocked {
         return;
     }
     if coordinator.depart_enrolled_host(hub, host).is_ok() {

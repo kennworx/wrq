@@ -48,3 +48,14 @@ Follow the [guarded pool restart procedure](pool-operator.md#upgrades-and-config
 Before releasing the hold, run `docker --context job2 exec wrq-runner wrq version --long` to confirm the intended build on that host, and verify the host is up in the coordinator's Hosts view. In pool mode `wrq version --runner --long` checks the coordinator, not the rebuilt host. For a pin cutover, verify the coordinator and client builds, and each eligible runner's build, loaded config, and pinned images while the hold is still in place. Release the queue hold for a controlled check of each affected model kind through the updated coordinator with a matching client. Keep all other model-job submissions blocked until those checks pass.
 
 The pool guard refuses a runner restart while its active Forgejo one-jobs would lose their filtering sockets. Do not bypass it.
+
+## Elastic cloud hosts and spot preemption
+
+Elastic VMs (such as GCE Managed Instance Group spot instances) run both `wrq-runner.container` and `wrq-watchdog.container` (`wrq placement-expiry`) so placement leases are enforced even if the VM is preempted or loses connectivity:
+
+- **Fenced placements with `rerun_on_loss = true`:** when a spot VM disappears, `ElasticReconciler` marks the host `lost` and deletes the terminated instance via `deleteInstances`, while keeping the host record in the pool until `contact_tick` completes placement take-back after the lease and grace window. The job requeues as a fenced successor on an eligible replacement host, and the dead VM is then cleanly departed (revoking its iroh identity and pruning its retired placements).
+- **Unleased placements or `rerun_on_loss = false`:** after contact grace expires, the job ends as `error: host lost` and is not automatically rerun.
+
+### Cold-start image prefetch (deferred pending E2 measurement)
+
+Boot-time prefetch of pullable job images (such as `wrq-job`) is intentionally not enabled yet: per `openspec/changes/plan-multi-site` (E2 / E7), live GCE first-job cold-start timings have not been measured on a provisioned cloud VM yet. Once E2 records baseline cold-start timings on GCE, enable boot-time image prefetch only if pull latency materially dominates VM boot and container startup.

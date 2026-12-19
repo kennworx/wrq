@@ -15,6 +15,8 @@ use std::{
 use wrq_core::{HostState, JobContact, JobId};
 use wrq_runner::{Outcome, Phase};
 
+#[path = "elastic_spot_preemption_tests.rs"]
+mod elastic_spot_preemption;
 #[path = "pool_placement_lease_tests.rs"]
 mod placement_lease;
 

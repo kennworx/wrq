@@ -252,19 +252,97 @@ pub(crate) fn sync_registered_runners<S: Store>(
     Ok(synced)
 }
 
-fn job_blocks_host_removal(job: &crate::Job, host: &str) -> bool {
+fn is_departed_elastic_host<S: Store>(coordinator: &Coordinator<S>, host: &str) -> bool {
+    coordinator
+        .state
+        .enrolled_hosts
+        .hosts
+        .get(host)
+        .is_some_and(|h| h.effective_phase() == crate::enrollment::ElasticHostPhase::Departed)
+}
+
+/// Returns `Ok(true)` if `name` is in `pool.hosts`, `Ok(false)` if `name` is a departed elastic
+/// host (clearing its start-fence entry), or an error if `name` is genuinely unknown.
+fn update_runner_capabilities<S: Store>(
+    coordinator: &mut Coordinator<S>,
+    name: &str,
+    result: &Result<RunnerReply>,
+) {
+    let Ok(reply) = result else {
+        return;
+    };
+    if reply.host.as_deref() != Some(name) {
+        return;
+    }
+    // A miss is not evidence that an eligible host lost its capability.
+    coordinator.start_fence_runners.remove(name);
+    if let Some(instance) = reply
+        .instance
+        .as_ref()
+        .filter(|_| reply.start_confirmation_fence)
+    {
+        coordinator
+            .start_fence_runners
+            .insert(name.into(), instance.clone());
+    }
+    if let Some(instance) = reply
+        .instance
+        .as_ref()
+        .filter(|_| reply.placement_settlement && reply.placement_prepare_launch)
+    {
+        coordinator
+            .lease_runners
+            .insert(name.into(), (instance.clone(), reply.placement_successors));
+    }
+    if !reply.model_dispatch_fence || reply.instance.is_some() {
+        coordinator.model_runners.insert(
+            name.into(),
+            (reply.instance.clone(), reply.model_dispatch_fence),
+        );
+    }
+    if let Some(policy) = &reply.retention_policy {
+        coordinator
+            .retention_policies
+            .insert(name.into(), policy.clone());
+    }
+}
+
+fn ensure_observed_host_present<S: Store>(
+    coordinator: &mut Coordinator<S>,
+    name: &str,
+) -> Result<bool> {
+    if coordinator
+        .state
+        .pool
+        .as_ref()
+        .is_some_and(|pool| pool.hosts.contains_key(name))
+    {
+        return Ok(true);
+    }
+    coordinator.start_fence_runners.remove(name);
+    if is_departed_elastic_host(coordinator, name) {
+        return Ok(false);
+    }
+    anyhow::bail!("unknown runner host");
+}
+
+fn job_is_live_on_host(job: &crate::Job, host: &str) -> bool {
     if job.host.as_deref() != Some(host) {
         return false;
     }
     let active_attempt = matches!(job.phase, Phase::Running | Phase::Stopping)
-        || job.cleaning_up
-        || job.host_lost_cpu_hold;
+        || (job.cleaning_up && job.phase != Phase::Ended);
     let unsettled_placement = (job.placement_preparation.is_some()
         || job.placement_lease.is_some())
         && matches!(job.phase, Phase::Queued | Phase::Running | Phase::Stopping);
     let pinned_checkpoint =
         job.phase == Phase::Paused || (job.phase != Phase::Ended && job.checkpoint.is_some());
     active_attempt || unsettled_placement || pinned_checkpoint
+}
+
+fn job_blocks_host_removal(job: &crate::Job, host: &str) -> bool {
+    job_is_live_on_host(job, host)
+        || (job.host.as_deref() == Some(host) && (job.cleaning_up || job.host_lost_cpu_hold))
 }
 
 impl<S: Store> Coordinator<S> {
@@ -307,6 +385,16 @@ impl<S: Store> Coordinator<S> {
         let targets = self.evaluate_elastic_dry_run(now_ms);
         self.elastic_dry_run.log_changes(&targets);
         self.state.elastic_targets = targets;
+    }
+
+    /// Whether `host` still owns live jobs (running/stopping attempts, unsettled placements, or
+    /// pinned checkpoints) that have not yet been fenced or settled.
+    #[must_use]
+    pub fn host_has_live_jobs(&self, host: &str) -> bool {
+        self.state
+            .jobs
+            .values()
+            .any(|job| job_is_live_on_host(job, host))
     }
 
     /// Whether `host` still owns active attempts, unsettled placements, or pinned checkpoints.
@@ -470,6 +558,22 @@ impl<S: Store> Coordinator<S> {
                 !self.host_has_active_work(host),
                 "cannot depart elastic host `{host}` while active work remains"
             );
+        } else if phase == crate::enrollment::ElasticHostPhase::Lost {
+            anyhow::ensure!(
+                !self.host_has_live_jobs(host),
+                "cannot depart lost elastic host `{host}` before its jobs are fenced or settled"
+            );
+        }
+        if phase == crate::enrollment::ElasticHostPhase::Lost {
+            for job in self.state.jobs.values_mut() {
+                if job.host.as_deref() == Some(host) && job.phase == Phase::Ended {
+                    if job.host_lost_cpu_hold {
+                        job.host_lost_cpu_hold = false;
+                        job.fault = None;
+                    }
+                    job.cleaning_up = false;
+                }
+            }
         }
         let _ = self.state.enrolled_hosts.depart(host)?;
         if let Some(hub) = hub {
@@ -479,6 +583,8 @@ impl<S: Store> Coordinator<S> {
         if let Some(pool) = self.state.pool.as_mut() {
             let _ = pool.cancel_drain(host);
             pool.hosts.remove(host);
+            pool.retired_placements
+                .retain(|_, retired| retired.host != host);
         }
         self.store.save_as(&self.state, "enroll_depart")?;
         self.unsaved = false;
@@ -941,14 +1047,16 @@ fn poll_retired_placements<S: Store>(
     }
 }
 
-fn settle_retired_placement<S: Store>(
+pub(crate) fn settle_retired_placement<S: Store>(
     coordinator: &mut Coordinator<S>,
     attempt: &str,
     result: Result<RunnerReply>,
     now: u64,
 ) -> Result<()> {
     let pool = coordinator.state.pool.as_mut().context("missing pool")?;
-    let retired = &pool.retired_placements[attempt];
+    let Some(retired) = pool.retired_placements.get(attempt) else {
+        return Ok(());
+    };
     if result.is_ok_and(|reply| {
         reply.placement_cleaned
             && reply.host.as_ref() == Some(&retired.host)
@@ -1295,13 +1403,16 @@ pub(crate) fn settle_task<S: Store>(
     if let Some(name) = id.strip_prefix("%load:") {
         // A telemetry failure does not change host contact or discard a still-fresh reading.
         if let Ok(reply) = result {
-            let host = coordinator
+            if let Some(host) = coordinator
                 .state
                 .pool
                 .as_mut()
                 .and_then(|pool| pool.hosts.get_mut(name))
-                .context("unknown runner host")?;
-            observe_load(&mut host.ledger, name, reply, now, &mut coordinator.unsaved);
+            {
+                observe_load(&mut host.ledger, name, reply, now, &mut coordinator.unsaved);
+            } else if !is_departed_elastic_host(coordinator, name) {
+                anyhow::bail!("unknown runner host");
+            }
         }
         return Ok(());
     }
@@ -1644,41 +1755,10 @@ fn observe<S: Store>(
         coordinator.retention_policies.remove(name);
         coordinator.model_runners.remove(name);
         coordinator.lease_runners.remove(name);
-        if let Ok(reply) = &result {
-            if reply.host.as_deref() == Some(name) {
-                // A miss is not evidence that an eligible host lost its capability.
-                coordinator.start_fence_runners.remove(name);
-                if let Some(instance) = reply
-                    .instance
-                    .as_ref()
-                    .filter(|_| reply.start_confirmation_fence)
-                {
-                    coordinator
-                        .start_fence_runners
-                        .insert(name.into(), instance.clone());
-                }
-                if let Some(instance) = reply
-                    .instance
-                    .as_ref()
-                    .filter(|_| reply.placement_settlement && reply.placement_prepare_launch)
-                {
-                    coordinator
-                        .lease_runners
-                        .insert(name.into(), (instance.clone(), reply.placement_successors));
-                }
-                if !reply.model_dispatch_fence || reply.instance.is_some() {
-                    coordinator.model_runners.insert(
-                        name.into(),
-                        (reply.instance.clone(), reply.model_dispatch_fence),
-                    );
-                }
-                if let Some(policy) = &reply.retention_policy {
-                    coordinator
-                        .retention_policies
-                        .insert(name.into(), policy.clone());
-                }
-            }
+        if !ensure_observed_host_present(coordinator, name)? {
+            return Ok(());
         }
+        update_runner_capabilities(coordinator, name, &result);
         let host = coordinator
             .state
             .pool
