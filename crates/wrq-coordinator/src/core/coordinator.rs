@@ -513,6 +513,7 @@ impl<S: Store> Coordinator<S> {
                 ledger: Ledger::new(config.clone()),
                 jobs: crate::jobs::Jobs::default(),
                 ci_handles: BTreeMap::new(),
+                enrolled_hosts: Default::default(),
                 legacy_ci: crate::forge_adapter::LegacyCi::Unassigned,
                 history: None,
                 service_waits: Default::default(),

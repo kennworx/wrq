@@ -36,6 +36,7 @@ fn sample_hello(host: &str, token: &str) -> Hello {
         host_config_json: None,
         platform: "linux/amd64".to_owned(),
         kinds: vec![wrq_core::JobKind::Container],
+        enrollment_credential: None,
     }
 }
 
@@ -321,6 +322,7 @@ fn iroh_bridge_and_pool_config_round_trip() {
                 secret_key: mgr_key.clone(),
                 relay: IrohRelayConfig::Disabled,
                 host_identities: host_identities.clone(),
+                enrollment: None,
             }),
             auth_token: "iroh-bridge-tok".into(),
         },
@@ -334,6 +336,7 @@ fn iroh_bridge_and_pool_config_round_trip() {
             manager_addr: hub.iroh_addr().unwrap(),
             secret_key: runner_key.clone(),
             relay: IrohRelayConfig::Disabled,
+            enrollment_credential: None,
         }),
         auth_token: "iroh-bridge-tok".into(),
         expected_cert_sha256: None,
@@ -376,6 +379,7 @@ fn iroh_bridge_and_pool_config_round_trip() {
                 secret_key: mgr_key,
                 relay: IrohRelayConfig::Disabled,
                 host_identities,
+                enrollment: None,
             }),
             auth_token: "dual-tok".into(),
         },
@@ -400,6 +404,7 @@ fn iroh_bridge_and_pool_config_round_trip() {
             manager_addr: iroh::EndpointAddr::from(SecretKey::generate().public()),
             secret_key: SecretKey::generate(),
             relay: IrohRelayConfig::Disabled,
+            enrollment_credential: None,
         }),
         auth_token: "bad".into(),
         expected_cert_sha256: None,

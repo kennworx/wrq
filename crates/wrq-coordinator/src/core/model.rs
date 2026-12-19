@@ -1293,6 +1293,12 @@ pub struct State {
     /// The Forgejo handles already placed, kept in the snapshot that holds their jobs.
     #[serde(default)]
     pub ci_handles: BTreeMap<String, CiHandle>,
+    /// Runtime-enrolled elastic hosts persisted across coordinator restarts.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::enrollment::EnrolledHosts::is_empty"
+    )]
+    pub enrolled_hosts: crate::enrollment::EnrolledHosts,
     #[serde(
         default,
         skip_serializing_if = "crate::forge_adapter::LegacyCi::unassigned"

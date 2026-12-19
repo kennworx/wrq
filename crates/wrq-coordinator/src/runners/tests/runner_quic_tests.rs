@@ -17,6 +17,7 @@ fn hello(host: &str, token: &str) -> Hello {
         host_config_json: None,
         platform: String::new(),
         kinds: Vec::new(),
+        enrollment_credential: None,
     }
 }
 

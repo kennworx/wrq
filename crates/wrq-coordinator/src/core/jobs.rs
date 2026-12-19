@@ -227,6 +227,7 @@ impl ListSnapshot {
             legacy_ci: self.legacy_ci.clone(),
             jobs: Jobs::default(),
             ci_handles: BTreeMap::new(),
+            enrolled_hosts: Default::default(),
             service_waits: BTreeMap::new(),
             history: None,
             duration_history: crate::duration_history::DurationHistory::default(),

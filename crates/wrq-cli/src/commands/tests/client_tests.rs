@@ -217,6 +217,7 @@ fn dispatch_rejects_missing_service_configs() {
             manager_iroh: None,
             iroh_key_file: None,
             iroh_relay: None,
+            enrollment_credential_file: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: None,
@@ -231,6 +232,7 @@ fn dispatch_rejects_missing_service_configs() {
             manager_iroh: None,
             iroh_key_file: None,
             iroh_relay: None,
+            enrollment_credential_file: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: None,
@@ -245,6 +247,7 @@ fn dispatch_rejects_missing_service_configs() {
             manager_iroh: None,
             iroh_key_file: None,
             iroh_relay: None,
+            enrollment_credential_file: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: Some("tok".into()),
@@ -259,6 +262,7 @@ fn dispatch_rejects_missing_service_configs() {
             manager_iroh: Some("not-an-endpoint-id".into()),
             iroh_key_file: None,
             iroh_relay: None,
+            enrollment_credential_file: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: Some("tok".into()),
@@ -283,6 +287,7 @@ fn dispatch_rejects_missing_service_configs() {
             manager_iroh: None,
             iroh_key_file: None,
             iroh_relay: None,
+            enrollment_credential_file: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: Some("tok".into()),
@@ -304,6 +309,7 @@ fn dispatch_rejects_missing_service_configs() {
             manager_iroh: Some(mgr_id.clone()),
             iroh_key_file: Some(root.path().join("runner-iroh.key")),
             iroh_relay: Some("disabled".into()),
+            enrollment_credential_file: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: Some("tok".into()),
@@ -324,6 +330,7 @@ fn dispatch_rejects_missing_service_configs() {
         None,
         None,
         None,
+        None,
         Some("tok"),
         None,
     )
@@ -339,9 +346,12 @@ fn dispatch_rejects_missing_service_configs() {
         None,
         None,
         None,
+        None,
     )
     .unwrap()
     .is_none());
+    let cred_file = root.path().join("gce.jwt");
+    std::fs::write(&cred_file, "test-jwt-token\n").unwrap();
     let default_iroh = crate::client::resolve_runner_link_options(
         root.path(),
         &parsed_cfg,
@@ -349,6 +359,7 @@ fn dispatch_rejects_missing_service_configs() {
         Some(&mgr_id),
         None,
         None,
+        Some(&cred_file),
         None,
         None,
         Some("tok"),
@@ -357,12 +368,30 @@ fn dispatch_rejects_missing_service_configs() {
     .unwrap()
     .expect("default iroh options");
     assert!(root.path().join("runner-iroh.key").is_file());
+    let iroh_opts = default_iroh.iroh.expect("iroh");
+    assert_eq!(iroh_opts.relay, wrq_coordinator::IrohRelayConfig::Default);
     assert_eq!(
-        default_iroh.iroh.expect("iroh").relay,
-        wrq_coordinator::IrohRelayConfig::Default
+        iroh_opts.enrollment_credential.as_deref(),
+        Some("test-jwt-token")
     );
-    // Coordinate pool: dynamic --listen-runners only, plain static pool, iroh-only, and dual.
+    // Missing enrollment credential file returns an error.
+    assert!(crate::client::resolve_runner_link_options(
+        root.path(),
+        &parsed_cfg,
+        None,
+        Some(&mgr_id),
+        None,
+        None,
+        Some(&root.path().join("no-such.jwt")),
+        None,
+        None,
+        Some("tok"),
+        None,
+    )
+    .is_err());
+    // Coordinate pool: dynamic --listen-runners only, plain static pool, iroh-only, elastic, and dual.
     let (dyn_pool, dyn_opts) = crate::client::resolve_coordinate_pool(
+        root.path(),
         None,
         Some("127.0.0.1:0".parse().unwrap()),
         None,
@@ -381,8 +410,15 @@ fn dispatch_rejects_missing_service_configs() {
         "[[hosts]]\nname = \"local-1\"\ncontext = \"local-1\"\nplatform = \"linux/amd64\"\nkinds = [\"container\"]\nconfig = \"host.toml\"\n",
     )
     .unwrap();
-    let (_plain, plain_quic) =
-        crate::client::resolve_coordinate_pool(Some(&plain_pool), None, None, None, None).unwrap();
+    let (_plain, plain_quic) = crate::client::resolve_coordinate_pool(
+        root.path(),
+        Some(&plain_pool),
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
     assert!(plain_quic.is_none());
 
     let runner_ep = wrq_coordinator::IrohSecretKey::generate().public();
@@ -394,13 +430,20 @@ fn dispatch_rejects_missing_service_configs() {
         ),
     )
     .unwrap();
-    let (_pool, quic_opts) =
-        crate::client::resolve_coordinate_pool(Some(&iroh_pool), None, None, None, Some("tok"))
-            .unwrap();
+    let (_pool, quic_opts) = crate::client::resolve_coordinate_pool(
+        root.path(),
+        Some(&iroh_pool),
+        None,
+        None,
+        None,
+        Some("tok"),
+    )
+    .unwrap();
     let quic_opts = quic_opts.expect("iroh pool options");
     assert!(quic_opts.listen_addr.is_none());
     assert!(quic_opts.iroh.is_some());
     let (_pool, dual_opts) = crate::client::resolve_coordinate_pool(
+        root.path(),
         Some(&iroh_pool),
         Some("127.0.0.1:0".parse().unwrap()),
         None,
@@ -411,6 +454,71 @@ fn dispatch_rejects_missing_service_configs() {
     let dual_opts = dual_opts.expect("dual pool options");
     assert!(dual_opts.listen_addr.is_some());
     assert!(dual_opts.iroh.is_some());
+
+    // Elastic group pool builds EnrollmentAuthority automatically.
+    let elastic_pool = root.path().join("elastic-pool.toml");
+    std::fs::write(
+        &elastic_pool,
+        "[mgr]\nkey_file = \"mgr.key\"\n\n[[elastic]]\nname = \"e1\"\nprovider = \"fake\"\nproject = \"p\"\nzone = \"z\"\ninstance_group = \"m\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmin_hosts = 0\nmax_hosts = 2\n",
+    )
+    .unwrap();
+    let (_epool, e_opts) = crate::client::resolve_coordinate_pool(
+        root.path(),
+        Some(&elastic_pool),
+        None,
+        None,
+        None,
+        Some("tok"),
+    )
+    .unwrap();
+    assert!(e_opts.unwrap().iroh.unwrap().enrollment.is_some());
+
+    // Persisted enrolled_hosts in state.sqlite are loaded into EnrollmentAuthority on restart.
+    let db_path = root.path().join("state.sqlite");
+    let store = wrq_coordinator::SqliteStore::open(&db_path).unwrap();
+    let mut coord = wrq_coordinator::Coordinator::open_pool(
+        store,
+        root.path().to_path_buf(),
+        wrq_core::Pool::empty(100),
+        1000,
+    )
+    .unwrap();
+    let persisted_ep = wrq_coordinator::IrohSecretKey::generate().public();
+    coord.state.enrolled_hosts.hosts.insert(
+        "vm-saved".to_owned(),
+        wrq_coordinator::EnrolledHost {
+            host: "vm-saved".to_owned(),
+            group: "e1".to_owned(),
+            endpoint_id: persisted_ep.to_string(),
+            platform: "linux/amd64".to_owned(),
+            kinds: vec![wrq_core::JobKind::Container],
+            host_config: parsed_cfg,
+            enrolled_at_secs: 1,
+            departed: false,
+        },
+    );
+    let state = coord.state.clone();
+    drop(coord);
+    let mut save_store = wrq_coordinator::SqliteStore::open(&db_path).unwrap();
+    wrq_coordinator::Store::save(&mut save_store, &state).unwrap();
+    drop(save_store);
+    let (_epool2, e_opts2) = crate::client::resolve_coordinate_pool(
+        root.path(),
+        Some(&elastic_pool),
+        None,
+        None,
+        None,
+        Some("tok"),
+    )
+    .unwrap();
+    let auth2 = e_opts2.unwrap().iroh.unwrap().enrollment.unwrap();
+    assert_eq!(
+        auth2
+            .active_identities()
+            .get(&persisted_ep)
+            .map(String::as_str),
+        Some("vm-saved")
+    );
 }
 
 #[test]

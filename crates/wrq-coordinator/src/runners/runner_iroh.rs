@@ -180,6 +180,7 @@ pub(crate) async fn bind_iroh_endpoint(
 pub(crate) async fn accept_iroh_runner(
     incoming: iroh::endpoint::Incoming,
     allowed_identities: Arc<RwLock<BTreeMap<EndpointId, String>>>,
+    enrollment: Option<Arc<crate::enrollment::EnrollmentAuthority>>,
     peers: Arc<RwLock<BTreeMap<String, PeerEntry>>>,
     ack_seqs: Arc<RwLock<BTreeMap<String, u64>>>,
     telemetry_inbox: Arc<Mutex<VecDeque<(String, SequencedTelemetryV1)>>>,
@@ -189,15 +190,19 @@ pub(crate) async fn accept_iroh_runner(
 ) -> Result<()> {
     let connection = incoming.await?;
     let remote_id = connection.remote_id();
-    let expected_host = {
+    let known_host = {
         let guard = allowed_identities
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.get(&remote_id).cloned()
     };
-    let Some(expected_host) = expected_host else {
-        connection.close(1u32.into(), b"unknown runner identity");
-        bail!("iroh runner `{remote_id}` is not in configured host identities");
+    let mode = match (known_host, enrollment.as_ref()) {
+        (Some(expected_host), auth) => IrohPeerMode::Known(expected_host, auth),
+        (None, Some(auth)) => IrohPeerMode::Enroll(auth),
+        (None, None) => {
+            connection.close(1u32.into(), b"unknown runner identity");
+            bail!("iroh runner `{remote_id}` is not in configured host identities");
+        }
     };
 
     let (mut send, mut recv) = connection.accept_bi().await?;
@@ -210,23 +215,19 @@ pub(crate) async fn accept_iroh_runner(
             hello.protocol_version
         );
     }
-    if hello.host != expected_host {
-        connection.close(1u32.into(), b"mismatched host");
-        bail!(
-            "iroh runner `{remote_id}` claimed host `{}` but is bound to `{expected_host}`",
-            hello.host
-        );
-    }
     if !bool::from(hello.auth_token.as_bytes().ct_eq(auth_token.as_bytes())) {
         connection.close(1u32.into(), b"unauthorized");
         bail!("iroh runner `{}` failed authentication", hello.host);
     }
 
+    let (host_name, host_config, platform, kinds) =
+        resolve_iroh_identity(&connection, remote_id, mode, &allowed_identities, &hello).await?;
+
     let prior_ack = {
         let guard = ack_seqs
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.get(&hello.host).copied().unwrap_or(0)
+        guard.get(&host_name).copied().unwrap_or(0)
     };
     let negotiated = hello.capabilities & (CAP_EXEC_V1 | CAP_TELEMETRY_V1);
     let welcome = Welcome {
@@ -238,22 +239,15 @@ pub(crate) async fn accept_iroh_runner(
     write_iroh_frame(&mut send, &welcome).await?;
     send.finish()?;
 
-    let host_config = hello
-        .host_config_json
-        .as_deref()
-        .map(serde_json::from_slice::<wrq_core::HostConfig>)
-        .transpose()
-        .context("decode runner host_config JSON")?;
-    let host_name = hello.host.clone();
     let info = ConnectedRunner {
-        host: hello.host,
+        host: host_name.clone(),
         instance: hello.instance,
         runner_version: hello.runner_version,
         capabilities: negotiated,
         remote_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
         host_config,
-        platform: hello.platform,
-        kinds: hello.kinds,
+        platform,
+        kinds,
     };
     let telemetry_conn = connection.clone();
     register_runner_connection(
@@ -269,6 +263,110 @@ pub(crate) async fn accept_iroh_runner(
         telemetry_inbox,
     ));
     Ok(())
+}
+
+type ResolvedIdentity = (
+    String,
+    Option<wrq_core::HostConfig>,
+    String,
+    Vec<wrq_core::JobKind>,
+);
+
+enum IrohPeerMode<'a> {
+    Known(
+        String,
+        Option<&'a Arc<crate::enrollment::EnrollmentAuthority>>,
+    ),
+    Enroll(&'a Arc<crate::enrollment::EnrollmentAuthority>),
+}
+
+async fn resolve_iroh_identity(
+    connection: &iroh::endpoint::Connection,
+    remote_id: EndpointId,
+    mode: IrohPeerMode<'_>,
+    allowed_identities: &Arc<RwLock<BTreeMap<EndpointId, String>>>,
+    hello: &Hello,
+) -> Result<ResolvedIdentity> {
+    match mode {
+        IrohPeerMode::Known(expected_host, enrollment) => {
+            if hello.host != expected_host {
+                connection.close(1u32.into(), b"mismatched host");
+                bail!(
+                    "iroh runner `{remote_id}` claimed host `{}` but is bound to `{expected_host}`",
+                    hello.host
+                );
+            }
+            if let Some(enrolled) = enrollment.and_then(|auth| auth.host_record(&expected_host)) {
+                if enrolled.departed {
+                    connection.close(1u32.into(), b"host departed");
+                    bail!("enrolled host `{expected_host}` has departed");
+                }
+                return Ok((
+                    enrolled.host,
+                    Some(enrolled.host_config),
+                    enrolled.platform,
+                    enrolled.kinds,
+                ));
+            }
+            let host_config = hello
+                .host_config_json
+                .as_deref()
+                .map(serde_json::from_slice::<wrq_core::HostConfig>)
+                .transpose()
+                .context("decode runner host_config JSON")?;
+            Ok((
+                expected_host,
+                host_config,
+                hello.platform.clone(),
+                hello.kinds.clone(),
+            ))
+        }
+        IrohPeerMode::Enroll(authority) => {
+            let Some(credential) = hello
+                .enrollment_credential
+                .as_deref()
+                .filter(|c| !c.is_empty())
+            else {
+                connection.close(1u32.into(), b"unknown runner identity");
+                bail!(
+                    "iroh runner `{remote_id}` is not enrolled and supplied no enrollment credential"
+                );
+            };
+            let auth = Arc::clone(authority);
+            let claimed = hello.host.clone();
+            let cred = credential.to_owned();
+            let enrolled = match tokio::task::spawn_blocking(move || {
+                auth.enroll_connecting_runner(
+                    remote_id,
+                    &claimed,
+                    &cred,
+                    crate::enrollment::now_unix_secs(),
+                )
+            })
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|res| res)
+            {
+                Ok(record) => record,
+                Err(error) => {
+                    connection.close(1u32.into(), b"enrollment refused");
+                    return Err(error);
+                }
+            };
+            {
+                let mut guard = allowed_identities
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.insert(remote_id, enrolled.host.clone());
+            }
+            Ok((
+                enrolled.host,
+                Some(enrolled.host_config),
+                enrolled.platform,
+                enrolled.kinds,
+            ))
+        }
+    }
 }
 
 async fn receive_iroh_telemetry_loop(

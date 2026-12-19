@@ -41,6 +41,11 @@ pub(crate) use cluster::drain_view_tests;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use cluster::enrollment;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use cluster::lend_reclaim;
 #[cfg(test)]
 #[allow(
@@ -1122,6 +1127,10 @@ pub use clickhouse_store::{ClickHouseClient, ClickHouseConfig, CLICKHOUSE_SCHEMA
 pub use coordinator::Coordinator;
 pub use drain_view::{DrainJob, DrainView};
 pub use ended_jobs::{EndedJobFilter, EndedJobSummary};
+pub use enrollment::{
+    EnrolledHost, EnrolledHosts, EnrollmentAuthority, EnrollmentVerifier, GceJwtVerifier,
+    VerifiedInstance, GOOGLE_JWKS_URL,
+};
 pub use fallback_pins::{fallback_pins_require_support, FallbackPins, STARTUP_FALLBACK_FILE};
 pub use handover::{
     check_version_layout, version_directory, volume_version_name, Handover, HANDOVER_PENDING,
@@ -1147,7 +1156,7 @@ pub use planner_bridge::{
 };
 pub use pool_config::{
     host_policy, load_configured_pool, load_mgr_secret_key, load_pool, load_runner_secret_key,
-    mgr_id, ConfiguredPool, IrohRelayConfig, Peer,
+    mgr_id, ConfiguredPool, ElasticGroupConfig, IrohRelayConfig, Peer,
 };
 pub use pool_service::{serve_pool, serve_pool_with_quic, IrohPoolOptions, QuicPoolOptions};
 pub use postgres_store::{

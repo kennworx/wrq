@@ -153,7 +153,9 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
             auth_token_openbao,
             auth_token,
         } => {
+            let root = transport::root();
             let (loaded_pool, quic) = resolve_coordinate_pool(
+                &root,
                 pool.as_deref(),
                 *listen_runners,
                 auth_token_file.as_deref(),
@@ -161,7 +163,7 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
                 auth_token.as_deref(),
             )?;
             wrq_coordinator::serve_pool_with_quic(
-                &transport::root(),
+                &root,
                 loaded_pool,
                 transport::number("WRQ_RECONNECT_SECS", transport::LEASE_SECONDS)?
                     .saturating_mul(1000),
@@ -180,6 +182,7 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
             manager_iroh,
             iroh_key_file,
             iroh_relay,
+            enrollment_credential_file,
             auth_token_file,
             auth_token_openbao,
             auth_token,
@@ -197,6 +200,7 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
                 manager_iroh.as_deref(),
                 iroh_key_file.as_deref(),
                 iroh_relay.as_deref(),
+                enrollment_credential_file.as_deref(),
                 auth_token_file.as_deref(),
                 auth_token_openbao.as_deref(),
                 auth_token.as_deref(),
@@ -289,6 +293,7 @@ pub(crate) fn resolve_host(flag: Option<&str>, default_local: bool) -> Result<St
 }
 
 pub(crate) fn resolve_coordinate_pool(
+    root: &Path,
     pool: Option<&Path>,
     listen_runners: Option<std::net::SocketAddr>,
     auth_token_file: Option<&Path>,
@@ -299,12 +304,33 @@ pub(crate) fn resolve_coordinate_pool(
     let (loaded_pool, iroh_pool) = match pool {
         Some(path) => {
             let configured = wrq_coordinator::load_configured_pool(path)?;
+            let needs_iroh =
+                !configured.host_identities.is_empty() || !configured.elastic_groups.is_empty();
             let iroh = wrq_coordinator::load_mgr_secret_key(path, false)?
-                .filter(|_| !configured.host_identities.is_empty())
-                .map(|secret_key| wrq_coordinator::IrohPoolOptions {
-                    secret_key,
-                    relay: configured.iroh_relay,
-                    host_identities: configured.host_identities,
+                .filter(|_| needs_iroh)
+                .map(|secret_key| {
+                    let enrollment = if configured.elastic_groups.is_empty() {
+                        None
+                    } else {
+                        let initial = load_persisted_enrolled_hosts(root);
+                        let static_hosts = configured.pool.hosts.keys().cloned().collect();
+                        let audience = secret_key.public().to_string();
+                        Some(std::sync::Arc::new(
+                            wrq_coordinator::EnrollmentAuthority::new(
+                                configured.elastic_groups,
+                                static_hosts,
+                                std::sync::Arc::new(wrq_coordinator::GceJwtVerifier::new()),
+                                initial,
+                                audience,
+                            ),
+                        ))
+                    };
+                    wrq_coordinator::IrohPoolOptions {
+                        secret_key,
+                        relay: configured.iroh_relay,
+                        host_identities: configured.host_identities,
+                        enrollment,
+                    }
                 });
             (configured.pool, iroh)
         }
@@ -335,6 +361,19 @@ pub(crate) fn resolve_coordinate_pool(
     Ok((loaded_pool, quic))
 }
 
+fn load_persisted_enrolled_hosts(root: &Path) -> wrq_coordinator::EnrolledHosts {
+    use wrq_coordinator::Store as _;
+    let db = root.join("state.sqlite");
+    if !db.is_file() {
+        return wrq_coordinator::EnrolledHosts::default();
+    }
+    wrq_coordinator::SqliteStore::open(&db)
+        .ok()
+        .and_then(|store| store.load().ok().flatten())
+        .map(|state| state.enrolled_hosts)
+        .unwrap_or_default()
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors Command::Runner CLI link flags"
@@ -346,6 +385,7 @@ pub(crate) fn resolve_runner_link_options(
     manager_iroh: Option<&str>,
     iroh_key_file: Option<&Path>,
     iroh_relay: Option<&str>,
+    enrollment_credential_file: Option<&Path>,
     auth_token_file: Option<&Path>,
     auth_token_openbao: Option<&str>,
     auth_token: Option<&str>,
@@ -366,47 +406,19 @@ pub(crate) fn resolve_runner_link_options(
         wrq_core::JobKind::Quint,
     ];
     if let Some(raw_id) = manager_iroh_id {
-        let auth_token = resolve_quic_auth_token(
+        return resolve_iroh_runner_options(
+            root,
+            parsed,
+            &raw_id,
+            iroh_key_file,
+            iroh_relay,
+            enrollment_credential_file,
             auth_token_file,
             auth_token_openbao,
             auth_token,
-            "--manager-iroh",
-        )?;
-        let manager_id: wrq_coordinator::IrohEndpointId = raw_id
-            .trim()
-            .parse()
-            .with_context(|| format!("invalid --manager-iroh endpoint ID {raw_id:?}"))?;
-        let key_path = iroh_key_file
-            .map(Path::to_path_buf)
-            .or_else(|| {
-                std::env::var_os("WRQ_IROH_KEY_FILE")
-                    .filter(|v| !v.is_empty())
-                    .map(std::path::PathBuf::from)
-            })
-            .unwrap_or_else(|| root.join("runner-iroh.key"));
-        if let Some(parent) = key_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let secret_key = wrq_coordinator::load_runner_secret_key(&key_path, true)?;
-        eprintln!("wrq: runner iroh endpoint identity {}", secret_key.public());
-        let relay_raw = iroh_relay
-            .map(str::to_owned)
-            .or_else(|| std::env::var("WRQ_IROH_RELAY").ok())
-            .unwrap_or_else(|| "default".to_owned());
-        let relay = wrq_coordinator::IrohRelayConfig::parse(&relay_raw)?;
-        return Ok(Some(wrq_coordinator::QuicRunnerOptions {
-            manager_addr: None,
-            iroh: Some(wrq_coordinator::IrohRunnerOptions {
-                manager_addr: wrq_coordinator::IrohEndpointAddr::from(manager_id),
-                secret_key,
-                relay,
-            }),
-            auth_token,
-            expected_cert_sha256: None,
-            host_config: Some(parsed.clone()),
-            platform: default_runner_platform().to_owned(),
             kinds,
-        }));
+        )
+        .map(Some);
     }
     let Some(manager_addr) = manager_addr else {
         return Ok(None);
@@ -426,6 +438,79 @@ pub(crate) fn resolve_runner_link_options(
         platform: default_runner_platform().to_owned(),
         kinds,
     }))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "iroh runner link options extracted from resolve_runner_link_options"
+)]
+fn resolve_iroh_runner_options(
+    root: &Path,
+    parsed: &wrq_core::HostConfig,
+    raw_id: &str,
+    iroh_key_file: Option<&Path>,
+    iroh_relay: Option<&str>,
+    enrollment_credential_file: Option<&Path>,
+    auth_token_file: Option<&Path>,
+    auth_token_openbao: Option<&str>,
+    auth_token: Option<&str>,
+    kinds: Vec<wrq_core::JobKind>,
+) -> Result<wrq_coordinator::QuicRunnerOptions> {
+    let auth_token = resolve_quic_auth_token(
+        auth_token_file,
+        auth_token_openbao,
+        auth_token,
+        "--manager-iroh",
+    )?;
+    let manager_id: wrq_coordinator::IrohEndpointId = raw_id
+        .trim()
+        .parse()
+        .with_context(|| format!("invalid --manager-iroh endpoint ID {raw_id:?}"))?;
+    let key_path = iroh_key_file
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("WRQ_IROH_KEY_FILE")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+        })
+        .unwrap_or_else(|| root.join("runner-iroh.key"));
+    if let Some(parent) = key_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let secret_key = wrq_coordinator::load_runner_secret_key(&key_path, true)?;
+    eprintln!("wrq: runner iroh endpoint identity {}", secret_key.public());
+    let relay_raw = iroh_relay
+        .map(str::to_owned)
+        .or_else(|| std::env::var("WRQ_IROH_RELAY").ok())
+        .unwrap_or_else(|| "default".to_owned());
+    let relay = wrq_coordinator::IrohRelayConfig::parse(&relay_raw)?;
+    let enrollment_credential = read_enrollment_credential(enrollment_credential_file)?;
+    Ok(wrq_coordinator::QuicRunnerOptions {
+        manager_addr: None,
+        iroh: Some(wrq_coordinator::IrohRunnerOptions {
+            manager_addr: wrq_coordinator::IrohEndpointAddr::from(manager_id),
+            secret_key,
+            relay,
+            enrollment_credential,
+        }),
+        auth_token,
+        expected_cert_sha256: None,
+        host_config: Some(parsed.clone()),
+        platform: default_runner_platform().to_owned(),
+        kinds,
+    })
+}
+
+fn read_enrollment_credential(explicit: Option<&Path>) -> Result<Option<String>> {
+    let env_path = std::env::var_os("WRQ_ENROLLMENT_CREDENTIAL_FILE")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let Some(path) = explicit.map(Path::to_path_buf).or(env_path) else {
+        return Ok(None);
+    };
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("read enrollment credential {}", path.display()))?;
+    Ok(Some(text.trim().to_owned()).filter(|s| !s.is_empty()))
 }
 
 pub(crate) fn resolve_socket_addr(

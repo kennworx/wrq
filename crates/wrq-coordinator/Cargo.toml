@@ -46,6 +46,7 @@ signal-hook = { version = "0.3", optional = true }
 ureq = { version = "2", default-features = false, features = ["gzip"] }
 url = "2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
 rustls-native-certs = "0.7"
 rustls-pki-types = "1"
 noq = { version = "1", default-features = false, features = ["rustls", "ring", "runtime-tokio"] }

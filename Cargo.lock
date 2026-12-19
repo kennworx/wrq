@@ -4799,6 +4799,7 @@ dependencies = [
  "libc",
  "noq",
  "postcard",
+ "ring",
  "rusqlite",
  "rustls",
  "rustls-native-certs 0.7.3",

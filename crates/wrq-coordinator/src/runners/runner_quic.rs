@@ -65,6 +65,9 @@ pub struct Hello {
     pub platform: String,
     /// Job kinds this runner accepts (defaults to all kinds when empty).
     pub kinds: Vec<wrq_core::JobKind>,
+    /// Optional cloud enrollment credential (e.g. GCE instance identity JWT) for elastic hosts.
+    #[serde(default)]
+    pub enrollment_credential: Option<String>,
 }
 
 /// Manager → runner handshake reply sent on stream 0.
@@ -191,6 +194,8 @@ pub struct QuicRunnerHub {
     iroh_endpoint: Option<iroh::Endpoint>,
     local_addr: SocketAddr,
     cert_sha256: [u8; 32],
+    allowed_identities: Arc<RwLock<BTreeMap<iroh_base::EndpointId, String>>>,
+    enrollment: Option<Arc<crate::enrollment::EnrollmentAuthority>>,
     peers: Arc<RwLock<BTreeMap<String, PeerEntry>>>,
     ack_seqs: Arc<RwLock<BTreeMap<String, u64>>>,
     telemetry_inbox: Arc<Mutex<VecDeque<(String, SequencedTelemetryV1)>>>,
@@ -256,6 +261,8 @@ impl QuicRunnerHub {
             iroh_endpoint: None,
             local_addr,
             cert_sha256,
+            allowed_identities: Arc::new(RwLock::new(BTreeMap::new())),
+            enrollment: None,
             peers,
             ack_seqs,
             telemetry_inbox,
@@ -273,11 +280,33 @@ impl QuicRunnerHub {
         manager_id: String,
         auth_token: String,
     ) -> Result<Self> {
+        Self::bind_iroh_with_enrollment(
+            secret_key,
+            relay,
+            allowed_identities,
+            None,
+            manager_id,
+            auth_token,
+        )
+        .await
+    }
+
+    /// Bind an iroh-only manager hub with an optional runtime elastic enrollment authority.
+    pub async fn bind_iroh_with_enrollment(
+        secret_key: iroh_base::SecretKey,
+        relay: crate::pool_config::IrohRelayConfig,
+        allowed_identities: BTreeMap<iroh_base::EndpointId, String>,
+        enrollment: Option<Arc<crate::enrollment::EnrollmentAuthority>>,
+        manager_id: String,
+        auth_token: String,
+    ) -> Result<Self> {
         let mut hub = Self {
             endpoint: None,
             iroh_endpoint: None,
             local_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
             cert_sha256: [0u8; 32],
+            allowed_identities: Arc::new(RwLock::new(BTreeMap::new())),
+            enrollment: None,
             peers: Arc::new(RwLock::new(BTreeMap::new())),
             ack_seqs: Arc::new(RwLock::new(BTreeMap::new())),
             telemetry_inbox: Arc::new(Mutex::new(VecDeque::new())),
@@ -285,10 +314,11 @@ impl QuicRunnerHub {
             runtime: tokio::runtime::Handle::current(),
             stop: Arc::new(AtomicBool::new(false)),
         };
-        hub.attach_iroh(
+        hub.attach_iroh_with_enrollment(
             secret_key,
             relay,
             allowed_identities,
+            enrollment,
             manager_id,
             auth_token,
         )
@@ -305,9 +335,41 @@ impl QuicRunnerHub {
         manager_id: String,
         auth_token: String,
     ) -> Result<iroh_base::EndpointId> {
+        self.attach_iroh_with_enrollment(
+            secret_key,
+            relay,
+            allowed_identities,
+            None,
+            manager_id,
+            auth_token,
+        )
+        .await
+    }
+
+    /// Attach an iroh runner listener with an optional runtime elastic enrollment authority.
+    pub async fn attach_iroh_with_enrollment(
+        &mut self,
+        secret_key: iroh_base::SecretKey,
+        relay: crate::pool_config::IrohRelayConfig,
+        mut allowed_identities: BTreeMap<iroh_base::EndpointId, String>,
+        enrollment: Option<Arc<crate::enrollment::EnrollmentAuthority>>,
+        manager_id: String,
+        auth_token: String,
+    ) -> Result<iroh_base::EndpointId> {
+        if let Some(authority) = &enrollment {
+            allowed_identities.extend(authority.active_identities());
+        }
         let endpoint = crate::runner_iroh::bind_iroh_endpoint(secret_key, relay, true).await?;
         let id = endpoint.id();
-        let allowed = Arc::new(RwLock::new(allowed_identities));
+        {
+            let mut guard = self
+                .allowed_identities
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = allowed_identities;
+        }
+        self.enrollment = enrollment.clone();
+        let allowed = Arc::clone(&self.allowed_identities);
         let accept_endpoint = endpoint.clone();
         let accept_peers = Arc::clone(&self.peers);
         let accept_acks = Arc::clone(&self.ack_seqs);
@@ -320,6 +382,7 @@ impl QuicRunnerHub {
                     break;
                 };
                 let allowed = Arc::clone(&allowed);
+                let enrollment = enrollment.clone();
                 let peers = Arc::clone(&accept_peers);
                 let ack_seqs = Arc::clone(&accept_acks);
                 let inbox = Arc::clone(&accept_inbox);
@@ -330,6 +393,7 @@ impl QuicRunnerHub {
                     if let Err(error) = crate::runner_iroh::accept_iroh_runner(
                         incoming,
                         allowed,
+                        enrollment,
                         peers,
                         ack_seqs,
                         inbox,
@@ -346,6 +410,35 @@ impl QuicRunnerHub {
         });
         self.iroh_endpoint = Some(endpoint);
         Ok(id)
+    }
+
+    /// Snapshot current runtime-enrolled elastic host membership when enrollment is enabled.
+    pub fn enrollment_snapshot(&self) -> Option<crate::enrollment::EnrolledHosts> {
+        self.enrollment.as_ref().map(|auth| auth.snapshot())
+    }
+
+    /// Revoke an enrolled host's iroh identity and close any active connection for it.
+    pub fn revoke_host(&self, host: &str) {
+        {
+            let mut guard = self
+                .allowed_identities
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.retain(|_, name| name != host);
+        }
+        let removed = {
+            let mut guard = self
+                .peers
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.remove(host)
+        };
+        if let Some(entry) = removed {
+            entry.connection.close(1, b"host departed");
+        }
+        if let Some(auth) = &self.enrollment {
+            let _ = auth.depart(host);
+        }
     }
 
     /// Iroh endpoint identity of this hub when the iroh listener is enabled.

@@ -61,6 +61,8 @@ pub struct IrohRunnerOptions {
     pub secret_key: iroh_base::SecretKey,
     /// Relay configuration (`default`, self-hosted URL, or `disabled` in tests).
     pub relay: crate::pool_config::IrohRelayConfig,
+    /// Optional cloud enrollment credential (e.g. GCE instance identity JWT).
+    pub enrollment_credential: Option<String>,
 }
 
 /// Optional outbound QUIC/iroh connection settings for running in managed mode under a pool manager.
@@ -148,6 +150,10 @@ pub(crate) fn run_quic_bridge(
             host_config_json,
             platform: opts.platform.clone(),
             kinds: opts.kinds.clone(),
+            enrollment_credential: opts
+                .iroh
+                .as_ref()
+                .and_then(|iroh| iroh.enrollment_credential.clone()),
         };
         let connected = connect_bridge_client(runtime, opts, hello);
         match connected {

@@ -191,6 +191,9 @@ pub enum Command {
         /// Relay selection for iroh (`default`, `disabled`, or self-hosted relay URL; or `WRQ_IROH_RELAY`).
         #[arg(long)]
         iroh_relay: Option<String>,
+        /// Optional path to a cloud enrollment credential file (e.g. GCE instance identity JWT; or `WRQ_ENROLLMENT_CREDENTIAL_FILE`).
+        #[arg(long)]
+        enrollment_credential_file: Option<PathBuf>,
         /// Path to a Podman secret file containing the shared QUIC manager auth token (e.g. `/run/secrets/wrq-runner-token`; or `WRQ_RUNNER_QUIC_TOKEN_FILE`).
         #[arg(long)]
         auth_token_file: Option<PathBuf>,

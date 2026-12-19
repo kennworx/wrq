@@ -17,11 +17,85 @@ struct Config {
     #[serde(default = "margin")]
     volume_margin: u64,
     placement_lease: Option<wrq_core::PlacementLeasePolicy>,
+    #[serde(default)]
     hosts: Vec<Host>,
+    #[serde(default)]
+    elastic: Vec<ElasticGroupToml>,
     mgr: Option<Mgr>,
     iroh: Option<IrohSection>,
     #[serde(default)]
     peers: Vec<Peer>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ElasticGroupToml {
+    name: Spanned<String>,
+    provider: Spanned<String>,
+    project: String,
+    zone: String,
+    instance_group: String,
+    platform: Option<Spanned<String>>,
+    host_template: Spanned<PathBuf>,
+    #[serde(default = "default_elastic_kinds")]
+    kinds: Vec<Kind>,
+    min_hosts: Spanned<u32>,
+    max_hosts: u32,
+    #[serde(default = "default_scale_out_after_secs")]
+    scale_out_after_secs: u64,
+    #[serde(default = "default_idle_secs")]
+    idle_secs: u64,
+    #[serde(default = "default_max_host_hours_per_day")]
+    max_host_hours_per_day: u32,
+    credentials_file: Option<Spanned<PathBuf>>,
+}
+
+fn default_elastic_kinds() -> Vec<Kind> {
+    vec![Kind::Container]
+}
+fn default_scale_out_after_secs() -> u64 {
+    60
+}
+fn default_idle_secs() -> u64 {
+    600
+}
+fn default_max_host_hours_per_day() -> u32 {
+    24
+}
+
+/// Validated `[[elastic]]` group configuration loaded from `pool.toml`.
+///
+/// Credentials file contents are never loaded into this struct or exposed in status/HTTP views.
+#[derive(Clone, Debug)]
+pub struct ElasticGroupConfig {
+    /// Operator group name (unique across `[[elastic]]` entries).
+    pub name: String,
+    /// Cloud provider name (`"gce"` for live Google Compute Engine, `"fake"` for tests).
+    pub provider: String,
+    /// Cloud project identifier matched against enrollment credentials.
+    pub project: String,
+    /// Cloud zone matched against enrollment credentials.
+    pub zone: String,
+    /// Managed instance group name.
+    pub instance_group: String,
+    /// Target container platform (e.g. `"linux/amd64"`).
+    pub platform: String,
+    /// Parsed host capacity template applied to enrolled hosts in this group.
+    pub host_template: HostConfig,
+    /// Allowed job kinds (defaults to `["container"]`).
+    pub kinds: Vec<JobKind>,
+    /// Minimum desired hosts in this group (`<= max_hosts`).
+    pub min_hosts: u32,
+    /// Maximum desired hosts in this group.
+    pub max_hosts: u32,
+    /// Wait threshold before unmet demand triggers scale-out.
+    pub scale_out_after_secs: u64,
+    /// Idle duration before draining an elastic host.
+    pub idle_secs: u64,
+    /// Daily host-hour spending cap.
+    pub max_host_hours_per_day: u32,
+    /// Optional path to provider credentials file (required for live `"gce"`).
+    pub credentials_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +240,8 @@ pub struct ConfiguredPool {
     pub iroh_relay: IrohRelayConfig,
     /// Configured static runner endpoint identities mapped to their host names.
     pub host_identities: BTreeMap<EndpointId, String>,
+    /// Configured `[[elastic]]` cloud host groups.
+    pub elastic_groups: Vec<ElasticGroupConfig>,
 }
 
 fn margin() -> u64 {
@@ -271,11 +347,16 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
             available: true,
         });
     }
+    let elastic_groups = parse_elastic_groups(path, &source, config.elastic)?;
     ensure!(
-        host_identities.is_empty() || config.mgr.is_some(),
-        "pool hosts with endpoint_id require a [mgr] section"
+        (host_identities.is_empty() && elastic_groups.is_empty()) || config.mgr.is_some(),
+        "pool hosts with endpoint_id or [[elastic]] groups require a [mgr] section"
     );
-    let mut pool = Pool::new(hosts, config.volume_margin)?;
+    let mut pool = if hosts.is_empty() && !elastic_groups.is_empty() {
+        Pool::empty(config.volume_margin)
+    } else {
+        Pool::new(hosts, config.volume_margin)?
+    };
     if let Some(lease) = config.placement_lease {
         ensure!(
             lease.max_losses > 0,
@@ -303,7 +384,134 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
         peers: config.peers,
         iroh_relay,
         host_identities,
+        elastic_groups,
     })
+}
+
+fn parse_elastic_groups(
+    pool_path: &Path,
+    source: &str,
+    raw_groups: Vec<ElasticGroupToml>,
+) -> Result<Vec<ElasticGroupConfig>> {
+    let dir = pool_path.parent().context("pool file has no directory")?;
+    let mut names = BTreeSet::new();
+    let mut out = Vec::with_capacity(raw_groups.len());
+    for group in raw_groups {
+        let parsed = parse_one_elastic_group(dir, source, group)?;
+        ensure!(
+            names.insert(parsed.name.clone()),
+            "duplicate elastic group {:?}",
+            parsed.name
+        );
+        out.push(parsed);
+    }
+    Ok(out)
+}
+
+fn parse_one_elastic_group(
+    dir: &Path,
+    source: &str,
+    group: ElasticGroupToml,
+) -> Result<ElasticGroupConfig> {
+    let name_line = config_line(source, group.name.span().start);
+    let name = group.name.get_ref().trim().to_owned();
+    ensure!(
+        !name.is_empty(),
+        "line {name_line}: elastic group name must not be empty"
+    );
+    let min_line = config_line(source, group.min_hosts.span().start);
+    let min_hosts = *group.min_hosts.get_ref();
+    ensure!(
+        min_hosts <= group.max_hosts,
+        "line {min_line}: elastic group {name:?} min_hosts ({min_hosts}) exceeds max_hosts ({})",
+        group.max_hosts
+    );
+    let platform_span = group
+        .platform
+        .as_ref()
+        .with_context(|| format!("line {name_line}: elastic group {name:?} requires platform"))?;
+    let platform = platform_span.get_ref().trim().to_owned();
+    let platform_line = config_line(source, platform_span.span().start);
+    ensure!(
+        !platform.is_empty(),
+        "line {platform_line}: elastic group {name:?} platform must not be empty"
+    );
+    let template_line = config_line(source, group.host_template.span().start);
+    let template_path = dir.join(group.host_template.get_ref());
+    let template_raw = fs::read_to_string(&template_path).with_context(|| {
+        format!(
+            "line {template_line}: elastic group {name:?} cannot read host_template {}",
+            template_path.display()
+        )
+    })?;
+    let host_template = HostConfig::parse(&template_raw).map_err(|error| {
+        anyhow::anyhow!(
+            "line {template_line}: elastic group {name:?} invalid host_template: {error}"
+        )
+    })?;
+    let provider = group.provider.get_ref().trim().to_owned();
+    let provider_line = config_line(source, group.provider.span().start);
+    let credentials_file = validate_elastic_credentials(
+        dir,
+        source,
+        &name,
+        &provider,
+        provider_line,
+        group.credentials_file,
+    )?;
+    let kinds = group
+        .kinds
+        .into_iter()
+        .map(|kind| match kind {
+            Kind::Container => JobKind::Container,
+            Kind::Tla => JobKind::Tla,
+            Kind::Quint => JobKind::Quint,
+        })
+        .collect();
+    Ok(ElasticGroupConfig {
+        name,
+        provider,
+        project: group.project,
+        zone: group.zone,
+        instance_group: group.instance_group,
+        platform,
+        host_template,
+        kinds,
+        min_hosts,
+        max_hosts: group.max_hosts,
+        scale_out_after_secs: group.scale_out_after_secs,
+        idle_secs: group.idle_secs,
+        max_host_hours_per_day: group.max_host_hours_per_day,
+        credentials_file,
+    })
+}
+
+fn validate_elastic_credentials(
+    dir: &Path,
+    source: &str,
+    name: &str,
+    provider: &str,
+    provider_line: usize,
+    credentials: Option<Spanned<PathBuf>>,
+) -> Result<Option<PathBuf>> {
+    match credentials {
+        Some(spanned) => {
+            let line = config_line(source, spanned.span().start);
+            let resolved = dir.join(spanned.get_ref());
+            ensure!(
+                resolved.is_file(),
+                "line {line}: elastic group {name:?} credentials_file does not exist"
+            );
+            Ok(Some(resolved))
+        }
+        None => {
+            ensure!(
+                provider != "gce",
+                "line {provider_line}: elastic group {name:?} with live provider \"gce\" requires credentials_file"
+            );
+            Ok(None)
+        }
+    }
 }
 
 pub(crate) fn volume_id(source: &crate::Source, key: &str) -> String {
@@ -369,7 +577,12 @@ impl<S: crate::Store> crate::Coordinator<S> {
             }
         }
         if let Some(saved) = &mut coordinator.state.pool {
-            if !pool.hosts.is_empty() {
+            let enrolled = &coordinator.state.enrolled_hosts;
+            if pool.hosts.is_empty() {
+                saved.hosts.retain(|name, _| {
+                    !enrolled.hosts.contains_key(name) || enrolled.is_active(name)
+                });
+            } else {
                 for (name, host) in &mut pool.hosts {
                     if let Some(previous) = saved.hosts.remove(name) {
                         ensure!(
@@ -388,7 +601,22 @@ impl<S: crate::Store> crate::Coordinator<S> {
                         host.volumes = previous.volumes;
                     }
                 }
+                // Retain active runtime-enrolled elastic hosts persisted across restarts;
+                // drop departed elastic hosts so no new jobs are placed on them.
+                let mut retained_elastic = Vec::new();
+                for (name, host) in std::mem::take(&mut saved.hosts) {
+                    if enrolled.is_active(&name) {
+                        retained_elastic.push((name, host));
+                    } else if enrolled.hosts.contains_key(&name) {
+                        // Departed elastic host: omit from active pool hosts.
+                    } else {
+                        saved.hosts.insert(name, host);
+                    }
+                }
                 ensure!(saved.hosts.is_empty(), "cannot remove configured hosts from saved pool; drain and retain them until their history is retired");
+                for (name, host) in retained_elastic {
+                    pool.hosts.entry(name).or_insert(host);
+                }
                 saved.hosts = pool.hosts;
             }
             saved.volume_margin = pool.volume_margin;

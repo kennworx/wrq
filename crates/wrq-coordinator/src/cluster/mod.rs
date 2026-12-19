@@ -7,6 +7,10 @@ pub(crate) mod drain_view;
 #[cfg(test)]
 #[path = "tests/drain_view_tests.rs"]
 pub(crate) mod drain_view_tests;
+pub(crate) mod enrollment;
+#[cfg(test)]
+#[path = "tests/enrollment_tests.rs"]
+pub(crate) mod enrollment_tests;
 pub(crate) mod lend_reclaim;
 #[cfg(test)]
 #[path = "tests/lend_reclaim_tests.rs"]

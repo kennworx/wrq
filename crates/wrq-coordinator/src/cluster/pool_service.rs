@@ -34,6 +34,8 @@ pub struct IrohPoolOptions {
     pub relay: crate::pool_config::IrohRelayConfig,
     /// Configured static runner endpoint identities mapped to host names.
     pub host_identities: BTreeMap<iroh_base::EndpointId, String>,
+    /// Optional runtime elastic enrollment authority (when `[[elastic]]` groups are configured).
+    pub enrollment: Option<Arc<crate::enrollment::EnrollmentAuthority>>,
 }
 
 /// Optional QUIC/iroh listener settings for accepting outbound runner connections in pool mode.
@@ -73,10 +75,11 @@ pub(crate) fn start_quic_hub(
                     opts.auth_token.clone(),
                 )?;
                 let id = hub
-                    .attach_iroh(
+                    .attach_iroh_with_enrollment(
                         iroh.secret_key,
                         iroh.relay,
                         iroh.host_identities,
+                        iroh.enrollment,
                         label.to_owned(),
                         opts.auth_token,
                     )
@@ -88,10 +91,11 @@ pub(crate) fn start_quic_hub(
                 crate::runner_quic::QuicRunnerHub::bind(addr, label.to_owned(), opts.auth_token)
             }
             (None, Some(iroh)) => {
-                let hub = crate::runner_quic::QuicRunnerHub::bind_iroh(
+                let hub = crate::runner_quic::QuicRunnerHub::bind_iroh_with_enrollment(
                     iroh.secret_key,
                     iroh.relay,
                     iroh.host_identities,
+                    iroh.enrollment,
                     label.to_owned(),
                     opts.auth_token,
                 )
@@ -196,12 +200,41 @@ pub(crate) fn sync_registered_runners<S: Store>(
         });
         synced += 1;
     }
-    if synced > 0 {
+    let mut enrollment_changed = false;
+    if let Some(snapshot) = hub.enrollment_snapshot() {
+        if coordinator.state.enrolled_hosts != snapshot {
+            coordinator.state.enrolled_hosts = snapshot;
+            enrollment_changed = true;
+        }
+    }
+    if synced > 0 || enrollment_changed {
         coordinator.runners.clone_from(remotes);
         coordinator.store.save(&coordinator.state)?;
     }
     *last_epoch = epoch;
     Ok(synced)
+}
+
+impl<S: Store> Coordinator<S> {
+    /// Cleanly depart a runtime-enrolled elastic host: revoke its iroh identity, close its active
+    /// connection, mark it departed in durable state, and remove it from active pool placement.
+    pub fn depart_enrolled_host(
+        &mut self,
+        hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
+        host: &str,
+    ) -> Result<()> {
+        let _ = self.state.enrolled_hosts.depart(host)?;
+        if let Some(hub) = hub {
+            hub.revoke_host(host);
+        }
+        self.runners.remove(host);
+        if let Some(pool) = self.state.pool.as_mut() {
+            pool.hosts.remove(host);
+        }
+        self.store.save_as(&self.state, "enroll_depart")?;
+        self.unsaved = false;
+        Ok(())
+    }
 }
 
 pub(crate) fn sync_hub_if_present<S: Store>(

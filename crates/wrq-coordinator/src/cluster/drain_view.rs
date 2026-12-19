@@ -49,6 +49,7 @@ pub(crate) fn queue_status_from_snapshot(
         ledger: snapshot.ledger.clone(),
         jobs: crate::jobs::Jobs::default(),
         ci_handles: BTreeMap::default(),
+        enrolled_hosts: Default::default(),
         legacy_ci: crate::forge_adapter::LegacyCi::Unassigned,
         history: None,
         service_waits: Default::default(),
