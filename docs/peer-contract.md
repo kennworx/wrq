@@ -5,7 +5,7 @@ and archive spike may revise it before the first peer uses it.
 `contracts/peer/main.tsp` is the contract. `just api` compiles it with the pinned emitter into the Rust types,
 client and irpc protocol in `crates/wrq-api/src/generated/peer`. It generates no HTTP server.
 
-## Transport and push-sync decisions (P0)
+## Transport, push-sync, and blob decisions (P0, P2)
 
 - **Endpoint identity and relay:** Peer links run over `iroh` on ALPN `wrq/peer/1`, sharing
   endpoint construction with the iroh runner link (`wrq/runner/1`). Each coordinator's iroh
@@ -22,6 +22,15 @@ client and irpc protocol in `crates/wrq-api/src/generated/peer`. It generates no
   re-push a full snapshot without waiting for a separate resync call, while reusing uniform
   16 MiB length-prefixed framing, QUIC stream multiplexing, and `Failure::Transport("peer call failed")`
   error sanitization across every peer operation.
+
+- **Content-addressed blob channel (`wrq/peer-blob/1`, P2):** Job input archives and bounded final
+  job log blobs transfer over a dedicated iroh ALPN (`wrq/peer-blob/1`) on the same mgr endpoint,
+  separate from the 16 MiB RPC channel (`wrq/peer/1`). Inbound connections verify the peer allowlist
+  before reading any header. Job input archives are authorized only for the authenticated executor of
+  a live accepted offer matching `(attempt_id, content_hash)`; bounded final job log blobs are
+  authorized only for the authenticated owner of that finished attempt matching `(attempt_id,
+  content_hash)`. Both sides enforce size caps (defaults: 256 MiB archive, 16 MiB log blob), and the
+  receiver verifies the full `sha256:<hex>` digest into a temporary file before persisting or unpacking.
 
 ## Version and bounds
 

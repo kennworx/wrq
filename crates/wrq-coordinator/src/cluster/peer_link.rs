@@ -5,6 +5,10 @@
 //! 16 MiB, and sanitizes transport failures to the exact contract message `"peer call failed"`.
 
 use crate::{
+    peer_blob::{
+        accept_peer_blob_connection, fetch_verified_blob_over_stream, parse_sha256_digest,
+        PeerBlobKind, PeerBlobLimits, PeerBlobRequest, PeerBlobStore, VerifiedBlob, PEER_BLOB_ALPN,
+    },
     pool_config::IrohRelayConfig,
     runner_iroh::{apply_custom_relay, build_iroh_endpoint_with_alpns},
 };
@@ -14,6 +18,7 @@ use iroh_base::{EndpointId, SecretKey};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, RwLock,
@@ -30,6 +35,7 @@ pub const PEER_MAX_RPC_BYTES: usize = 16 * 1024 * 1024;
 /// Exact sanitized transport failure message permitted across the peer boundary.
 pub const PEER_CALL_FAILED: &str = "peer call failed";
 const PEER_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const PEER_BLOB_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONCURRENT_PEER_STREAMS: usize = 32;
 
 /// Peer RPC request envelope over `wrq/peer/1` bi-streams.
@@ -60,11 +66,13 @@ pub trait PeerHandler: Send + Sync + 'static {
     fn queue_sync(&self, caller: EndpointId, push: QueueSyncPush) -> Result<QueueSyncAck>;
 }
 
-/// Bidirectional authenticated iroh peer link on ALPN `wrq/peer/1`.
+/// Bidirectional authenticated iroh peer link on ALPN `wrq/peer/1` (and optionally
+/// `wrq/peer-blob/1` for content-addressed archive and log blob transfers).
 pub struct PeerLink {
     endpoint: Endpoint,
     relay: IrohRelayConfig,
     allowlist: Arc<RwLock<BTreeSet<EndpointId>>>,
+    blob_limits: PeerBlobLimits,
     stop: Arc<AtomicBool>,
 }
 
@@ -76,7 +84,33 @@ impl PeerLink {
         allowlist: BTreeSet<EndpointId>,
         handler: Arc<dyn PeerHandler>,
     ) -> Result<Self> {
-        let endpoint = build_iroh_endpoint_with_alpns(secret_key, relay.clone(), &[PEER_ALPN])
+        Self::bind_with_blobs(
+            secret_key,
+            relay,
+            allowlist,
+            handler,
+            None,
+            PeerBlobLimits::default(),
+        )
+        .await
+    }
+
+    /// Bind an iroh peer endpoint on ALPN `wrq/peer/1` and (when `blob_store` is `Some`) also on
+    /// `wrq/peer-blob/1` for authorized archive and bounded log blob transfers.
+    pub async fn bind_with_blobs(
+        secret_key: SecretKey,
+        relay: IrohRelayConfig,
+        allowlist: BTreeSet<EndpointId>,
+        handler: Arc<dyn PeerHandler>,
+        blob_store: Option<Arc<dyn PeerBlobStore>>,
+        blob_limits: PeerBlobLimits,
+    ) -> Result<Self> {
+        let alpns: &[&[u8]] = if blob_store.is_some() {
+            &[PEER_ALPN, PEER_BLOB_ALPN]
+        } else {
+            &[PEER_ALPN]
+        };
+        let endpoint = build_iroh_endpoint_with_alpns(secret_key, relay.clone(), alpns)
             .bind()
             .await
             .context("bind iroh peer endpoint")?;
@@ -94,8 +128,12 @@ impl PeerLink {
                 };
                 let allow = Arc::clone(&accept_allow);
                 let handler = Arc::clone(&handler);
+                let blob_store = blob_store.clone();
                 tokio::spawn(async move {
-                    if let Err(error) = accept_peer_connection(incoming, allow, handler).await {
+                    if let Err(error) =
+                        accept_peer_connection(incoming, allow, handler, blob_store, blob_limits)
+                            .await
+                    {
                         eprintln!("wrq: peer connection rejected: {error:#}");
                     }
                 });
@@ -106,6 +144,7 @@ impl PeerLink {
             endpoint,
             relay,
             allowlist,
+            blob_limits,
             stop,
         })
     }
@@ -138,6 +177,85 @@ impl PeerLink {
             .round_trip(peer.into(), &PeerRpcRequest::QueueSync(push))
             .await?;
         decode_queue_sync_reply(reply)
+    }
+
+    /// Fetch and hash-verify an authorized job input archive from an allowlisted owner peer.
+    pub async fn fetch_archive(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        attempt_id: impl Into<String>,
+        content_hash: impl Into<String>,
+        dest_dir: &Path,
+    ) -> Result<VerifiedBlob> {
+        self.fetch_blob(
+            peer,
+            PeerBlobRequest {
+                kind: PeerBlobKind::JobArchive,
+                attempt_id: attempt_id.into(),
+                content_hash: content_hash.into(),
+            },
+            dest_dir,
+        )
+        .await
+    }
+
+    /// Fetch and hash-verify an authorized bounded final job log blob from an allowlisted executor.
+    pub async fn fetch_log_blob(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        attempt_id: impl Into<String>,
+        content_hash: impl Into<String>,
+        dest_dir: &Path,
+    ) -> Result<VerifiedBlob> {
+        self.fetch_blob(
+            peer,
+            PeerBlobRequest {
+                kind: PeerBlobKind::JobLog,
+                attempt_id: attempt_id.into(),
+                content_hash: content_hash.into(),
+            },
+            dest_dir,
+        )
+        .await
+    }
+
+    /// Fetch and verify a content-addressed peer blob into `dest_dir` over ALPN `wrq/peer-blob/1`.
+    pub async fn fetch_blob(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        req: PeerBlobRequest,
+        dest_dir: &Path,
+    ) -> Result<VerifiedBlob> {
+        ensure!(!req.attempt_id.is_empty(), "attempt_id must not be empty");
+        parse_sha256_digest(&req.content_hash)?;
+        let peer = peer.into();
+        let allowed = {
+            let guard = self
+                .allowlist
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.contains(&peer.id)
+        };
+        ensure!(
+            allowed,
+            "peer `{}` is not in the local peer allowlist",
+            peer.id
+        );
+        let target = apply_custom_relay(peer, &self.relay);
+        let peer_id = target.id;
+        let limits = self.blob_limits;
+        let connection = tokio::time::timeout(
+            PEER_BLOB_CONNECT_TIMEOUT,
+            self.endpoint.connect(target, PEER_BLOB_ALPN),
+        )
+        .await
+        .context("peer blob connect timed out")?
+        .with_context(|| format!("connect peer `{peer_id}` on wrq/peer-blob/1"))?;
+        let (mut send, mut recv) = connection.open_bi().await?;
+        let verified =
+            fetch_verified_blob_over_stream(&mut send, &mut recv, &req, limits, dest_dir).await;
+        connection.close(0u32.into(), b"done");
+        verified
     }
 
     /// Close the peer endpoint and stop accepting connections.
@@ -187,6 +305,8 @@ async fn accept_peer_connection(
     incoming: iroh::endpoint::Incoming,
     allowlist: Arc<RwLock<BTreeSet<EndpointId>>>,
     handler: Arc<dyn PeerHandler>,
+    blob_store: Option<Arc<dyn PeerBlobStore>>,
+    blob_limits: PeerBlobLimits,
 ) -> Result<()> {
     let connection = incoming.await?;
     let remote_id = connection.remote_id();
@@ -199,6 +319,9 @@ async fn accept_peer_connection(
     if !allowed {
         connection.close(1u32.into(), b"peer not allowlisted");
         bail!("unallowlisted peer `{remote_id}` rejected before RPC decode");
+    }
+    if let (true, Some(store)) = (connection.alpn() == PEER_BLOB_ALPN, blob_store) {
+        return accept_peer_blob_connection(connection, remote_id, store, blob_limits).await;
     }
     let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_PEER_STREAMS));
     while let Ok((mut send, mut recv)) = connection.accept_bi().await {

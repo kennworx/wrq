@@ -36,6 +36,10 @@ pub(crate) mod openbao;
 #[cfg(test)]
 #[path = "tests/openbao_tests.rs"]
 pub(crate) mod openbao_tests;
+pub(crate) mod peer_blob;
+#[cfg(test)]
+#[path = "tests/peer_blob_tests.rs"]
+pub(crate) mod peer_blob_tests;
 pub(crate) mod peer_link;
 #[cfg(test)]
 #[path = "tests/peer_link_tests.rs"]

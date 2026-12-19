@@ -93,6 +93,11 @@ pub(crate) use cluster::openbao_tests;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use cluster::peer_blob;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use cluster::peer_link;
 #[allow(
     unused_imports,
@@ -1185,6 +1190,11 @@ pub use model::{
     Request, ResourceSample, Response, Resume, Source, State, Submission, Workers,
 };
 pub use openbao::{fetch_kv2_from_env, OpenBaoClient, OpenBaoSpec};
+pub use peer_blob::{
+    parse_sha256_digest, sha256_bytes, sha256_file, AuthorizedBlob, PeerBlobHeader, PeerBlobKind,
+    PeerBlobLimits, PeerBlobRefusal, PeerBlobRegistry, PeerBlobRequest, PeerBlobStore,
+    VerifiedBlob, DEFAULT_MAX_PEER_ARCHIVE_BYTES, DEFAULT_MAX_PEER_LOG_BYTES, PEER_BLOB_ALPN,
+};
 pub use peer_link::{
     PeerHandler, PeerLink, PeerRpcReply, PeerRpcRequest, PEER_ALPN, PEER_CALL_FAILED,
     PEER_MAX_RPC_BYTES,
