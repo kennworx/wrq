@@ -12,6 +12,6 @@ headed.
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-placement-lease-quint` | passes | 555712 | 27431552 | 49 | 126 s | `60cd45ab60ac` |
+| `model-placement-lease-quint` | passes | 555712 | 27431552 | 49 | 20 s | `ec570f7a196c` |
 
-<!-- models-results sha256: 459583d28beaee20017d7e56a5dec80f97b217882000bab74897ff1f8afcd562 9b5461e9fcbd27f962c1493de81c017a70349d83dac543d37fb24262c3a01b8d 60cd45ab60acaaf574540264dc1af9dd0aad2e7ee939f9969538d4649b417ad5 -->
+<!-- models-results sha256: 7c24eb2f617d6f40ad2783b6d96584de0cb7e65f3fa0e5a4b84f674e14a8ca23 c8a7108d7218ab482c85d62845fc493b3de619f664593a9b128ca357df75cd09 ec570f7a196cb877767bc7781f6771025b8a709c7fa9a6e280d72b3147fee86c -->

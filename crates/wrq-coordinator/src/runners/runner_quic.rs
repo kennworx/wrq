@@ -40,7 +40,7 @@ pub const CAP_EXEC_V1: u64 = 1 << 0;
 pub const CAP_TELEMETRY_V1: u64 = 1 << 1;
 
 /// Maximum frame size in bytes (96 MiB: covers 64 MiB base64-encoded archives and 16 MiB logs).
-const MAX_FRAME_BYTES: usize = 96 * 1024 * 1024;
+pub(crate) const MAX_FRAME_BYTES: usize = 96 * 1024 * 1024;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
@@ -135,14 +135,60 @@ pub struct ConnectedRunner {
     pub kinds: Vec<wrq_core::JobKind>,
 }
 
-struct PeerEntry {
-    connection: noq::Connection,
-    info: ConnectedRunner,
+#[derive(Clone)]
+pub(crate) enum RunnerConnection {
+    Noq(noq::Connection),
+    Iroh(iroh::endpoint::Connection),
 }
 
-/// Manager-side QUIC listener and multi-runner connection registry.
+impl RunnerConnection {
+    fn is_open(&self) -> bool {
+        match self {
+            Self::Noq(conn) => conn.close_reason().is_none(),
+            Self::Iroh(conn) => conn.close_reason().is_none(),
+        }
+    }
+
+    fn close(&self, code: u32, reason: &[u8]) {
+        match self {
+            Self::Noq(conn) => conn.close(code.into(), reason),
+            Self::Iroh(conn) => conn.close(code.into(), reason),
+        }
+    }
+
+    async fn round_trip(&self, host: &str, msg: &ManagerMsg) -> Result<RunnerMsg> {
+        match self {
+            Self::Noq(conn) => {
+                let (mut send, mut recv) = conn
+                    .open_bi()
+                    .await
+                    .with_context(|| format!("open QUIC stream to runner `{host}`"))?;
+                write_frame(&mut send, msg).await?;
+                send.finish()?;
+                read_frame(&mut recv).await
+            }
+            Self::Iroh(conn) => {
+                let (mut send, mut recv) = conn
+                    .open_bi()
+                    .await
+                    .with_context(|| format!("open iroh stream to runner `{host}`"))?;
+                crate::runner_iroh::write_iroh_frame(&mut send, msg).await?;
+                send.finish()?;
+                crate::runner_iroh::read_iroh_frame(&mut recv).await
+            }
+        }
+    }
+}
+
+pub(crate) struct PeerEntry {
+    pub(crate) connection: RunnerConnection,
+    pub(crate) info: ConnectedRunner,
+}
+
+/// Manager-side QUIC/iroh listener and multi-runner connection registry.
 pub struct QuicRunnerHub {
-    endpoint: Endpoint,
+    endpoint: Option<Endpoint>,
+    iroh_endpoint: Option<iroh::Endpoint>,
     local_addr: SocketAddr,
     cert_sha256: [u8; 32],
     peers: Arc<RwLock<BTreeMap<String, PeerEntry>>>,
@@ -206,7 +252,8 @@ impl QuicRunnerHub {
         });
 
         Ok(Self {
-            endpoint,
+            endpoint: Some(endpoint),
+            iroh_endpoint: None,
             local_addr,
             cert_sha256,
             peers,
@@ -216,6 +263,99 @@ impl QuicRunnerHub {
             runtime,
             stop,
         })
+    }
+
+    /// Bind an iroh-only manager hub (no inbound UDP port required) on ALPN `wrq-runner/1`.
+    pub async fn bind_iroh(
+        secret_key: iroh_base::SecretKey,
+        relay: crate::pool_config::IrohRelayConfig,
+        allowed_identities: BTreeMap<iroh_base::EndpointId, String>,
+        manager_id: String,
+        auth_token: String,
+    ) -> Result<Self> {
+        let mut hub = Self {
+            endpoint: None,
+            iroh_endpoint: None,
+            local_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
+            cert_sha256: [0u8; 32],
+            peers: Arc::new(RwLock::new(BTreeMap::new())),
+            ack_seqs: Arc::new(RwLock::new(BTreeMap::new())),
+            telemetry_inbox: Arc::new(Mutex::new(VecDeque::new())),
+            registration_epoch: Arc::new(AtomicU64::new(0)),
+            runtime: tokio::runtime::Handle::current(),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        hub.attach_iroh(
+            secret_key,
+            relay,
+            allowed_identities,
+            manager_id,
+            auth_token,
+        )
+        .await?;
+        Ok(hub)
+    }
+
+    /// Attach an iroh runner listener on ALPN `wrq-runner/1` alongside any existing `noq` listener.
+    pub async fn attach_iroh(
+        &mut self,
+        secret_key: iroh_base::SecretKey,
+        relay: crate::pool_config::IrohRelayConfig,
+        allowed_identities: BTreeMap<iroh_base::EndpointId, String>,
+        manager_id: String,
+        auth_token: String,
+    ) -> Result<iroh_base::EndpointId> {
+        let endpoint = crate::runner_iroh::bind_iroh_endpoint(secret_key, relay, true).await?;
+        let id = endpoint.id();
+        let allowed = Arc::new(RwLock::new(allowed_identities));
+        let accept_endpoint = endpoint.clone();
+        let accept_peers = Arc::clone(&self.peers);
+        let accept_acks = Arc::clone(&self.ack_seqs);
+        let accept_inbox = Arc::clone(&self.telemetry_inbox);
+        let accept_epoch = Arc::clone(&self.registration_epoch);
+        let accept_stop = Arc::clone(&self.stop);
+        self.runtime.spawn(async move {
+            while !accept_stop.load(Ordering::Relaxed) {
+                let Some(incoming) = accept_endpoint.accept().await else {
+                    break;
+                };
+                let allowed = Arc::clone(&allowed);
+                let peers = Arc::clone(&accept_peers);
+                let ack_seqs = Arc::clone(&accept_acks);
+                let inbox = Arc::clone(&accept_inbox);
+                let epoch = Arc::clone(&accept_epoch);
+                let manager_id = manager_id.clone();
+                let auth_token = auth_token.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = crate::runner_iroh::accept_iroh_runner(
+                        incoming,
+                        allowed,
+                        peers,
+                        ack_seqs,
+                        inbox,
+                        epoch,
+                        &manager_id,
+                        &auth_token,
+                    )
+                    .await
+                    {
+                        eprintln!("wrq: runner iroh connection rejected: {error:#}");
+                    }
+                });
+            }
+        });
+        self.iroh_endpoint = Some(endpoint);
+        Ok(id)
+    }
+
+    /// Iroh endpoint identity of this hub when the iroh listener is enabled.
+    pub fn iroh_endpoint_id(&self) -> Option<iroh_base::EndpointId> {
+        self.iroh_endpoint.as_ref().map(iroh::Endpoint::id)
+    }
+
+    /// Full iroh addressing info for this hub (used for direct/loopback connections and tests).
+    pub fn iroh_addr(&self) -> Option<iroh::EndpointAddr> {
+        self.iroh_endpoint.as_ref().map(iroh::Endpoint::addr)
     }
 
     /// Last telemetry sequence number acknowledged for `host` (0 if none yet).
@@ -259,12 +399,12 @@ impl QuicRunnerHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .values()
-            .filter(|entry| entry.connection.close_reason().is_none())
+            .filter(|entry| entry.connection.is_open())
             .map(|entry| entry.info.clone())
             .collect()
     }
 
-    /// Whether `host` has an active QUIC connection to this hub.
+    /// Whether `host` has an active QUIC or iroh connection to this hub.
     pub fn is_connected(&self, host: &str) -> bool {
         let guard = self
             .peers
@@ -272,7 +412,7 @@ impl QuicRunnerHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .get(host)
-            .is_some_and(|entry| entry.connection.close_reason().is_none())
+            .is_some_and(|entry| entry.connection.is_open())
     }
 
     /// Send a liveness ping to a connected runner and verify the echoed nonce.
@@ -296,10 +436,17 @@ impl QuicRunnerHub {
         self.runtime.block_on(self.exchange(host, request_bytes))
     }
 
-    /// Close the listener and all active runner connections.
+    /// Close the listener(s) and all active runner connections.
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.endpoint.close(0u32.into(), b"manager shutdown");
+        if let Some(endpoint) = &self.endpoint {
+            endpoint.close(0u32.into(), b"manager shutdown");
+        }
+        if let Some(iroh_endpoint) = self.iroh_endpoint.clone() {
+            self.runtime.spawn(async move {
+                iroh_endpoint.close().await;
+            });
+        }
     }
 
     async fn round_trip(&self, host: &str, msg: &ManagerMsg) -> Result<RunnerMsg> {
@@ -310,18 +457,12 @@ impl QuicRunnerHub {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard
                 .get(host)
-                .filter(|entry| entry.connection.close_reason().is_none())
+                .filter(|entry| entry.connection.is_open())
                 .map(|entry| entry.connection.clone())
         }
         .with_context(|| format!("runner `{host}` is not connected over QUIC"))?;
 
-        let (mut send, mut recv) = connection
-            .open_bi()
-            .await
-            .with_context(|| format!("open QUIC stream to runner `{host}`"))?;
-        write_frame(&mut send, msg).await?;
-        send.finish()?;
-        read_frame(&mut recv).await
+        connection.round_trip(host, msg).await
     }
 }
 
@@ -386,22 +527,8 @@ impl QuicRunnerClient {
             };
             let handler = Arc::clone(&handler);
             tokio::spawn(async move {
-                let reply = match read_frame::<ManagerMsg>(&mut recv).await {
-                    Ok(ManagerMsg::V1(ManagerCommandV1::Ping(nonce))) => {
-                        RunnerMsg::V1(RunnerEventV1::Pong(nonce))
-                    }
-                    Ok(ManagerMsg::V1(ManagerCommandV1::Exec(bytes))) => {
-                        match tokio::task::spawn_blocking(move || handler(bytes))
-                            .await
-                            .map_err(anyhow::Error::from)
-                            .and_then(|res| res)
-                        {
-                            Ok(reply_bytes) => RunnerMsg::V1(RunnerEventV1::ExecReply(reply_bytes)),
-                            Err(error) => RunnerMsg::V1(RunnerEventV1::Error(format!("{error:#}"))),
-                        }
-                    }
-                    Err(error) => RunnerMsg::V1(RunnerEventV1::Error(format!("{error:#}"))),
-                };
+                let frame = read_frame::<ManagerMsg>(&mut recv).await;
+                let reply = dispatch_manager_msg(frame, handler).await;
                 if write_frame(&mut send, &reply).await.is_ok() {
                     let _ = send.finish();
                 }
@@ -500,16 +627,12 @@ async fn accept_runner(
         kinds: hello.kinds,
     };
     let telemetry_conn = connection.clone();
-    let previous = {
-        let mut guard = peers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.insert(hello.host, PeerEntry { connection, info })
-    };
-    registration_epoch.fetch_add(1, Ordering::Release);
-    if let Some(old) = previous {
-        old.connection.close(0u32.into(), b"replaced by reconnect");
-    }
+    register_runner_connection(
+        &peers,
+        &registration_epoch,
+        RunnerConnection::Noq(connection),
+        info,
+    );
     tokio::spawn(receive_telemetry_loop(
         host_name,
         telemetry_conn,
@@ -517,6 +640,82 @@ async fn accept_runner(
         telemetry_inbox,
     ));
     Ok(())
+}
+
+pub(crate) async fn dispatch_manager_msg<F>(frame: Result<ManagerMsg>, handler: Arc<F>) -> RunnerMsg
+where
+    F: Fn(Vec<u8>) -> Result<Vec<u8>> + Send + Sync + 'static,
+{
+    match frame {
+        Ok(ManagerMsg::V1(ManagerCommandV1::Ping(nonce))) => {
+            RunnerMsg::V1(RunnerEventV1::Pong(nonce))
+        }
+        Ok(ManagerMsg::V1(ManagerCommandV1::Exec(bytes))) => {
+            match tokio::task::spawn_blocking(move || handler(bytes))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|res| res)
+            {
+                Ok(reply_bytes) => RunnerMsg::V1(RunnerEventV1::ExecReply(reply_bytes)),
+                Err(error) => RunnerMsg::V1(RunnerEventV1::Error(format!("{error:#}"))),
+            }
+        }
+        Err(error) => RunnerMsg::V1(RunnerEventV1::Error(format!("{error:#}"))),
+    }
+}
+
+pub(crate) fn register_runner_connection(
+    peers: &Arc<RwLock<BTreeMap<String, PeerEntry>>>,
+    registration_epoch: &Arc<AtomicU64>,
+    connection: RunnerConnection,
+    info: ConnectedRunner,
+) {
+    let host = info.host.clone();
+    let previous = {
+        let mut guard = peers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert(host, PeerEntry { connection, info })
+    };
+    registration_epoch.fetch_add(1, Ordering::Release);
+    if let Some(old) = previous {
+        old.connection.close(0, b"replaced by reconnect");
+    }
+}
+
+pub(crate) fn record_telemetry_batch(
+    host: &str,
+    batch: RunnerTelemetryBatchV1,
+    ack_seqs: &Arc<RwLock<BTreeMap<String, u64>>>,
+    telemetry_inbox: &Arc<Mutex<VecDeque<(String, SequencedTelemetryV1)>>>,
+) -> u64 {
+    let mut high = {
+        let guard = ack_seqs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.get(host).copied().unwrap_or(0)
+    };
+    {
+        let mut inbox = telemetry_inbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for event in batch.events {
+            if event.seq > high {
+                high = event.seq;
+                if inbox.len() >= MAX_BUFFERED_EVENTS {
+                    inbox.pop_front();
+                }
+                inbox.push_back((host.to_owned(), event));
+            }
+        }
+    }
+    {
+        let mut guard = ack_seqs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert(host.to_owned(), high);
+    }
+    high
 }
 
 async fn receive_telemetry_loop(
@@ -529,32 +728,7 @@ async fn receive_telemetry_loop(
         let Ok(batch) = read_frame::<RunnerTelemetryBatchV1>(&mut recv).await else {
             break;
         };
-        let mut high = {
-            let guard = ack_seqs
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.get(&host).copied().unwrap_or(0)
-        };
-        {
-            let mut inbox = telemetry_inbox
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for event in batch.events {
-                if event.seq > high {
-                    high = event.seq;
-                    if inbox.len() >= MAX_BUFFERED_EVENTS {
-                        inbox.pop_front();
-                    }
-                    inbox.push_back((host.clone(), event));
-                }
-            }
-        }
-        {
-            let mut guard = ack_seqs
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.insert(host.clone(), high);
-        }
+        let high = record_telemetry_batch(&host, batch, &ack_seqs, &telemetry_inbox);
         if write_frame(&mut send, &ManagerTelemetryAckV1 { ack_seq: high })
             .await
             .is_ok()

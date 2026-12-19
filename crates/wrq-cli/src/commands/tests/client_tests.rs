@@ -214,6 +214,9 @@ fn dispatch_rejects_missing_service_configs() {
             timeout_cap: 1,
             archive_cap: 1,
             manager: None,
+            manager_iroh: None,
+            iroh_key_file: None,
+            iroh_relay: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: None,
@@ -225,6 +228,9 @@ fn dispatch_rejects_missing_service_configs() {
             timeout_cap: 1,
             archive_cap: 1,
             manager: Some("127.0.0.1:1".parse().unwrap()),
+            manager_iroh: None,
+            iroh_key_file: None,
+            iroh_relay: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: None,
@@ -236,10 +242,27 @@ fn dispatch_rejects_missing_service_configs() {
             timeout_cap: 1,
             archive_cap: 1,
             manager: Some("127.0.0.1:1".parse().unwrap()),
+            manager_iroh: None,
+            iroh_key_file: None,
+            iroh_relay: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: Some("tok".into()),
             manager_cert_sha256: Some("bad-hex".into()),
+        },
+        Command::Runner {
+            config: sample_cfg.clone(),
+            host: Some("test".into()),
+            timeout_cap: 1,
+            archive_cap: 1,
+            manager: None,
+            manager_iroh: Some("not-an-endpoint-id".into()),
+            iroh_key_file: None,
+            iroh_relay: None,
+            auth_token_file: None,
+            auth_token_openbao: None,
+            auth_token: Some("tok".into()),
+            manager_cert_sha256: None,
         },
         Command::Serve {
             config: missing.clone(),
@@ -252,11 +275,14 @@ fn dispatch_rejects_missing_service_configs() {
     // Valid QUIC runner dispatch builds QuicRunnerOptions (may succeed if default root is writable).
     let _ = crate::client::execute_with_stop(
         &Command::Runner {
-            config: sample_cfg,
+            config: sample_cfg.clone(),
             host: Some("test".into()),
             timeout_cap: 1,
             archive_cap: 1,
             manager: Some("127.0.0.1:1".parse().unwrap()),
+            manager_iroh: None,
+            iroh_key_file: None,
+            iroh_relay: None,
             auth_token_file: None,
             auth_token_openbao: None,
             auth_token: Some("tok".into()),
@@ -265,6 +291,126 @@ fn dispatch_rejects_missing_service_configs() {
         &mut Vec::new(),
         &stop,
     );
+    let mgr_id = wrq_coordinator::IrohSecretKey::generate()
+        .public()
+        .to_string();
+    let _ = crate::client::execute_with_stop(
+        &Command::Runner {
+            config: sample_cfg.clone(),
+            host: Some("test".into()),
+            timeout_cap: 1,
+            archive_cap: 1,
+            manager: None,
+            manager_iroh: Some(mgr_id.clone()),
+            iroh_key_file: Some(root.path().join("runner-iroh.key")),
+            iroh_relay: Some("disabled".into()),
+            auth_token_file: None,
+            auth_token_openbao: None,
+            auth_token: Some("tok".into()),
+            manager_cert_sha256: None,
+        },
+        &mut Vec::new(),
+        &stop,
+    );
+    // Mutual exclusion, unconfigured None, and default iroh key/relay fallbacks.
+    let parsed_cfg =
+        wrq_core::HostConfig::parse(&std::fs::read_to_string(&sample_cfg).unwrap()).unwrap();
+    assert!(crate::client::resolve_runner_link_options(
+        root.path(),
+        &parsed_cfg,
+        Some("127.0.0.1:9443".parse().unwrap()),
+        Some(&mgr_id),
+        None,
+        None,
+        None,
+        None,
+        Some("tok"),
+        None,
+    )
+    .is_err());
+    assert!(crate::client::resolve_runner_link_options(
+        root.path(),
+        &parsed_cfg,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .is_none());
+    let default_iroh = crate::client::resolve_runner_link_options(
+        root.path(),
+        &parsed_cfg,
+        None,
+        Some(&mgr_id),
+        None,
+        None,
+        None,
+        None,
+        Some("tok"),
+        None,
+    )
+    .unwrap()
+    .expect("default iroh options");
+    assert!(root.path().join("runner-iroh.key").is_file());
+    assert_eq!(
+        default_iroh.iroh.expect("iroh").relay,
+        wrq_coordinator::IrohRelayConfig::Default
+    );
+    // Coordinate pool: dynamic --listen-runners only, plain static pool, iroh-only, and dual.
+    let (dyn_pool, dyn_opts) = crate::client::resolve_coordinate_pool(
+        None,
+        Some("127.0.0.1:0".parse().unwrap()),
+        None,
+        None,
+        Some("tok"),
+    )
+    .unwrap();
+    assert!(dyn_pool.hosts.is_empty());
+    let dyn_opts = dyn_opts.expect("dynamic quic options");
+    assert!(dyn_opts.listen_addr.is_some());
+    assert!(dyn_opts.iroh.is_none());
+
+    let plain_pool = root.path().join("plain-pool.toml");
+    std::fs::write(
+        &plain_pool,
+        "[[hosts]]\nname = \"local-1\"\ncontext = \"local-1\"\nplatform = \"linux/amd64\"\nkinds = [\"container\"]\nconfig = \"host.toml\"\n",
+    )
+    .unwrap();
+    let (_plain, plain_quic) =
+        crate::client::resolve_coordinate_pool(Some(&plain_pool), None, None, None, None).unwrap();
+    assert!(plain_quic.is_none());
+
+    let runner_ep = wrq_coordinator::IrohSecretKey::generate().public();
+    let iroh_pool = root.path().join("iroh-pool.toml");
+    std::fs::write(
+        &iroh_pool,
+        format!(
+            "[mgr]\nkey_file = \"mgr.key\"\n\n[[hosts]]\nname = \"cloud-1\"\ncontext = \"cloud-1\"\nplatform = \"linux/amd64\"\nkinds = [\"container\"]\nconfig = \"host.toml\"\nendpoint_id = \"{runner_ep}\"\n"
+        ),
+    )
+    .unwrap();
+    let (_pool, quic_opts) =
+        crate::client::resolve_coordinate_pool(Some(&iroh_pool), None, None, None, Some("tok"))
+            .unwrap();
+    let quic_opts = quic_opts.expect("iroh pool options");
+    assert!(quic_opts.listen_addr.is_none());
+    assert!(quic_opts.iroh.is_some());
+    let (_pool, dual_opts) = crate::client::resolve_coordinate_pool(
+        Some(&iroh_pool),
+        Some("127.0.0.1:0".parse().unwrap()),
+        None,
+        None,
+        Some("tok"),
+    )
+    .unwrap();
+    let dual_opts = dual_opts.expect("dual pool options");
+    assert!(dual_opts.listen_addr.is_some());
+    assert!(dual_opts.iroh.is_some());
 }
 
 #[test]

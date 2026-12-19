@@ -743,6 +743,11 @@ pub(crate) use runners::runner_input_retention_tests;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use runners::runner_iroh;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use runners::runner_quic;
 #[cfg(test)]
 #[allow(
@@ -1126,6 +1131,8 @@ pub use history::{RunEntry, RunKey};
 pub use history_query::{Reference, RunList, RunQuery, RunSeries, RunView};
 pub use history_retention::{HistoryDisk, HistoryUse, StoredRun};
 pub use http_views::outcome_counted as outcome_name;
+pub use iroh::EndpointAddr as IrohEndpointAddr;
+pub use iroh_base::{EndpointId as IrohEndpointId, SecretKey as IrohSecretKey};
 pub use jobs::Jobs;
 pub use model::ForgeSource as ForgejoSource;
 pub use model::ManagerCredential;
@@ -1138,8 +1145,11 @@ pub use planner_bridge::{
     ordered_waiting_ids, plan_state, snapshot_machine_from_ledger, snapshot_machines,
     snapshot_waiting,
 };
-pub use pool_config::{host_policy, load_configured_pool, load_pool, mgr_id, ConfiguredPool, Peer};
-pub use pool_service::{serve_pool, serve_pool_with_quic, QuicPoolOptions};
+pub use pool_config::{
+    host_policy, load_configured_pool, load_mgr_secret_key, load_pool, load_runner_secret_key,
+    mgr_id, ConfiguredPool, IrohRelayConfig, Peer,
+};
+pub use pool_service::{serve_pool, serve_pool_with_quic, IrohPoolOptions, QuicPoolOptions};
 pub use postgres_store::{
     PgExecutor, PgParam, PgWireClient, PostgresConfig, PostgresStore, POSTGRES_SCHEMA_SQL,
 };
@@ -1149,12 +1159,15 @@ pub use runner_events::{
     ManagerTelemetryAckV1, RunnerEventLog, RunnerTelemetryBatchV1, SequencedTelemetryV1,
     TelemetryPayloadV1, MAX_BUFFERED_EVENTS,
 };
+pub use runner_iroh::IrohRunnerClient;
 pub use runner_quic::{
     ConnectedRunner, Hello, ManagerCommandV1, ManagerMsg, QuicRunnerClient, QuicRunnerHub,
     RunnerEventV1, RunnerMsg, Welcome, ALPN as RUNNER_QUIC_ALPN, CAP_EXEC_V1, CAP_TELEMETRY_V1,
     PROTOCOL_VERSION as RUNNER_QUIC_PROTOCOL_VERSION,
 };
-pub use runner_service::{serve_runner, serve_runner_with_quic, QuicRunnerOptions};
+pub use runner_service::{
+    serve_runner, serve_runner_with_quic, IrohRunnerOptions, QuicRunnerOptions,
+};
 pub use runner_transport::Remote as RunnerExec;
 pub use service::{proxy, serve};
 pub use startup::{startup_fallback_committed, Startup};

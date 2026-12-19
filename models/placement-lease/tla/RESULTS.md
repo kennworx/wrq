@@ -28,6 +28,6 @@ left no states queued.
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `PlacementLease.cfg` | passes | 4774976 | 60527348 | 36 | 1081 s | `90069516a038` |
+| `PlacementLease.cfg` | passes | 9628928 | 123994868 | 37 | 51 s | `d75abc689aac` |
 
-<!-- models-results sha256: 608442def25f55e03215d22762d2ec406b669ccb423122ffcf4550ffbbe1a50a 08273a5be8eeef66894468aae38f9e6695aa709bd802cf616073c5321280cac2 90069516a03898f3e8758e2845960a36aa929bb94ec99afa99edaf9ecb6d4b87 -->
+<!-- models-results sha256: a46b99ffc9de9d328c26371becd83f69c55874049280cfbc793924ff1efde859 bd7dbf6a262931cd5a584fdd397974fbd8755bdba6746117dc6ca4a7a9e4d2d4 d75abc689aac8688e48316d18239b275b13de99237075d352e6295422eadb3ac -->

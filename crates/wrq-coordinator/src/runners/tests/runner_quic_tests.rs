@@ -225,7 +225,8 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
     // Hub + QuicRunnerOptions bridge + QuicRemote round-trip.
     let hub = start_quic_hub(
         QuicPoolOptions {
-            listen_addr: "127.0.0.1:0".parse().unwrap(),
+            listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+            iroh: None,
             auth_token: "bridge-secret".into(),
         },
         "mgr-q",
@@ -236,7 +237,8 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
     )
     .unwrap();
     let opts = QuicRunnerOptions {
-        manager_addr: hub.local_addr(),
+        manager_addr: Some(hub.local_addr()),
+        iroh: None,
         auth_token: "bridge-secret".into(),
         expected_cert_sha256: Some(hub.cert_sha256()),
         host_config: Some(host_cfg.clone()),
@@ -349,7 +351,8 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
     let stop_retry_bg = Arc::clone(&stop_retry);
     let missing_sock = dir.path().join("not-yet.sock");
     let retry_opts = QuicRunnerOptions {
-        manager_addr: hub.local_addr(),
+        manager_addr: Some(hub.local_addr()),
+        iroh: None,
         auth_token: "wrong-token".into(),
         expected_cert_sha256: None,
         host_config: None,
@@ -373,7 +376,8 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
         wrq_runner::RunnerConfig::default(),
         crate::ArchiveLimits::default(),
         Some(QuicRunnerOptions {
-            manager_addr: hub.local_addr(),
+            manager_addr: Some(hub.local_addr()),
+            iroh: None,
             auth_token: "wrong-token".into(),
             expected_cert_sha256: None,
             host_config: None,

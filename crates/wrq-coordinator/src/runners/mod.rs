@@ -4,6 +4,10 @@ pub(crate) mod runner_image_fence;
 #[cfg(test)]
 #[path = "tests/runner_input_retention_tests.rs"]
 pub(crate) mod runner_input_retention_tests;
+pub(crate) mod runner_iroh;
+#[cfg(test)]
+#[path = "tests/runner_iroh_tests.rs"]
+pub(crate) mod runner_iroh_tests;
 pub(crate) mod runner_quic;
 #[cfg(test)]
 #[path = "tests/runner_quic_tests.rs"]

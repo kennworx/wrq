@@ -6,7 +6,7 @@ init = "init"
 step = "step"
 invariants = ["inv_safety"]
 constraint = "resultsBound"
-engine = "tlc"
+engine = "tlx"
 size = "small"
 timeout = "10m"
 
@@ -15,6 +15,6 @@ kind = "tla"
 model_dir = "tla"
 spec = "ForgeClaim"
 cfgs = ["ForgeClaim.cfg"]
-engine = "tlc"
+engine = "tlx"
 size = "small"
 timeout = "10m"

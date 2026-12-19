@@ -25,11 +25,24 @@ use wrq_runner::Phase;
 
 pub(crate) type Tasks = BTreeMap<String, JoinHandle<Result<RunnerReply>>>;
 
-/// Optional QUIC listener settings for accepting outbound runner connections in pool mode.
-#[derive(Clone, Debug)]
+/// Optional iroh listener settings for accepting remote and cloud runner connections.
+#[derive(Clone)]
+pub struct IrohPoolOptions {
+    /// Coordinator's private mgr key (`[mgr] key_file`).
+    pub secret_key: iroh_base::SecretKey,
+    /// Relay configuration (`default`, self-hosted URL, or `disabled` in tests).
+    pub relay: crate::pool_config::IrohRelayConfig,
+    /// Configured static runner endpoint identities mapped to host names.
+    pub host_identities: BTreeMap<iroh_base::EndpointId, String>,
+}
+
+/// Optional QUIC/iroh listener settings for accepting outbound runner connections in pool mode.
+#[derive(Clone)]
 pub struct QuicPoolOptions {
-    /// Local UDP address to bind the manager QUIC hub on.
-    pub listen_addr: std::net::SocketAddr,
+    /// Optional local UDP address to bind the manager `noq` QUIC hub on.
+    pub listen_addr: Option<std::net::SocketAddr>,
+    /// Optional iroh listener settings on ALPN `wrq-runner/1`.
+    pub iroh: Option<IrohPoolOptions>,
     /// Shared secret token required in every runner's `Hello`.
     pub auth_token: String,
 }
@@ -52,17 +65,58 @@ pub(crate) fn start_quic_hub(
 ) -> Result<Arc<crate::runner_quic::QuicRunnerHub>> {
     let runtime = wrq_runner::io_runtime();
     let hub = runtime.block_on(async {
-        crate::runner_quic::QuicRunnerHub::bind(opts.listen_addr, label.to_owned(), opts.auth_token)
+        match (opts.listen_addr, opts.iroh) {
+            (Some(addr), Some(iroh)) => {
+                let mut hub = crate::runner_quic::QuicRunnerHub::bind(
+                    addr,
+                    label.to_owned(),
+                    opts.auth_token.clone(),
+                )?;
+                let id = hub
+                    .attach_iroh(
+                        iroh.secret_key,
+                        iroh.relay,
+                        iroh.host_identities,
+                        label.to_owned(),
+                        opts.auth_token,
+                    )
+                    .await?;
+                eprintln!("wrq: iroh runner hub listening as {id}");
+                Ok::<_, Error>(hub)
+            }
+            (Some(addr), None) => {
+                crate::runner_quic::QuicRunnerHub::bind(addr, label.to_owned(), opts.auth_token)
+            }
+            (None, Some(iroh)) => {
+                let hub = crate::runner_quic::QuicRunnerHub::bind_iroh(
+                    iroh.secret_key,
+                    iroh.relay,
+                    iroh.host_identities,
+                    label.to_owned(),
+                    opts.auth_token,
+                )
+                .await?;
+                if let Some(id) = hub.iroh_endpoint_id() {
+                    eprintln!("wrq: iroh runner hub listening as {id}");
+                }
+                Ok(hub)
+            }
+            (None, None) => {
+                anyhow::bail!("runner hub requires a QUIC listen address or iroh config")
+            }
+        }
     })?;
-    let fp: String = hub
-        .cert_sha256()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    eprintln!(
-        "wrq: QUIC runner hub listening on {} (cert sha256 {fp})",
-        hub.local_addr()
-    );
+    if opts.listen_addr.is_some() {
+        let fp: String = hub
+            .cert_sha256()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        eprintln!(
+            "wrq: QUIC runner hub listening on {} (cert sha256 {fp})",
+            hub.local_addr()
+        );
+    }
     Ok(Arc::new(hub))
 }
 

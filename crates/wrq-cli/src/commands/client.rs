@@ -153,31 +153,13 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
             auth_token_openbao,
             auth_token,
         } => {
-            let listen_addr = resolve_socket_addr(*listen_runners, "WRQ_LISTEN_RUNNERS")?;
-            let quic = listen_addr
-                .map(|listen_addr| -> Result<wrq_coordinator::QuicPoolOptions> {
-                    let auth_token = resolve_quic_auth_token(
-                        auth_token_file.as_deref(),
-                        auth_token_openbao.as_deref(),
-                        auth_token.as_deref(),
-                        "--listen-runners",
-                    )?;
-                    Ok(wrq_coordinator::QuicPoolOptions {
-                        listen_addr,
-                        auth_token,
-                    })
-                })
-                .transpose()?;
-            let loaded_pool = match pool {
-                Some(path) => wrq_coordinator::load_pool(path)?,
-                None => {
-                    anyhow::ensure!(
-                        quic.is_some(),
-                        "coordinate requires --pool and/or --listen-runners"
-                    );
-                    wrq_core::Pool::empty(100)
-                }
-            };
+            let (loaded_pool, quic) = resolve_coordinate_pool(
+                pool.as_deref(),
+                *listen_runners,
+                auth_token_file.as_deref(),
+                auth_token_openbao.as_deref(),
+                auth_token.as_deref(),
+            )?;
             wrq_coordinator::serve_pool_with_quic(
                 &transport::root(),
                 loaded_pool,
@@ -195,6 +177,9 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
             timeout_cap,
             archive_cap,
             manager,
+            manager_iroh,
+            iroh_key_file,
+            iroh_relay,
             auth_token_file,
             auth_token_openbao,
             auth_token,
@@ -204,38 +189,21 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
             let parsed = wrq_core::HostConfig::parse(&fs::read_to_string(config)?)
                 .map_err(|error| anyhow::anyhow!("host config {}: {error}", config.display()))?;
             let topology = wrq_coordinator::cpu_discovery::runner_topology(&parsed);
-            let manager_addr = resolve_socket_addr(*manager, "WRQ_MANAGER_ADDR")?;
-            let cert_pin = manager_cert_sha256
-                .clone()
-                .or_else(|| std::env::var("WRQ_MANAGER_CERT_SHA256").ok());
-            let quic = manager_addr
-                .map(
-                    |manager_addr| -> Result<wrq_coordinator::QuicRunnerOptions> {
-                        let auth_token = resolve_quic_auth_token(
-                            auth_token_file.as_deref(),
-                            auth_token_openbao.as_deref(),
-                            auth_token.as_deref(),
-                            "--manager",
-                        )?;
-                        let expected_cert_sha256 =
-                            cert_pin.as_deref().map(parse_hex_sha256).transpose()?;
-                        Ok(wrq_coordinator::QuicRunnerOptions {
-                            manager_addr,
-                            auth_token,
-                            expected_cert_sha256,
-                            host_config: Some(parsed.clone()),
-                            platform: default_runner_platform().to_owned(),
-                            kinds: vec![
-                                wrq_core::JobKind::Container,
-                                wrq_core::JobKind::Tla,
-                                wrq_core::JobKind::Quint,
-                            ],
-                        })
-                    },
-                )
-                .transpose()?;
+            let root = transport::root();
+            let quic = resolve_runner_link_options(
+                &root,
+                &parsed,
+                *manager,
+                manager_iroh.as_deref(),
+                iroh_key_file.as_deref(),
+                iroh_relay.as_deref(),
+                auth_token_file.as_deref(),
+                auth_token_openbao.as_deref(),
+                auth_token.as_deref(),
+                manager_cert_sha256.as_deref(),
+            )?;
             wrq_coordinator::serve_runner_with_quic(
-                &transport::root(),
+                &root,
                 wrq_runner::RunnerConfig {
                     host,
                     build: parsed.build.clone(),
@@ -318,6 +286,146 @@ pub(crate) fn resolve_host(flag: Option<&str>, default_local: bool) -> Result<St
         return Ok("local".to_owned());
     }
     anyhow::bail!("runner requires --host or WRQ_HOST")
+}
+
+pub(crate) fn resolve_coordinate_pool(
+    pool: Option<&Path>,
+    listen_runners: Option<std::net::SocketAddr>,
+    auth_token_file: Option<&Path>,
+    auth_token_openbao: Option<&str>,
+    auth_token: Option<&str>,
+) -> Result<(wrq_core::Pool, Option<wrq_coordinator::QuicPoolOptions>)> {
+    let listen_addr = resolve_socket_addr(listen_runners, "WRQ_LISTEN_RUNNERS")?;
+    let (loaded_pool, iroh_pool) = match pool {
+        Some(path) => {
+            let configured = wrq_coordinator::load_configured_pool(path)?;
+            let iroh = wrq_coordinator::load_mgr_secret_key(path, false)?
+                .filter(|_| !configured.host_identities.is_empty())
+                .map(|secret_key| wrq_coordinator::IrohPoolOptions {
+                    secret_key,
+                    relay: configured.iroh_relay,
+                    host_identities: configured.host_identities,
+                });
+            (configured.pool, iroh)
+        }
+        None => {
+            anyhow::ensure!(
+                listen_addr.is_some(),
+                "coordinate requires --pool and/or --listen-runners"
+            );
+            (wrq_core::Pool::empty(100), None)
+        }
+    };
+    let quic = if listen_addr.is_some() || iroh_pool.is_some() {
+        let context = if listen_addr.is_some() {
+            "--listen-runners"
+        } else {
+            "iroh runner hosts"
+        };
+        let auth_token =
+            resolve_quic_auth_token(auth_token_file, auth_token_openbao, auth_token, context)?;
+        Some(wrq_coordinator::QuicPoolOptions {
+            listen_addr,
+            iroh: iroh_pool,
+            auth_token,
+        })
+    } else {
+        None
+    };
+    Ok((loaded_pool, quic))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors Command::Runner CLI link flags"
+)]
+pub(crate) fn resolve_runner_link_options(
+    root: &Path,
+    parsed: &wrq_core::HostConfig,
+    manager: Option<std::net::SocketAddr>,
+    manager_iroh: Option<&str>,
+    iroh_key_file: Option<&Path>,
+    iroh_relay: Option<&str>,
+    auth_token_file: Option<&Path>,
+    auth_token_openbao: Option<&str>,
+    auth_token: Option<&str>,
+    manager_cert_sha256: Option<&str>,
+) -> Result<Option<wrq_coordinator::QuicRunnerOptions>> {
+    let manager_addr = resolve_socket_addr(manager, "WRQ_MANAGER_ADDR")?;
+    let manager_iroh_id = manager_iroh
+        .map(str::to_owned)
+        .or_else(|| std::env::var("WRQ_MANAGER_IROH").ok())
+        .filter(|v| !v.trim().is_empty());
+    anyhow::ensure!(
+        !(manager_addr.is_some() && manager_iroh_id.is_some()),
+        "--manager and --manager-iroh are mutually exclusive"
+    );
+    let kinds = vec![
+        wrq_core::JobKind::Container,
+        wrq_core::JobKind::Tla,
+        wrq_core::JobKind::Quint,
+    ];
+    if let Some(raw_id) = manager_iroh_id {
+        let auth_token = resolve_quic_auth_token(
+            auth_token_file,
+            auth_token_openbao,
+            auth_token,
+            "--manager-iroh",
+        )?;
+        let manager_id: wrq_coordinator::IrohEndpointId = raw_id
+            .trim()
+            .parse()
+            .with_context(|| format!("invalid --manager-iroh endpoint ID {raw_id:?}"))?;
+        let key_path = iroh_key_file
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                std::env::var_os("WRQ_IROH_KEY_FILE")
+                    .filter(|v| !v.is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+            .unwrap_or_else(|| root.join("runner-iroh.key"));
+        if let Some(parent) = key_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let secret_key = wrq_coordinator::load_runner_secret_key(&key_path, true)?;
+        eprintln!("wrq: runner iroh endpoint identity {}", secret_key.public());
+        let relay_raw = iroh_relay
+            .map(str::to_owned)
+            .or_else(|| std::env::var("WRQ_IROH_RELAY").ok())
+            .unwrap_or_else(|| "default".to_owned());
+        let relay = wrq_coordinator::IrohRelayConfig::parse(&relay_raw)?;
+        return Ok(Some(wrq_coordinator::QuicRunnerOptions {
+            manager_addr: None,
+            iroh: Some(wrq_coordinator::IrohRunnerOptions {
+                manager_addr: wrq_coordinator::IrohEndpointAddr::from(manager_id),
+                secret_key,
+                relay,
+            }),
+            auth_token,
+            expected_cert_sha256: None,
+            host_config: Some(parsed.clone()),
+            platform: default_runner_platform().to_owned(),
+            kinds,
+        }));
+    }
+    let Some(manager_addr) = manager_addr else {
+        return Ok(None);
+    };
+    let auth_token =
+        resolve_quic_auth_token(auth_token_file, auth_token_openbao, auth_token, "--manager")?;
+    let cert_pin = manager_cert_sha256
+        .map(str::to_owned)
+        .or_else(|| std::env::var("WRQ_MANAGER_CERT_SHA256").ok());
+    let expected_cert_sha256 = cert_pin.as_deref().map(parse_hex_sha256).transpose()?;
+    Ok(Some(wrq_coordinator::QuicRunnerOptions {
+        manager_addr: Some(manager_addr),
+        iroh: None,
+        auth_token,
+        expected_cert_sha256,
+        host_config: Some(parsed.clone()),
+        platform: default_runner_platform().to_owned(),
+        kinds,
+    }))
 }
 
 pub(crate) fn resolve_socket_addr(

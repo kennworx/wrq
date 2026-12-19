@@ -2,6 +2,6 @@
 kind = "tla"
 spec = "PlacementLease"
 cfgs = ["deep/PlacementLease.cfg"]
-engine = "tlc"
+engine = "tlx"
 size = "medium"
 timeout = "40m"

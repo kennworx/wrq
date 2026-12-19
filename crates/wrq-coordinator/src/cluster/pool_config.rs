@@ -1,9 +1,9 @@
 //! Operator pool entries refer to existing host files, relative to the pool file.
 use anyhow::{ensure, Context, Result};
-use iroh_base::EndpointId;
+use iroh_base::{EndpointId, RelayUrl, SecretKey};
 use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -19,8 +19,44 @@ struct Config {
     placement_lease: Option<wrq_core::PlacementLeasePolicy>,
     hosts: Vec<Host>,
     mgr: Option<Mgr>,
+    iroh: Option<IrohSection>,
     #[serde(default)]
     peers: Vec<Peer>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IrohSection {
+    relay: Spanned<String>,
+}
+
+/// Relay selection for iroh runner and peer endpoints.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum IrohRelayConfig {
+    /// Use iroh's default public relay servers.
+    #[default]
+    Default,
+    /// Use a self-hosted relay server URL.
+    Custom(RelayUrl),
+    /// Disable relays (direct/local addresses only; used in tests).
+    Disabled,
+}
+
+impl IrohRelayConfig {
+    /// Parse a relay setting (`"default"`, `"disabled"`, or an `http://`/`https://` relay URL).
+    pub fn parse(raw: &str) -> Result<Self> {
+        let trimmed = raw.trim();
+        match trimmed {
+            "" | "default" => Ok(Self::Default),
+            "disabled" => Ok(Self::Disabled),
+            other => {
+                let url: RelayUrl = other
+                    .parse()
+                    .with_context(|| format!("invalid iroh relay URL {other:?}"))?;
+                Ok(Self::Custom(url))
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -98,12 +134,38 @@ pub fn mgr_id(path: &Path) -> Result<EndpointId> {
         .id(path, &source, false)
 }
 
+/// Load the coordinator's private mgr key from `[mgr] key_file` in `path`, if configured.
+pub fn load_mgr_secret_key(path: &Path, create: bool) -> Result<Option<SecretKey>> {
+    let (config, source) = read_config(path)?;
+    let Some(mgr) = config.mgr else {
+        return Ok(None);
+    };
+    let line = config_line(&source, mgr.key_file.span().start);
+    ensure!(
+        !mgr.key_file.get_ref().as_os_str().is_empty(),
+        "line {line}: mgr key_file must not be empty"
+    );
+    let dir = path.parent().context("pool file has no directory")?;
+    let key = crate::mgr_key::load(&dir.join(mgr.key_file.get_ref()), create)
+        .with_context(|| format!("line {line}: cannot load mgr key file"))?;
+    Ok(Some(key))
+}
+
+/// Load or atomically create a mode-0600 iroh runner endpoint identity key file.
+pub fn load_runner_secret_key(path: &Path, create: bool) -> Result<SecretKey> {
+    crate::mgr_key::load(path, create).context("cannot load runner iroh key file")
+}
+
 /// Operator configuration loaded at startup, separate from the durable queue and its views.
 pub struct ConfiguredPool {
     /// Hosts and placement settings for the coordinator.
     pub pool: Pool,
     /// Trusted peers; absent peer entries give an empty allowlist.
     pub peers: Vec<Peer>,
+    /// Relay configuration for iroh runner and peer endpoints.
+    pub iroh_relay: IrohRelayConfig,
+    /// Configured static runner endpoint identities mapped to their host names.
+    pub host_identities: BTreeMap<EndpointId, String>,
 }
 
 fn margin() -> u64 {
@@ -124,6 +186,7 @@ struct Host {
     config: PathBuf,
     #[serde(default = "container")]
     container: String,
+    endpoint_id: Option<Spanned<EndpointId>>,
 }
 
 /// Resolve a named pool host's config and accept list without reading or creating mgr keys.
@@ -151,13 +214,31 @@ pub fn load_configured_pool(path: &Path) -> Result<ConfiguredPool> {
 
 pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredPool> {
     let (config, source) = read_config(path)?;
+    let iroh_relay = match &config.iroh {
+        Some(iroh) => {
+            let line = config_line(&source, iroh.relay.span().start);
+            IrohRelayConfig::parse(iroh.relay.get_ref())
+                .with_context(|| format!("line {line}: invalid [iroh] relay"))?
+        }
+        None => IrohRelayConfig::Default,
+    };
     let mut endpoints = BTreeSet::new();
+    let mut host_identities = BTreeMap::new();
     let mut hosts = Vec::new();
     for host in config.hosts {
         ensure!(
             !host.context.is_empty() && !host.container.is_empty(),
             "pool host requires context and container"
         );
+        if let Some(id) = host.endpoint_id {
+            let line = config_line(&source, id.span().start);
+            ensure!(
+                host_identities
+                    .insert(*id.get_ref(), host.name.clone())
+                    .is_none(),
+                "line {line}: duplicate host endpoint_id"
+            );
+        }
         ensure!(
             endpoints.insert((host.context.clone(), host.container.clone())),
             "pool hosts must use distinct runner endpoints"
@@ -190,6 +271,10 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
             available: true,
         });
     }
+    ensure!(
+        host_identities.is_empty() || config.mgr.is_some(),
+        "pool hosts with endpoint_id require a [mgr] section"
+    );
     let mut pool = Pool::new(hosts, config.volume_margin)?;
     if let Some(lease) = config.placement_lease {
         ensure!(
@@ -216,6 +301,8 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
     Ok(ConfiguredPool {
         pool,
         peers: config.peers,
+        iroh_relay,
+        host_identities,
     })
 }
 

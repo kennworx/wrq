@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ForgeClaim.cfg` | passes | 13312 | 228184 | 13 | 30 s | `1379f7f20f8b` |
+| `ForgeClaim.cfg` | passes | 13312 | 228184 | 13 | 2 s | `b12c9b7fba45` |
 
-<!-- models-results sha256: c9d9ff406333712915026248ef58045290fa6580cc0a9e59ad1037d1d3dd8283 dbe0f084162ab22d2ec13863c9c37a3819394140c63d86dba13e72a4bd002939 1379f7f20f8bcbcc58bd4750700f375f69690b8d7faf0082a1b3263ab8307afb -->
+<!-- models-results sha256: bcaf6da147d4355a959b5d326bf99f3cfd2224ee31d4ae10fd3fcd23ef717d2c 4b1921b3c7a2661fd07a2eb2bdb34b28f642081fec45ab0784863388eca4ddad b12c9b7fba45ddad682386a1b0d3e9d6247e49def2bdd49fe15c8660a7501bd8 -->

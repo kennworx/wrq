@@ -6,7 +6,7 @@ init = "init"
 step = "step"
 invariants = ["inv_safety"]
 constraint = "resultsBound"
-engine = "tlc"
+engine = "tlx"
 size = "small"
 timeout = "15m"
 
@@ -15,6 +15,6 @@ kind = "tla"
 model_dir = "tla"
 spec = "PlacementLease"
 cfgs = ["PlacementLease.cfg"]
-engine = "tlc"
+engine = "tlx"
 size = "small"
 timeout = "30m"

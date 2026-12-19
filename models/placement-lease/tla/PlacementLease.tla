@@ -1,9 +1,14 @@
 ---- MODULE PlacementLease ----
 EXTENDS Integers, FiniteSets, TLC
 
-\* Hand translation of placement-lease.qnt for TLC fairness checking.
-\* The .cfg uses smaller timers to enumerate the state graph. Keep the same
-\* guards, two independent clocks, policy, and one optional retry.
+\* Hand translation of the peer placement lease protocol (`docs/peer-contract.md`)
+\* for TLC safety and fairness checking.
+\* Implementation timings (1 tick = 5 s): Lease = 60 s, RenewPeriod = 15 s,
+\* clock error bound Drift = 5 s, expiry stop bound = 5 s, take-back Grace = 90 s
+\* after the last issued grant deadline.
+\* The .cfg uses smaller timers to enumerate the state graph while preserving the
+\* same guards, two independent clocks, policy, Offer/Renew/Cancel, decision_grant
+\* on definitive refusal, lost-acceptance full-offer resend, and one optional retry.
 CONSTANTS Lease, RenewPeriod, Grace, Drift, Cap, SettleBound
 VARIABLE st
 
@@ -15,40 +20,58 @@ Empty == [up |-> TRUE, link |-> TRUE, skew |-> 0, sent |-> 0, grant |-> 0,
 Init ==
     \E peer, retry \in BOOLEAN:
         st = [up |-> TRUE, allowPeer |-> peer, retry |-> retry, epoch |-> 0,
-              target |-> 0, cap |-> 0, result |-> "pending", badReport |-> FALSE,
-              runners |-> [i \in Runners |-> Empty]]
+              target |-> 0, cap |-> 0, cancel |-> FALSE, result |-> "pending",
+              badReport |-> FALSE, runners |-> [i \in Runners |-> Empty]]
 
 Row(i) == st.runners[i]
 WithRunner(s, i, r) == [s EXCEPT !.runners[i] = r]
-Executing(r) == r.phase \in {"running", "stopping"}
+Executing(r) == r.phase \in {"running", "cancelling", "stopping"}
 Pending == st.result = "pending"
 Allowed(i) == i = 1 \/ st.allowPeer
 Dec(n, floor) == IF n > floor THEN n - 1 ELSE floor
 
 Offer(i) ==
-    /\ st.up /\ Pending /\ st.target = 0 /\ Allowed(i)
+    /\ st.up /\ Pending /\ ~st.cancel /\ st.target = 0 /\ Allowed(i)
     /\ (i = 1 \/ Row(2).sent = 0)
     /\ st' = [st EXCEPT !.epoch = @ + 1, !.target = i, !.cap = Cap,
                         !.runners[i].sent = st.epoch + 1, !.runners[i].grant = Lease]
+\* Renew refreshes the grant while pending and not cancelled. Before acceptance
+\* is confirmed, the origin resends the full offer with the refreshed grant.
 Renew(i) ==
-    /\ st.up /\ Pending /\ st.target = i /\ st.cap > 0
+    /\ st.up /\ Pending /\ ~st.cancel /\ st.target = i /\ st.cap > 0
     /\ Row(i).grant <= Lease - RenewPeriod /\ Row(i).grant > Drift
     /\ st' = [st EXCEPT !.runners[i].grant = Lease]
+\* Cancel stops renewing and requests cancellation of the exact lease.
+CancelOrigin ==
+    /\ st.up /\ Pending /\ st.target # 0 /\ ~st.cancel
+    /\ st' = [st EXCEPT !.cancel = TRUE]
 \* Until acceptance is confirmed, send the full offer with any refreshed grant.
 \* Only this full offer authorizes first receipt; ReceiveRenew needs a live attempt.
+\* On definitive refusal, `held` records `decision_grant` and is never overwritten
+\* by a later full offer carrying a newer grant.
 ReceiveOffer(i, accept) ==
     LET r == Row(i) IN
     /\ r.up /\ r.link /\ r.sent > r.seen /\ r.grant > r.skew /\ ~Executing(r)
     /\ st' = WithRunner(st, i, [r EXCEPT !.seen = r.sent, !.held = r.grant,
                 !.sealed = FALSE, !.removed = FALSE, !.settle = -Drift, !.failedCheck = FALSE,
                 !.phase = IF accept /\ Allowed(i) THEN "running" ELSE "refused"])
+\* Handles both Renew and repeated full Offer with refreshed grant for an already
+\* accepted live attempt (lost-acceptance recovery). Expired, refused, cancelling,
+\* or terminal attempts cannot be reopened.
 ReceiveRenew(i) ==
     LET r == Row(i) IN
     /\ r.up /\ r.link /\ r.sent = r.seen /\ r.phase = "running"
     /\ r.held > r.skew /\ r.grant > r.held
     /\ st' = [st EXCEPT !.runners[i].held = r.grant]
+\* Executor receives Cancel for its active lease and enters cancelling; expiry
+\* still wins if the grant expires before stop is confirmed.
+ReceiveCancel(i) ==
+    LET r == Row(i) IN
+    /\ st.cancel /\ st.target = i /\ r.up /\ r.link /\ r.seen = st.epoch
+    /\ r.phase = "running" /\ r.held > r.skew
+    /\ st' = [st EXCEPT !.runners[i].phase = "cancelling"]
 Finish(i) ==
-    /\ Row(i).phase = "running" /\ Row(i).held > Row(i).skew
+    /\ Row(i).phase \in {"running", "cancelling"} /\ Row(i).held > Row(i).skew
     /\ st' = [st EXCEPT !.runners[i].phase = "stopped"]
 SealStop(i) ==
     LET r == Row(i) IN
@@ -73,7 +96,7 @@ Report(i) ==
                 ELSE s
 TakeBack(i) ==
     /\ st.up /\ Pending /\ st.target = i /\ Row(i).grant <= -Grace
-    /\ st' = IF st.retry /\ st.epoch = 1 THEN [st EXCEPT !.target = 0]
+    /\ st' = IF ~st.cancel /\ st.retry /\ st.epoch = 1 THEN [st EXCEPT !.target = 0]
              ELSE [st EXCEPT !.result = "failed"]
 
 TickRunner(r, skew) ==
@@ -84,7 +107,7 @@ TickRunner(r, skew) ==
     IN [r EXCEPT !.held = held, !.skew = skew, !.grant = Dec(@, -Grace),
         !.settle = settle, !.removed = @ \/ remove,
         !.phase = CASE remove /\ r.phase # "saved" -> "expired"
-                    [] r.phase = "running" /\ held <= skew -> "stopping"
+                    [] r.phase \in {"running", "cancelling"} /\ held <= skew -> "stopping"
                     [] OTHER -> r.phase]
 Tick ==
     \E skew \in [Runners -> Offsets]:
@@ -110,9 +133,10 @@ PartitionOrHeal(i) == st' = [st EXCEPT !.runners[i].link = ~@]
 OfferAny == \E i \in Runners: Offer(i)
 TakeBackAny == \E i \in Runners: TakeBack(i)
 Next ==
-    \/ Tick \/ CrashOrRestartOrigin \/ OfferAny \/ TakeBackAny
+    \/ Tick \/ CrashOrRestartOrigin \/ OfferAny \/ TakeBackAny \/ CancelOrigin
     \/ \E i \in Runners:
         \/ Renew(i) \/ ReceiveOffer(i, TRUE) \/ ReceiveOffer(i, FALSE) \/ ReceiveRenew(i)
+        \/ ReceiveCancel(i)
         \/ Finish(i) \/ SealStop(i) \/ Save(i) \/ RunnerCleanup(i)
         \/ Report(i) \/ Expire(i) \/ FailVerification(i) \/ RevokeSettlement(i)
         \/ CrashOrRestartRunner(i) \/ PartitionOrHeal(i)
@@ -131,7 +155,7 @@ Exclusive == Cardinality({i \in Runners: Executing(Row(i))}) <= 1
 NoExecutionAfterTakeBack == \A i \in Runners:
     Executing(Row(i)) => (Pending /\ st.target = i /\ st.epoch = Row(i).seen)
 Expiry == \A i \in Runners:
-    /\ (Row(i).phase = "running" => Row(i).held > Row(i).skew)
+    /\ (Row(i).phase \in {"running", "cancelling"} => Row(i).held > Row(i).skew)
     /\ (Executing(Row(i)) => Row(i).held > -Drift - 1)
 FreshReport == ~st.badReport
 Retention == \A i \in Runners:

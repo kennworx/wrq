@@ -37,6 +37,7 @@ subtle = "2"
 base64 = "0.22"
 fs2 = "0.4"
 libc = "0.2"
+iroh = "1"
 iroh-base = { version = "1", default-features = false, features = ["key"] }
 zeroize = "1"
 form_urlencoded = "1"

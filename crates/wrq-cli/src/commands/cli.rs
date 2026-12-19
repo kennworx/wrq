@@ -180,8 +180,17 @@ pub enum Command {
         #[arg(long, default_value_t = 67_108_864)]
         archive_cap: u64,
         /// Optional manager QUIC UDP address for managed multi-machine mode (or `WRQ_MANAGER_ADDR`).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "manager_iroh")]
         manager: Option<std::net::SocketAddr>,
+        /// Optional manager iroh endpoint ID for NAT-traversing remote/cloud mode (or `WRQ_MANAGER_IROH`).
+        #[arg(long, conflicts_with = "manager")]
+        manager_iroh: Option<String>,
+        /// Path to the mode-0600 runner iroh identity key file (created if missing; or `WRQ_IROH_KEY_FILE`).
+        #[arg(long)]
+        iroh_key_file: Option<PathBuf>,
+        /// Relay selection for iroh (`default`, `disabled`, or self-hosted relay URL; or `WRQ_IROH_RELAY`).
+        #[arg(long)]
+        iroh_relay: Option<String>,
         /// Path to a Podman secret file containing the shared QUIC manager auth token (e.g. `/run/secrets/wrq-runner-token`; or `WRQ_RUNNER_QUIC_TOKEN_FILE`).
         #[arg(long)]
         auth_token_file: Option<PathBuf>,
