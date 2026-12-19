@@ -41,7 +41,8 @@ for (const line of dockerfile) {
 }
 
 const errors: string[] = [];
-if (!(webImage || "").startsWith(`node:${nodeVersion}-`)) {
+const normalizedWebImage = (webImage || "").replace(/^mirror\.gcr\.io\/library\//, "");
+if (!normalizedWebImage.startsWith(`node:${nodeVersion}-`)) {
   errors.push(`runner web stage must use the gate's Node ${nodeVersion}`);
 }
 if (!sawTests || workdir !== "/src") {
