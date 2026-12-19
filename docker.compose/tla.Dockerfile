@@ -1,4 +1,4 @@
-FROM rust:1.99@sha256:044749a776b68020753ae10781cf17230ca569ef6784cf0d19add9d14f60b6c8 AS tlx
+FROM mirror.gcr.io/library/rust:1.99@sha256:044749a776b68020753ae10781cf17230ca569ef6784cf0d19add9d14f60b6c8 AS tlx
 COPY just/deps/tlx.rev just/deps/tlx.repo /
 RUN git init --quiet /src/tlx \
  && git -C /src/tlx remote add origin "$(cat /tlx.repo)" \
@@ -12,7 +12,7 @@ RUN cargo fetch --locked
 RUN --mount=type=cache,id=wrq-tla-tlx-target-v2,target=/src/tlx/target \
     cargo build --release --locked -p tlx && cp target/release/tlx /usr/local/bin/tlx
 
-FROM rust:1.99@sha256:044749a776b68020753ae10781cf17230ca569ef6784cf0d19add9d14f60b6c8 AS wrq
+FROM mirror.gcr.io/library/rust:1.99@sha256:044749a776b68020753ae10781cf17230ca569ef6784cf0d19add9d14f60b6c8 AS wrq
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
@@ -26,7 +26,7 @@ RUN --mount=type=cache,id=wrq-tla-registry-v2,target=/usr/local/cargo/registry \
     --mount=type=cache,id=wrq-tla-wrq-target,target=/src/target \
     cargo build --release --locked --bin wrq && cp target/release/wrq /usr/local/bin/wrq
 
-FROM eclipse-temurin:25-jre
+FROM mirror.gcr.io/library/eclipse-temurin:25-jre
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=tlx /usr/local/bin/tlx /opt/wrq/tlx

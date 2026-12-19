@@ -1,3 +1,3 @@
 name=wrq-job
-tag=2026.11.10-735918c1df5c
+tag=2026.11.10-62989e6b0aea
 inputs="docker/job.Dockerfile docker/job-image/wrq-tools-install docker/job-image/wrq-tools-exec docker/job-image/wrq-tools-env just/deps/mise.version just/deps/mise.sha256 just/deps/node.version"

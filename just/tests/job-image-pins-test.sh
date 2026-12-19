@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 bash just/scripts/mise-version-check.sh
 # The image must support release binaries requiring newer glibc and Chromium on Debian 13.
-grep -Eq '^FROM debian:trixie-slim@sha256:[0-9a-f]{64}$' docker/job.Dockerfile || { echo 'FAIL: generic image needs pinned Debian trixie'; exit 1; }
+grep -Eq '^FROM mirror\.gcr\.io/library/debian:trixie-slim@sha256:[0-9a-f]{64}$' docker/job.Dockerfile || { echo 'FAIL: generic image needs pinned Debian trixie on mirror.gcr.io'; exit 1; }
 for package in libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcups2t64 libglib2.0-0t64; do
     grep -Fq "$package" docker/job.Dockerfile || { echo "FAIL: generic image needs $package"; exit 1; }
 done
