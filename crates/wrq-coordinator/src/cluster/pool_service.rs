@@ -177,6 +177,22 @@ pub(crate) fn sync_registered_runners<S: Store>(
                 ]
             });
         let host_name = runner.host.clone();
+        let enrolled_phase = coordinator
+            .state
+            .enrolled_hosts
+            .hosts
+            .get(&host_name)
+            .map(crate::enrollment::EnrolledHost::effective_phase);
+        if matches!(
+            enrolled_phase,
+            Some(
+                crate::enrollment::ElasticHostPhase::Departed
+                    | crate::enrollment::ElasticHostPhase::Lost
+                    | crate::enrollment::ElasticHostPhase::Removable
+            )
+        ) {
+            continue;
+        }
         pool.register_or_update_host(wrq_core::PoolHost {
             name: host_name.clone(),
             context: host_name.clone(),
@@ -188,6 +204,9 @@ pub(crate) fn sync_registered_runners<S: Store>(
             volumes: std::collections::BTreeSet::new(),
             available: true,
         });
+        if enrolled_phase == Some(crate::enrollment::ElasticHostPhase::Draining) {
+            let _ = pool.start_drain(&host_name);
+        }
         remotes.entry(host_name.clone()).or_insert_with(|| {
             Arc::new(crate::runner_transport::QuicRemote {
                 host: host_name.clone(),
@@ -202,9 +221,27 @@ pub(crate) fn sync_registered_runners<S: Store>(
     }
     let mut enrollment_changed = false;
     if let Some(snapshot) = hub.enrollment_snapshot() {
-        if coordinator.state.enrolled_hosts != snapshot {
-            coordinator.state.enrolled_hosts = snapshot;
-            enrollment_changed = true;
+        for (name, incoming) in snapshot.hosts {
+            match coordinator.state.enrolled_hosts.hosts.get_mut(&name) {
+                Some(existing) => {
+                    if incoming.effective_phase() == crate::enrollment::ElasticHostPhase::Departed
+                        && existing.effective_phase()
+                            != crate::enrollment::ElasticHostPhase::Departed
+                    {
+                        existing.departed = true;
+                        existing.phase = crate::enrollment::ElasticHostPhase::Departed;
+                        enrollment_changed = true;
+                    }
+                }
+                None => {
+                    coordinator
+                        .state
+                        .enrolled_hosts
+                        .hosts
+                        .insert(name, incoming);
+                    enrollment_changed = true;
+                }
+            }
         }
     }
     if synced > 0 || enrollment_changed {
@@ -215,20 +252,191 @@ pub(crate) fn sync_registered_runners<S: Store>(
     Ok(synced)
 }
 
+fn job_blocks_host_removal(job: &crate::Job, host: &str) -> bool {
+    if job.host.as_deref() != Some(host) {
+        return false;
+    }
+    let active_attempt = matches!(job.phase, Phase::Running | Phase::Stopping)
+        || job.cleaning_up
+        || job.host_lost_cpu_hold;
+    let unsettled_placement = (job.placement_preparation.is_some()
+        || job.placement_lease.is_some())
+        && matches!(job.phase, Phase::Queued | Phase::Running | Phase::Stopping);
+    let pinned_checkpoint =
+        job.phase == Phase::Paused || (job.phase != Phase::Ended && job.checkpoint.is_some());
+    active_attempt || unsettled_placement || pinned_checkpoint
+}
+
 impl<S: Store> Coordinator<S> {
-    /// Cleanly depart a runtime-enrolled elastic host: revoke its iroh identity, close its active
-    /// connection, mark it departed in durable state, and remove it from active pool placement.
+    /// Whether `host` still owns active attempts, unsettled placements, or pinned checkpoints.
+    #[must_use]
+    pub fn host_has_active_work(&self, host: &str) -> bool {
+        self.state
+            .pool
+            .as_ref()
+            .is_some_and(|pool| pool.host_has_active_work(host))
+            || self
+                .state
+                .jobs
+                .values()
+                .any(|job| job_blocks_host_removal(job, host))
+    }
+
+    /// Put `host` into drain so it receives zero new placements while running attempts finish.
+    pub fn start_drain_host(
+        &mut self,
+        hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
+        host: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.state
+                .pool
+                .as_ref()
+                .context("cannot drain host without a pool")?
+                .hosts
+                .contains_key(host),
+            "unknown pool host `{host}`"
+        );
+        if self.state.enrolled_hosts.hosts.contains_key(host) {
+            self.state.enrolled_hosts.start_drain(host)?;
+            if let Some(hub) = hub {
+                hub.sync_enrolled_phase(host, crate::enrollment::ElasticHostPhase::Draining);
+            }
+        }
+        let pool = self
+            .state
+            .pool
+            .as_mut()
+            .context("cannot drain host without a pool")?;
+        let _ = pool.start_drain(host);
+        let _ = pool.clear_unavailable_build_hosts();
+        self.store.save_as(&self.state, "host_drain")?;
+        self.unsaved = false;
+        Ok(())
+    }
+
+    /// Cancel draining on `host` so it can accept placements again when demand returns.
+    pub fn cancel_drain_host(
+        &mut self,
+        hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
+        host: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.state
+                .pool
+                .as_ref()
+                .context("cannot cancel drain without a pool")?
+                .hosts
+                .contains_key(host),
+            "unknown pool host `{host}`"
+        );
+        if self.state.enrolled_hosts.hosts.contains_key(host) {
+            self.state.enrolled_hosts.cancel_drain(host)?;
+            if let Some(hub) = hub {
+                hub.sync_enrolled_phase(host, crate::enrollment::ElasticHostPhase::Serving);
+            }
+        }
+        let pool = self
+            .state
+            .pool
+            .as_mut()
+            .context("cannot cancel drain without a pool")?;
+        let _ = pool.cancel_drain(host);
+        self.store.save_as(&self.state, "host_undrain")?;
+        self.unsaved = false;
+        Ok(())
+    }
+
+    /// Transition a draining elastic host to `Removable` only when it has zero active attempts,
+    /// zero unsettled placements, and zero pinned checkpoints. Returns `Ok(false)` if work remains.
+    pub fn try_mark_host_removable(
+        &mut self,
+        hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
+        host: &str,
+    ) -> Result<bool> {
+        let entry = self
+            .state
+            .enrolled_hosts
+            .hosts
+            .get(host)
+            .with_context(|| format!("unknown enrolled host `{host}`"))?;
+        anyhow::ensure!(
+            entry.effective_phase() == crate::enrollment::ElasticHostPhase::Draining,
+            "cannot mark elastic host `{host}` removable from phase {:?}",
+            entry.effective_phase()
+        );
+        if self.host_has_active_work(host) {
+            return Ok(false);
+        }
+        self.state.enrolled_hosts.mark_removable(host)?;
+        if let Some(hub) = hub {
+            hub.sync_enrolled_phase(host, crate::enrollment::ElasticHostPhase::Removable);
+        }
+        self.store.save_as(&self.state, "host_removable")?;
+        self.unsaved = false;
+        Ok(true)
+    }
+
+    /// Transition a `Serving`, `Draining`, or `Removable` elastic host to `Lost` after preemption
+    /// or contact loss, blocking placements and releasing pinned container image builds.
+    pub fn mark_host_lost(
+        &mut self,
+        hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
+        host: &str,
+    ) -> Result<()> {
+        self.state.enrolled_hosts.mark_lost(host)?;
+        if let Some(hub) = hub {
+            hub.sync_enrolled_phase(host, crate::enrollment::ElasticHostPhase::Lost);
+        }
+        if let Some(pool) = self.state.pool.as_mut() {
+            if let Some(entry) = pool.hosts.get_mut(host) {
+                entry.available = false;
+            }
+            let _ = pool.start_drain(host);
+            let _ = pool.clear_unavailable_build_hosts();
+        }
+        self.store.save_as(&self.state, "host_lost")?;
+        self.unsaved = false;
+        Ok(())
+    }
+
+    /// Cleanly depart a `Removable`, `Lost`, or already-`Departed` elastic host: revoke its iroh
+    /// identity, close its active connection, mark it departed in durable state, and remove it from
+    /// active pool placement. Enforces `inv_delete_only_from_removable_or_lost` and `inv_deleted_is_empty`.
     pub fn depart_enrolled_host(
         &mut self,
         hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
         host: &str,
     ) -> Result<()> {
+        let phase = self
+            .state
+            .enrolled_hosts
+            .hosts
+            .get(host)
+            .with_context(|| format!("unknown enrolled host `{host}`"))?
+            .effective_phase();
+        anyhow::ensure!(
+            matches!(
+                phase,
+                crate::enrollment::ElasticHostPhase::Removable
+                    | crate::enrollment::ElasticHostPhase::Lost
+                    | crate::enrollment::ElasticHostPhase::Departed
+            ),
+            "cannot depart elastic host `{host}` from phase {phase:?}; drain and mark removable or lost first"
+        );
+        if phase == crate::enrollment::ElasticHostPhase::Removable {
+            anyhow::ensure!(
+                !self.host_has_active_work(host),
+                "cannot depart elastic host `{host}` while active work remains"
+            );
+        }
         let _ = self.state.enrolled_hosts.depart(host)?;
         if let Some(hub) = hub {
             hub.revoke_host(host);
         }
         self.runners.remove(host);
         if let Some(pool) = self.state.pool.as_mut() {
+            let _ = pool.cancel_drain(host);
             pool.hosts.remove(host);
         }
         self.store.save_as(&self.state, "enroll_depart")?;

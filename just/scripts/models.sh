@@ -46,6 +46,7 @@ check_one() {
     local traces=0 test_model=$model count
     case "$name" in
         admission) traces=28; test_model=models/admission/traces/admission_traces.qnt ;;
+        elastic-scale-in) traces=6 ;;
         placement-lease) traces=7 ;;
         forge-claim) traces=11 ;;
         lend-reclaim) traces=8 ;;

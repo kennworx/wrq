@@ -1791,3 +1791,133 @@ fn critical_job_in_pool_bypasses_priority_and_blocks_skip_ahead() {
     );
     assert!(pool.finish(&JobId::new("crit")));
 }
+
+#[test]
+fn draining_host_receives_no_placements_even_when_answering_and_tracks_active_work() {
+    let mut pool = Pool::new(vec![host("a", "linux/amd64"), host("b", "linux/amd64")], 0).unwrap();
+    assert!(!pool.start_drain("missing"));
+    assert!(pool.host_accepts_placements("a"));
+    assert!(!pool.host_has_active_work("a"));
+
+    // Place a job on `a`, then drain `a`: the running attempt stays, new jobs go to `b`.
+    let mut running = job("run-on-a", 1);
+    running.pinned = Some("a".into());
+    pool.submit(running).unwrap();
+    let admitted = pool.admit_next(|_| true).unwrap();
+    assert_eq!(admitted.host, "a");
+    assert!(pool.host_has_active_work("a"));
+
+    assert!(pool.start_drain("a"));
+    assert!(pool.is_draining("a"));
+    assert!(!pool.host_accepts_placements("a"));
+
+    // HostEvent::Answered must NOT re-open placements on a draining host.
+    let _ = pool.contact("a", HostEvent::Answered, 1_000);
+    assert!(pool.hosts["a"].available);
+    assert!(!pool.host_accepts_placements("a"));
+
+    // Waiting jobs route to `b`, never `a`, and waiting_reason / outlook report draining.
+    let mut pinned_img = job("img-pin", 1);
+    pinned_img.pinned = Some("a".into());
+    pool.submit(pinned_img).unwrap();
+    assert_eq!(
+        pool.waiting_reason("a", &JobId::new("img-pin")),
+        Some("host draining".into())
+    );
+    let view = pool.waiting_view(&[]);
+    assert_eq!(view.waiting_name("a", &JobId::new("img-pin")), None);
+    assert!(
+        view.no_host_reason(0)
+            .is_some_and(|reason| reason.contains("a: host draining")),
+        "expected no_host_reason to report draining, got {:?}",
+        view.no_host_reason(0)
+    );
+    let outlook = pool.outlook(&JobId::new("img-pin")).unwrap();
+    assert!(
+        matches!(outlook, Outlook::Waits(ref msg) if msg.contains("which is draining (a draining)")),
+        "expected draining outlook, got {outlook:?}"
+    );
+    // Clearing unavailable build hosts releases direct container image pins from draining hosts,
+    // while preserving pinned CI/model jobs.
+    let mut ci_pin = job("ci-pin", 1);
+    ci_pin.ci = true;
+    ci_pin.pinned = Some("a".into());
+    pool.submit(ci_pin).unwrap();
+    let released = pool.clear_unavailable_build_hosts();
+    assert_eq!(released, vec![JobId::new("img-pin")]);
+    assert_eq!(pool.pinned_host(&JobId::new("ci-pin")), Some("a"));
+    assert!(pool.withdraw(&JobId::new("ci-pin")));
+    assert_eq!(pool.admit_next(|_| true).unwrap().host, "b");
+
+    // Unpinned job outlook when all suited hosts are draining.
+    assert!(pool.start_drain("b"));
+    pool.submit(job("all-drain", 1)).unwrap();
+    let unpinned_outlook = pool.outlook(&JobId::new("all-drain")).unwrap();
+    assert!(
+        matches!(unpinned_outlook, Outlook::Waits(ref msg) if msg.contains("all eligible hosts are draining:")),
+        "expected all-draining outlook, got {unpinned_outlook:?}"
+    );
+    assert!(pool.withdraw(&JobId::new("all-drain")));
+    assert!(pool.cancel_drain("b"));
+    assert!(!pool.cancel_drain("b"));
+
+    // Reservation refresh also skips draining hosts.
+    let mut waiting_b = job("wait-b", 1);
+    waiting_b.pinned = Some("a".into());
+    pool.submit(waiting_b).unwrap();
+    assert!(!pool.refresh_reservations(2_000, |_, _| true, |_, _| Some(1_000)));
+    assert!(pool.admit_next(|_| true).is_none());
+    assert!(pool.withdraw(&JobId::new("wait-b")));
+
+    // Frozen attempts, retired placements, and pinned model jobs all count as active work.
+    assert!(pool.freeze(&JobId::new("run-on-a")));
+    assert!(pool.host_has_active_work("a"));
+    assert!(pool.unfreeze(&JobId::new("run-on-a")));
+    assert!(pool.finish(&JobId::new("run-on-a")));
+    assert!(!pool.host_has_active_work("a"));
+
+    // Pinned model job in waiting counts as active work until withdrawn.
+    let mut model_pin = job("model-pin", 1);
+    model_pin.request.kind = JobKind::Tla;
+    model_pin.request.size = Some(crate::Size::Small);
+    model_pin.request.cpus = None;
+    model_pin.request.memory_mib = None;
+    model_pin.pinned = Some("a".into());
+    pool.submit(model_pin).unwrap();
+    assert!(pool.host_has_active_work("a"));
+    assert!(pool.withdraw(&JobId::new("model-pin")));
+    assert!(!pool.host_has_active_work("a"));
+
+    // Retired placement counts as active work until released.
+    pool.retired_placements.insert(
+        "attempt-1".into(),
+        crate::RetiredPlacement {
+            host: "a".into(),
+            instance: "inst-1".into(),
+            deadline_ms: 9_999,
+        },
+    );
+    assert!(pool.host_has_active_work("a"));
+    pool.retired_placements.clear();
+    assert!(!pool.host_has_active_work("a"));
+
+    // Cancelling drain restores placement eligibility, and pending_starts counts as active work
+    // even if the host ledger running entry is already cleared.
+    assert!(pool.cancel_drain("a"));
+    assert!(!pool.is_draining("a"));
+    assert!(pool.host_accepts_placements("a"));
+    let mut after_cancel = job("after-cancel", 1);
+    after_cancel.pinned = Some("a".into());
+    pool.submit(after_cancel).unwrap();
+    assert_eq!(pool.admit_selected(|_, _| true).unwrap().host, "a");
+    assert!(pool
+        .hosts
+        .get_mut("a")
+        .unwrap()
+        .ledger
+        .finish(&JobId::new("after-cancel")));
+    assert!(pool.hosts["a"].ledger.running().is_empty());
+    assert!(pool.host_has_active_work("a"));
+    assert!(!pool.finish(&JobId::new("after-cancel")));
+    assert!(!pool.host_has_active_work("a"));
+}

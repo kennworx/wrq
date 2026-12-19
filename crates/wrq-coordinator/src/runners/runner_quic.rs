@@ -417,6 +417,13 @@ impl QuicRunnerHub {
         self.enrollment.as_ref().map(|auth| auth.snapshot())
     }
 
+    /// Propagate a coordinator-owned lifecycle phase change into the hub's enrollment authority.
+    pub fn sync_enrolled_phase(&self, host: &str, phase: crate::enrollment::ElasticHostPhase) {
+        if let Some(auth) = &self.enrollment {
+            auth.set_phase(host, phase);
+        }
+    }
+
     /// Revoke an enrolled host's iroh identity and close any active connection for it.
     pub fn revoke_host(&self, host: &str) {
         {

@@ -306,7 +306,7 @@ async fn resolve_iroh_identity(
                 );
             }
             if let Some(enrolled) = enrollment.and_then(|auth| auth.host_record(&expected_host)) {
-                if enrolled.departed {
+                if enrolled.effective_phase() == crate::enrollment::ElasticHostPhase::Departed {
                     connection.close(1u32.into(), b"host departed");
                     bail!("enrolled host `{expected_host}` has departed");
                 }

@@ -619,6 +619,19 @@ impl<S: crate::Store> crate::Coordinator<S> {
                 }
                 saved.hosts = pool.hosts;
             }
+            for (name, record) in &enrolled.hosts {
+                match record.effective_phase() {
+                    crate::enrollment::ElasticHostPhase::Departed => {
+                        let _ = saved.cancel_drain(name);
+                    }
+                    crate::enrollment::ElasticHostPhase::Draining
+                    | crate::enrollment::ElasticHostPhase::Removable
+                    | crate::enrollment::ElasticHostPhase::Lost => {
+                        let _ = saved.start_drain(name);
+                    }
+                    crate::enrollment::ElasticHostPhase::Serving => {}
+                }
+            }
             saved.volume_margin = pool.volume_margin;
             saved.placement_lease = pool.placement_lease;
         } else {

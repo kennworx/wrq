@@ -495,6 +495,7 @@ fn dispatch_rejects_missing_service_configs() {
             host_config: parsed_cfg,
             enrolled_at_secs: 1,
             departed: false,
+            phase: wrq_coordinator::ElasticHostPhase::Serving,
         },
     );
     let state = coord.state.clone();

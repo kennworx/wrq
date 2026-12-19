@@ -1133,8 +1133,8 @@ pub use coordinator::Coordinator;
 pub use drain_view::{DrainJob, DrainView};
 pub use ended_jobs::{EndedJobFilter, EndedJobSummary};
 pub use enrollment::{
-    EnrolledHost, EnrolledHosts, EnrollmentAuthority, EnrollmentVerifier, GceJwtVerifier,
-    VerifiedInstance, GOOGLE_JWKS_URL,
+    ElasticHostPhase, EnrolledHost, EnrolledHosts, EnrollmentAuthority, EnrollmentVerifier,
+    GceJwtVerifier, VerifiedInstance, GOOGLE_JWKS_URL,
 };
 pub use fallback_pins::{fallback_pins_require_support, FallbackPins, STARTUP_FALLBACK_FILE};
 pub use handover::{

@@ -316,6 +316,10 @@ pub struct Pool {
     /// Contact state per host; a host with no entry has not been observed yet and counts as up.
     #[serde(default)]
     contacts: BTreeMap<String, HostContact>,
+    /// Hosts draining for scale-in or maintenance: they receive no new placements even when
+    /// answering, while running attempts continue to completion.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    draining: BTreeSet<String>,
     /// Rotating cursor for breaking equal-score placement ties across hosts.
     #[serde(skip)]
     tie_break: usize,
@@ -487,6 +491,7 @@ impl Pool {
             queue_hold: None,
             deploy_hold: None,
             contacts: BTreeMap::new(),
+            draining: BTreeSet::new(),
             tie_break: 0,
         })
     }
@@ -508,8 +513,54 @@ impl Pool {
             queue_hold: None,
             deploy_hold: None,
             contacts: BTreeMap::new(),
+            draining: BTreeSet::new(),
             tie_break: 0,
         }
+    }
+
+    /// Mark `host` as draining: it stops receiving new placements even when answering, while
+    /// running attempts finish normally. Returns false if `host` is not in the pool.
+    pub fn start_drain(&mut self, host: &str) -> bool {
+        if !self.hosts.contains_key(host) {
+            return false;
+        }
+        self.draining.insert(host.to_owned());
+        true
+    }
+
+    /// Cancel draining on `host` so it can accept new placements again when available.
+    pub fn cancel_drain(&mut self, host: &str) -> bool {
+        self.draining.remove(host)
+    }
+
+    /// Whether `host` is currently draining.
+    #[must_use]
+    pub fn is_draining(&self, host: &str) -> bool {
+        self.draining.contains(host)
+    }
+
+    /// Whether `host` is present, available, and not draining.
+    #[must_use]
+    pub fn host_accepts_placements(&self, host: &str) -> bool {
+        self.hosts
+            .get(host)
+            .is_some_and(|entry| entry.available && !self.draining.contains(host))
+    }
+
+    /// Whether `host` still owns active attempts, unsettled placements, or pinned model work.
+    #[must_use]
+    pub fn host_has_active_work(&self, host: &str) -> bool {
+        let has_attempt = self.hosts.get(host).is_some_and(|entry| {
+            !entry.ledger.running().is_empty() || entry.ledger.frozen().next().is_some()
+        });
+        let has_pending_pin = self
+            .pending_starts
+            .values()
+            .any(|(job, _)| job.pinned.as_deref() == Some(host));
+        let has_pinned_model = self.waiting.iter().any(|job| {
+            job.request.kind != JobKind::Container && job.pinned.as_deref() == Some(host)
+        });
+        has_attempt || has_pending_pin || self.has_retired_placement(host) || has_pinned_model
     }
 
     /// Dynamically register a runner host, or update its config/availability on reconnect.
@@ -771,7 +822,7 @@ impl Pool {
             .map(|(name, host)| {
                 let mut ledger = host.ledger.clone();
                 for job in &self.waiting {
-                    if host.available && host.eligible(job) {
+                    if host.available && !self.draining.contains(name) && host.eligible(job) {
                         let id = &job.request.id;
                         let submitted = job.submit_to(
                             &mut ledger,
@@ -802,6 +853,7 @@ impl Pool {
             .iter()
             .map(|(name, host)| {
                 host.exclusion(job)
+                    .or_else(|| self.draining.contains(name).then(|| "host draining".into()))
                     .map(|reason| format!("{name}: {reason}"))
             })
             .collect();
@@ -852,6 +904,9 @@ impl Pool {
         }
         if let Some(reason) = host.accept_exclusion(job) {
             return Some(reason);
+        }
+        if self.draining.contains(host_name) {
+            return Some("host draining".into());
         }
         if !host.available {
             return Some("runner unavailable".into());
@@ -936,6 +991,7 @@ impl Pool {
                     .values()
                     .filter(|host| {
                         host.available
+                            && !self.draining.contains(&host.name)
                             && host.ledger.config().admission.is_some()
                             && host.eligible(job)
                             && eligible(id, &host.name)
@@ -960,7 +1016,7 @@ impl Pool {
             host.ledger.config().admission.is_some() || host.ledger.cpu_reservations_enabled()
         }) {
             let mut ledger = host.ledger.clone();
-            if host.available && !queue_held {
+            if host.available && !self.draining.contains(&host.name) && !queue_held {
                 for job in self
                     .waiting
                     .iter()
@@ -1107,6 +1163,7 @@ impl Pool {
                 && !job.ci
                 && job.pinned.as_ref().is_some_and(|name| {
                     !up.contains(name)
+                        || self.draining.contains(name)
                         || self
                             .hosts
                             .get(name)
@@ -1131,7 +1188,11 @@ impl Pool {
         }
         let order = Self::ordered(&self.waiting, &self.first, &self.critical);
         let mut candidates = Vec::new();
-        for host in self.hosts.values_mut().filter(|host| host.available) {
+        for host in self
+            .hosts
+            .values_mut()
+            .filter(|host| host.available && !self.draining.contains(&host.name))
+        {
             let mut ledger = host.ledger.clone();
             for job in &self.waiting {
                 if host.eligible(job) && eligible(&job.request.id, &host.name) {
@@ -1299,7 +1360,11 @@ impl Pool {
         }
         let answering: Vec<String> = suited
             .iter()
-            .filter(|host| host.available && self.host_state(&host.name) == Some(HostState::Up))
+            .filter(|host| {
+                host.available
+                    && !self.draining.contains(&host.name)
+                    && self.host_state(&host.name) == Some(HostState::Up)
+            })
             .map(|host| host.name.clone())
             .collect();
         if !answering.is_empty() {
@@ -1309,7 +1374,9 @@ impl Pool {
             .iter()
             .map(|host| {
                 let state = self.host_state(&host.name).unwrap_or(HostState::Up);
-                let name = if state.is_up() {
+                let name = if self.draining.contains(&host.name) {
+                    "draining"
+                } else if state.is_up() {
                     "unavailable"
                 } else {
                     state.name()
@@ -1317,12 +1384,21 @@ impl Pool {
                 format!("{} {name}", host.name)
             })
             .collect();
+        let all_draining =
+            !suited.is_empty() && suited.iter().all(|host| self.draining.contains(&host.name));
         Some(Outlook::Waits(match (&job.pinned, silent.is_empty()) {
             (_, true) => "no host fits kind, platforms, pin and capacity".into(),
+            (Some(pinned), false) if all_draining => format!(
+                "pinned to {pinned}, which is draining ({})",
+                silent.join(", ")
+            ),
             (Some(pinned), false) => format!(
                 "pinned to {pinned}, which is not answering ({})",
                 silent.join(", ")
             ),
+            (None, false) if all_draining => {
+                format!("all eligible hosts are draining: {}", silent.join(", "))
+            }
             (None, false) => format!("no eligible host answers: {}", silent.join(", ")),
         }))
     }

@@ -277,6 +277,23 @@ fn decode_b64_json<T: serde::de::DeserializeOwned>(segment: &str) -> Result<T> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// Lifecycle phase of a runtime-enrolled elastic host (matches `models/elastic-scale-in`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElasticHostPhase {
+    /// Host is enrolled and eligible for new placements.
+    #[default]
+    Serving,
+    /// Host is draining for scale-in: receives zero new placements while existing work finishes.
+    Draining,
+    /// Host has zero active attempts, unsettled placements, and pinned checkpoints; ready for deletion.
+    Removable,
+    /// Host was preempted or lost contact past fence; ready for cleanup and deletion.
+    Lost,
+    /// Host has been removed from the pool and its identity revoked.
+    Departed,
+}
+
 /// Durable record of one runtime-enrolled elastic host persisted in coordinator state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnrolledHost {
@@ -297,6 +314,21 @@ pub struct EnrolledHost {
     /// Whether this host has cleanly departed (refuses future reconnects and placements).
     #[serde(default)]
     pub departed: bool,
+    /// Current scale-in lifecycle phase (`departed == true` always implies `Departed`).
+    #[serde(default)]
+    pub phase: ElasticHostPhase,
+}
+
+impl EnrolledHost {
+    /// Effective lifecycle phase, treating legacy `departed: true` records as `Departed`.
+    #[must_use]
+    pub fn effective_phase(&self) -> ElasticHostPhase {
+        if self.departed {
+            ElasticHostPhase::Departed
+        } else {
+            self.phase
+        }
+    }
 }
 
 /// Durable registry of runtime-enrolled elastic hosts persisted across coordinator restarts.
@@ -337,7 +369,7 @@ impl EnrolledHosts {
         let id_str = endpoint_id.to_string();
         if let Some(existing) = self.hosts.get(&instance.instance_name) {
             ensure!(
-                !existing.departed,
+                existing.effective_phase() != ElasticHostPhase::Departed,
                 "elastic host `{}` has already departed",
                 instance.instance_name
             );
@@ -350,10 +382,10 @@ impl EnrolledHosts {
             return Ok(existing.clone());
         }
         ensure!(
-            !self
-                .hosts
-                .values()
-                .any(|existing| !existing.departed && existing.endpoint_id == id_str),
+            !self.hosts.values().any(|existing| {
+                existing.effective_phase() != ElasticHostPhase::Departed
+                    && existing.endpoint_id == id_str
+            }),
             "runner endpoint identity {id_str} is already bound to another host"
         );
         let record = EnrolledHost {
@@ -365,10 +397,80 @@ impl EnrolledHosts {
             host_config: group.host_template.clone(),
             enrolled_at_secs: now_secs,
             departed: false,
+            phase: ElasticHostPhase::Serving,
         };
         self.hosts
             .insert(instance.instance_name.clone(), record.clone());
         Ok(record)
+    }
+
+    /// Transition an active enrolled host into `Draining` (idempotent if already `Draining`).
+    pub fn start_drain(&mut self, host: &str) -> Result<()> {
+        let entry = self
+            .hosts
+            .get_mut(host)
+            .with_context(|| format!("unknown enrolled host `{host}`"))?;
+        ensure!(
+            matches!(
+                entry.effective_phase(),
+                ElasticHostPhase::Serving | ElasticHostPhase::Draining
+            ),
+            "cannot drain elastic host `{host}` from phase {:?}",
+            entry.effective_phase()
+        );
+        entry.phase = ElasticHostPhase::Draining;
+        Ok(())
+    }
+
+    /// Return a `Draining` enrolled host to `Serving` when demand returns.
+    pub fn cancel_drain(&mut self, host: &str) -> Result<()> {
+        let entry = self
+            .hosts
+            .get_mut(host)
+            .with_context(|| format!("unknown enrolled host `{host}`"))?;
+        ensure!(
+            entry.effective_phase() == ElasticHostPhase::Draining,
+            "cannot cancel drain on elastic host `{host}` from phase {:?}",
+            entry.effective_phase()
+        );
+        entry.phase = ElasticHostPhase::Serving;
+        Ok(())
+    }
+
+    /// Transition a `Draining` enrolled host into `Removable` once its work is empty.
+    pub fn mark_removable(&mut self, host: &str) -> Result<()> {
+        let entry = self
+            .hosts
+            .get_mut(host)
+            .with_context(|| format!("unknown enrolled host `{host}`"))?;
+        ensure!(
+            entry.effective_phase() == ElasticHostPhase::Draining,
+            "cannot mark elastic host `{host}` removable from phase {:?}",
+            entry.effective_phase()
+        );
+        entry.phase = ElasticHostPhase::Removable;
+        Ok(())
+    }
+
+    /// Transition a `Serving`, `Draining`, or `Removable` enrolled host into `Lost` after
+    /// preemption or contact loss (matches `models/elastic-scale-in`).
+    pub fn mark_lost(&mut self, host: &str) -> Result<()> {
+        let entry = self
+            .hosts
+            .get_mut(host)
+            .with_context(|| format!("unknown enrolled host `{host}`"))?;
+        ensure!(
+            matches!(
+                entry.effective_phase(),
+                ElasticHostPhase::Serving
+                    | ElasticHostPhase::Draining
+                    | ElasticHostPhase::Removable
+            ),
+            "cannot mark elastic host `{host}` lost from phase {:?}",
+            entry.effective_phase()
+        );
+        entry.phase = ElasticHostPhase::Lost;
+        Ok(())
     }
 
     /// Mark an enrolled host as cleanly departed so it cannot reconnect or receive placements.
@@ -378,6 +480,7 @@ impl EnrolledHosts {
             .get_mut(host)
             .with_context(|| format!("unknown enrolled host `{host}`"))?;
         entry.departed = true;
+        entry.phase = ElasticHostPhase::Departed;
         let parsed = entry.endpoint_id.parse::<EndpointId>().ok();
         Ok(parsed)
     }
@@ -386,7 +489,7 @@ impl EnrolledHosts {
     pub fn active_identities(&self) -> BTreeMap<EndpointId, String> {
         self.hosts
             .values()
-            .filter(|entry| !entry.departed)
+            .filter(|entry| entry.effective_phase() != ElasticHostPhase::Departed)
             .filter_map(|entry| {
                 entry
                     .endpoint_id
@@ -399,7 +502,9 @@ impl EnrolledHosts {
 
     /// Whether `host` is a currently active (non-departed) enrolled elastic host.
     pub fn is_active(&self, host: &str) -> bool {
-        self.hosts.get(host).is_some_and(|entry| !entry.departed)
+        self.hosts
+            .get(host)
+            .is_some_and(|entry| entry.effective_phase() != ElasticHostPhase::Departed)
     }
 }
 
@@ -471,6 +576,21 @@ impl EnrollmentAuthority {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Update an enrolled host's lifecycle phase in the shared authority so snapshots stay in sync.
+    /// Already-departed hosts cannot be un-departed.
+    pub fn set_phase(&self, host: &str, phase: ElasticHostPhase) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = guard.hosts.get_mut(host) {
+            if entry.effective_phase() != ElasticHostPhase::Departed {
+                entry.phase = phase;
+                entry.departed = phase == ElasticHostPhase::Departed;
+            }
+        }
     }
 
     /// Mark an enrolled host departed and return its revoked `EndpointId`.
