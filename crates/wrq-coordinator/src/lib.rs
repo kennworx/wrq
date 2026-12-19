@@ -14,6 +14,11 @@ mod web;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use cluster::cloud_provider;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use cluster::deploy_hold;
 #[allow(
     unused_imports,
@@ -46,7 +51,17 @@ pub(crate) use cluster::elastic_dry_run;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use cluster::elastic_reconciler;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use cluster::enrollment;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
+pub(crate) use cluster::gce_provider;
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
@@ -1139,14 +1154,19 @@ pub use update_apply::{
 
 pub use archive::{store_archive, ArchiveLimits};
 pub use clickhouse_store::{ClickHouseClient, ClickHouseConfig, CLICKHOUSE_SCHEMA_SQL};
+pub use cloud_provider::{CloudInstance, CloudInstanceStatus, CloudProvider};
 pub use coordinator::Coordinator;
 pub use drain_view::{DrainJob, DrainView};
+pub use elastic_reconciler::{
+    ElasticReconcileEvent, ElasticReconciler, DEFAULT_RECONCILE_INTERVAL_MS,
+};
 pub use ended_jobs::{EndedJobFilter, EndedJobSummary};
 pub use enrollment::{
     ElasticHostPhase, EnrolledHost, EnrolledHosts, EnrollmentAuthority, EnrollmentVerifier,
     GceJwtVerifier, VerifiedInstance, GOOGLE_JWKS_URL,
 };
 pub use fallback_pins::{fallback_pins_require_support, FallbackPins, STARTUP_FALLBACK_FILE};
+pub use gce_provider::{GceProvider, DEFAULT_GCE_API_BASE, DEFAULT_TOKEN_URI};
 pub use handover::{
     check_version_layout, version_directory, volume_version_name, Handover, HANDOVER_PENDING,
     HANDOVER_ROLLBACK, HANDOVER_SUPPORTED,

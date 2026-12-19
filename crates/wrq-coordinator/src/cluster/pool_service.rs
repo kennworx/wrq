@@ -273,6 +273,11 @@ impl<S: Store> Coordinator<S> {
         self.elastic_dry_run.set_groups(groups);
     }
 
+    /// Mark the named `[[elastic]]` groups as backed by a live cloud provider (`dry_run = false`).
+    pub fn set_live_elastic_groups(&mut self, live: std::collections::BTreeSet<String>) {
+        self.elastic_dry_run.set_live_groups(live);
+    }
+
     /// Evaluate dry-run sizing targets for all configured `[[elastic]]` groups at `now_ms`.
     #[must_use]
     pub fn evaluate_elastic_dry_run(&self, now_ms: u64) -> Vec<wrq_api::types::ElasticGroupTarget> {
@@ -497,28 +502,39 @@ pub(crate) fn init_elastic_dry_run_from_hub<S: Store>(
     coordinator: &mut Coordinator<S>,
     hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
     now_ms: u64,
-) {
+) -> crate::elastic_reconciler::ElasticReconciler {
     let Some(hub) = hub else {
-        return;
+        return crate::elastic_reconciler::ElasticReconciler::new();
     };
     let groups = hub.elastic_groups();
-    if !groups.is_empty() {
-        coordinator.set_elastic_groups(groups);
-        coordinator.tick_elastic_dry_run(now_ms);
+    if groups.is_empty() {
+        return crate::elastic_reconciler::ElasticReconciler::new();
     }
+    let reconciler = crate::elastic_reconciler::ElasticReconciler::for_groups(&groups);
+    let live = reconciler.live_group_names(&groups);
+    coordinator.set_elastic_groups(groups);
+    coordinator.set_live_elastic_groups(live);
+    coordinator.tick_elastic_dry_run(now_ms);
+    reconciler
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal pool tick helper threading hub, reconciler, remotes, and tasks"
+)]
 fn sync_and_tick<S: Store>(
     hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
     last_epoch: &mut u64,
     coordinator: &mut Coordinator<S>,
     remotes: &mut Runners,
     tasks: &mut Tasks,
+    elastic_reconciler: &mut crate::elastic_reconciler::ElasticReconciler,
     now: u64,
 ) -> Result<()> {
     sync_hub_if_present(hub, coordinator, remotes, last_epoch)?;
     let result = tick(coordinator, remotes, tasks, now);
     coordinator.tick_elastic_dry_run(now);
+    let _ = elastic_reconciler.poll_async(coordinator, hub, now);
     result
 }
 
@@ -627,7 +643,8 @@ pub(crate) fn serve_inner(
     )?;
     coordinator.limits = limits;
     coordinator.runners.clone_from(&remotes);
-    init_elastic_dry_run_from_hub(&mut coordinator, quic_hub.as_ref(), crate::service::now());
+    let mut elastic_reconciler =
+        init_elastic_dry_run_from_hub(&mut coordinator, quic_hub.as_ref(), crate::service::now());
     let cap = coordinator.limits.compressed.saturating_mul(4).div_ceil(3) + 1024 * 1024;
     coordinator.start_contact_clocks(crate::service::now());
     coordinator.list_snapshots = Some(Arc::clone(&snapshots));
@@ -687,6 +704,7 @@ pub(crate) fn serve_inner(
             &mut coordinator,
             &mut remotes,
             &mut tasks,
+            &mut elastic_reconciler,
             now,
         )?;
         crate::sample_store::maintain(

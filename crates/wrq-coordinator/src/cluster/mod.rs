@@ -1,3 +1,4 @@
+pub(crate) mod cloud_provider;
 pub(crate) mod deploy_hold;
 pub(crate) mod drain;
 #[cfg(test)]
@@ -7,14 +8,25 @@ pub(crate) mod drain_view;
 #[cfg(test)]
 #[path = "tests/drain_view_tests.rs"]
 pub(crate) mod drain_view_tests;
+#[cfg(test)]
+#[path = "tests/e2e_gce_provider.rs"]
+mod e2e_gce_provider;
 pub(crate) mod elastic_dry_run;
 #[cfg(test)]
 #[path = "tests/elastic_dry_run_tests.rs"]
 pub(crate) mod elastic_dry_run_tests;
+pub(crate) mod elastic_reconciler;
+#[cfg(test)]
+#[path = "tests/elastic_reconciler_tests.rs"]
+pub(crate) mod elastic_reconciler_tests;
 pub(crate) mod enrollment;
 #[cfg(test)]
 #[path = "tests/enrollment_tests.rs"]
 pub(crate) mod enrollment_tests;
+pub(crate) mod gce_provider;
+#[cfg(test)]
+#[path = "tests/gce_provider_tests.rs"]
+pub(crate) mod gce_provider_tests;
 pub(crate) mod lend_reclaim;
 #[cfg(test)]
 #[path = "tests/lend_reclaim_tests.rs"]

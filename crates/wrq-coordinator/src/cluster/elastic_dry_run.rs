@@ -9,7 +9,7 @@ use crate::{
     jobs::Jobs,
     pool_config::ElasticGroupConfig,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use wrq_api::types::ElasticGroupTarget;
 use wrq_core::{
     size_elastic_group, ElasticDemandJob, ElasticGroupPolicy, ElasticGroupSnapshot, HostConfig,
@@ -24,6 +24,7 @@ const MS_PER_HOUR_F64: f64 = 3_600_000.0;
 #[derive(Debug, Default)]
 pub(crate) struct ElasticDryRunTracker {
     groups: Vec<ElasticGroupConfig>,
+    live_groups: BTreeSet<String>,
     idle_since_ms: BTreeMap<String, u64>,
     daily_host_ms: BTreeMap<String, (u64, u64)>,
     last_sample_ms: Option<u64>,
@@ -31,9 +32,59 @@ pub(crate) struct ElasticDryRunTracker {
 }
 
 impl ElasticDryRunTracker {
-    /// Configure the active `[[elastic]]` groups for dry-run evaluation.
+    /// Configure the active `[[elastic]]` groups for sizing evaluation.
     pub(crate) fn set_groups(&mut self, groups: Vec<ElasticGroupConfig>) {
         self.groups = groups;
+    }
+
+    /// Return the configured `[[elastic]]` groups.
+    #[must_use]
+    pub(crate) fn groups(&self) -> &[ElasticGroupConfig] {
+        &self.groups
+    }
+
+    /// Record which `[[elastic]]` groups have a live cloud provider attached (`dry_run = false`).
+    pub(crate) fn set_live_groups(&mut self, live: BTreeSet<String>) {
+        self.live_groups = live;
+    }
+
+    /// Return `Serving` hosts in `group` eligible to drain, ordered longest-idle first (tie-broken
+    /// by host name). When `force_cap_shrink` is true (`max_hosts` cap shrink), remaining `Serving`
+    /// hosts below `idle_secs` or busy are appended deterministically so the group can shrink to cap.
+    #[must_use]
+    pub(crate) fn drain_candidates(
+        &self,
+        group: &str,
+        enrolled: &EnrolledHosts,
+        idle_secs: u64,
+        force_cap_shrink: bool,
+        now_ms: u64,
+    ) -> Vec<String> {
+        let mut idle_past: Vec<(u64, String)> = Vec::new();
+        let mut rest: Vec<(u64, String)> = Vec::new();
+        for h in enrolled
+            .hosts
+            .values()
+            .filter(|h| h.group == group && h.effective_phase() == ElasticHostPhase::Serving)
+        {
+            if let Some(&since_ms) = self.idle_since_ms.get(&h.host) {
+                let elapsed_secs = now_ms.saturating_sub(since_ms) / MS_PER_SEC;
+                if elapsed_secs >= idle_secs {
+                    idle_past.push((since_ms, h.host.clone()));
+                } else if force_cap_shrink {
+                    rest.push((since_ms, h.host.clone()));
+                }
+            } else if force_cap_shrink {
+                rest.push((u64::MAX, h.host.clone()));
+            }
+        }
+        idle_past.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        rest.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        idle_past
+            .into_iter()
+            .chain(rest)
+            .map(|(_, host)| host)
+            .collect()
     }
 
     /// Update per-host idle timestamps and UTC-day host-millisecond accounting at `now_ms`.
@@ -180,20 +231,25 @@ impl ElasticDryRunTracker {
                     host_hours_used_today,
                     max_host_hours_per_day: group.max_host_hours_per_day,
                     spending_cap_reached: decision.spending_cap_reached,
-                    dry_run: true,
+                    dry_run: !self.live_groups.contains(&group.name),
                     reason: decision.reason.as_str().to_owned(),
                 }
             })
             .collect()
     }
 
-    /// Emit a concise stderr log line whenever a group's dry-run target or reason changes.
+    /// Emit a concise stderr log line whenever a group's target or reason changes.
     pub(crate) fn log_changes(&mut self, targets: &[ElasticGroupTarget]) {
         for target in targets {
             let key = (target.desired_hosts, target.reason.clone());
             if self.last_logged.get(&target.group) != Some(&key) {
+                let mode = if target.dry_run {
+                    "elastic dry-run"
+                } else {
+                    "elastic"
+                };
                 eprintln!(
-                    "wrq: elastic dry-run group={} desired={} (serving={}, draining={}, unmet={}, {:.2}/{}h, {})",
+                    "wrq: {mode} group={} desired={} (serving={}, draining={}, unmet={}, {:.2}/{}h, {})",
                     target.group,
                     target.desired_hosts,
                     target.serving_hosts,
