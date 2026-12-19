@@ -2002,33 +2002,37 @@ pub(crate) fn container_image_references<'a>(
     #[serde(rename_all = "PascalCase")]
     struct Record {
         #[serde(default)]
-        image: String,
+        image: Option<String>,
         #[serde(default, rename = "ImageID")]
-        image_id: String,
+        image_id: Option<String>,
         #[serde(default)]
-        config: Config,
+        config: Option<Config>,
     }
-    #[derive(Default, Deserialize)]
+    #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Config {
         #[serde(default)]
-        image: String,
+        image: Option<String>,
     }
     let mut used = BTreeSet::new();
     let mut names = BTreeSet::new();
     for line in lines {
         let record: Record = serde_json::from_str(line)?;
-        if !record.image_id.is_empty() {
-            used.insert(record.image_id);
+        if let Some(image_id) = record.image_id.filter(|s| !s.is_empty()) {
+            used.insert(image_id);
         }
-        if !record.image.is_empty() {
-            if !record.image.starts_with("sha256:") {
-                names.insert(record.image.clone());
+        if let Some(image) = record.image.filter(|s| !s.is_empty()) {
+            if !image.starts_with("sha256:") {
+                names.insert(image.clone());
             }
-            used.insert(record.image);
+            used.insert(image);
         }
-        if !record.config.image.is_empty() {
-            names.insert(record.config.image);
+        if let Some(image) = record
+            .config
+            .and_then(|c| c.image)
+            .filter(|s| !s.is_empty())
+        {
+            names.insert(image);
         }
     }
     let names: Vec<_> = names.into_iter().collect();

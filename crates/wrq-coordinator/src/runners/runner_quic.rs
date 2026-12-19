@@ -31,7 +31,7 @@ use std::{
 use subtle::ConstantTimeEq;
 
 /// QUIC ALPN identifier for the manager ↔ runner channel.
-pub const ALPN: &[u8] = b"wrq-runner/1";
+pub const ALPN: &[u8] = b"wrq/runner/1";
 /// Current wire protocol version negotiated during the handshake.
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Capability flag: runner accepts `ManagerCommandV1::Exec` requests.
@@ -272,7 +272,7 @@ impl QuicRunnerHub {
         })
     }
 
-    /// Bind an iroh-only manager hub (no inbound UDP port required) on ALPN `wrq-runner/1`.
+    /// Bind an iroh-only manager hub (no inbound UDP port required) on ALPN `wrq/runner/1`.
     pub async fn bind_iroh(
         secret_key: iroh_base::SecretKey,
         relay: crate::pool_config::IrohRelayConfig,
@@ -326,7 +326,7 @@ impl QuicRunnerHub {
         Ok(hub)
     }
 
-    /// Attach an iroh runner listener on ALPN `wrq-runner/1` alongside any existing `noq` listener.
+    /// Attach an iroh runner listener on ALPN `wrq/runner/1` alongside any existing `noq` listener.
     pub async fn attach_iroh(
         &mut self,
         secret_key: iroh_base::SecretKey,

@@ -5,6 +5,24 @@ and archive spike may revise it before the first peer uses it.
 `contracts/peer/main.tsp` is the contract. `just api` compiles it with the pinned emitter into the Rust types,
 client and irpc protocol in `crates/wrq-api/src/generated/peer`. It generates no HTTP server.
 
+## Transport and push-sync decisions (P0)
+
+- **Endpoint identity and relay:** Peer links run over `iroh` on ALPN `wrq/peer/1`, sharing
+  endpoint construction with the iroh runner link (`wrq/runner/1`). Each coordinator's iroh
+  endpoint ID is its mgr identity (`[mgr] key_file`, `iroh-base` key). Both inbound and
+  outbound connections verify the counterparty's authenticated `EndpointId` against the local
+  peer allowlist before decoding any RPC frame. Relay selection is configured under `[iroh]`:
+  `relay = "default"` uses iroh's public relays for NAT traversal, or a self-hosted relay URL
+  (`https://...`) may be specified (attached to bare peer `EndpointAddr`s on dial so self-hosted
+  relays work without external DNS).
+- **Push-RPC over bi-streams (chosen over unidirectional push-streams):** Owner-pushed
+  `queue_sync` snapshots, deltas, and freshness heartbeats use bidirectional push-RPC streams
+  returning `QueueSyncAck { applied_seq, needs_snapshot }` rather than fire-and-forget
+  unidirectional streams. Bi-streams give immediate sequence-gap feedback so an owner can
+  re-push a full snapshot without waiting for a separate resync call, while reusing uniform
+  16 MiB length-prefixed framing, QUIC stream multiplexing, and `Failure::Transport("peer call failed")`
+  error sanitization across every peer operation.
+
 ## Version and bounds
 
 - Negotiate exactly the ALPN for the contract major version: draft v1 is `wrq/peer/1`.

@@ -12,7 +12,7 @@ The coordinator pool configuration SHALL support `[[elastic]]` group entries spe
 - **THEN** pool configuration loading fails naming the offending entry and line
 
 ### Requirement: Runner link over iroh
-Remote and cloud runners SHALL connect to their coordinator over iroh using the coordinator's iroh endpoint id on a dedicated runner ALPN (`wrq-runner/1`, distinct from `wrq/peer/1`) so the coordinator needs no inbound UDP port open to the internet, authenticating with their stable runner endpoint identity (declared on their static `[[hosts]]` entry or bound at enrollment) plus the existing runner token over a configurable relay (default public relays or a self-hosted relay URL), while the existing `noq` QUIC `--manager <IP>:9443` path remains available for local-network runners.
+Remote and cloud runners SHALL connect to their coordinator over iroh using the coordinator's iroh endpoint id on a dedicated runner ALPN (`wrq/runner/1`, distinct from `wrq/peer/1`) so the coordinator needs no inbound UDP port open to the internet, authenticating with their stable runner endpoint identity (declared on their static `[[hosts]]` entry or bound at enrollment) plus the existing runner token over a configurable relay (default public relays or a self-hosted relay URL), while the existing `noq` QUIC `--manager <IP>:9443` path remains available for local-network runners.
 
 #### Scenario: Runner behind NAT connects by endpoint id
 - **WHEN** a runner on a remote network behind NAT starts with the coordinator's iroh endpoint id, its runner endpoint key, and a valid runner token

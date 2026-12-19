@@ -136,6 +136,24 @@ fn an_image_referenced_by_id_is_in_use() {
 }
 
 #[test]
+fn container_image_references_accepts_null_config_and_null_fields_from_podman() {
+    let used = crate::docker::container_image_references(
+        [
+            "{\"Image\":\"sha256:podman1\",\"ImageID\":null,\"Config\":null}",
+            "{\"Image\":null,\"ImageID\":\"sha256:podman2\",\"Config\":{\"Image\":null}}",
+        ]
+        .into_iter(),
+        |names| {
+            assert!(names.is_empty());
+            Ok(vec![])
+        },
+    )
+    .unwrap();
+    assert!(used.contains("sha256:podman1"));
+    assert!(used.contains("sha256:podman2"));
+}
+
+#[test]
 fn a_container_with_an_unresolvable_image_name_protects_images_with_that_name() {
     let used = crate::docker::container_image_references(
         ["{\"Image\":\"sha256:original\",\"Config\":{\"Image\":\"wrq-old:latest\"}}"].into_iter(),

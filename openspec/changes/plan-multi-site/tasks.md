@@ -1,6 +1,6 @@
 ## E1 Runner link over iroh
 
-- [ ] Add an iroh runner transport so a runner connects to the coordinator by the coordinator's iroh endpoint id (no fixed IP required), authenticates with its stable runner endpoint identity plus the existing runner token over a dedicated runner ALPN (`wrq-runner/1`), traverses NAT via a configurable relay (default public relays or a self-hosted relay URL), and coexists with the existing `noq` QUIC `--manager <IP>:9443` path during rollout. Depends on: none (shares iroh endpoint code with P0; whichever lands first builds it and the other reuses it). Accept: fake-transport tests pass in `just ci gate`, a runner on another network behind NAT connects and runs a container job end to end, and existing `--manager <IP>:9443` tests remain green.
+- [ ] Add an iroh runner transport so a runner connects to the coordinator by the coordinator's iroh endpoint id (no fixed IP required), authenticates with its stable runner endpoint identity plus the existing runner token over a dedicated runner ALPN (`wrq/runner/1`), traverses NAT via a configurable relay (default public relays or a self-hosted relay URL), and coexists with the existing `noq` QUIC `--manager <IP>:9443` path during rollout. Depends on: none (shares iroh endpoint code with P0; whichever lands first builds it and the other reuses it). Accept: fake-transport tests pass in `just ci gate`, a runner on another network behind NAT connects and runs a container job end to end, and existing `--manager <IP>:9443` tests remain green.
 
 ## E2 One cloud host by hand
 

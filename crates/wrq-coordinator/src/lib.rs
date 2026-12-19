@@ -73,6 +73,11 @@ pub(crate) use cluster::openbao_tests;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use cluster::peer_link;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use cluster::planner_bridge;
 #[cfg(test)]
 #[allow(
@@ -1150,6 +1155,10 @@ pub use model::{
     Request, ResourceSample, Response, Resume, Source, State, Submission, Workers,
 };
 pub use openbao::{fetch_kv2_from_env, OpenBaoClient, OpenBaoSpec};
+pub use peer_link::{
+    PeerHandler, PeerLink, PeerRpcReply, PeerRpcRequest, QueueSyncAck, QueueSyncEntry,
+    QueueSyncSnapshot, PEER_ALPN, PEER_CALL_FAILED, PEER_MAX_RPC_BYTES,
+};
 pub use planner_bridge::{
     ordered_waiting_ids, plan_state, snapshot_machine_from_ledger, snapshot_machines,
     snapshot_waiting,

@@ -1,0 +1,341 @@
+//! Authenticated mgr-to-mgr peer link over iroh on ALPN `wrq/peer/1`.
+//!
+//! Shares iroh endpoint construction and relay configuration with `runner_iroh`. Enforces mutual
+//! mgr-identity allowlist verification before decoding any peer RPC, caps every RPC frame at
+//! 16 MiB, and sanitizes transport failures to the exact contract message `"peer call failed"`.
+
+use crate::{
+    pool_config::IrohRelayConfig,
+    runner_iroh::{apply_custom_relay, build_iroh_endpoint_with_alpns},
+};
+use anyhow::{bail, ensure, Context, Result};
+use iroh::{Endpoint, EndpointAddr};
+use iroh_base::{EndpointId, SecretKey};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
+    },
+    time::Duration,
+};
+use tokio::sync::Semaphore;
+use wrq_api::peer::types::{Kind as PeerKind, PolicySummary};
+
+/// Dedicated ALPN for mgr-to-mgr peer links (distinct from runner ALPN `wrq/runner/1`).
+pub const PEER_ALPN: &[u8] = b"wrq/peer/1";
+/// Maximum peer RPC frame size in bytes (16 MiB per `docs/peer-contract.md`).
+pub const PEER_MAX_RPC_BYTES: usize = 16 * 1024 * 1024;
+/// Exact sanitized transport failure message permitted across the peer boundary.
+pub const PEER_CALL_FAILED: &str = "peer call failed";
+const PEER_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CONCURRENT_PEER_STREAMS: usize = 32;
+
+/// One stealable waiting job entry pushed by an owner site to an allowlisted peer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSyncEntry {
+    /// Opaque per-peer entry identity (never a local path or internal host label).
+    pub entry_id: String,
+    /// Canonical forge URL + full project path (or bare project name when no remote exists).
+    pub project: String,
+    /// Display job name.
+    pub job_name: String,
+    /// Optional git branch display name.
+    pub branch: Option<String>,
+    /// Job kind (`container`, `tla`, or `quint`).
+    pub kind: PeerKind,
+    /// Target platform (e.g. `"linux/amd64"`).
+    pub platform: String,
+    /// Required logical CPUs.
+    pub cpus: u32,
+    /// Required memory in MiB.
+    pub memory_mib: u64,
+    /// Job timeout cap in seconds.
+    pub timeout_secs: u64,
+    /// Coarse waiting age in seconds.
+    pub wait_secs: u64,
+}
+
+/// Owner-pushed queue snapshot carrying a monotonic sequence number and filtered entries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSyncSnapshot {
+    /// Monotonic per-peer sequence number.
+    pub seq: u64,
+    /// Filtered stealable waiting entries matching the receiving peer's policy.
+    pub entries: Vec<QueueSyncEntry>,
+}
+
+/// Receiver acknowledgement for an owner-pushed `queue_sync` message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSyncAck {
+    /// Highest contiguous sequence number applied by the receiver.
+    pub applied_seq: u64,
+    /// Set when the receiver detected a sequence gap and needs a fresh full snapshot.
+    pub needs_snapshot: bool,
+}
+
+/// Prototype peer RPC request envelope over `wrq/peer/1` bi-streams.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PeerRpcRequest {
+    /// Request the peer's read-only coarse policy summary for the authenticated caller.
+    Policy,
+    /// Owner-pushed queue snapshot reconciliation (`queue_sync` push-RPC).
+    QueueSync(QueueSyncSnapshot),
+}
+
+/// Prototype peer RPC reply envelope over `wrq/peer/1` bi-streams.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PeerRpcReply {
+    /// Coarse read-only policy summary for the caller.
+    Policy(PolicySummary),
+    /// Receiver acknowledgement for a `queue_sync` push.
+    QueueSyncAck(QueueSyncAck),
+    /// Sanitized transport failure (`PEER_CALL_FAILED` only; never local diagnostics).
+    Failed(String),
+}
+
+/// Handler implemented by a coordinator to serve inbound allowlisted peer RPCs.
+pub trait PeerHandler: Send + Sync + 'static {
+    /// Return the coarse read-only policy summary for `caller`.
+    fn policy(&self, caller: EndpointId) -> Result<PolicySummary>;
+    /// Apply an owner-pushed `queue_sync` snapshot from `caller`.
+    fn queue_sync(&self, caller: EndpointId, snapshot: QueueSyncSnapshot) -> Result<QueueSyncAck>;
+}
+
+/// Bidirectional authenticated iroh peer link on ALPN `wrq/peer/1`.
+pub struct PeerLink {
+    endpoint: Endpoint,
+    relay: IrohRelayConfig,
+    allowlist: Arc<RwLock<BTreeSet<EndpointId>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl PeerLink {
+    /// Bind an iroh peer endpoint using the coordinator's mgr `secret_key` on ALPN `wrq/peer/1`.
+    pub async fn bind(
+        secret_key: SecretKey,
+        relay: IrohRelayConfig,
+        allowlist: BTreeSet<EndpointId>,
+        handler: Arc<dyn PeerHandler>,
+    ) -> Result<Self> {
+        let endpoint = build_iroh_endpoint_with_alpns(secret_key, relay.clone(), &[PEER_ALPN])
+            .bind()
+            .await
+            .context("bind iroh peer endpoint")?;
+        let allowlist = Arc::new(RwLock::new(allowlist));
+        let stop = Arc::new(AtomicBool::new(false));
+        let runtime = tokio::runtime::Handle::current();
+
+        let accept_ep = endpoint.clone();
+        let accept_allow = Arc::clone(&allowlist);
+        let accept_stop = Arc::clone(&stop);
+        runtime.spawn(async move {
+            while !accept_stop.load(Ordering::Relaxed) {
+                let Some(incoming) = accept_ep.accept().await else {
+                    break;
+                };
+                let allow = Arc::clone(&accept_allow);
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    if let Err(error) = accept_peer_connection(incoming, allow, handler).await {
+                        eprintln!("wrq: peer connection rejected: {error:#}");
+                    }
+                });
+            }
+        });
+
+        Ok(Self {
+            endpoint,
+            relay,
+            allowlist,
+            stop,
+        })
+    }
+
+    /// This coordinator's iroh endpoint identity (equal to its mgr identity).
+    pub fn endpoint_id(&self) -> EndpointId {
+        self.endpoint.id()
+    }
+
+    /// Full addressing info for this peer endpoint (used in loopback tests and direct dialing).
+    pub fn addr(&self) -> EndpointAddr {
+        self.endpoint.addr()
+    }
+
+    /// Fetch the read-only coarse `policy` summary from an allowlisted peer.
+    pub async fn call_policy(&self, peer: impl Into<EndpointAddr>) -> Result<PolicySummary> {
+        let reply = self
+            .round_trip(peer.into(), &PeerRpcRequest::Policy)
+            .await?;
+        decode_policy_reply(reply)
+    }
+
+    /// Push a filtered `queue_sync` snapshot to an allowlisted peer and await its ack.
+    pub async fn push_queue_sync(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        snapshot: QueueSyncSnapshot,
+    ) -> Result<QueueSyncAck> {
+        let reply = self
+            .round_trip(peer.into(), &PeerRpcRequest::QueueSync(snapshot))
+            .await?;
+        decode_queue_sync_reply(reply)
+    }
+
+    /// Close the peer endpoint and stop accepting connections.
+    pub async fn shutdown(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.endpoint.close().await;
+    }
+
+    async fn round_trip(
+        &self,
+        peer: EndpointAddr,
+        request: &PeerRpcRequest,
+    ) -> Result<PeerRpcReply> {
+        let allowed = {
+            let guard = self
+                .allowlist
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.contains(&peer.id)
+        };
+        ensure!(
+            allowed,
+            "peer `{}` is not in the local peer allowlist",
+            peer.id
+        );
+        let target = apply_custom_relay(peer, &self.relay);
+        let peer_id = target.id;
+        let result = tokio::time::timeout(PEER_RPC_TIMEOUT, async {
+            let connection = self
+                .endpoint
+                .connect(target, PEER_ALPN)
+                .await
+                .with_context(|| format!("connect peer `{peer_id}` on wrq/peer/1"))?;
+            let (mut send, mut recv) = connection.open_bi().await?;
+            write_peer_frame(&mut send, request).await?;
+            send.finish()?;
+            let reply: PeerRpcReply = read_peer_frame(&mut recv).await?;
+            connection.close(0u32.into(), b"done");
+            Ok::<_, anyhow::Error>(reply)
+        })
+        .await;
+        result.context("peer RPC timed out")?
+    }
+}
+
+async fn accept_peer_connection(
+    incoming: iroh::endpoint::Incoming,
+    allowlist: Arc<RwLock<BTreeSet<EndpointId>>>,
+    handler: Arc<dyn PeerHandler>,
+) -> Result<()> {
+    let connection = incoming.await?;
+    let remote_id = connection.remote_id();
+    let allowed = {
+        let guard = allowlist
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.contains(&remote_id)
+    };
+    if !allowed {
+        connection.close(1u32.into(), b"peer not allowlisted");
+        bail!("unallowlisted peer `{remote_id}` rejected before RPC decode");
+    }
+    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_PEER_STREAMS));
+    while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+        let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
+            break;
+        };
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move {
+            let _permit = permit;
+            let frame = tokio::time::timeout(
+                PEER_RPC_TIMEOUT,
+                read_peer_frame::<PeerRpcRequest>(&mut recv),
+            )
+            .await;
+            let reply = match frame {
+                Ok(Ok(request)) => tokio::task::spawn_blocking(move || {
+                    dispatch_peer_rpc(remote_id, request, &*handler)
+                })
+                .await
+                .unwrap_or_else(|_| PeerRpcReply::Failed(PEER_CALL_FAILED.to_owned())),
+                Ok(Err(_)) | Err(_) => PeerRpcReply::Failed(PEER_CALL_FAILED.to_owned()),
+            };
+            if write_peer_frame(&mut send, &reply).await.is_ok() {
+                let _ = send.finish();
+            }
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_policy_reply(reply: PeerRpcReply) -> Result<PolicySummary> {
+    match reply {
+        PeerRpcReply::Policy(summary) => Ok(summary),
+        PeerRpcReply::Failed(msg) => bail!("{msg}"),
+        other => bail!("unexpected peer policy reply: {other:?}"),
+    }
+}
+
+pub(crate) fn decode_queue_sync_reply(reply: PeerRpcReply) -> Result<QueueSyncAck> {
+    match reply {
+        PeerRpcReply::QueueSyncAck(ack) => Ok(ack),
+        PeerRpcReply::Failed(msg) => bail!("{msg}"),
+        other => bail!("unexpected peer queue_sync reply: {other:?}"),
+    }
+}
+
+fn dispatch_peer_rpc(
+    caller: EndpointId,
+    request: PeerRpcRequest,
+    handler: &dyn PeerHandler,
+) -> PeerRpcReply {
+    match request {
+        PeerRpcRequest::Policy => match handler.policy(caller) {
+            Ok(summary) => PeerRpcReply::Policy(summary),
+            Err(_) => PeerRpcReply::Failed(PEER_CALL_FAILED.to_owned()),
+        },
+        PeerRpcRequest::QueueSync(snapshot) => match handler.queue_sync(caller, snapshot) {
+            Ok(ack) => PeerRpcReply::QueueSyncAck(ack),
+            Err(_) => PeerRpcReply::Failed(PEER_CALL_FAILED.to_owned()),
+        },
+    }
+}
+
+pub(crate) fn encode_peer_frame<T: Serialize>(msg: &T) -> Result<Vec<u8>> {
+    let payload = serde_json::to_vec(msg).context("encode peer JSON frame")?;
+    ensure!(
+        payload.len() <= PEER_MAX_RPC_BYTES,
+        "peer RPC frame exceeds 16 MiB cap ({} > {PEER_MAX_RPC_BYTES})",
+        payload.len()
+    );
+    Ok(payload)
+}
+
+async fn write_peer_frame<T: Serialize>(
+    send: &mut iroh::endpoint::SendStream,
+    msg: &T,
+) -> Result<()> {
+    let payload = encode_peer_frame(msg)?;
+    let len = u32::try_from(payload.len()).context("peer frame length exceeds u32")?;
+    send.write_all(&len.to_be_bytes()).await?;
+    send.write_all(&payload).await?;
+    Ok(())
+}
+
+async fn read_peer_frame<T: DeserializeOwned>(recv: &mut iroh::endpoint::RecvStream) -> Result<T> {
+    let mut header = [0u8; 4];
+    recv.read_exact(&mut header).await?;
+    let len =
+        usize::try_from(u32::from_be_bytes(header)).context("peer frame length overflows usize")?;
+    ensure!(
+        len <= PEER_MAX_RPC_BYTES,
+        "incoming peer RPC frame exceeds 16 MiB cap ({len} > {PEER_MAX_RPC_BYTES})"
+    );
+    let mut payload = vec![0u8; len];
+    recv.read_exact(&mut payload).await?;
+    serde_json::from_slice(&payload).context("decode peer JSON frame")
+}

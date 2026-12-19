@@ -43,7 +43,7 @@ pub struct IrohPoolOptions {
 pub struct QuicPoolOptions {
     /// Optional local UDP address to bind the manager `noq` QUIC hub on.
     pub listen_addr: Option<std::net::SocketAddr>,
-    /// Optional iroh listener settings on ALPN `wrq-runner/1`.
+    /// Optional iroh listener settings on ALPN `wrq/runner/1`.
     pub iroh: Option<IrohPoolOptions>,
     /// Shared secret token required in every runner's `Hello`.
     pub auth_token: String,

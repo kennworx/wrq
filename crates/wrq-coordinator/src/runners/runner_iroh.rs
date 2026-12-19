@@ -1,4 +1,4 @@
-//! Manager ↔ runner transport over iroh QUIC on ALPN `wrq-runner/1`.
+//! Manager ↔ runner transport over iroh QUIC on ALPN `wrq/runner/1`.
 //!
 //! Authenticates remote and cloud runners by their stable iroh endpoint identity
 //! plus the shared runner auth token before decoding any runner RPC, reusing the
@@ -38,7 +38,7 @@ pub struct IrohRunnerClient {
 }
 
 impl IrohRunnerClient {
-    /// Connect to a coordinator's iroh endpoint on ALPN `wrq-runner/1`, complete the
+    /// Connect to a coordinator's iroh endpoint on ALPN `wrq/runner/1`, complete the
     /// [`Hello`] → [`Welcome`] handshake, and return the active client and manager [`Welcome`].
     pub async fn connect(
         secret_key: SecretKey,
@@ -140,10 +140,10 @@ pub(crate) fn apply_custom_relay(target: EndpointAddr, relay: &IrohRelayConfig) 
     target
 }
 
-pub(crate) fn build_iroh_endpoint(
+pub(crate) fn build_iroh_endpoint_with_alpns(
     secret_key: SecretKey,
     relay: IrohRelayConfig,
-    accept_runner_alpn: bool,
+    alpns: &[&[u8]],
 ) -> iroh::endpoint::Builder {
     let builder = match relay {
         IrohRelayConfig::Default => Endpoint::builder(presets::N0).relay_mode(RelayMode::Default),
@@ -155,11 +155,20 @@ pub(crate) fn build_iroh_endpoint(
         }
     };
     let builder = builder.secret_key(secret_key);
-    if accept_runner_alpn {
-        builder.alpns(vec![ALPN.to_vec()])
-    } else {
+    if alpns.is_empty() {
         builder
+    } else {
+        builder.alpns(alpns.iter().map(|proto| proto.to_vec()).collect())
     }
+}
+
+pub(crate) fn build_iroh_endpoint(
+    secret_key: SecretKey,
+    relay: IrohRelayConfig,
+    accept_runner_alpn: bool,
+) -> iroh::endpoint::Builder {
+    let alpns: &[&[u8]] = if accept_runner_alpn { &[ALPN] } else { &[] };
+    build_iroh_endpoint_with_alpns(secret_key, relay, alpns)
 }
 
 pub(crate) async fn bind_iroh_endpoint(

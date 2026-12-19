@@ -20,6 +20,10 @@ pub(crate) mod openbao;
 #[cfg(test)]
 #[path = "tests/openbao_tests.rs"]
 pub(crate) mod openbao_tests;
+pub(crate) mod peer_link;
+#[cfg(test)]
+#[path = "tests/peer_link_tests.rs"]
+pub(crate) mod peer_link_tests;
 pub(crate) mod planner_bridge;
 #[cfg(test)]
 #[path = "tests/planner_bridge_tests.rs"]
