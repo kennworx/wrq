@@ -19,7 +19,7 @@ use wrq_api::{
 };
 
 /// Default wait threshold (seconds) before a local waiting job is exposed to allowlisted peers.
-pub const DEFAULT_PEER_AFTER_SECS: u64 = 15;
+pub const DEFAULT_PEER_AFTER_SECS: u64 = 30;
 /// Default silence duration (seconds) after which a peer's cached queue is marked stale.
 pub const DEFAULT_PEER_QUEUE_STALE_SECS: u64 = 30;
 /// Default per-job failure cap per peer before excluding that peer from re-stealing that job.
@@ -174,6 +174,22 @@ impl PeerQueuePublisher {
     pub fn record_peer_failure(&mut self, job_id: &str, peer: EndpointId) {
         let count = self.failures.entry((job_id.to_owned(), peer)).or_insert(0);
         *count = count.saturating_add(1);
+    }
+
+    /// Configured minimum wait age (seconds) before a waiting job may be stolen by peers.
+    #[must_use]
+    pub const fn peer_after_secs(&self) -> u64 {
+        self.config.peer_after_secs
+    }
+
+    /// Whether `peer` is still below `max_steal_failures_per_peer` for `job_id`.
+    #[must_use]
+    pub fn peer_can_steal_job(&self, job_id: &str, peer: EndpointId) -> bool {
+        self.failures
+            .get(&(job_id.to_owned(), peer))
+            .copied()
+            .unwrap_or(0)
+            < self.config.max_steal_failures_per_peer
     }
 
     /// Drop retained per-peer failure counters once a job has settled or been removed.

@@ -53,6 +53,7 @@ pub(crate) fn queue_status_from_snapshot(
         elastic_targets: Vec::new(),
         peer_queues: Vec::new(),
         peer_executor: Default::default(),
+        peer_owner: Default::default(),
         legacy_ci: crate::forge_adapter::LegacyCi::Unassigned,
         history: None,
         service_waits: Default::default(),

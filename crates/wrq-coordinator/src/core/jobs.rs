@@ -234,6 +234,7 @@ impl ListSnapshot {
             elastic_targets: Vec::new(),
             peer_queues: Vec::new(),
             peer_executor: Default::default(),
+            peer_owner: Default::default(),
             service_waits: BTreeMap::new(),
             history: None,
             duration_history: crate::duration_history::DurationHistory::default(),

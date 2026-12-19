@@ -7,7 +7,8 @@
 use crate::{
     enrollment::{ElasticHostPhase, EnrolledHosts},
     jobs::Jobs,
-    pool_config::ElasticGroupConfig,
+    peer_owner::PeerOwnerState,
+    pool_config::{ElasticGroupConfig, SpillDestination},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use wrq_api::types::ElasticGroupTarget;
@@ -25,6 +26,7 @@ const MS_PER_HOUR_F64: f64 = 3_600_000.0;
 pub(crate) struct ElasticDryRunTracker {
     groups: Vec<ElasticGroupConfig>,
     live_groups: BTreeSet<String>,
+    spill_order: Vec<SpillDestination>,
     idle_since_ms: BTreeMap<String, u64>,
     daily_host_ms: BTreeMap<String, (u64, u64)>,
     last_sample_ms: Option<u64>,
@@ -35,6 +37,15 @@ impl ElasticDryRunTracker {
     /// Configure the active `[[elastic]]` groups for sizing evaluation.
     pub(crate) fn set_groups(&mut self, groups: Vec<ElasticGroupConfig>) {
         self.groups = groups;
+    }
+
+    /// Configure the pool's `spill_order` governing whether waiting jobs spill to elastic groups.
+    pub(crate) fn set_spill_order(&mut self, spill_order: Vec<SpillDestination>) {
+        self.spill_order = spill_order;
+    }
+
+    fn elastic_spill_enabled(&self) -> bool {
+        self.spill_order.is_empty() || self.spill_order.contains(&SpillDestination::Elastic)
     }
 
     /// Return the configured `[[elastic]]` groups.
@@ -161,6 +172,7 @@ impl ElasticDryRunTracker {
         pool: Option<&Pool>,
         jobs: &Jobs,
         enrolled: &EnrolledHosts,
+        peer_owner: &PeerOwnerState,
         now_ms: u64,
     ) -> Vec<ElasticGroupTarget> {
         if self.groups.is_empty() {
@@ -170,7 +182,11 @@ impl ElasticDryRunTracker {
         self.groups
             .iter()
             .map(|group| {
-                let waiting = collect_waiting_demand(pool, jobs, &group.host_template, now_ms);
+                let waiting = if self.elastic_spill_enabled() {
+                    collect_waiting_demand(pool, jobs, peer_owner, &group.host_template, now_ms)
+                } else {
+                    Vec::new()
+                };
                 let policy = ElasticGroupPolicy::from_host_config(
                     group.min_hosts,
                     group.max_hosts,
@@ -268,6 +284,7 @@ impl ElasticDryRunTracker {
 fn collect_waiting_demand(
     pool: Option<&Pool>,
     jobs: &Jobs,
+    peer_owner: &PeerOwnerState,
     template: &HostConfig,
     now_ms: u64,
 ) -> Vec<ElasticDemandJob> {
@@ -276,7 +293,10 @@ fn collect_waiting_demand(
     };
     pool.waiting_jobs()
         .iter()
-        .filter(|entry| !pool.is_held(&entry.request.id))
+        .filter(|entry| {
+            !pool.is_held(&entry.request.id)
+                && !peer_owner.is_peer_working(&entry.request.id.to_string())
+        })
         .map(|entry| {
             let id = entry.request.id.to_string();
             let wait_secs = jobs.get(&id).map_or(0, |job| {

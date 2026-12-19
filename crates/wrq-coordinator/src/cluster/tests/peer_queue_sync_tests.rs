@@ -31,7 +31,7 @@ fn sample_candidate(job_id: &str) -> OwnerQueueCandidate {
         cpus: 4,
         memory_mib: 4096,
         timeout_secs: 1800,
-        wait_secs: 20,
+        wait_secs: 35,
         is_forge: false,
         privileged: false,
         requires_host_local: false,
@@ -116,7 +116,7 @@ fn leave_policy_filters_per_peer_failures_deltas_sequence_gaps_and_staleness() {
     // Construct candidates exercising every v1 leave-policy and peer-policy filter.
     let eligible = sample_candidate("j-ok");
     let mut young = sample_candidate("j-young");
-    young.wait_secs = 14; // < 15s peer_after_secs
+    young.wait_secs = 29; // < 30s peer_after_secs
     let mut tla = sample_candidate("j-tla");
     tla.kind = PeerKind::Tla;
     let mut quint = sample_candidate("j-quint");
@@ -187,7 +187,7 @@ fn leave_policy_filters_per_peer_failures_deltas_sequence_gaps_and_staleness() {
 
     // Unchanged queue (even with wait_secs advancing) emits a Heartbeat (no long-poll).
     let mut aged_all = all.clone();
-    aged_all[0].wait_secs = 25;
+    aged_all[0].wait_secs = 40;
     let hb = publisher.build_push(peer_b, &aged_all, false).unwrap();
     assert_eq!(hb.kind, QueueSyncKind::Heartbeat);
     assert!(hb.entries.is_empty());
@@ -320,7 +320,7 @@ fn leave_policy_filters_per_peer_failures_deltas_sequence_gaps_and_staleness() {
                     cpus: 2,
                     memory_mib: 2048,
                     timeout_secs: 600,
-                    wait_secs: 20,
+                    wait_secs: 35,
                 },
                 wrq_api::peer::types::QueueSyncEntry {
                     entry_id: "q1".into(),
@@ -332,7 +332,7 @@ fn leave_policy_filters_per_peer_failures_deltas_sequence_gaps_and_staleness() {
                     cpus: 2,
                     memory_mib: 2048,
                     timeout_secs: 600,
-                    wait_secs: 20,
+                    wait_secs: 35,
                 },
             ],
             removed_entry_ids: Vec::new(),
@@ -529,7 +529,7 @@ fn status_endpoint_serves_peer_queues_and_elastic_targets() {
             cpus: 4,
             memory_mib: 4096,
             timeout_secs: 1800,
-            wait_secs: 20,
+            wait_secs: 35,
         }],
     }];
     coord.state.elastic_targets = vec![wrq_api::types::ElasticGroupTarget {

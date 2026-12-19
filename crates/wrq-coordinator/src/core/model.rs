@@ -1317,6 +1317,9 @@ pub struct State {
     /// Durable steal placeholders, accepted peer attempts, refusals, and retained completions.
     #[serde(default)]
     pub peer_executor: crate::peer_executor::PeerExecutorState,
+    /// Durable owner-side stolen-job hand-over and reconnect reconciliation state.
+    #[serde(default)]
+    pub peer_owner: crate::peer_owner::PeerOwnerState,
 }
 
 /// A Forgejo handle that was placed: its job, and when a poll last saw it waiting (Unix ms).

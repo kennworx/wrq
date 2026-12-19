@@ -425,6 +425,16 @@ impl QuicRunnerHub {
             .map_or_else(Vec::new, |auth| auth.groups().to_vec())
     }
 
+    /// Configured `spill_order` from the enrollment authority (or default when unset).
+    #[must_use]
+    pub fn spill_order(&self) -> Vec<crate::pool_config::SpillDestination> {
+        self.enrollment
+            .as_ref()
+            .map_or_else(crate::pool_config::default_spill_order, |auth| {
+                auth.spill_order().to_vec()
+            })
+    }
+
     /// Propagate a coordinator-owned lifecycle phase change into the hub's enrollment authority.
     pub fn sync_enrolled_phase(&self, host: &str, phase: crate::enrollment::ElasticHostPhase) {
         if let Some(auth) = &self.enrollment {

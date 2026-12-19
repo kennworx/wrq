@@ -511,6 +511,7 @@ impl EnrolledHosts {
 /// Runtime enrollment authority shared between the coordinator loop and the iroh runner hub.
 pub struct EnrollmentAuthority {
     groups: Vec<ElasticGroupConfig>,
+    spill_order: Vec<crate::pool_config::SpillDestination>,
     static_hosts: std::collections::BTreeSet<String>,
     verifier: Arc<dyn EnrollmentVerifier>,
     state: Arc<Mutex<EnrolledHosts>>,
@@ -528,11 +529,28 @@ impl EnrollmentAuthority {
     ) -> Self {
         Self {
             groups,
+            spill_order: crate::pool_config::default_spill_order(),
             static_hosts,
             verifier,
             state: Arc::new(Mutex::new(initial)),
             audience,
         }
+    }
+
+    /// Attach the configured `spill_order` from `pool.toml` to this enrollment authority.
+    #[must_use]
+    pub fn with_spill_order(
+        mut self,
+        spill_order: Vec<crate::pool_config::SpillDestination>,
+    ) -> Self {
+        self.spill_order = spill_order;
+        self
+    }
+
+    /// Configured `spill_order` governing whether waiting jobs spill to elastic groups.
+    #[must_use]
+    pub fn spill_order(&self) -> &[crate::pool_config::SpillDestination] {
+        &self.spill_order
     }
 
     /// Verify `credential` and bind `remote_id` to the verified cloud instance name.

@@ -322,7 +322,8 @@ pub(crate) fn resolve_coordinate_pool(
                                 std::sync::Arc::new(wrq_coordinator::GceJwtVerifier::new()),
                                 initial,
                                 audience,
-                            ),
+                            )
+                            .with_spill_order(configured.spill_order),
                         ))
                     };
                     wrq_coordinator::IrohPoolOptions {

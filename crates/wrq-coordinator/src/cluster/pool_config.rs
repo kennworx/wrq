@@ -11,12 +11,52 @@ use std::{
 use toml::Spanned;
 use wrq_core::{HostConfig, JobKind, Kind, Ledger, Memory, Pool, PoolAccept, PoolHost};
 
+/// Destination tier in the coordinator's configurable `spill_order`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpillDestination {
+    /// Own static local hosts.
+    Local,
+    /// Work stealing by allowlisted peer sites.
+    Peers,
+    /// Own cloud elastic host groups.
+    Elastic,
+}
+
+pub(crate) fn default_spill_order() -> Vec<SpillDestination> {
+    vec![
+        SpillDestination::Local,
+        SpillDestination::Peers,
+        SpillDestination::Elastic,
+    ]
+}
+
+fn default_peer_after_secs() -> u64 {
+    crate::peer_queue_sync::DEFAULT_PEER_AFTER_SECS
+}
+
+fn default_peer_queue_stale_secs() -> u64 {
+    crate::peer_queue_sync::DEFAULT_PEER_QUEUE_STALE_SECS
+}
+
+fn default_max_steal_failures_per_peer() -> u32 {
+    crate::peer_queue_sync::DEFAULT_MAX_STEAL_FAILURES_PER_PEER
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     #[serde(default = "margin")]
     volume_margin: u64,
     placement_lease: Option<wrq_core::PlacementLeasePolicy>,
+    #[serde(default = "default_spill_order")]
+    spill_order: Vec<SpillDestination>,
+    #[serde(default = "default_peer_after_secs")]
+    peer_after_secs: u64,
+    #[serde(default = "default_peer_queue_stale_secs")]
+    peer_queue_stale_secs: u64,
+    #[serde(default = "default_max_steal_failures_per_peer")]
+    max_steal_failures_per_peer: u32,
     #[serde(default = "default_steal_max_cpus")]
     steal_max_cpus: u32,
     #[serde(default = "default_steal_max_timeout_secs")]
@@ -286,6 +326,10 @@ pub struct ConfiguredPool {
     pub elastic_groups: Vec<ElasticGroupConfig>,
     /// Stealing-site capacity limits and per-project priority table.
     pub steal: StealConfig,
+    /// Configurable destination order for waiting jobs (default: local, peers, elastic).
+    pub spill_order: Vec<SpillDestination>,
+    /// Owner-pushed peer queue sync timing and per-peer failure limits.
+    pub peer_sync: crate::peer_queue_sync::PeerQueueSyncConfig,
 }
 
 fn margin() -> u64 {
@@ -427,6 +471,25 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
         config.steal_claim_timeout_secs > 0,
         "steal_claim_timeout_secs must be positive"
     );
+    ensure!(
+        config.peer_queue_stale_secs > 0,
+        "peer_queue_stale_secs must be positive"
+    );
+    ensure!(
+        config.max_steal_failures_per_peer > 0,
+        "max_steal_failures_per_peer must be positive"
+    );
+    ensure!(
+        !config.spill_order.is_empty(),
+        "spill_order must not be empty"
+    );
+    let mut seen_spill = BTreeSet::new();
+    for &dest in &config.spill_order {
+        ensure!(
+            seen_spill.insert(dest as u8),
+            "spill_order must not contain duplicate destinations"
+        );
+    }
     Ok(ConfiguredPool {
         pool,
         peers: config.peers,
@@ -438,6 +501,12 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
             max_timeout_secs: config.steal_max_timeout_secs,
             claim_timeout_secs: config.steal_claim_timeout_secs,
             priority: config.steal_priority,
+        },
+        spill_order: config.spill_order,
+        peer_sync: crate::peer_queue_sync::PeerQueueSyncConfig {
+            peer_after_secs: config.peer_after_secs,
+            peer_queue_stale_secs: config.peer_queue_stale_secs,
+            max_steal_failures_per_peer: config.max_steal_failures_per_peer,
         },
     })
 }

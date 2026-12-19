@@ -233,6 +233,7 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
         "mgr-q",
     )
     .unwrap();
+    assert_eq!(hub.spill_order(), crate::pool_config::default_spill_order());
     let host_cfg = wrq_core::HostConfig::parse(
         "[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n",
     )

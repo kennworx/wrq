@@ -138,7 +138,11 @@ stateDiagram-v2
   informational and never shortens grace.
   Late reports cannot settle a replacement. Unless it has definitive terminal evidence,
   the origin may take back only **90 s after the last issued deadline**, even if that grant was never
-  acknowledged. Record loss; only an opted-in job may retry, locally and under fresh attempt identity.
+  acknowledged.
+- **Stolen-job sync, failure cap, and reconnect reconciliation (P5 amendment):**
+  - Bounded final job logs travel back over `wrq/peer-blob/1` to the authenticated owner of that finished attempt and are stored on the owner site as if the job ran locally.
+  - A timed-out `offered` or `stolen` attempt returns to `queued` without requiring `rerun_on_loss = true` and increments that peer's per-job failure counter (`max_steal_failures_per_peer`, default `1`, excluding that peer from re-stealing that job while keeping healthy peers and own local/elastic hosts eligible).
+  - On reconnect, the holder of finished pre-expiry results pushes `complete`. The owner atomically accepts and settles the job iff it is still `queued` (or still `stolen` by that exact attempt) and replies `rejected` once started on an own host, offered/stolen by another peer, or already settled, while preserving `deadline - 5 s` fencing for acceptance and definitive refusal (`decision_grant`).
 - **Cancel:** Stop renewing and request cancellation of the exact lease. Repeat requests are idempotent.
   Do not treat an unconfirmed stop, timeout or unknown attempt as evidence that no job is running. The same
   expiry and grace apply if the peer cannot confirm a terminal outcome.

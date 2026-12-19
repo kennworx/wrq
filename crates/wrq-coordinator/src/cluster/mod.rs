@@ -48,6 +48,10 @@ pub(crate) mod peer_link;
 #[cfg(test)]
 #[path = "tests/peer_link_tests.rs"]
 pub(crate) mod peer_link_tests;
+pub(crate) mod peer_owner;
+#[cfg(test)]
+#[path = "tests/peer_owner_tests.rs"]
+pub(crate) mod peer_owner_tests;
 pub(crate) mod peer_queue_sync;
 #[cfg(test)]
 #[path = "tests/peer_queue_sync_tests.rs"]

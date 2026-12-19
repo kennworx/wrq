@@ -356,6 +356,11 @@ impl<S: Store> Coordinator<S> {
         self.elastic_dry_run.set_live_groups(live);
     }
 
+    /// Configure the pool's `spill_order` governing whether waiting jobs spill to elastic groups.
+    pub fn set_spill_order(&mut self, spill_order: Vec<crate::pool_config::SpillDestination>) {
+        self.elastic_dry_run.set_spill_order(spill_order);
+    }
+
     /// Evaluate dry-run sizing targets for all configured `[[elastic]]` groups at `now_ms`.
     #[must_use]
     pub fn evaluate_elastic_dry_run(&self, now_ms: u64) -> Vec<wrq_api::types::ElasticGroupTarget> {
@@ -363,6 +368,7 @@ impl<S: Store> Coordinator<S> {
             self.state.pool.as_ref(),
             &self.state.jobs,
             &self.state.enrolled_hosts,
+            &self.state.peer_owner,
             now_ms,
         )
     }
@@ -618,6 +624,7 @@ pub(crate) fn init_elastic_dry_run_from_hub<S: Store>(
     }
     let reconciler = crate::elastic_reconciler::ElasticReconciler::for_groups(&groups);
     let live = reconciler.live_group_names(&groups);
+    coordinator.set_spill_order(hub.spill_order());
     coordinator.set_elastic_groups(groups);
     coordinator.set_live_elastic_groups(live);
     coordinator.tick_elastic_dry_run(now_ms);
