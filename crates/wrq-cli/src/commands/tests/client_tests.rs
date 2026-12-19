@@ -3827,6 +3827,46 @@ fn queue_status_says_when_the_hosts_are_idle_and_what_they_wait_for() {
     );
 }
 
+#[test]
+fn elastic_targets_text_formats_dry_run_and_cap_reached_lines() {
+    let text = crate::client::elastic_targets_text(&[
+        wrq_api::types::ElasticGroupTarget {
+            group: "gcp-small".into(),
+            serving_hosts: 1,
+            draining_hosts: 0,
+            desired_hosts: 3,
+            min_hosts: 0,
+            max_hosts: 4,
+            unmet_jobs: 5,
+            host_hours_used_today: 2.5,
+            max_host_hours_per_day: 24,
+            spending_cap_reached: false,
+            dry_run: true,
+            reason: "unmet_demand".into(),
+        },
+        wrq_api::types::ElasticGroupTarget {
+            group: "gcp-cap".into(),
+            serving_hosts: 0,
+            draining_hosts: 1,
+            desired_hosts: 0,
+            min_hosts: 0,
+            max_hosts: 2,
+            unmet_jobs: 1,
+            host_hours_used_today: 10.0,
+            max_host_hours_per_day: 10,
+            spending_cap_reached: true,
+            dry_run: false,
+            reason: "spending_cap".into(),
+        },
+    ]);
+    assert!(text.contains(
+        "elastic gcp-small (dry-run): desired 3 (serving 1, draining 0, bounds 0..=4, unmet 5, 2.5/24h, unmet_demand)\n"
+    ));
+    assert!(text.contains(
+        "elastic gcp-cap (live): desired 0 (serving 0, draining 1, bounds 0..=2, unmet 1, 10.0/10h, cap reached, spending_cap)\n"
+    ));
+}
+
 fn line(service: &str, stream: Stream, text: &str, newline: bool) -> LogLine {
     LogLine {
         sequence: 0,

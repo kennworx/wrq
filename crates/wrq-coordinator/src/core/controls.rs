@@ -156,6 +156,7 @@ impl<S: Store> Coordinator<S> {
             head_memory_split: head.and_then(|id| {
                 crate::model::queued_memory_split(&self.state.ledger, self.state.pool.as_ref(), id)
             }),
+            elastic_targets: self.evaluate_elastic_dry_run(now),
             ..crate::Response::default()
         })
     }

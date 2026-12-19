@@ -15,6 +15,7 @@ fn status_shape_and_document_match_the_contract() {
         version: "1".into(),
         usage: None,
         startup_fallback: Some(Some("falling back to 1.0.0".into())),
+        elastic_targets: None,
     };
     assert_eq!(
         serde_json::to_value(status).unwrap(),
@@ -36,7 +37,8 @@ fn status_shape_and_document_match_the_contract() {
                 "queue_hold": {"oneOf": [{"$ref": "#/components/schemas/QueueHold"}, {"type": "null"}]},
                 "version": {"type": "string"},
                 "usage": {"type": ["string", "null"]},
-                "startup_fallback": {"type": ["string", "null"]}
+                "startup_fallback": {"type": ["string", "null"]},
+                "elastic_targets": {"type": "array", "items": {"$ref": "#/components/schemas/ElasticGroupTarget"}}
             }
         })
     );

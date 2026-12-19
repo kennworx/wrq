@@ -72,13 +72,20 @@ impl Status for Api {
                         .map_or_else(|| snapshot.ledger.queue_hold(), wrq_core::Pool::queue_hold)
                 });
                 let version = crate::switch::running_version();
-                let value = serde_json::json!({
+                let mut value = serde_json::json!({
                     "recovering": recovering,
                     "queue_hold": queue_hold,
                     "version": version,
                     "usage": crate::own_usage().map(|usage| usage.line()),
                     "startup_fallback": crate::startup::fallback_notice(&context.root),
                 });
+                if let Some(targets) = snapshot
+                    .as_ref()
+                    .filter(|snapshot| !snapshot.elastic_targets.is_empty())
+                    .map(|snapshot| &snapshot.elastic_targets)
+                {
+                    value["elastic_targets"] = serde_json::json!(targets);
+                }
                 serde_json::from_value(value).map_err(|error| refuse(error.into()))
             },
         ))

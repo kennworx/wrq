@@ -7,6 +7,7 @@ import { Front } from "./pages/Front";
 import { Hosts } from "./pages/Hosts";
 import { Ended } from "./pages/Ended";
 import { NeedsDecision } from "./components/pause";
+import { ElasticTargets } from "./components/ElasticTargets";
 import { QueueBanner, QueueHoldButton } from "./components/QueueHold";
 import { Stats } from "./pages/Stats";
 import { Updates } from "./pages/Updates";
@@ -309,6 +310,7 @@ export function App() {
         </div>
       </header>
       {status.data?.startup_fallback && <p role="status" className="mx-auto max-w-7xl px-4 py-2 text-sm">Runner startup: {status.data.startup_fallback}</p>}
+      <ElasticTargets targets={status.data?.elastic_targets} />
       {queueHold && <QueueBanner hold={queueHold} jobs={jobList} drain={queue.data?.queue_hold?.since_ms === queueHold.since_ms ? queue.data.drain : undefined} />}
       <main className="mx-auto max-w-7xl space-y-5 px-6 py-6 max-sm:px-3 max-sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
         {recovering != null && (

@@ -268,6 +268,42 @@ fn job_blocks_host_removal(job: &crate::Job, host: &str) -> bool {
 }
 
 impl<S: Store> Coordinator<S> {
+    /// Configure `[[elastic]]` groups for dry-run demand and sizing evaluation.
+    pub fn set_elastic_groups(&mut self, groups: Vec<crate::pool_config::ElasticGroupConfig>) {
+        self.elastic_dry_run.set_groups(groups);
+    }
+
+    /// Evaluate dry-run sizing targets for all configured `[[elastic]]` groups at `now_ms`.
+    #[must_use]
+    pub fn evaluate_elastic_dry_run(&self, now_ms: u64) -> Vec<wrq_api::types::ElasticGroupTarget> {
+        self.elastic_dry_run.evaluate(
+            self.state.pool.as_ref(),
+            &self.state.jobs,
+            &self.state.enrolled_hosts,
+            now_ms,
+        )
+    }
+
+    /// Update idle and daily host-hour accounting, recompute dry-run targets, and log target changes.
+    pub fn tick_elastic_dry_run(&mut self, now_ms: u64) {
+        let active_hosts: std::collections::BTreeSet<String> = self
+            .state
+            .enrolled_hosts
+            .hosts
+            .keys()
+            .filter(|host| self.host_has_active_work(host))
+            .cloned()
+            .collect();
+        self.elastic_dry_run.record_tick(
+            &self.state.enrolled_hosts,
+            |host| active_hosts.contains(host),
+            now_ms,
+        );
+        let targets = self.evaluate_elastic_dry_run(now_ms);
+        self.elastic_dry_run.log_changes(&targets);
+        self.state.elastic_targets = targets;
+    }
+
     /// Whether `host` still owns active attempts, unsettled placements, or pinned checkpoints.
     #[must_use]
     pub fn host_has_active_work(&self, host: &str) -> bool {
@@ -457,6 +493,21 @@ pub(crate) fn sync_hub_if_present<S: Store>(
     Ok(())
 }
 
+pub(crate) fn init_elastic_dry_run_from_hub<S: Store>(
+    coordinator: &mut Coordinator<S>,
+    hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
+    now_ms: u64,
+) {
+    let Some(hub) = hub else {
+        return;
+    };
+    let groups = hub.elastic_groups();
+    if !groups.is_empty() {
+        coordinator.set_elastic_groups(groups);
+        coordinator.tick_elastic_dry_run(now_ms);
+    }
+}
+
 fn sync_and_tick<S: Store>(
     hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
     last_epoch: &mut u64,
@@ -466,7 +517,9 @@ fn sync_and_tick<S: Store>(
     now: u64,
 ) -> Result<()> {
     sync_hub_if_present(hub, coordinator, remotes, last_epoch)?;
-    tick(coordinator, remotes, tasks, now)
+    let result = tick(coordinator, remotes, tasks, now);
+    coordinator.tick_elastic_dry_run(now);
+    result
 }
 
 /// Serve the global queue, optionally accepting outbound `noq` QUIC runner connections in addition
@@ -574,6 +627,7 @@ pub(crate) fn serve_inner(
     )?;
     coordinator.limits = limits;
     coordinator.runners.clone_from(&remotes);
+    init_elastic_dry_run_from_hub(&mut coordinator, quic_hub.as_ref(), crate::service::now());
     let cap = coordinator.limits.compressed.saturating_mul(4).div_ceil(3) + 1024 * 1024;
     coordinator.start_contact_clocks(crate::service::now());
     coordinator.list_snapshots = Some(Arc::clone(&snapshots));

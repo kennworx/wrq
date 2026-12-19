@@ -807,6 +807,18 @@ impl Pool {
             })
     }
 
+    /// Waiting jobs in submission order, for pure read-only policy evaluation.
+    #[must_use]
+    pub fn waiting_jobs(&self) -> &[PoolJob] {
+        &self.waiting
+    }
+
+    /// Whether a waiting job is currently individually held.
+    #[must_use]
+    pub fn is_held(&self, id: &JobId) -> bool {
+        self.held.contains(id)
+    }
+
     /// Waiting requests, for refreshing host-specific admission observations.
     pub fn waiting_requests(&self) -> impl Iterator<Item = &JobRequest> {
         self.waiting.iter().map(|job| &job.request)

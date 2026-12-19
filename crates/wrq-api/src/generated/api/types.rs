@@ -80,12 +80,47 @@ pub struct Status {
         skip_serializing_if = "Option::is_none"
     )]
     pub startup_fallback: Option<Option<String>>,
+    #[schema(value_type = Vec<ElasticGroupTarget>, required = false)]
+    #[serde(
+        rename = "elastic_targets",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub elastic_targets: Option<Vec<ElasticGroupTarget>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct QueueHold {
     #[serde(rename = "since_ms")]
     pub since_ms: u64,
+    #[serde(rename = "reason")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ElasticGroupTarget {
+    #[serde(rename = "group")]
+    pub group: String,
+    #[serde(rename = "serving_hosts")]
+    pub serving_hosts: u32,
+    #[serde(rename = "draining_hosts")]
+    pub draining_hosts: u32,
+    #[serde(rename = "desired_hosts")]
+    pub desired_hosts: u32,
+    #[serde(rename = "min_hosts")]
+    pub min_hosts: u32,
+    #[serde(rename = "max_hosts")]
+    pub max_hosts: u32,
+    #[serde(rename = "unmet_jobs")]
+    pub unmet_jobs: u32,
+    #[serde(rename = "host_hours_used_today")]
+    pub host_hours_used_today: f64,
+    #[serde(rename = "max_host_hours_per_day")]
+    pub max_host_hours_per_day: u32,
+    #[serde(rename = "spending_cap_reached")]
+    pub spending_cap_reached: bool,
+    #[serde(rename = "dry_run")]
+    pub dry_run: bool,
     #[serde(rename = "reason")]
     pub reason: String,
 }
@@ -3981,6 +4016,13 @@ pub struct ClientQueueStatus {
         skip_serializing_if = "Option::is_none"
     )]
     pub head_memory_split: Option<MemorySplit>,
+    #[schema(value_type = Vec<ElasticGroupTarget>, required = false)]
+    #[serde(
+        rename = "elastic_targets",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub elastic_targets: Option<Vec<ElasticGroupTarget>>,
     #[serde(rename = "switching_to")]
     pub switching_to: (),
     #[serde(rename = "runner_version")]

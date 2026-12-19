@@ -1380,6 +1380,7 @@ impl ContextData {
             drain: Some(drain),
             head_waiting: snapshot.head_waiting.clone(),
             head_memory_split: snapshot.head_memory_split,
+            elastic_targets: snapshot.elastic_targets.clone(),
             recovering: self.recovering.load(Ordering::Relaxed).checked_sub(1),
             ..Reply::default()
         })
@@ -2447,9 +2448,21 @@ fn route(request: &LegacyRequest, context: &ContextData) -> Result<serde_json::V
                 .map_or_else(|| snapshot.ledger.queue_hold(), wrq_core::Pool::queue_hold)
         });
         let version = crate::switch::running_version();
-        return Ok(
-            serde_json::json!({ "recovering": recovering, "queue_hold": queue_hold, "version": version, "usage": crate::own_usage().map(|usage| usage.line()), "startup_fallback": crate::startup::fallback_notice(&context.root) }),
-        );
+        let mut status = serde_json::json!({
+            "recovering": recovering,
+            "queue_hold": queue_hold,
+            "version": version,
+            "usage": crate::own_usage().map(|usage| usage.line()),
+            "startup_fallback": crate::startup::fallback_notice(&context.root),
+        });
+        if let Some(targets) = snapshot
+            .as_ref()
+            .filter(|snapshot| !snapshot.elastic_targets.is_empty())
+            .map(|snapshot| &snapshot.elastic_targets)
+        {
+            status["elastic_targets"] = serde_json::json!(targets);
+        }
+        return Ok(status);
     }
     if let Some(history) = history_route(context, method, path, &query)? {
         return Ok(history);

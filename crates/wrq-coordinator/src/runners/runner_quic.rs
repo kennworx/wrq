@@ -417,6 +417,14 @@ impl QuicRunnerHub {
         self.enrollment.as_ref().map(|auth| auth.snapshot())
     }
 
+    /// Configured `[[elastic]]` groups from the enrollment authority, when enabled.
+    #[must_use]
+    pub fn elastic_groups(&self) -> Vec<crate::pool_config::ElasticGroupConfig> {
+        self.enrollment
+            .as_ref()
+            .map_or_else(Vec::new, |auth| auth.groups().to_vec())
+    }
+
     /// Propagate a coordinator-owned lifecycle phase change into the hub's enrollment authority.
     pub fn sync_enrolled_phase(&self, host: &str, phase: crate::enrollment::ElasticHostPhase) {
         if let Some(auth) = &self.enrollment {

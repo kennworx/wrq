@@ -1,4 +1,8 @@
 pub(crate) mod auth_config;
+pub(crate) mod elastic_sizing;
+#[cfg(test)]
+#[path = "tests/elastic_sizing_tests.rs"]
+pub(crate) mod elastic_sizing_tests;
 #[cfg(test)]
 #[path = "tests/gitea_config_tests.rs"]
 pub(crate) mod gitea_config_tests;

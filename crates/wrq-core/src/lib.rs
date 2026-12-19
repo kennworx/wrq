@@ -325,6 +325,10 @@ pub(crate) use scheduling::waiting_numbers;
 pub(crate) use scheduling::waiting_numbers_tests;
 
 pub use cluster::auth_config::{AuthConfig, OidcProviderConfig};
+pub use cluster::elastic_sizing::{
+    size_elastic_group, ElasticDemandJob, ElasticGroupPolicy, ElasticGroupSnapshot,
+    ElasticSizingDecision, ElasticSizingReason,
+};
 pub use compose::{AnonymousMount, Compose, ComposeError, MountProblem};
 pub use compose_override::{
     compose_override, ComposeOverride, OverrideError, OverrideRequest, COMPONENT_CI_TASK,

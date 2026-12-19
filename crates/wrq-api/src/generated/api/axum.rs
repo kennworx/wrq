@@ -7814,6 +7814,7 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
         components(schemas(
             crate::types::Status,
             crate::types::QueueHold,
+            crate::types::ElasticGroupTarget,
             crate::types::Host,
             crate::types::ImageReport,
             crate::types::CpuPressure,

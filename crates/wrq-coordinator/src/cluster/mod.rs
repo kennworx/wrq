@@ -7,6 +7,10 @@ pub(crate) mod drain_view;
 #[cfg(test)]
 #[path = "tests/drain_view_tests.rs"]
 pub(crate) mod drain_view_tests;
+pub(crate) mod elastic_dry_run;
+#[cfg(test)]
+#[path = "tests/elastic_dry_run_tests.rs"]
+pub(crate) mod elastic_dry_run_tests;
 pub(crate) mod enrollment;
 #[cfg(test)]
 #[path = "tests/enrollment_tests.rs"]

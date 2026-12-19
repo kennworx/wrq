@@ -1370,6 +1370,9 @@ fn queue(command: &QueueCommand, out: &mut impl Write) -> Result<u8> {
         if let Some(memory) = reply.head_memory_split {
             writeln!(out, "queue head memory: {memory}")?;
         }
+        if !reply.elastic_targets.is_empty() {
+            write!(out, "{}", elastic_targets_text(&reply.elastic_targets))?;
+        }
         return Ok(0);
     }
     match reply.queue_hold {
@@ -1458,6 +1461,33 @@ pub(crate) fn queue_status_text(
         )
     }));
     lines.join("\n") + "\n"
+}
+
+/// Render dry-run elastic group sizing targets for `wrq queue status`.
+pub(crate) fn elastic_targets_text(targets: &[wrq_api::types::ElasticGroupTarget]) -> String {
+    let mut out = String::new();
+    for target in targets {
+        let mode = if target.dry_run { "dry-run" } else { "live" };
+        let cap_note = if target.spending_cap_reached {
+            ", cap reached"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "elastic {} ({mode}): desired {} (serving {}, draining {}, bounds {}..={}, unmet {}, {:.1}/{}h{cap_note}, {})\n",
+            target.group,
+            target.desired_hosts,
+            target.serving_hosts,
+            target.draining_hosts,
+            target.min_hosts,
+            target.max_hosts,
+            target.unmet_jobs,
+            target.host_hours_used_today,
+            target.max_host_hours_per_day,
+            target.reason,
+        ));
+    }
+    out
 }
 
 fn manager_credential(

@@ -7,12 +7,28 @@ model QueueHold {
   reason: string;
 }
 
+model ElasticGroupTarget {
+  group: string;
+  serving_hosts: uint32;
+  draining_hosts: uint32;
+  desired_hosts: uint32;
+  min_hosts: uint32;
+  max_hosts: uint32;
+  unmet_jobs: uint32;
+  host_hours_used_today: float64;
+  max_host_hours_per_day: uint32;
+  spending_cap_reached: boolean;
+  dry_run: boolean;
+  reason: string;
+}
+
 model Status {
   recovering: uint64 | null;
   queue_hold: QueueHold | null;
   version: string;
   usage: string | null;
   startup_fallback?: string | null;
+  elastic_targets?: ElasticGroupTarget[];
 }
 
 model DiskSpace {
@@ -88,6 +104,7 @@ model ClientQueueStatus {
   /** The queue head's full waiting reason on each reported host. */
   head_waiting?: string;
   head_memory_split?: MemorySplit;
+  elastic_targets?: ElasticGroupTarget[];
   switching_to: null; runner_version: null; runner_usage: null; runner_sha256: null;
 }
 

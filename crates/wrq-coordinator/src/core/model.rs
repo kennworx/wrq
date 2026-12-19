@@ -1308,6 +1308,9 @@ pub struct State {
     /// never stored.
     #[serde(skip)]
     pub history: Option<crate::HistoryDisk>,
+    /// Latest dry-run elastic group sizing targets, never stored.
+    #[serde(skip)]
+    pub elastic_targets: Vec<wrq_api::types::ElasticGroupTarget>,
 }
 
 /// A Forgejo handle that was placed: its job, and when a poll last saw it waiting (Unix ms).
@@ -1826,6 +1829,9 @@ pub struct Response {
     /// The queue head's declared memory and tmpfs reservation, when it has tmpfs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_memory_split: Option<wrq_core::MemorySplit>,
+    /// Dry-run sizing targets for configured `[[elastic]]` groups, when any exist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elastic_targets: Vec<wrq_api::types::ElasticGroupTarget>,
     /// The answer to `reload`: the version the service switches to once it has replied, if the
     /// volume holds a newer one.
     #[serde(default)]

@@ -50,6 +50,7 @@ pub(crate) fn queue_status_from_snapshot(
         jobs: crate::jobs::Jobs::default(),
         ci_handles: BTreeMap::default(),
         enrolled_hosts: Default::default(),
+        elastic_targets: Vec::new(),
         legacy_ci: crate::forge_adapter::LegacyCi::Unassigned,
         history: None,
         service_waits: Default::default(),
@@ -65,6 +66,7 @@ pub(crate) fn queue_status_from_snapshot(
         drain: Some(state.drain_jobs(snapshot.client_jobs.iter().map(AsRef::as_ref), now)?),
         head_waiting: snapshot.head_waiting.clone(),
         head_memory_split: snapshot.head_memory_split,
+        elastic_targets: snapshot.elastic_targets.clone(),
         ..Response::default()
     })
 }

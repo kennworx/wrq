@@ -1,0 +1,255 @@
+//! Coordinator-side dry-run evaluation and daily host-hour accounting for `[[elastic]]` groups.
+//!
+//! Computes desired elastic group sizes via [`wrq_core::size_elastic_group`] without issuing any
+//! cloud provider calls, tracks per-host idle windows and UTC-day host-millisecond usage, and
+//! formats dry-run targets for `wrq queue status`, `GET /api/v1/status`, and operator logs.
+
+use crate::{
+    enrollment::{ElasticHostPhase, EnrolledHosts},
+    jobs::Jobs,
+    pool_config::ElasticGroupConfig,
+};
+use std::collections::BTreeMap;
+use wrq_api::types::ElasticGroupTarget;
+use wrq_core::{
+    size_elastic_group, ElasticDemandJob, ElasticGroupPolicy, ElasticGroupSnapshot, HostConfig,
+    Pool,
+};
+
+const MS_PER_SEC: u64 = 1_000;
+const MS_PER_DAY: u64 = 86_400_000;
+const MS_PER_HOUR_F64: f64 = 3_600_000.0;
+
+/// Tracks elastic group configs, idle durations, and daily host-milliseconds for dry-run sizing.
+#[derive(Debug, Default)]
+pub(crate) struct ElasticDryRunTracker {
+    groups: Vec<ElasticGroupConfig>,
+    idle_since_ms: BTreeMap<String, u64>,
+    daily_host_ms: BTreeMap<String, (u64, u64)>,
+    last_sample_ms: Option<u64>,
+    last_logged: BTreeMap<String, (u32, String)>,
+}
+
+impl ElasticDryRunTracker {
+    /// Configure the active `[[elastic]]` groups for dry-run evaluation.
+    pub(crate) fn set_groups(&mut self, groups: Vec<ElasticGroupConfig>) {
+        self.groups = groups;
+    }
+
+    /// Update per-host idle timestamps and UTC-day host-millisecond accounting at `now_ms`.
+    pub(crate) fn record_tick(
+        &mut self,
+        enrolled: &EnrolledHosts,
+        host_active: impl Fn(&str) -> bool,
+        now_ms: u64,
+    ) {
+        if self.groups.is_empty() {
+            return;
+        }
+        let today = now_ms / MS_PER_DAY;
+        let today_start_ms = today.saturating_mul(MS_PER_DAY);
+        if let Some(prev_ms) = self.last_sample_ms {
+            if now_ms >= prev_ms {
+                let window_start = prev_ms.max(today_start_ms);
+                let delta_ms = now_ms.saturating_sub(window_start);
+                for group in &self.groups {
+                    let billed_hosts = enrolled
+                        .hosts
+                        .values()
+                        .filter(|h| {
+                            h.group == group.name
+                                && matches!(
+                                    h.effective_phase(),
+                                    ElasticHostPhase::Serving
+                                        | ElasticHostPhase::Draining
+                                        | ElasticHostPhase::Removable
+                                )
+                        })
+                        .count() as u64;
+                    let entry = self
+                        .daily_host_ms
+                        .entry(group.name.clone())
+                        .or_insert((today, 0));
+                    if today > entry.0 {
+                        *entry = (today, 0);
+                    }
+                    entry.1 = entry
+                        .1
+                        .saturating_add(delta_ms.saturating_mul(billed_hosts));
+                }
+                self.last_sample_ms = Some(now_ms);
+            }
+        } else {
+            self.last_sample_ms = Some(now_ms);
+        }
+
+        self.idle_since_ms.retain(|host, _| {
+            enrolled
+                .hosts
+                .get(host)
+                .is_some_and(|h| h.effective_phase() == ElasticHostPhase::Serving)
+        });
+        for record in enrolled.hosts.values() {
+            if record.effective_phase() != ElasticHostPhase::Serving {
+                continue;
+            }
+            if host_active(&record.host) {
+                self.idle_since_ms.remove(&record.host);
+            } else {
+                self.idle_since_ms
+                    .entry(record.host.clone())
+                    .or_insert(now_ms);
+            }
+        }
+    }
+
+    /// Evaluate dry-run sizing targets for all configured `[[elastic]]` groups at `now_ms`.
+    #[must_use]
+    pub(crate) fn evaluate(
+        &self,
+        pool: Option<&Pool>,
+        jobs: &Jobs,
+        enrolled: &EnrolledHosts,
+        now_ms: u64,
+    ) -> Vec<ElasticGroupTarget> {
+        if self.groups.is_empty() {
+            return Vec::new();
+        }
+        let today = now_ms / MS_PER_DAY;
+        self.groups
+            .iter()
+            .map(|group| {
+                let waiting = collect_waiting_demand(pool, jobs, &group.host_template, now_ms);
+                let policy = ElasticGroupPolicy::from_host_config(
+                    group.min_hosts,
+                    group.max_hosts,
+                    group.scale_out_after_secs,
+                    group.idle_secs,
+                    group.max_host_hours_per_day,
+                    group.platform.clone(),
+                    group.kinds.clone(),
+                    &group.host_template,
+                );
+                let mut serving_hosts = 0u32;
+                let mut draining_hosts = 0u32;
+                let mut idle_hosts_past_threshold = 0u32;
+                for record in enrolled.hosts.values().filter(|h| h.group == group.name) {
+                    match record.effective_phase() {
+                        ElasticHostPhase::Serving => {
+                            serving_hosts = serving_hosts.saturating_add(1);
+                            if let Some(&since_ms) = self.idle_since_ms.get(&record.host) {
+                                let idle_secs = now_ms.saturating_sub(since_ms) / MS_PER_SEC;
+                                if idle_secs >= group.idle_secs {
+                                    idle_hosts_past_threshold =
+                                        idle_hosts_past_threshold.saturating_add(1);
+                                }
+                            }
+                        }
+                        ElasticHostPhase::Draining => {
+                            draining_hosts = draining_hosts.saturating_add(1);
+                        }
+                        ElasticHostPhase::Removable
+                        | ElasticHostPhase::Lost
+                        | ElasticHostPhase::Departed => {}
+                    }
+                }
+                let host_ms_used_today = self
+                    .daily_host_ms
+                    .get(&group.name)
+                    .filter(|(day, _)| *day == today)
+                    .map_or(0, |(_, ms)| *ms);
+                let snapshot = ElasticGroupSnapshot {
+                    serving_hosts,
+                    idle_hosts_past_threshold,
+                    host_seconds_used_today: host_ms_used_today / MS_PER_SEC,
+                };
+                let decision = size_elastic_group(&policy, &snapshot, &waiting);
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "daily host-ms display hours need only display precision"
+                )]
+                let host_hours_used_today = (host_ms_used_today as f64) / MS_PER_HOUR_F64;
+                ElasticGroupTarget {
+                    group: group.name.clone(),
+                    serving_hosts,
+                    draining_hosts,
+                    desired_hosts: decision.desired_hosts,
+                    min_hosts: group.min_hosts,
+                    max_hosts: group.max_hosts,
+                    unmet_jobs: decision.unmet_jobs,
+                    host_hours_used_today,
+                    max_host_hours_per_day: group.max_host_hours_per_day,
+                    spending_cap_reached: decision.spending_cap_reached,
+                    dry_run: true,
+                    reason: decision.reason.as_str().to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    /// Emit a concise stderr log line whenever a group's dry-run target or reason changes.
+    pub(crate) fn log_changes(&mut self, targets: &[ElasticGroupTarget]) {
+        for target in targets {
+            let key = (target.desired_hosts, target.reason.clone());
+            if self.last_logged.get(&target.group) != Some(&key) {
+                eprintln!(
+                    "wrq: elastic dry-run group={} desired={} (serving={}, draining={}, unmet={}, {:.2}/{}h, {})",
+                    target.group,
+                    target.desired_hosts,
+                    target.serving_hosts,
+                    target.draining_hosts,
+                    target.unmet_jobs,
+                    target.host_hours_used_today,
+                    target.max_host_hours_per_day,
+                    target.reason,
+                );
+                self.last_logged.insert(target.group.clone(), key);
+            }
+        }
+    }
+}
+
+fn collect_waiting_demand(
+    pool: Option<&Pool>,
+    jobs: &Jobs,
+    template: &HostConfig,
+    now_ms: u64,
+) -> Vec<ElasticDemandJob> {
+    let Some(pool) = pool.filter(|pool| pool.queue_hold().is_none()) else {
+        return Vec::new();
+    };
+    pool.waiting_jobs()
+        .iter()
+        .filter(|entry| !pool.is_held(&entry.request.id))
+        .map(|entry| {
+            let id = entry.request.id.to_string();
+            let wait_secs = jobs.get(&id).map_or(0, |job| {
+                now_ms.saturating_sub(job.submitted_ms) / MS_PER_SEC
+            });
+            let cpus = entry.request.cpus.unwrap_or_else(|| {
+                entry
+                    .request
+                    .size
+                    .map_or(1, |size| template.size(size).cpus)
+            });
+            let base_memory_mib = entry.request.memory_mib.unwrap_or_else(|| {
+                entry
+                    .request
+                    .size
+                    .map_or(0, |size| template.size(size).memory_mib)
+            });
+            // `tmpfs_mib` is charged against `usable_memory_mib`; `log_reserve_mib` is charged
+            // against `reserve_memory_mib` (not usable memory).
+            let memory_mib = base_memory_mib.saturating_add(entry.tmpfs_mib);
+            ElasticDemandJob {
+                kind: entry.request.kind,
+                platforms: entry.platforms.clone(),
+                cpus,
+                memory_mib,
+                requires_privileged: entry.requires_privileged,
+                pinned: entry.pinned.is_some(),
+                wait_secs,
+            }
+        })
+        .collect()
+}

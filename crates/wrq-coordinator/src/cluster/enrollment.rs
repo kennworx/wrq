@@ -570,6 +570,12 @@ impl EnrollmentAuthority {
         guard.hosts.get(host).cloned()
     }
 
+    /// Configured `[[elastic]]` groups managed by this enrollment authority.
+    #[must_use]
+    pub fn groups(&self) -> &[ElasticGroupConfig] {
+        &self.groups
+    }
+
     /// Snapshot current durable enrollment state for persistence in `Coordinator::state`.
     pub fn snapshot(&self) -> EnrolledHosts {
         self.state

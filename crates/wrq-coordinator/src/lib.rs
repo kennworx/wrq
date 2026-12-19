@@ -41,6 +41,11 @@ pub(crate) use cluster::drain_view_tests;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use cluster::elastic_dry_run;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use cluster::enrollment;
 #[allow(
     unused_imports,
