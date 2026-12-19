@@ -98,6 +98,11 @@ pub(crate) use cluster::peer_blob;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use cluster::peer_executor;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use cluster::peer_link;
 #[allow(
     unused_imports,
@@ -1195,6 +1200,11 @@ pub use peer_blob::{
     PeerBlobLimits, PeerBlobRefusal, PeerBlobRegistry, PeerBlobRequest, PeerBlobStore,
     VerifiedBlob, DEFAULT_MAX_PEER_ARCHIVE_BYTES, DEFAULT_MAX_PEER_LOG_BYTES, PEER_BLOB_ALPN,
 };
+pub use peer_executor::{
+    select_steal_candidate, DefinitiveRefusal, ExecutorAttemptRecord, PeerExecutorState,
+    RetainedCompletion, StealCandidate, StealPlaceholder, StealPlaceholderStage,
+    MAX_PEER_GRANT_AHEAD_MS, PEER_CLOCK_STOP_BOUND_MS,
+};
 pub use peer_link::{
     PeerHandler, PeerLink, PeerRpcReply, PeerRpcRequest, PEER_ALPN, PEER_CALL_FAILED,
     PEER_MAX_RPC_BYTES,
@@ -1210,7 +1220,7 @@ pub use planner_bridge::{
 };
 pub use pool_config::{
     host_policy, load_configured_pool, load_mgr_secret_key, load_pool, load_runner_secret_key,
-    mgr_id, ConfiguredPool, ElasticGroupConfig, IrohRelayConfig, Peer,
+    mgr_id, ConfiguredPool, ElasticGroupConfig, IrohRelayConfig, Peer, StealConfig,
 };
 pub use pool_service::{serve_pool, serve_pool_with_quic, IrohPoolOptions, QuicPoolOptions};
 pub use postgres_store::{

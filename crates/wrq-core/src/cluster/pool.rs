@@ -1612,4 +1612,114 @@ impl Pool {
             false
         }
     }
+
+    /// Ledger job id used to reserve a steal placeholder's CPUs and memory on a local host.
+    #[must_use]
+    pub fn steal_placeholder_job_id(placeholder_id: &str) -> JobId {
+        JobId::new(format!("steal:{placeholder_id}"))
+    }
+
+    /// Whether a queue hold is active or any non-held waiting local job can run on `host`.
+    #[must_use]
+    pub fn has_waiting_local_for_host(&self, host_name: &str) -> bool {
+        if self.queue_hold().is_some() {
+            return true;
+        }
+        let Some(host) = self.hosts.get(host_name) else {
+            return true;
+        };
+        if host.ledger.queue_hold().is_some() || !host.ledger.waiting_ids().is_empty() {
+            return true;
+        }
+        self.waiting
+            .iter()
+            .any(|job| !self.is_held(&job.request.id) && host.eligible(job))
+    }
+
+    /// Reserve CPUs and memory on `host_name`'s local ledger for a durable steal placeholder.
+    ///
+    /// Returns `None` if `host_name` is unavailable, draining, has waiting local jobs, does not
+    /// match `(kind, platform)`, or lacks free capacity. Local admission respects the reservation.
+    pub fn reserve_steal_placeholder(
+        &mut self,
+        host_name: &str,
+        placeholder_id: &str,
+        kind: JobKind,
+        platform: &str,
+        cpus: u32,
+        memory_mib: u64,
+    ) -> Option<Admission> {
+        if !self.host_accepts_placements(host_name)
+            || self.has_waiting_local_for_host(host_name)
+            || cpus == 0
+        {
+            return None;
+        }
+        let host = self.hosts.get_mut(host_name)?;
+        if host.platform != platform || !host.kinds.contains(&kind) {
+            return None;
+        }
+        let job_id = Self::steal_placeholder_job_id(placeholder_id);
+        let request = JobRequest {
+            id: job_id.clone(),
+            kind,
+            size: None,
+            cpus: Some(cpus),
+            memory_mib: Some(memory_mib),
+            priority: None,
+        };
+        if host.ledger.submit(request).is_err() {
+            return None;
+        }
+        if let Some(admission) = host.ledger.admit_matching(|id| id == &job_id) {
+            Some(admission)
+        } else {
+            let _ = host.ledger.withdraw(&job_id);
+            None
+        }
+    }
+
+    /// Release a steal placeholder's CPU and memory reservation on `host_name`.
+    pub fn release_steal_placeholder(&mut self, host_name: &str, placeholder_id: &str) -> bool {
+        let Some(host) = self.hosts.get_mut(host_name) else {
+            return false;
+        };
+        let job_id = Self::steal_placeholder_job_id(placeholder_id);
+        host.ledger.finish(&job_id) || host.ledger.withdraw(&job_id)
+    }
+
+    /// Names of local hosts eligible to host a steal placeholder for `(kind, platform)` with no
+    /// waiting local jobs needing them and enough currently free CPUs and memory.
+    #[must_use]
+    pub fn steal_eligible_hosts(
+        &self,
+        kind: JobKind,
+        platform: &str,
+        cpus: u32,
+        memory_mib: u64,
+    ) -> Vec<String> {
+        self.hosts
+            .values()
+            .filter(|host| {
+                if !self.host_accepts_placements(&host.name)
+                    || self.has_waiting_local_for_host(&host.name)
+                    || host.platform != platform
+                    || !host.kinds.contains(&kind)
+                    || host.ledger.disk_short().is_some()
+                {
+                    return false;
+                }
+                let config = host.ledger.config();
+                let held_cpus: usize = host.ledger.running().iter().map(Admission::cpu_count).sum();
+                let total_cpus = config.home(Side::General).len() + config.home(Side::Tla).len();
+                let free_cpus =
+                    u32::try_from(total_cpus.saturating_sub(held_cpus)).unwrap_or(u32::MAX);
+                let free_mem = config
+                    .usable_memory_mib()
+                    .saturating_sub(host.ledger.held_memory_mib());
+                free_cpus >= cpus && free_mem >= memory_mib
+            })
+            .map(|host| host.name.clone())
+            .collect()
+    }
 }

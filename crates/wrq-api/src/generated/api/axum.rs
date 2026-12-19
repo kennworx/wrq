@@ -7817,6 +7817,7 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
             crate::types::ElasticGroupTarget,
             crate::types::PeerQueueView,
             crate::types::PeerQueueEntry,
+            crate::types::StealPlaceholderView,
             crate::types::Host,
             crate::types::ImageReport,
             crate::types::CpuPressure,

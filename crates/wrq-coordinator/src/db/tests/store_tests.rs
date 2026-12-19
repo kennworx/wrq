@@ -463,6 +463,7 @@ pub(crate) fn state() -> State {
         enrolled_hosts: Default::default(),
         elastic_targets: Vec::new(),
         peer_queues: Vec::new(),
+        peer_executor: Default::default(),
         legacy_ci: crate::forge_adapter::LegacyCi::Unassigned,
         history: None,
         service_waits: Default::default(),

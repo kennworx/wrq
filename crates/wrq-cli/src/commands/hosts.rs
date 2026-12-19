@@ -296,7 +296,38 @@ pub(crate) fn peer_queues_text(peers: &[wrq_api::types::PeerQueueView]) -> Strin
     out
 }
 
-fn fetch_peer_queues(base: &str, timeout: u64) -> Vec<wrq_api::types::PeerQueueView> {
+/// Render active local steal placeholders for `wrq hosts` text output.
+pub(crate) fn steal_placeholders_text(
+    placeholders: &[wrq_api::types::StealPlaceholderView],
+) -> String {
+    let mut out = String::new();
+    for ph in placeholders {
+        let branch = ph
+            .branch
+            .as_deref()
+            .map_or_else(String::new, |b| format!(" ({b})"));
+        out.push_str(&format!(
+            "stealing from {}: {} / {}{branch} · {}, {}c, {} MiB on {} [{}]\n",
+            ph.peer_name,
+            ph.project,
+            ph.job_name,
+            ph.kind,
+            ph.cpus,
+            ph.memory_mib,
+            ph.host,
+            ph.stage,
+        ));
+    }
+    out
+}
+
+fn fetch_peer_status(
+    base: &str,
+    timeout: u64,
+) -> (
+    Vec<wrq_api::types::PeerQueueView>,
+    Vec<wrq_api::types::StealPlaceholderView>,
+) {
     let transport =
         crate::http_transport::UreqTransport::new(std::time::Duration::from_secs(timeout));
     pollster::block_on(wrq_api::client::wrq::status::send(
@@ -305,8 +336,15 @@ fn fetch_peer_queues(base: &str, timeout: u64) -> Vec<wrq_api::types::PeerQueueV
         &wrq_api::client::wrq::status::Request {},
     ))
     .ok()
-    .and_then(|status| status.peer_queues)
-    .unwrap_or_default()
+    .map_or_else(
+        || (Vec::new(), Vec::new()),
+        |status| {
+            (
+                status.peer_queues.unwrap_or_default(),
+                status.steal_placeholders.unwrap_or_default(),
+            )
+        },
+    )
 }
 
 pub(crate) fn run(json: bool, out: &mut impl std::io::Write) -> Result<u8> {
@@ -319,9 +357,12 @@ pub(crate) fn run(json: bool, out: &mut impl std::io::Write) -> Result<u8> {
     write!(out, "{}", output(&hosts, json)?)?;
     if !json {
         let timeout = crate::transport::call_seconds()?;
-        let peers = fetch_peer_queues(&base, timeout);
+        let (peers, placeholders) = fetch_peer_status(&base, timeout);
         if !peers.is_empty() {
             write!(out, "{}", peer_queues_text(&peers))?;
+        }
+        if !placeholders.is_empty() {
+            write!(out, "{}", steal_placeholders_text(&placeholders))?;
         }
     }
     Ok(0)

@@ -447,6 +447,172 @@ pub mod peer {
         }
     }
 
+    pub mod claim {
+        use super::*;
+
+        /// What the operation is called with: its parameters, as text, and its body.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub struct Request {
+            pub body: crate::peer::types::ClaimRequest,
+        }
+
+        pub type Answer = crate::peer::types::ClaimReply;
+
+        /// The refusals this operation lists, by status, with the body each carries.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub enum Refusal {}
+
+        pub type Error = super::super::Error<Refusal>;
+
+        /// The HTTP request for this operation, to send as it is or to change first (sign it, say).
+        pub fn request(base: &str, input: &Request) -> Result<http::Request<Bytes>, Error> {
+            if base.contains(['?', '#']) {
+                return Err(Error::Request(
+                    "the base address has a query or a fragment: give it as scheme://host[/prefix]"
+                        .to_owned(),
+                ));
+            }
+            let mut uri = String::from(base.trim_end_matches('/'));
+            uri.push_str("/peer");
+            uri.push_str("/v1");
+            uri.push_str("/claim");
+            let mut query = String::new();
+
+            if !query.is_empty() {
+                uri.push('?');
+                uri.push_str(&query);
+            }
+            let mut builder = http::Request::builder()
+                .method(http::Method::POST)
+                .uri(uri)
+                .header(http::header::ACCEPT, "application/json");
+
+            let body = &input.body;
+            builder = builder.header(http::header::CONTENT_TYPE, "application/json");
+            let payload = Bytes::from(
+                serde_json::to_vec(body).map_err(|error| Error::Request(error.to_string()))?,
+            );
+            builder
+                .body(payload)
+                .map_err(|error| Error::Request(error.to_string()))
+        }
+
+        /// Reads the response to this operation into its answer, or the way it failed.
+        pub async fn response(response: http::Response<ByteStream>) -> Result<Answer, Error> {
+            let (parts, body) = response.into_parts();
+            match parts.status.as_u16() {
+                200 => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    let value = serde_json::from_slice::<crate::peer::types::ClaimReply>(&bytes)
+                        .map_err(|error| decode_error(parts.status, error, &bytes))?;
+                    Ok(value)
+                }
+
+                _ => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    Err(Error::Unlisted {
+                        status: parts.status,
+                        body: bytes,
+                    })
+                }
+            }
+        }
+
+        /// Sends the request through the transport and reads the response.
+        pub async fn send<T: Transport>(
+            transport: &T,
+            base: &str,
+            input: &Request,
+        ) -> Result<Answer, Error> {
+            let request = request(base, input)?;
+            let response = transport.send(request).await.map_err(Error::Transport)?;
+            self::response(response).await
+        }
+    }
+
+    pub mod complete {
+        use super::*;
+
+        /// What the operation is called with: its parameters, as text, and its body.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub struct Request {
+            pub body: crate::peer::types::CompleteRequest,
+        }
+
+        pub type Answer = crate::peer::types::CompleteReply;
+
+        /// The refusals this operation lists, by status, with the body each carries.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub enum Refusal {}
+
+        pub type Error = super::super::Error<Refusal>;
+
+        /// The HTTP request for this operation, to send as it is or to change first (sign it, say).
+        pub fn request(base: &str, input: &Request) -> Result<http::Request<Bytes>, Error> {
+            if base.contains(['?', '#']) {
+                return Err(Error::Request(
+                    "the base address has a query or a fragment: give it as scheme://host[/prefix]"
+                        .to_owned(),
+                ));
+            }
+            let mut uri = String::from(base.trim_end_matches('/'));
+            uri.push_str("/peer");
+            uri.push_str("/v1");
+            uri.push_str("/complete");
+            let mut query = String::new();
+
+            if !query.is_empty() {
+                uri.push('?');
+                uri.push_str(&query);
+            }
+            let mut builder = http::Request::builder()
+                .method(http::Method::POST)
+                .uri(uri)
+                .header(http::header::ACCEPT, "application/json");
+
+            let body = &input.body;
+            builder = builder.header(http::header::CONTENT_TYPE, "application/json");
+            let payload = Bytes::from(
+                serde_json::to_vec(body).map_err(|error| Error::Request(error.to_string()))?,
+            );
+            builder
+                .body(payload)
+                .map_err(|error| Error::Request(error.to_string()))
+        }
+
+        /// Reads the response to this operation into its answer, or the way it failed.
+        pub async fn response(response: http::Response<ByteStream>) -> Result<Answer, Error> {
+            let (parts, body) = response.into_parts();
+            match parts.status.as_u16() {
+                200 => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    let value = serde_json::from_slice::<crate::peer::types::CompleteReply>(&bytes)
+                        .map_err(|error| decode_error(parts.status, error, &bytes))?;
+                    Ok(value)
+                }
+
+                _ => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    Err(Error::Unlisted {
+                        status: parts.status,
+                        body: bytes,
+                    })
+                }
+            }
+        }
+
+        /// Sends the request through the transport and reads the response.
+        pub async fn send<T: Transport>(
+            transport: &T,
+            base: &str,
+            input: &Request,
+        ) -> Result<Answer, Error> {
+            let request = request(base, input)?;
+            let response = transport.send(request).await.map_err(Error::Transport)?;
+            self::response(response).await
+        }
+    }
+
     pub mod offer {
         use super::*;
 
@@ -889,6 +1055,14 @@ pub mod peer {
             &self,
             request: cancel::Request,
         ) -> impl Future<Output = Result<cancel::Answer, cancel::Error>> + Send;
+        fn claim(
+            &self,
+            request: claim::Request,
+        ) -> impl Future<Output = Result<claim::Answer, claim::Error>> + Send;
+        fn complete(
+            &self,
+            request: complete::Request,
+        ) -> impl Future<Output = Result<complete::Answer, complete::Error>> + Send;
         fn offer(
             &self,
             request: offer::Request,
@@ -917,6 +1091,18 @@ pub mod peer {
             request: cancel::Request,
         ) -> impl Future<Output = Result<cancel::Answer, cancel::Error>> + Send {
             async move { cancel::send(&self.transport, &self.base, &request).await }
+        }
+        fn claim(
+            &self,
+            request: claim::Request,
+        ) -> impl Future<Output = Result<claim::Answer, claim::Error>> + Send {
+            async move { claim::send(&self.transport, &self.base, &request).await }
+        }
+        fn complete(
+            &self,
+            request: complete::Request,
+        ) -> impl Future<Output = Result<complete::Answer, complete::Error>> + Send {
+            async move { complete::send(&self.transport, &self.base, &request).await }
         }
         fn offer(
             &self,
@@ -978,6 +1164,17 @@ pub mod peer {
             request: cancel::Request,
         ) -> Result<cancel::Answer, cancel::Error> {
             cancel::send(&self.transport, &self.base, &request).await
+        }
+
+        pub async fn claim(&self, request: claim::Request) -> Result<claim::Answer, claim::Error> {
+            claim::send(&self.transport, &self.base, &request).await
+        }
+
+        pub async fn complete(
+            &self,
+            request: complete::Request,
+        ) -> Result<complete::Answer, complete::Error> {
+            complete::send(&self.transport, &self.base, &request).await
         }
 
         pub async fn offer(&self, request: offer::Request) -> Result<offer::Answer, offer::Error> {

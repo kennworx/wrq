@@ -43,6 +43,20 @@ model PeerQueueView {
   entries: PeerQueueEntry[];
 }
 
+model StealPlaceholderView {
+  placeholder_id: string;
+  peer_id: string;
+  peer_name: string;
+  project: string;
+  job_name: string;
+  branch?: string;
+  kind: string;
+  host: string;
+  cpus: uint32;
+  memory_mib: uint64;
+  stage: string;
+}
+
 model Status {
   recovering: uint64 | null;
   queue_hold: QueueHold | null;
@@ -51,6 +65,7 @@ model Status {
   startup_fallback?: string | null;
   elastic_targets?: ElasticGroupTarget[];
   peer_queues?: PeerQueueView[];
+  steal_placeholders?: StealPlaceholderView[];
 }
 
 model DiskSpace {

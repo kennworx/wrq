@@ -80,6 +80,50 @@ model QueueSyncAck {
   needs_snapshot: boolean;
 }
 
+enum ClaimRefusalReason {
+  Taken: "taken",
+  Started: "started",
+  Expired: "expired",
+  Policy: "policy",
+}
+
+model ClaimRequest {
+  @doc("Opaque entry identity from a fresh peer queue snapshot or delta.")
+  entry_id: string;
+  @doc("Stealing site's local steal placeholder identity.")
+  placeholder_id: string;
+}
+
+model ClaimReply {
+  granted: boolean;
+  @doc("Opaque claim identity bound to the subsequent Offer when granted.")
+  claim_id?: string;
+  @doc("Bounded refusal reason when not granted.")
+  refusal?: ClaimRefusalReason;
+}
+
+enum CompleteStatus {
+  Accepted: "accepted",
+  Rejected: "rejected",
+}
+
+model CompleteRequest {
+  attempt: Attempt;
+  @doc("The held grant under which execution finished before expiry.")
+  grant: Grant;
+  outcome: Outcome;
+  @doc("Optional container exit code when available.")
+  exit_code?: int32;
+  @doc("Optional content hash (`sha256:<hex>`) of the bounded final job log blob.")
+  log_blob_hash?: string;
+  @doc("Optional byte length of the bounded final job log blob.")
+  log_blob_bytes?: uint64;
+}
+
+model CompleteReply {
+  status: CompleteStatus;
+}
+
 model ForgeFacts {
   forge: string;
   repository: string;
@@ -98,6 +142,8 @@ model SourceFacts {
 model Offer {
   attempt: Attempt;
   grant: Grant;
+  @doc("Claim identity granted by the owner for this steal placeholder; required for v1 work stealing.")
+  claim_id?: string;
   kind: Kind;
   size?: Size;
   platform: string;
@@ -158,3 +204,5 @@ model PolicySummary {
 @post @route("/cancel") op cancel(@body body: Attempt): Status | Refusal;
 @post @route("/policy") op policy(@body body: Query): PolicySummary;
 @post @route("/queue_sync") op queueSync(@body body: QueueSyncPush): QueueSyncAck;
+@post @route("/claim") op claim(@body body: ClaimRequest): ClaimReply;
+@post @route("/complete") op complete(@body body: CompleteRequest): CompleteReply;

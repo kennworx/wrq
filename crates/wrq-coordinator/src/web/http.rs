@@ -2455,20 +2455,7 @@ fn route(request: &LegacyRequest, context: &ContextData) -> Result<serde_json::V
             "usage": crate::own_usage().map(|usage| usage.line()),
             "startup_fallback": crate::startup::fallback_notice(&context.root),
         });
-        if let Some(targets) = snapshot
-            .as_ref()
-            .filter(|snapshot| !snapshot.elastic_targets.is_empty())
-            .map(|snapshot| &snapshot.elastic_targets)
-        {
-            status["elastic_targets"] = serde_json::json!(targets);
-        }
-        if let Some(peers) = snapshot
-            .as_ref()
-            .filter(|snapshot| !snapshot.peer_queues.is_empty())
-            .map(|snapshot| &snapshot.peer_queues)
-        {
-            status["peer_queues"] = serde_json::json!(peers);
-        }
+        attach_snapshot_status_fields(&mut status, snapshot.as_deref());
         return Ok(status);
     }
     if let Some(history) = history_route(context, method, path, &query)? {
@@ -3515,5 +3502,23 @@ fn scan_view_log(value: &mut serde_json::Value, file: Result<Option<crate::http_
         }
         Ok(None) => {}
         Err(error) => value["log_error"] = serde_json::json!(error.to_string()),
+    }
+}
+
+pub(crate) fn attach_snapshot_status_fields(
+    status: &mut serde_json::Value,
+    snapshot: Option<&crate::jobs::ListSnapshot>,
+) {
+    let Some(snapshot) = snapshot else {
+        return;
+    };
+    if !snapshot.elastic_targets.is_empty() {
+        status["elastic_targets"] = serde_json::json!(&snapshot.elastic_targets);
+    }
+    if !snapshot.peer_queues.is_empty() {
+        status["peer_queues"] = serde_json::json!(&snapshot.peer_queues);
+    }
+    if !snapshot.steal_placeholders.is_empty() {
+        status["steal_placeholders"] = serde_json::json!(&snapshot.steal_placeholders);
     }
 }

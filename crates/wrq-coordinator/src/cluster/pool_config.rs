@@ -17,6 +17,14 @@ struct Config {
     #[serde(default = "margin")]
     volume_margin: u64,
     placement_lease: Option<wrq_core::PlacementLeasePolicy>,
+    #[serde(default = "default_steal_max_cpus")]
+    steal_max_cpus: u32,
+    #[serde(default = "default_steal_max_timeout_secs")]
+    steal_max_timeout_secs: u64,
+    #[serde(default = "default_steal_claim_timeout_secs")]
+    steal_claim_timeout_secs: u64,
+    #[serde(default)]
+    steal_priority: BTreeMap<String, i32>,
     #[serde(default)]
     hosts: Vec<Host>,
     #[serde(default)]
@@ -25,6 +33,40 @@ struct Config {
     iroh: Option<IrohSection>,
     #[serde(default)]
     peers: Vec<Peer>,
+}
+
+fn default_steal_max_cpus() -> u32 {
+    8
+}
+fn default_steal_max_timeout_secs() -> u64 {
+    1800
+}
+fn default_steal_claim_timeout_secs() -> u64 {
+    30
+}
+
+/// Stealing-site limits and per-project priorities loaded from `pool.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StealConfig {
+    /// Maximum total CPUs held across all live steal placeholders.
+    pub max_cpus: u32,
+    /// Maximum timeout cap (seconds) of a remote entry this site will steal.
+    pub max_timeout_secs: u64,
+    /// Timeout (seconds) to wait for a matching `Offer` after claiming before releasing placeholder.
+    pub claim_timeout_secs: u64,
+    /// Optional per-project numeric stealing priority keyed by canonical project URL (default 0).
+    pub priority: BTreeMap<String, i32>,
+}
+
+impl Default for StealConfig {
+    fn default() -> Self {
+        Self {
+            max_cpus: default_steal_max_cpus(),
+            max_timeout_secs: default_steal_max_timeout_secs(),
+            claim_timeout_secs: default_steal_claim_timeout_secs(),
+            priority: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -242,6 +284,8 @@ pub struct ConfiguredPool {
     pub host_identities: BTreeMap<EndpointId, String>,
     /// Configured `[[elastic]]` cloud host groups.
     pub elastic_groups: Vec<ElasticGroupConfig>,
+    /// Stealing-site capacity limits and per-project priority table.
+    pub steal: StealConfig,
 }
 
 fn margin() -> u64 {
@@ -379,12 +423,22 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
     if let Some(mgr) = config.mgr.filter(|_| initialize_mgr) {
         mgr.id(path, &source, true)?;
     }
+    ensure!(
+        config.steal_claim_timeout_secs > 0,
+        "steal_claim_timeout_secs must be positive"
+    );
     Ok(ConfiguredPool {
         pool,
         peers: config.peers,
         iroh_relay,
         host_identities,
         elastic_groups,
+        steal: StealConfig {
+            max_cpus: config.steal_max_cpus,
+            max_timeout_secs: config.steal_max_timeout_secs,
+            claim_timeout_secs: config.steal_claim_timeout_secs,
+            priority: config.steal_priority,
+        },
     })
 }
 
@@ -634,6 +688,14 @@ impl<S: crate::Store> crate::Coordinator<S> {
             }
             saved.volume_margin = pool.volume_margin;
             saved.placement_lease = pool.placement_lease;
+            if !coordinator
+                .state
+                .peer_executor
+                .recover_after_restart(saved, None)
+                .is_empty()
+            {
+                coordinator.unsaved = true;
+            }
         } else {
             ensure!(
                 coordinator.state.jobs.is_empty(),

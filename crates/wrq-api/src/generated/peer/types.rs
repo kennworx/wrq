@@ -127,6 +127,9 @@ pub struct Offer {
     pub attempt: Attempt,
     #[serde(rename = "grant")]
     pub grant: Grant,
+    /// Claim identity granted by the owner for this steal placeholder; required for v1 work stealing.
+    #[serde(rename = "claim_id", default, skip_serializing_if = "Option::is_none")]
+    pub claim_id: Option<String>,
     #[serde(rename = "kind")]
     pub kind: Kind,
     #[serde(rename = "size", default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +148,7 @@ pub struct Offer {
 }
 
 impl Offer {
+    pub const CLAIM_ID_DESCRIPTION: &'static str = r#"Claim identity granted by the owner for this steal placeholder; required for v1 work stealing."#;
     pub const ARCHIVE_HASH_DESCRIPTION: &'static str =
         r#"Content identity in algorithm:digest form; the archive bytes travel separately."#;
 }
@@ -383,4 +387,104 @@ impl QueueSyncEntry {
     pub const JOB_NAME_DESCRIPTION: &'static str = r#"Display job name from the job declaration."#;
     pub const BRANCH_DESCRIPTION: &'static str = r#"Optional git branch display name."#;
     pub const WAIT_SECS_DESCRIPTION: &'static str = r#"Coarse wait age in seconds."#;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaimReply {
+    #[serde(rename = "granted")]
+    pub granted: bool,
+    /// Opaque claim identity bound to the subsequent Offer when granted.
+    #[serde(rename = "claim_id", default, skip_serializing_if = "Option::is_none")]
+    pub claim_id: Option<String>,
+    /// Bounded refusal reason when not granted.
+    #[serde(rename = "refusal", default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<ClaimRefusalReason>,
+}
+
+impl ClaimReply {
+    pub const CLAIM_ID_DESCRIPTION: &'static str =
+        r#"Opaque claim identity bound to the subsequent Offer when granted."#;
+    pub const REFUSAL_DESCRIPTION: &'static str = r#"Bounded refusal reason when not granted."#;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClaimRefusalReason {
+    #[serde(rename = "taken")]
+    Taken,
+    #[serde(rename = "started")]
+    Started,
+    #[serde(rename = "expired")]
+    Expired,
+    #[serde(rename = "policy")]
+    Policy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaimRequest {
+    /// Opaque entry identity from a fresh peer queue snapshot or delta.
+    #[serde(rename = "entry_id")]
+    pub entry_id: String,
+    /// Stealing site's local steal placeholder identity.
+    #[serde(rename = "placeholder_id")]
+    pub placeholder_id: String,
+}
+
+impl ClaimRequest {
+    pub const ENTRY_ID_DESCRIPTION: &'static str =
+        r#"Opaque entry identity from a fresh peer queue snapshot or delta."#;
+    pub const PLACEHOLDER_ID_DESCRIPTION: &'static str =
+        r#"Stealing site's local steal placeholder identity."#;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompleteReply {
+    #[serde(rename = "status")]
+    pub status: CompleteStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompleteStatus {
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompleteRequest {
+    #[serde(rename = "attempt")]
+    pub attempt: Attempt,
+    /// The held grant under which execution finished before expiry.
+    #[serde(rename = "grant")]
+    pub grant: Grant,
+    #[serde(rename = "outcome")]
+    pub outcome: Outcome,
+    /// Optional container exit code when available.
+    #[serde(rename = "exit_code", default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Optional content hash (`sha256:<hex>`) of the bounded final job log blob.
+    #[serde(
+        rename = "log_blob_hash",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub log_blob_hash: Option<String>,
+    /// Optional byte length of the bounded final job log blob.
+    #[serde(
+        rename = "log_blob_bytes",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub log_blob_bytes: Option<u64>,
+}
+
+impl CompleteRequest {
+    pub const GRANT_DESCRIPTION: &'static str =
+        r#"The held grant under which execution finished before expiry."#;
+    pub const EXIT_CODE_DESCRIPTION: &'static str =
+        r#"Optional container exit code when available."#;
+    pub const LOG_BLOB_HASH_DESCRIPTION: &'static str =
+        r#"Optional content hash (`sha256:<hex>`) of the bounded final job log blob."#;
+    pub const LOG_BLOB_BYTES_DESCRIPTION: &'static str =
+        r#"Optional byte length of the bounded final job log blob."#;
 }

@@ -26,7 +26,11 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Semaphore;
-use wrq_api::peer::types::{PolicySummary, QueueSyncAck, QueueSyncPush};
+use wrq_api::peer::types::{
+    Accepted, Attempt, ClaimReply, ClaimRequest, CompleteReply, CompleteRequest, Grant, Offer,
+    PolicySummary, QueueSyncAck, QueueSyncPush, Reason as PeerReason, RefusalDetail, Renew,
+    Status as PeerStatus,
+};
 
 /// Dedicated ALPN for mgr-to-mgr peer links (distinct from runner ALPN `wrq/runner/1`).
 pub const PEER_ALPN: &[u8] = b"wrq/peer/1";
@@ -45,6 +49,18 @@ pub enum PeerRpcRequest {
     Policy,
     /// Owner-pushed `queue_sync` snapshot, delta, or freshness heartbeat.
     QueueSync(QueueSyncPush),
+    /// Stealing site requests a claim on one entry from a fresh peer queue.
+    Claim(ClaimRequest),
+    /// Owner site offers a claimed attempt with initial lease grant.
+    Offer(Offer),
+    /// Owner site renews a live lease grant.
+    Renew(Renew),
+    /// Owner site reads an attempt's current state and held grant.
+    Status(Attempt),
+    /// Owner site requests cancellation of an attempt on its lease.
+    Cancel(Attempt),
+    /// Executor site pushes pre-expiry completion results and optional log blob metadata.
+    Complete(CompleteRequest),
 }
 
 /// Peer RPC reply envelope over `wrq/peer/1` bi-streams.
@@ -54,6 +70,16 @@ pub enum PeerRpcReply {
     Policy(PolicySummary),
     /// Receiver acknowledgement for a `queue_sync` push.
     QueueSyncAck(QueueSyncAck),
+    /// Owner claim decision (granted with `claim_id` or bounded refusal).
+    Claim(ClaimReply),
+    /// Executor offer decision (accepted with opaque `host_id` + held grant, or bounded refusal).
+    Offer(std::result::Result<Accepted, RefusalDetail>),
+    /// Executor renewal decision (updated held grant or bounded refusal).
+    Renew(std::result::Result<Grant, RefusalDetail>),
+    /// Executor status/cancel decision (current state + held grant or bounded refusal).
+    Status(std::result::Result<PeerStatus, RefusalDetail>),
+    /// Owner completion acknowledgement (`accepted` or `rejected`).
+    Complete(CompleteReply),
     /// Sanitized transport failure (`PEER_CALL_FAILED` only; never local diagnostics).
     Failed(String),
 }
@@ -64,6 +90,64 @@ pub trait PeerHandler: Send + Sync + 'static {
     fn policy(&self, caller: EndpointId) -> Result<PolicySummary>;
     /// Apply an owner-pushed `queue_sync` message from `caller`.
     fn queue_sync(&self, caller: EndpointId, push: QueueSyncPush) -> Result<QueueSyncAck>;
+    /// Handle an inbound `claim` request from `caller`.
+    fn claim(&self, _caller: EndpointId, _req: ClaimRequest) -> Result<ClaimReply> {
+        Ok(ClaimReply {
+            granted: false,
+            claim_id: None,
+            refusal: Some(wrq_api::peer::types::ClaimRefusalReason::Policy),
+        })
+    }
+    /// Handle an inbound `offer` request from `caller`.
+    fn offer(
+        &self,
+        _caller: EndpointId,
+        _offer: Offer,
+    ) -> Result<std::result::Result<Accepted, RefusalDetail>> {
+        Ok(Err(RefusalDetail {
+            reason: PeerReason::Policy,
+            decision_grant: None,
+        }))
+    }
+    /// Handle an inbound `renew` request from `caller`.
+    fn renew(
+        &self,
+        _caller: EndpointId,
+        _renew: Renew,
+    ) -> Result<std::result::Result<Grant, RefusalDetail>> {
+        Ok(Err(RefusalDetail {
+            reason: PeerReason::UnknownAttempt,
+            decision_grant: None,
+        }))
+    }
+    /// Handle an inbound `status` request from `caller`.
+    fn status(
+        &self,
+        _caller: EndpointId,
+        _attempt: Attempt,
+    ) -> Result<std::result::Result<PeerStatus, RefusalDetail>> {
+        Ok(Err(RefusalDetail {
+            reason: PeerReason::UnknownAttempt,
+            decision_grant: None,
+        }))
+    }
+    /// Handle an inbound `cancel` request from `caller`.
+    fn cancel(
+        &self,
+        _caller: EndpointId,
+        _attempt: Attempt,
+    ) -> Result<std::result::Result<PeerStatus, RefusalDetail>> {
+        Ok(Err(RefusalDetail {
+            reason: PeerReason::UnknownAttempt,
+            decision_grant: None,
+        }))
+    }
+    /// Handle an inbound `complete` push from `caller`.
+    fn complete(&self, _caller: EndpointId, _req: CompleteRequest) -> Result<CompleteReply> {
+        Ok(CompleteReply {
+            status: wrq_api::peer::types::CompleteStatus::Rejected,
+        })
+    }
 }
 
 /// Bidirectional authenticated iroh peer link on ALPN `wrq/peer/1` (and optionally
@@ -177,6 +261,102 @@ impl PeerLink {
             .round_trip(peer.into(), &PeerRpcRequest::QueueSync(push))
             .await?;
         decode_queue_sync_reply(reply)
+    }
+
+    /// Send a steal `claim` request to an allowlisted owner peer.
+    pub async fn call_claim(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        req: ClaimRequest,
+    ) -> Result<ClaimReply> {
+        match self
+            .round_trip(peer.into(), &PeerRpcRequest::Claim(req))
+            .await?
+        {
+            PeerRpcReply::Claim(reply) => Ok(reply),
+            PeerRpcReply::Failed(msg) => bail!("{msg}"),
+            other => bail!("unexpected peer claim reply: {other:?}"),
+        }
+    }
+
+    /// Send an `offer` RPC to an allowlisted executor peer.
+    pub async fn call_offer(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        offer: Offer,
+    ) -> Result<std::result::Result<Accepted, RefusalDetail>> {
+        match self
+            .round_trip(peer.into(), &PeerRpcRequest::Offer(offer))
+            .await?
+        {
+            PeerRpcReply::Offer(reply) => Ok(reply),
+            PeerRpcReply::Failed(msg) => bail!("{msg}"),
+            other => bail!("unexpected peer offer reply: {other:?}"),
+        }
+    }
+
+    /// Send a `renew` RPC to an allowlisted executor peer.
+    pub async fn call_renew(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        renew: Renew,
+    ) -> Result<std::result::Result<Grant, RefusalDetail>> {
+        match self
+            .round_trip(peer.into(), &PeerRpcRequest::Renew(renew))
+            .await?
+        {
+            PeerRpcReply::Renew(reply) => Ok(reply),
+            PeerRpcReply::Failed(msg) => bail!("{msg}"),
+            other => bail!("unexpected peer renew reply: {other:?}"),
+        }
+    }
+
+    /// Read an attempt's `status` from an allowlisted executor peer.
+    pub async fn call_status(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        attempt: Attempt,
+    ) -> Result<std::result::Result<PeerStatus, RefusalDetail>> {
+        match self
+            .round_trip(peer.into(), &PeerRpcRequest::Status(attempt))
+            .await?
+        {
+            PeerRpcReply::Status(reply) => Ok(reply),
+            PeerRpcReply::Failed(msg) => bail!("{msg}"),
+            other => bail!("unexpected peer status reply: {other:?}"),
+        }
+    }
+
+    /// Send a `cancel` RPC to an allowlisted executor peer.
+    pub async fn call_cancel(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        attempt: Attempt,
+    ) -> Result<std::result::Result<PeerStatus, RefusalDetail>> {
+        match self
+            .round_trip(peer.into(), &PeerRpcRequest::Cancel(attempt))
+            .await?
+        {
+            PeerRpcReply::Status(reply) => Ok(reply),
+            PeerRpcReply::Failed(msg) => bail!("{msg}"),
+            other => bail!("unexpected peer cancel reply: {other:?}"),
+        }
+    }
+
+    /// Push a `complete` result to an allowlisted owner peer.
+    pub async fn call_complete(
+        &self,
+        peer: impl Into<EndpointAddr>,
+        req: CompleteRequest,
+    ) -> Result<CompleteReply> {
+        match self
+            .round_trip(peer.into(), &PeerRpcRequest::Complete(req))
+            .await?
+        {
+            PeerRpcReply::Complete(reply) => Ok(reply),
+            PeerRpcReply::Failed(msg) => bail!("{msg}"),
+            other => bail!("unexpected peer complete reply: {other:?}"),
+        }
     }
 
     /// Fetch and hash-verify an authorized job input archive from an allowlisted owner peer.
@@ -368,20 +548,38 @@ pub(crate) fn decode_queue_sync_reply(reply: PeerRpcReply) -> Result<QueueSyncAc
     }
 }
 
+fn sanitize_reply<T>(result: Result<T>, wrap: fn(T) -> PeerRpcReply) -> PeerRpcReply {
+    result.map_or_else(|_| PeerRpcReply::Failed(PEER_CALL_FAILED.to_owned()), wrap)
+}
+
 fn dispatch_peer_rpc(
     caller: EndpointId,
     request: PeerRpcRequest,
     handler: &dyn PeerHandler,
 ) -> PeerRpcReply {
     match request {
-        PeerRpcRequest::Policy => match handler.policy(caller) {
-            Ok(summary) => PeerRpcReply::Policy(summary),
-            Err(_) => PeerRpcReply::Failed(PEER_CALL_FAILED.to_owned()),
-        },
-        PeerRpcRequest::QueueSync(push) => match handler.queue_sync(caller, push) {
-            Ok(ack) => PeerRpcReply::QueueSyncAck(ack),
-            Err(_) => PeerRpcReply::Failed(PEER_CALL_FAILED.to_owned()),
-        },
+        PeerRpcRequest::Policy => sanitize_reply(handler.policy(caller), PeerRpcReply::Policy),
+        PeerRpcRequest::QueueSync(push) => {
+            sanitize_reply(handler.queue_sync(caller, push), PeerRpcReply::QueueSyncAck)
+        }
+        PeerRpcRequest::Claim(req) => {
+            sanitize_reply(handler.claim(caller, req), PeerRpcReply::Claim)
+        }
+        PeerRpcRequest::Offer(offer) => {
+            sanitize_reply(handler.offer(caller, offer), PeerRpcReply::Offer)
+        }
+        PeerRpcRequest::Renew(renew) => {
+            sanitize_reply(handler.renew(caller, renew), PeerRpcReply::Renew)
+        }
+        PeerRpcRequest::Status(attempt) => {
+            sanitize_reply(handler.status(caller, attempt), PeerRpcReply::Status)
+        }
+        PeerRpcRequest::Cancel(attempt) => {
+            sanitize_reply(handler.cancel(caller, attempt), PeerRpcReply::Status)
+        }
+        PeerRpcRequest::Complete(req) => {
+            sanitize_reply(handler.complete(caller, req), PeerRpcReply::Complete)
+        }
     }
 }
 

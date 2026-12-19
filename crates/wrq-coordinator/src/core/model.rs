@@ -1314,6 +1314,9 @@ pub struct State {
     /// Latest read-only cached peer queues from allowlisted peer sites, never stored.
     #[serde(skip)]
     pub peer_queues: Vec<wrq_api::types::PeerQueueView>,
+    /// Durable steal placeholders, accepted peer attempts, refusals, and retained completions.
+    #[serde(default)]
+    pub peer_executor: crate::peer_executor::PeerExecutorState,
 }
 
 /// A Forgejo handle that was placed: its job, and when a poll last saw it waiting (Unix ms).

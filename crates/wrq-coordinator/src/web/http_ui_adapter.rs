@@ -79,20 +79,7 @@ impl Status for Api {
                     "usage": crate::own_usage().map(|usage| usage.line()),
                     "startup_fallback": crate::startup::fallback_notice(&context.root),
                 });
-                if let Some(targets) = snapshot
-                    .as_ref()
-                    .filter(|snapshot| !snapshot.elastic_targets.is_empty())
-                    .map(|snapshot| &snapshot.elastic_targets)
-                {
-                    value["elastic_targets"] = serde_json::json!(targets);
-                }
-                if let Some(peers) = snapshot
-                    .as_ref()
-                    .filter(|snapshot| !snapshot.peer_queues.is_empty())
-                    .map(|snapshot| &snapshot.peer_queues)
-                {
-                    value["peer_queues"] = serde_json::json!(peers);
-                }
+                crate::http::attach_snapshot_status_fields(&mut value, snapshot.as_deref());
                 serde_json::from_value(value).map_err(|error| refuse(error.into()))
             },
         ))

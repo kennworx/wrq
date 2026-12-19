@@ -250,6 +250,12 @@ pub mod peer {
         #[rpc(tx = oneshot::Sender<Reply<api::cancel::Answer, api::cancel::Refusal>>)]
         #[wrap(Cancel)]
         Cancel(Wire<api::cancel::Request>, String),
+        #[rpc(tx = oneshot::Sender<Reply<api::claim::Answer, api::claim::Refusal>>)]
+        #[wrap(Claim)]
+        Claim(Wire<api::claim::Request>, String),
+        #[rpc(tx = oneshot::Sender<Reply<api::complete::Answer, api::complete::Refusal>>)]
+        #[wrap(Complete)]
+        Complete(Wire<api::complete::Request>, String),
         #[rpc(tx = oneshot::Sender<Reply<api::offer::Answer, api::offer::Refusal>>)]
         #[wrap(Offer)]
         Offer(Wire<api::offer::Request>, String),
@@ -280,6 +286,35 @@ pub mod peer {
             async move {
                 let reply: Reply<_, _> = client
                     .rpc(Cancel(Wire(request), "cancel".to_owned()))
+                    .await
+                    .map_err(|error| Error::Transport(TransportError::new(error)))?;
+                reply.into()
+            }
+        }
+
+        fn claim(
+            &self,
+            request: api::claim::Request,
+        ) -> impl Future<Output = Result<api::claim::Answer, api::claim::Error>> + Send {
+            let client = self.0.clone();
+            async move {
+                let reply: Reply<_, _> = client
+                    .rpc(Claim(Wire(request), "claim".to_owned()))
+                    .await
+                    .map_err(|error| Error::Transport(TransportError::new(error)))?;
+                reply.into()
+            }
+        }
+
+        fn complete(
+            &self,
+            request: api::complete::Request,
+        ) -> impl Future<Output = Result<api::complete::Answer, api::complete::Error>> + Send
+        {
+            let client = self.0.clone();
+            async move {
+                let reply: Reply<_, _> = client
+                    .rpc(Complete(Wire(request), "complete".to_owned()))
                     .await
                     .map_err(|error| Error::Transport(TransportError::new(error)))?;
                 reply.into()
@@ -379,6 +414,34 @@ pub mod peer {
                             return;
                         }
                         tx.send(Reply::from(api.cancel(request).await)).await.ok();
+                    });
+                }
+                Message::Claim(WithChannels { inner, tx, .. }) => {
+                    let Claim(Wire(request), operation) = inner;
+                    tokio::spawn(async move {
+                        if operation != "claim" {
+                            tx.send(Reply::Failed(Failure::Request(wrong_contract(
+                                &operation, "claim",
+                            ))))
+                            .await
+                            .ok();
+                            return;
+                        }
+                        tx.send(Reply::from(api.claim(request).await)).await.ok();
+                    });
+                }
+                Message::Complete(WithChannels { inner, tx, .. }) => {
+                    let Complete(Wire(request), operation) = inner;
+                    tokio::spawn(async move {
+                        if operation != "complete" {
+                            tx.send(Reply::Failed(Failure::Request(wrong_contract(
+                                &operation, "complete",
+                            ))))
+                            .await
+                            .ok();
+                            return;
+                        }
+                        tx.send(Reply::from(api.complete(request).await)).await.ok();
                     });
                 }
                 Message::Offer(WithChannels { inner, tx, .. }) => {

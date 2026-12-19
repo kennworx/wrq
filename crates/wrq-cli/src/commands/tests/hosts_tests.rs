@@ -278,6 +278,23 @@ fn peer_queues_text_renders_fresh_and_stale_peers() {
     assert!(text.contains(
         "  https://github.com/kennworx/wrq gate (main) container linux/amd64 4c 4096MiB cap=1800s wait=25s\n"
     ));
+    let ph_text = crate::hosts::steal_placeholders_text(&[wrq_api::types::StealPlaceholderView {
+        placeholder_id: "ph-1".into(),
+        peer_id: "peer-1".into(),
+        peer_name: "friend-lab".into(),
+        project: "https://github.com/kennworx/wrq".into(),
+        job_name: "gate".into(),
+        branch: Some("main".into()),
+        kind: "container".into(),
+        host: "pve1".into(),
+        cpus: 4,
+        memory_mib: 4096,
+        stage: "running".into(),
+    }]);
+    assert!(
+        ph_text.contains("stealing from friend-lab: https://github.com/kennworx/wrq / gate (main)")
+    );
+    assert!(ph_text.contains("container, 4c, 4096 MiB on pve1 [running]"));
     assert!(text.contains("peer silent-site (stale, 1 queued)\n"));
     assert!(text.contains("  local-proj test container linux/amd64 2c 2048MiB cap=600s wait=45s\n"));
 }

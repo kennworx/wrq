@@ -38,7 +38,7 @@ client and irpc protocol in `crates/wrq-api/src/generated/peer`. It generates no
   Refuse a connection without a common supported ALPN before decoding requests. Never guess a version from a body.
 - Within a published major version, the irpc operation list must preserve existing enum discriminants.
   The pinned emitter sorts operations by **operation ID**, and postcard encodes their positions
-  (draft v1 order: `cancel=0`, `offer=1`, `policy=2`, `queue_sync=3`, `renew=4`, `status=5`).
+  (draft v1 order: `cancel=0`, `claim=1`, `complete=2`, `offer=3`, `policy=4`, `queue_sync=5`, `renew=6`, `status=7`).
   Once published, do not reorder, rename, delete or reuse a slot; never call a new slot without knowing the peer supports it.
   Preserve existing wire field names, types and meanings. New optional fields must work when absent and be ignored
   by old peers; do not send new enum values to a peer that cannot read them. Breaking changes need a new ALPN.

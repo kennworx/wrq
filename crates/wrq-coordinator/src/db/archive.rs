@@ -120,14 +120,19 @@ pub fn store_archive(root: &Path, encoded: &str, limits: ArchiveLimits) -> Resul
         "archive exceeds compressed size cap"
     );
     let bytes = STANDARD.decode(encoded)?;
+    store_archive_bytes(root, &bytes, limits)
+}
+
+/// Validate, hash and unpack raw gzip tar bytes. Reusing identical content never re-extracts it.
+pub fn store_archive_bytes(root: &Path, bytes: &[u8], limits: ArchiveLimits) -> Result<PathBuf> {
     ensure!(
         bytes.len() as u64 <= limits.compressed,
         "archive exceeds compressed size cap"
     );
-    let hash = format!("{:x}", Sha256::digest(&bytes));
+    let hash = format!("{:x}", Sha256::digest(bytes));
     // The tar is read as a stream, once to check it and once to unpack it: never held whole, where
     // a cap of 512 MiB made a submission take that much of the heap.
-    let mut checked = expanded(&bytes, limits);
+    let mut checked = expanded(bytes, limits);
     let links = checked_links(&mut checked);
     drain(&mut checked)?;
     let links = links?;
@@ -140,7 +145,7 @@ pub fn store_archive(root: &Path, encoded: &str, limits: ArchiveLimits) -> Resul
         // before reusing that tree for a new submission.
         if !compressed.is_file() {
             let staging = archives.join(format!("{hash}.tar.gz.new"));
-            fs::write(&staging, &bytes)?;
+            fs::write(&staging, bytes)?;
             fs::rename(staging, &compressed)?;
         }
         return Ok(target);
@@ -150,12 +155,12 @@ pub fn store_archive(root: &Path, encoded: &str, limits: ArchiveLimits) -> Resul
         fs::remove_dir_all(&staging)?;
     }
     fs::create_dir(&staging)?;
-    let result = unpack(expanded(&bytes, limits), &staging, &links);
+    let result = unpack(expanded(bytes, limits), &staging, &links);
     if let Err(error) = result {
         fs::remove_dir_all(staging)?;
         return Err(error);
     }
-    fs::write(compressed, &bytes)?;
+    fs::write(compressed, bytes)?;
     fs::rename(staging, &target)?;
     Ok(target)
 }
