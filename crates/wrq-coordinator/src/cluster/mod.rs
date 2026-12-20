@@ -56,6 +56,10 @@ pub(crate) mod peer_queue_sync;
 #[cfg(test)]
 #[path = "tests/peer_queue_sync_tests.rs"]
 pub(crate) mod peer_queue_sync_tests;
+pub(crate) mod peer_restricted;
+#[cfg(test)]
+#[path = "tests/peer_restricted_tests.rs"]
+pub(crate) mod peer_restricted_tests;
 pub(crate) mod planner_bridge;
 #[cfg(test)]
 #[path = "tests/planner_bridge_tests.rs"]

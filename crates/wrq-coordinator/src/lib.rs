@@ -114,6 +114,7 @@ pub(crate) use cluster::peer_owner;
     reason = "re-exported at crate root for sibling modules"
 )]
 pub(crate) use cluster::peer_queue_sync;
+pub(crate) use cluster::peer_restricted;
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
@@ -1206,9 +1207,9 @@ pub use peer_blob::{
     VerifiedBlob, DEFAULT_MAX_PEER_ARCHIVE_BYTES, DEFAULT_MAX_PEER_LOG_BYTES, PEER_BLOB_ALPN,
 };
 pub use peer_executor::{
-    select_steal_candidate, DefinitiveRefusal, ExecutorAttemptRecord, PeerExecutorState,
-    RetainedCompletion, StealCandidate, StealPlaceholder, StealPlaceholderStage,
-    MAX_PEER_GRANT_AHEAD_MS, PEER_CLOCK_STOP_BOUND_MS,
+    select_steal_candidate, select_steal_candidate_for_sandbox, DefinitiveRefusal,
+    ExecutorAttemptRecord, PeerExecutorState, RetainedCompletion, StealCandidate, StealPlaceholder,
+    StealPlaceholderStage, MAX_PEER_GRANT_AHEAD_MS, PEER_CLOCK_STOP_BOUND_MS,
 };
 pub use peer_link::{
     PeerHandler, PeerLink, PeerRpcReply, PeerRpcRequest, PEER_ALPN, PEER_CALL_FAILED,
@@ -1223,6 +1224,11 @@ pub use peer_queue_sync::{
     canonical_project_display, opaque_entry_id, OwnerQueueCandidate, PeerQueueCache,
     PeerQueuePublisher, PeerQueueSyncConfig, ReadOnlyPeerHandler,
     DEFAULT_MAX_STEAL_FAILURES_PER_PEER, DEFAULT_PEER_AFTER_SECS, DEFAULT_PEER_QUEUE_STALE_SECS,
+};
+pub use peer_restricted::{
+    validate_restricted_offer, CheckedRestrictedJob, CheckedScratchMount, PeerIntakeMode,
+    RestrictedIntakePolicy, RestrictedRefusal, MAX_RESTRICTED_ARGS, MAX_RESTRICTED_COMPOSE_BYTES,
+    MAX_RESTRICTED_ENV_VARS, MAX_RESTRICTED_STRING_LEN, MAX_RESTRICTED_VOLUMES,
 };
 pub use planner_bridge::{
     ordered_waiting_ids, plan_state, snapshot_machine_from_ledger, snapshot_machines,

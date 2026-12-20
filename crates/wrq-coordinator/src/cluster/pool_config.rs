@@ -66,6 +66,10 @@ struct Config {
     #[serde(default)]
     steal_priority: BTreeMap<String, i32>,
     #[serde(default)]
+    restricted_intake: bool,
+    #[serde(default)]
+    sandbox_hosts: Vec<String>,
+    #[serde(default)]
     hosts: Vec<Host>,
     #[serde(default)]
     elastic: Vec<ElasticGroupToml>,
@@ -330,6 +334,10 @@ pub struct ConfiguredPool {
     pub spill_order: Vec<SpillDestination>,
     /// Owner-pushed peer queue sync timing and per-peer failure limits.
     pub peer_sync: crate::peer_queue_sync::PeerQueueSyncConfig,
+    /// Whether this receiver is configured for restricted guest intake (`docs/guest-job-sandbox.md`).
+    pub restricted_intake: bool,
+    /// Opted-in local hosts verified to enforce the complete rootless sandbox.
+    pub sandbox_hosts: BTreeSet<String>,
 }
 
 fn margin() -> u64 {
@@ -490,6 +498,18 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
             "spill_order must not contain duplicate destinations"
         );
     }
+    let mut sandbox_hosts = BTreeSet::new();
+    for host_name in config.sandbox_hosts {
+        let trimmed = host_name.trim().to_owned();
+        ensure!(
+            !trimmed.is_empty(),
+            "sandbox_hosts entries must not be empty"
+        );
+        ensure!(
+            sandbox_hosts.insert(trimmed),
+            "sandbox_hosts must not contain duplicate host names"
+        );
+    }
     Ok(ConfiguredPool {
         pool,
         peers: config.peers,
@@ -508,6 +528,8 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
             peer_queue_stale_secs: config.peer_queue_stale_secs,
             max_steal_failures_per_peer: config.max_steal_failures_per_peer,
         },
+        restricted_intake: config.restricted_intake,
+        sandbox_hosts,
     })
 }
 

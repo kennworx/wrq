@@ -4,13 +4,17 @@
 use crate::{
     archive::{store_archive_bytes, ArchiveLimits},
     peer_blob::{parse_sha256_digest, sha256_bytes, sha256_file, PeerBlobRegistry, VerifiedBlob},
+    peer_restricted::{
+        validate_restricted_offer, CheckedRestrictedJob, PeerIntakeMode, RestrictedIntakePolicy,
+        RestrictedRefusal,
+    },
     pool_config::StealConfig,
 };
 use anyhow::{ensure, Context, Result};
 use iroh_base::EndpointId;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 use wrq_api::{
@@ -181,6 +185,9 @@ pub struct ExecutorAttemptRecord {
     facts: ImmutableOfferFacts,
     /// Terminal execution outcome when `state == PeerState::Finished`.
     pub outcome: Option<PeerOutcome>,
+    /// Checked restricted-intake values bound at admission (post-cutover P6 only).
+    #[serde(default)]
+    pub restricted_job: Option<CheckedRestrictedJob>,
 }
 
 /// Durable record of a definitive `Offer` refusal carrying its `decision_grant`.
@@ -217,6 +224,9 @@ pub struct PeerExecutorState {
     /// Local mgr identity string (used to derive opaque `host_id` values).
     #[serde(default)]
     pub local_mgr_id: String,
+    /// One-way per-receiver intake mode (`Ordinary` or `Restricted`).
+    #[serde(default)]
+    intake_mode: PeerIntakeMode,
     /// Steal placeholders keyed by `placeholder_id`.
     #[serde(default)]
     pub placeholders: BTreeMap<String, StealPlaceholder>,
@@ -246,13 +256,49 @@ fn opaque_host_id(local_mgr_id: &str, host: &str) -> String {
 
 /// Select one fitting remote entry from fresh (non-stale) peer queues ranked by `[steal_priority]`
 /// (higher numeric priority first) with random tie-breaking within the top tier, skipping entries
-/// that already have a live steal placeholder.
+/// that already have a live steal placeholder. Returns `None` once cut over to restricted intake
+/// (use [`select_steal_candidate_for_sandbox`] instead).
 #[must_use]
 pub fn select_steal_candidate(
     pool: &Pool,
     views: &[PeerQueueView],
     config: &StealConfig,
     executor: &PeerExecutorState,
+    random_seed: u64,
+) -> Option<StealCandidate> {
+    if executor.intake_mode == PeerIntakeMode::Restricted {
+        return None;
+    }
+    select_steal_candidate_filtered(pool, views, config, executor, None, random_seed)
+}
+
+/// Select one fitting remote entry for a restricted-intake receiver, restricting candidate hosts
+/// strictly to opted-in `sandbox_hosts`.
+#[must_use]
+pub fn select_steal_candidate_for_sandbox(
+    pool: &Pool,
+    views: &[PeerQueueView],
+    config: &StealConfig,
+    executor: &PeerExecutorState,
+    sandbox_hosts: &BTreeSet<String>,
+    random_seed: u64,
+) -> Option<StealCandidate> {
+    select_steal_candidate_filtered(
+        pool,
+        views,
+        config,
+        executor,
+        Some(sandbox_hosts),
+        random_seed,
+    )
+}
+
+fn select_steal_candidate_filtered(
+    pool: &Pool,
+    views: &[PeerQueueView],
+    config: &StealConfig,
+    executor: &PeerExecutorState,
+    sandbox_hosts: Option<&BTreeSet<String>>,
     random_seed: u64,
 ) -> Option<StealCandidate> {
     let active_steal_cpus = executor.active_steal_cpus();
@@ -272,9 +318,13 @@ pub fn select_steal_candidate(
             {
                 continue;
             }
-            let Some(host) =
-                find_fitting_steal_host(pool, &entry.platform, entry.cpus, entry.memory_mib)
-            else {
+            let Some(host) = find_fitting_steal_host(
+                pool,
+                &entry.platform,
+                entry.cpus,
+                entry.memory_mib,
+                sandbox_hosts,
+            ) else {
                 continue;
             };
             let priority = config.priority.get(&entry.project).copied().unwrap_or(0);
@@ -308,10 +358,11 @@ fn find_fitting_steal_host(
     platform: &str,
     cpus: u32,
     memory_mib: u64,
+    sandbox_hosts: Option<&BTreeSet<String>>,
 ) -> Option<String> {
     pool.steal_eligible_hosts(JobKind::Container, platform, cpus, memory_mib)
         .into_iter()
-        .next()
+        .find(|host| sandbox_hosts.is_none_or(|allowed| allowed.contains(host)))
 }
 
 impl PeerExecutorState {
@@ -499,11 +550,158 @@ impl PeerExecutorState {
         unaccepted
     }
 
-    /// Handle an inbound `Offer` RPC from authenticated `caller` per `docs/peer-contract.md`.
+    /// Current one-way per-receiver peer intake mode (`Ordinary` or `Restricted`).
+    #[must_use]
+    pub const fn intake_mode(&self) -> PeerIntakeMode {
+        self.intake_mode
+    }
+
+    /// Perform a one-way per-receiver cutover from ordinary peer intake to restricted guest intake
+    /// (`docs/guest-job-sandbox.md`). Fails if any ordinary peer attempt or steal placeholder is
+    /// still active; idempotent once cut over.
+    pub fn cut_over_to_restricted(&mut self) -> Result<()> {
+        if self.intake_mode == PeerIntakeMode::Restricted {
+            return Ok(());
+        }
+        ensure!(
+            self.placeholders
+                .values()
+                .all(|ph| !ph.stage.holds_capacity()),
+            "cannot cut over to restricted intake while steal placeholders are still active"
+        );
+        ensure!(
+            self.attempts
+                .values()
+                .all(|a| matches!(a.state, PeerState::Finished | PeerState::Lost)),
+            "cannot cut over to restricted intake while ordinary peer attempts are still active"
+        );
+        self.intake_mode = PeerIntakeMode::Restricted;
+        Ok(())
+    }
+
+    /// Handle an inbound ordinary `Offer` RPC from authenticated `caller` per `docs/peer-contract.md`.
+    /// Refuses unconditionally after cutover to restricted intake (never falls back).
     pub fn handle_offer(
         &mut self,
         caller: EndpointId,
         offer: &Offer,
+        now_ms: u64,
+    ) -> std::result::Result<Accepted, RefusalDetail> {
+        if self.intake_mode == PeerIntakeMode::Restricted {
+            return Err(RefusalDetail {
+                reason: PeerReason::Policy,
+                decision_grant: None,
+            });
+        }
+        self.accept_checked_offer(caller, offer, None, now_ms)
+    }
+
+    /// Handle an inbound `Offer` RPC after cutover to restricted intake (`docs/guest-job-sandbox.md`),
+    /// validating the offered Compose YAML bytes, quota bounds, approved digest-pinned image, and
+    /// opted-in sandbox host eligibility before admitting. Never falls back to the ordinary path.
+    pub fn handle_restricted_offer(
+        &mut self,
+        caller: EndpointId,
+        offer: &Offer,
+        compose_bytes: &[u8],
+        policy: &RestrictedIntakePolicy,
+        now_ms: u64,
+    ) -> std::result::Result<Accepted, (RefusalDetail, Option<RestrictedRefusal>)> {
+        if self.intake_mode != PeerIntakeMode::Restricted {
+            return Err((
+                RefusalDetail {
+                    reason: PeerReason::Policy,
+                    decision_grant: None,
+                },
+                None,
+            ));
+        }
+        let key = attempt_key(caller, &offer.attempt);
+        if self.refusals.contains_key(&key) || self.attempts.contains_key(&key) {
+            return self
+                .accept_checked_offer(caller, offer, None, now_ms)
+                .map_err(|detail| (detail, None));
+        }
+        let Some(ph_id) = self.find_claimed_placeholder(caller, offer) else {
+            return Err((
+                RefusalDetail {
+                    reason: PeerReason::Policy,
+                    decision_grant: None,
+                },
+                None,
+            ));
+        };
+        let ph = &self.placeholders[&ph_id];
+        if let Some(reason) = validate_new_offer(offer, ph, now_ms) {
+            if reason == PeerReason::StaleLease {
+                return Err((
+                    RefusalDetail {
+                        reason,
+                        decision_grant: None,
+                    },
+                    None,
+                ));
+            }
+            return Err((self.record_definitive_refusal(caller, offer, reason), None));
+        }
+        let checked = match validate_restricted_offer(
+            offer,
+            &ph.host,
+            ph.timeout_secs,
+            compose_bytes,
+            policy,
+        ) {
+            Ok(checked) => checked,
+            Err(restricted_refusal) => {
+                let detail = self.record_definitive_refusal(caller, offer, PeerReason::Policy);
+                return Err((detail, Some(restricted_refusal)));
+            }
+        };
+        self.accept_checked_offer(caller, offer, Some(checked), now_ms)
+            .map_err(|detail| (detail, None))
+    }
+
+    fn find_claimed_placeholder(&self, caller: EndpointId, offer: &Offer) -> Option<String> {
+        let claim_id = offer.claim_id.as_deref().filter(|id| !id.is_empty())?;
+        let caller_str = caller.to_string();
+        self.placeholders
+            .values()
+            .find(|ph| {
+                ph.stage == StealPlaceholderStage::Claimed
+                    && ph.peer_id == caller_str
+                    && ph.claim_id.as_deref() == Some(claim_id)
+            })
+            .map(|ph| ph.placeholder_id.clone())
+    }
+
+    fn record_definitive_refusal(
+        &mut self,
+        caller: EndpointId,
+        offer: &Offer,
+        reason: PeerReason,
+    ) -> RefusalDetail {
+        let key = attempt_key(caller, &offer.attempt);
+        self.refusals.insert(
+            key,
+            DefinitiveRefusal {
+                owner_id: caller.to_string(),
+                attempt: offer.attempt.clone(),
+                reason: reason.clone(),
+                decision_grant: offer.grant.clone(),
+                facts: ImmutableOfferFacts::from_offer(offer),
+            },
+        );
+        RefusalDetail {
+            reason,
+            decision_grant: Some(offer.grant.clone()),
+        }
+    }
+
+    fn accept_checked_offer(
+        &mut self,
+        caller: EndpointId,
+        offer: &Offer,
+        restricted_job: Option<CheckedRestrictedJob>,
         now_ms: u64,
     ) -> std::result::Result<Accepted, RefusalDetail> {
         let key = attempt_key(caller, &offer.attempt);
@@ -523,23 +721,7 @@ impl PeerExecutorState {
             return handle_repeated_offer(record, offer, now_ms);
         }
 
-        let Some(claim_id) = offer.claim_id.as_deref().filter(|id| !id.is_empty()) else {
-            return Err(RefusalDetail {
-                reason: PeerReason::Policy,
-                decision_grant: None,
-            });
-        };
-        let caller_str = caller.to_string();
-        let matching_ph_id = self
-            .placeholders
-            .values()
-            .find(|ph| {
-                ph.stage == StealPlaceholderStage::Claimed
-                    && ph.peer_id == caller_str
-                    && ph.claim_id.as_deref() == Some(claim_id)
-            })
-            .map(|ph| ph.placeholder_id.clone());
-        let Some(ph_id) = matching_ph_id else {
+        let Some(ph_id) = self.find_claimed_placeholder(caller, offer) else {
             return Err(RefusalDetail {
                 reason: PeerReason::Policy,
                 decision_grant: None,
@@ -554,22 +736,10 @@ impl PeerExecutorState {
                     decision_grant: None,
                 });
             }
-            self.refusals.insert(
-                key,
-                DefinitiveRefusal {
-                    owner_id: caller_str,
-                    attempt: offer.attempt.clone(),
-                    reason: reason.clone(),
-                    decision_grant: offer.grant.clone(),
-                    facts: ImmutableOfferFacts::from_offer(offer),
-                },
-            );
-            return Err(RefusalDetail {
-                reason,
-                decision_grant: Some(offer.grant.clone()),
-            });
+            return Err(self.record_definitive_refusal(caller, offer, reason));
         }
 
+        let caller_str = caller.to_string();
         let local_host = ph.host.clone();
         let timeout_secs = ph.timeout_secs;
         let max_expires_at_ms = now_ms.saturating_add(timeout_secs.saturating_mul(1000));
@@ -592,6 +762,7 @@ impl PeerExecutorState {
                 max_expires_at_ms,
                 facts: ImmutableOfferFacts::from_offer(offer),
                 outcome: None,
+                restricted_job,
             },
         );
         Ok(Accepted {
