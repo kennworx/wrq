@@ -520,6 +520,86 @@ fn dispatch_rejects_missing_service_configs() {
             .map(String::as_str),
         Some("vm-saved")
     );
+
+    // resolve_coordinate_options loads PeerRuntimeConfig with [mgr] + [[peers]], rejects missing [mgr],
+    // and rejects combining iroh runner hosts with [[peers]] on one [mgr] identity.
+    let peer_pool = root.path().join("peer-pool.toml");
+    let friend_id = wrq_coordinator::IrohSecretKey::generate().public();
+    std::fs::write(
+        &peer_pool,
+        format!(
+            "[mgr]\nkey_file = \"mgr.key\"\n\
+             [[hosts]]\nname = \"h1\"\ncontext = \"local\"\nplatform = \"linux/amd64\"\n\
+             kinds = [\"container\"]\nconfig = \"host.toml\"\n\
+             [[peers]]\nname = \"friend\"\nid = \"{friend_id}\"\n\
+             max_cpus = 2\nmax_memory = \"2GiB\"\nkinds = [\"container\"]\n\
+             [peers.accept]\nprojects = [\"wrq\"]\njobs = [\"gate\"]\n"
+        ),
+    )
+    .unwrap();
+    let (_ppool, pquic, peer_cfg) = crate::client::resolve_coordinate_options(
+        root.path(),
+        Some(&peer_pool),
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(pquic.is_none());
+    let peer_cfg = peer_cfg.unwrap();
+    assert_eq!(peer_cfg.peers.len(), 1);
+    assert_eq!(peer_cfg.peers[0].name, "friend");
+
+    let peer_no_mgr = root.path().join("peer-no-mgr.toml");
+    std::fs::write(
+        &peer_no_mgr,
+        format!(
+            "[[hosts]]\nname = \"h1\"\ncontext = \"local\"\nplatform = \"linux/amd64\"\n\
+             kinds = [\"container\"]\nconfig = \"host.toml\"\n\
+             [[peers]]\nname = \"friend\"\nid = \"{friend_id}\"\n\
+             max_cpus = 2\nmax_memory = \"2GiB\"\nkinds = [\"container\"]\n\
+             [peers.accept]\nprojects = [\"wrq\"]\n"
+        ),
+    )
+    .unwrap();
+    let err = crate::client::resolve_coordinate_options(
+        root.path(),
+        Some(&peer_no_mgr),
+        None,
+        None,
+        None,
+        None,
+    )
+    .err()
+    .expect("missing [mgr] must fail");
+    assert!(err.to_string().contains("[mgr]"), "err: {err}");
+
+    let peer_conflict = root.path().join("peer-conflict.toml");
+    let runner_id = wrq_coordinator::IrohSecretKey::generate().public();
+    std::fs::write(
+        &peer_conflict,
+        format!(
+            "[mgr]\nkey_file = \"mgr.key\"\n\
+             [[hosts]]\nname = \"h1\"\ncontext = \"local\"\nendpoint_id = \"{runner_id}\"\nplatform = \"linux/amd64\"\n\
+             kinds = [\"container\"]\nconfig = \"host.toml\"\n\
+             [[peers]]\nname = \"friend\"\nid = \"{friend_id}\"\n\
+             max_cpus = 2\nmax_memory = \"2GiB\"\nkinds = [\"container\"]\n\
+             [peers.accept]\nprojects = [\"wrq\"]\n"
+        ),
+    )
+    .unwrap();
+    let err = crate::client::resolve_coordinate_options(
+        root.path(),
+        Some(&peer_conflict),
+        None,
+        None,
+        None,
+        Some("tok"),
+    )
+    .err()
+    .expect("iroh runner + peers conflict must fail");
+    assert!(err.to_string().contains("[[peers]]"), "err: {err}");
 }
 
 #[test]

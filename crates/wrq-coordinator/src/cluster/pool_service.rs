@@ -633,7 +633,7 @@ pub(crate) fn init_elastic_dry_run_from_hub<S: Store>(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal pool tick helper threading hub, reconciler, remotes, and tasks"
+    reason = "internal pool tick helper threading hub, reconciler, peer runtime, remotes, and tasks"
 )]
 fn sync_and_tick<S: Store>(
     hub: Option<&Arc<crate::runner_quic::QuicRunnerHub>>,
@@ -642,12 +642,16 @@ fn sync_and_tick<S: Store>(
     remotes: &mut Runners,
     tasks: &mut Tasks,
     elastic_reconciler: &mut crate::elastic_reconciler::ElasticReconciler,
+    peer_runtime: Option<&mut crate::peer_runtime::PeerRuntime>,
     now: u64,
 ) -> Result<()> {
     sync_hub_if_present(hub, coordinator, remotes, last_epoch)?;
     let result = tick(coordinator, remotes, tasks, now);
     coordinator.tick_elastic_dry_run(now);
     let _ = elastic_reconciler.poll_async(coordinator, hub, now);
+    if let Some(peer) = peer_runtime {
+        peer.tick(coordinator, now);
+    }
     result
 }
 
@@ -661,6 +665,26 @@ pub fn serve_pool_with_quic(
     quic: Option<QuicPoolOptions>,
     shutdown: &AtomicBool,
 ) -> Result<()> {
+    serve_pool_with_options(root, pool, grace_ms, limits, quic, None, shutdown)
+}
+
+/// Serve the global queue with optional QUIC/iroh runner hub and optional live `PeerLink` runtime.
+pub fn serve_pool_with_options(
+    root: &Path,
+    pool: wrq_core::Pool,
+    grace_ms: u64,
+    limits: ArchiveLimits,
+    quic: Option<QuicPoolOptions>,
+    peer: Option<crate::peer_runtime::PeerRuntimeConfig>,
+    shutdown: &AtomicBool,
+) -> Result<()> {
+    struct HubGuard(Arc<crate::runner_quic::QuicRunnerHub>);
+    impl Drop for HubGuard {
+        fn drop(&mut self) {
+            self.0.shutdown();
+        }
+    }
+
     fs::create_dir_all(root)?;
     let label = pool
         .hosts
@@ -672,10 +696,19 @@ pub fn serve_pool_with_quic(
         !pool.hosts.is_empty() || quic.is_some(),
         "pool requires at least one host or --listen-runners"
     );
+    anyhow::ensure!(
+        quic.as_ref().and_then(|q| q.iroh.as_ref()).is_none() || peer.is_none(),
+        "cannot start both iroh runner hub and peer runtime on the same coordinator"
+    );
     crate::service::name_tick();
-    let hub = quic.map(|opts| start_quic_hub(opts, &label)).transpose()?;
+    let hub = quic
+        .map(|opts| start_quic_hub(opts, &label).map(HubGuard))
+        .transpose()?;
+    let mut peer_runtime = peer
+        .map(crate::peer_runtime::PeerRuntime::start)
+        .transpose()?;
     let snapshots = crate::http::ListSnapshots::shared(&label);
-    let remotes = build_remotes(&pool, hub.as_ref());
+    let remotes = build_remotes(&pool, hub.as_ref().map(|guard| &guard.0));
     let history = crate::http_attempt_log::RemoteHistory::new(
         root.to_path_buf(),
         remotes.clone(),
@@ -694,7 +727,7 @@ pub fn serve_pool_with_quic(
     )?
     .with_auth(auth_config)?
     .with_replay(crate::replay_listener::configured()?)?;
-    let result = serve_inner(
+    let result = serve_inner_with_peer(
         root,
         pool,
         grace_ms,
@@ -702,14 +735,17 @@ pub fn serve_pool_with_quic(
         shutdown,
         Some(http),
         &remotes,
-        hub.clone(),
+        hub.as_ref().map(|guard| Arc::clone(&guard.0)),
+        peer_runtime.as_mut(),
     );
-    if let Some(hub) = hub {
-        hub.shutdown();
+    if let Some(mut peer) = peer_runtime {
+        peer.shutdown();
     }
+    drop(hub);
     result
 }
 
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "internal pool loop entry threading optional QUIC hub alongside existing test params"
@@ -720,9 +756,37 @@ pub(crate) fn serve_inner(
     grace_ms: u64,
     limits: ArchiveLimits,
     shutdown: &AtomicBool,
+    http: Option<crate::http::HttpServer>,
+    initial_remotes: &Runners,
+    quic_hub: Option<Arc<crate::runner_quic::QuicRunnerHub>>,
+) -> Result<()> {
+    serve_inner_with_peer(
+        root,
+        startup,
+        grace_ms,
+        limits,
+        shutdown,
+        http,
+        initial_remotes,
+        quic_hub,
+        None,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal pool loop entry threading optional QUIC hub and peer runtime"
+)]
+pub(crate) fn serve_inner_with_peer(
+    root: &Path,
+    startup: impl Into<ForgeStartup<wrq_core::Pool>>,
+    grace_ms: u64,
+    limits: ArchiveLimits,
+    shutdown: &AtomicBool,
     mut http: Option<crate::http::HttpServer>,
     initial_remotes: &Runners,
     quic_hub: Option<Arc<crate::runner_quic::QuicRunnerHub>>,
+    mut peer_runtime: Option<&mut crate::peer_runtime::PeerRuntime>,
 ) -> Result<()> {
     let mut remotes = initial_remotes.clone();
     let mut last_reg_epoch = 0u64;
@@ -818,6 +882,7 @@ pub(crate) fn serve_inner(
             &mut remotes,
             &mut tasks,
             &mut elastic_reconciler,
+            peer_runtime.as_deref_mut(),
             now,
         )?;
         crate::sample_store::maintain(

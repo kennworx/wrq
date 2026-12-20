@@ -154,7 +154,7 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
             auth_token,
         } => {
             let root = transport::root();
-            let (loaded_pool, quic) = resolve_coordinate_pool(
+            let (loaded_pool, quic, peer) = resolve_coordinate_options(
                 &root,
                 pool.as_deref(),
                 *listen_runners,
@@ -162,13 +162,14 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
                 auth_token_openbao.as_deref(),
                 auth_token.as_deref(),
             )?;
-            wrq_coordinator::serve_pool_with_quic(
+            wrq_coordinator::serve_pool_with_options(
                 &root,
                 loaded_pool,
                 transport::number("WRQ_RECONNECT_SECS", transport::LEASE_SECONDS)?
                     .saturating_mul(1000),
                 archive_limits(*archive_cap),
                 quic,
+                peer,
                 stop,
             )?;
             Ok(0)
@@ -292,6 +293,7 @@ pub(crate) fn resolve_host(flag: Option<&str>, default_local: bool) -> Result<St
     anyhow::bail!("runner requires --host or WRQ_HOST")
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_coordinate_pool(
     root: &Path,
     pool: Option<&Path>,
@@ -300,47 +302,85 @@ pub(crate) fn resolve_coordinate_pool(
     auth_token_openbao: Option<&str>,
     auth_token: Option<&str>,
 ) -> Result<(wrq_core::Pool, Option<wrq_coordinator::QuicPoolOptions>)> {
+    let (loaded_pool, quic, _) = resolve_coordinate_options(
+        root,
+        pool,
+        listen_runners,
+        auth_token_file,
+        auth_token_openbao,
+        auth_token,
+    )?;
+    Ok((loaded_pool, quic))
+}
+
+pub(crate) fn resolve_coordinate_options(
+    root: &Path,
+    pool: Option<&Path>,
+    listen_runners: Option<std::net::SocketAddr>,
+    auth_token_file: Option<&Path>,
+    auth_token_openbao: Option<&str>,
+    auth_token: Option<&str>,
+) -> Result<(
+    wrq_core::Pool,
+    Option<wrq_coordinator::QuicPoolOptions>,
+    Option<wrq_coordinator::PeerRuntimeConfig>,
+)> {
     let listen_addr = resolve_socket_addr(listen_runners, "WRQ_LISTEN_RUNNERS")?;
-    let (loaded_pool, iroh_pool) = match pool {
+    let (loaded_pool, iroh_pool, peer_cfg) = match pool {
         Some(path) => {
             let configured = wrq_coordinator::load_configured_pool(path)?;
             let needs_iroh =
                 !configured.host_identities.is_empty() || !configured.elastic_groups.is_empty();
-            let iroh = wrq_coordinator::load_mgr_secret_key(path, false)?
-                .filter(|_| needs_iroh)
-                .map(|secret_key| {
-                    let enrollment = if configured.elastic_groups.is_empty() {
-                        None
-                    } else {
-                        let initial = load_persisted_enrolled_hosts(root);
-                        let static_hosts = configured.pool.hosts.keys().cloned().collect();
-                        let audience = secret_key.public().to_string();
-                        Some(std::sync::Arc::new(
-                            wrq_coordinator::EnrollmentAuthority::new(
-                                configured.elastic_groups,
-                                static_hosts,
-                                std::sync::Arc::new(wrq_coordinator::GceJwtVerifier::new()),
-                                initial,
-                                audience,
-                            )
-                            .with_spill_order(configured.spill_order),
-                        ))
-                    };
-                    wrq_coordinator::IrohPoolOptions {
-                        secret_key,
-                        relay: configured.iroh_relay,
-                        host_identities: configured.host_identities,
-                        enrollment,
-                    }
-                });
-            (configured.pool, iroh)
+            let has_peers = !configured.peers.is_empty();
+            anyhow::ensure!(
+                !(needs_iroh && has_peers),
+                "pool cannot combine iroh runner hosts/[[elastic]] with [[peers]] on one [mgr] identity yet"
+            );
+            let secret_key = wrq_coordinator::load_mgr_secret_key(path, false)?;
+            let peer_cfg = if has_peers {
+                let key = secret_key
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("[[peers]] requires a [mgr] section"))?;
+                Some(wrq_coordinator::PeerRuntimeConfig::from_configured_pool(
+                    key,
+                    &configured,
+                ))
+            } else {
+                None
+            };
+            let iroh = secret_key.filter(|_| needs_iroh).map(|secret_key| {
+                let enrollment = if configured.elastic_groups.is_empty() {
+                    None
+                } else {
+                    let initial = load_persisted_enrolled_hosts(root);
+                    let static_hosts = configured.pool.hosts.keys().cloned().collect();
+                    let audience = secret_key.public().to_string();
+                    Some(std::sync::Arc::new(
+                        wrq_coordinator::EnrollmentAuthority::new(
+                            configured.elastic_groups,
+                            static_hosts,
+                            std::sync::Arc::new(wrq_coordinator::GceJwtVerifier::new()),
+                            initial,
+                            audience,
+                        )
+                        .with_spill_order(configured.spill_order),
+                    ))
+                };
+                wrq_coordinator::IrohPoolOptions {
+                    secret_key,
+                    relay: configured.iroh_relay,
+                    host_identities: configured.host_identities,
+                    enrollment,
+                }
+            });
+            (configured.pool, iroh, peer_cfg)
         }
         None => {
             anyhow::ensure!(
                 listen_addr.is_some(),
                 "coordinate requires --pool and/or --listen-runners"
             );
-            (wrq_core::Pool::empty(100), None)
+            (wrq_core::Pool::empty(100), None, None)
         }
     };
     let quic = if listen_addr.is_some() || iroh_pool.is_some() {
@@ -359,7 +399,7 @@ pub(crate) fn resolve_coordinate_pool(
     } else {
         None
     };
-    Ok((loaded_pool, quic))
+    Ok((loaded_pool, quic, peer_cfg))
 }
 
 fn load_persisted_enrolled_hosts(root: &Path) -> wrq_coordinator::EnrolledHosts {

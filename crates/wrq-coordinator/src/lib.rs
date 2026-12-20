@@ -115,6 +115,7 @@ pub(crate) use cluster::peer_owner;
 )]
 pub(crate) use cluster::peer_queue_sync;
 pub(crate) use cluster::peer_restricted;
+pub(crate) use cluster::peer_runtime;
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
@@ -1230,6 +1231,7 @@ pub use peer_restricted::{
     RestrictedIntakePolicy, RestrictedRefusal, MAX_RESTRICTED_ARGS, MAX_RESTRICTED_COMPOSE_BYTES,
     MAX_RESTRICTED_ENV_VARS, MAX_RESTRICTED_STRING_LEN, MAX_RESTRICTED_VOLUMES,
 };
+pub use peer_runtime::{PeerRuntime, PeerRuntimeConfig, PeerRuntimeEntry};
 pub use planner_bridge::{
     ordered_waiting_ids, plan_state, snapshot_machine_from_ledger, snapshot_machines,
     snapshot_waiting,
@@ -1239,7 +1241,9 @@ pub use pool_config::{
     mgr_id, ConfiguredPool, ElasticGroupConfig, IrohRelayConfig, Peer, SpillDestination,
     StealConfig,
 };
-pub use pool_service::{serve_pool, serve_pool_with_quic, IrohPoolOptions, QuicPoolOptions};
+pub use pool_service::{
+    serve_pool, serve_pool_with_options, serve_pool_with_quic, IrohPoolOptions, QuicPoolOptions,
+};
 pub use postgres_store::{
     PgExecutor, PgParam, PgWireClient, PostgresConfig, PostgresStore, POSTGRES_SCHEMA_SQL,
 };
