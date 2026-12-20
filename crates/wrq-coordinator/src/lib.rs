@@ -1217,8 +1217,8 @@ pub use peer_link::{
 };
 pub use peer_owner::{
     accept_peer_complete, settle_stolen_job_on_owner, ActivePeerAttempt, ClaimableJobMeta,
-    OwnerJobSyncPhase, OwnerJobSyncRecord, OwnerRenewalAction, PeerOwnerState, TimedOutPeerAttempt,
-    PEER_RENEW_INTERVAL_MS, PEER_TAKE_BACK_GRACE_MS,
+    OwnerJobSyncPhase, OwnerJobSyncRecord, OwnerRenewalAction, PeerCheckpointPin, PeerOwnerState,
+    TimedOutPeerAttempt, PEER_RENEW_INTERVAL_MS, PEER_TAKE_BACK_GRACE_MS,
 };
 pub use peer_queue_sync::{
     canonical_project_display, opaque_entry_id, OwnerQueueCandidate, PeerQueueCache,

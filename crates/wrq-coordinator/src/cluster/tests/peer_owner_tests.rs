@@ -843,13 +843,16 @@ fn edge_cases_policy_renewals_two_phase_complete_outcomes_and_config_validation(
             "o-paused",
             PeerOutcome::Paused,
             None,
-            Outcome::Error("peer execution paused".into()),
+            Outcome::Paused(wrq_runner::Pause::new(
+                wrq_runner::PauseKind::Requested,
+                "paused on peer",
+            )),
         ),
         (
             "o-unexpected",
             PeerOutcome::Unexpected,
             None,
-            Outcome::Error("peer unexpected outcome".into()),
+            Outcome::Unexpected,
         ),
     ];
     for (id, peer_outcome, exit_code, expected) in cases {

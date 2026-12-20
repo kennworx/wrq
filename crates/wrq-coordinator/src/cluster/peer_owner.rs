@@ -39,6 +39,10 @@ pub struct ClaimableJobMeta {
     pub job_selector: String,
 }
 
+fn default_peer_kind() -> PeerKind {
+    PeerKind::Container
+}
+
 /// Timed-out peer attempt retained for late pre-expiry `complete` reconciliation on reconnect.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimedOutPeerAttempt {
@@ -48,6 +52,12 @@ pub struct TimedOutPeerAttempt {
     pub attempt: Attempt,
     /// All grants issued by the owner for this attempt.
     pub issued_grants: Vec<Grant>,
+    /// Job kind of the timed-out attempt (used to preserve `tla`/`quint` checkpoint pins on late `Paused`).
+    #[serde(default = "default_peer_kind")]
+    pub kind: PeerKind,
+    /// Opaque executing host identity on the peer, if acceptance was confirmed before timeout.
+    #[serde(default)]
+    pub host_id: Option<String>,
 }
 
 /// Active peer hand-over details while a job is `Offered` or `Stolen`.
@@ -102,6 +112,15 @@ pub enum OwnerJobSyncPhase {
     },
 }
 
+/// Durable pin tying a paused `tla`/`quint` checkpoint to the stealing site and executing host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerCheckpointPin {
+    /// Authenticated peer `EndpointId` string holding the checkpoint.
+    pub peer_id: String,
+    /// Opaque executing host identity on `peer_id` where the checkpoint lives.
+    pub host_id: String,
+}
+
 /// Durable owner-side record for one job participating in peer work stealing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OwnerJobSyncRecord {
@@ -115,6 +134,9 @@ pub struct OwnerJobSyncRecord {
     /// Monotonic attempt epoch for fresh attempt IDs on re-steal.
     #[serde(default)]
     pub next_epoch: u64,
+    /// Executing peer/host pin for a paused `tla`/`quint` checkpoint (refuses migration elsewhere).
+    #[serde(default)]
+    pub checkpoint_pin: Option<PeerCheckpointPin>,
 }
 
 /// Outbound renewal action produced by [`PeerOwnerState::due_renewals`].
@@ -210,9 +232,17 @@ impl PeerOwnerState {
 
         let timeout_ms = meta.candidate.timeout_secs.saturating_mul(1000);
         let horizon = MAX_PEER_GRANT_AHEAD_MS.min(timeout_ms);
-        if !publisher.peer_can_steal_job(job_id, caller)
-            || meta.candidate.kind != PeerKind::Container
-            || meta.candidate.wait_secs < publisher.peer_after_secs()
+        let checkpoint_pin = self
+            .jobs
+            .get(job_id)
+            .and_then(|r| r.checkpoint_pin.as_ref());
+        let caller_str = caller.to_string();
+        let pinned_to_caller = checkpoint_pin.is_some_and(|pin| pin.peer_id == caller_str);
+        let pin_mismatch = checkpoint_pin.is_some_and(|pin| pin.peer_id != caller_str);
+        if (!pinned_to_caller && !publisher.peer_can_steal_job(job_id, caller))
+            || !publisher.allows_kind(&meta.candidate.kind)
+            || pin_mismatch
+            || (!pinned_to_caller && meta.candidate.wait_secs < publisher.peer_after_secs())
             || meta.candidate.held
             || meta.candidate.pinned
             || meta.candidate.privileged
@@ -278,6 +308,7 @@ impl PeerOwnerState {
                 phase: OwnerJobSyncPhase::Queued,
                 timed_out_attempts: Vec::new(),
                 next_epoch: 0,
+                checkpoint_pin: None,
             });
         record.next_epoch = next_epoch;
         record.phase = OwnerJobSyncPhase::Offered(Box::new(ActivePeerAttempt {
@@ -498,11 +529,73 @@ impl PeerOwnerState {
                 peer_id: active.peer_id.clone(),
                 attempt: active.attempt.clone(),
                 issued_grants: active.issued_grants.clone(),
+                kind: active.offer.kind.clone(),
+                host_id: active.host_id.clone(),
             });
             record.phase = OwnerJobSyncPhase::Queued;
             timed_out.push(record.job_id.clone());
         }
         timed_out
+    }
+
+    /// Whether `job_id` is allowed to start on an own local or elastic host (false while `Offered`
+    /// or `Stolen` on a peer, or while its unported `tla`/`quint` checkpoint is pinned to a peer).
+    #[must_use]
+    pub fn can_start_locally(&self, job_id: &str) -> bool {
+        self.jobs.get(job_id).is_none_or(|r| {
+            r.checkpoint_pin.is_none()
+                && !matches!(
+                    r.phase,
+                    OwnerJobSyncPhase::Offered(_) | OwnerJobSyncPhase::Stolen(_)
+                )
+        })
+    }
+
+    /// Route a paused `tla`/`quint` job whose checkpoint is pinned to a peer back to that peer
+    /// for resume, returning the pinned peer's `EndpointId` and configuring `publisher` to expose
+    /// the job exclusively to that peer.
+    pub fn resume_pinned_peer_job(
+        &mut self,
+        publisher: &mut PeerQueuePublisher,
+        job_id: &str,
+    ) -> Result<EndpointId> {
+        let record = self
+            .jobs
+            .get_mut(job_id)
+            .with_context(|| format!("unknown peer job `{job_id}` for pinned resume"))?;
+        let pin = record
+            .checkpoint_pin
+            .as_ref()
+            .with_context(|| format!("job `{job_id}` has no pinned peer checkpoint"))?;
+        ensure!(
+            matches!(
+                record.phase,
+                OwnerJobSyncPhase::Finished {
+                    outcome: PeerOutcome::Paused,
+                    ..
+                }
+            ),
+            "job `{job_id}` is not paused on a peer"
+        );
+        let peer_id = pin
+            .peer_id
+            .parse::<EndpointId>()
+            .context("invalid pinned peer EndpointId")?;
+        record.phase = OwnerJobSyncPhase::Queued;
+        publisher.pin_job_to_peer(job_id, peer_id);
+        Ok(peer_id)
+    }
+
+    /// Mark a job as started on an own local or elastic host (blocks competing claims with
+    /// `Started` and rejects any late peer `complete` pushes). Refuses if an unported checkpoint
+    /// is pinned to a peer site.
+    pub fn try_mark_started_locally(&mut self, job_id: &str) -> Result<()> {
+        ensure!(
+            self.can_start_locally(job_id),
+            "cannot start job `{job_id}` locally while pinned to or working on a peer"
+        );
+        self.mark_started_locally(job_id);
+        Ok(())
     }
 
     /// Mark a job as started on an own local or elastic host (blocks competing claims with
@@ -516,8 +609,9 @@ impl PeerOwnerState {
                 phase: OwnerJobSyncPhase::Queued,
                 timed_out_attempts: Vec::new(),
                 next_epoch: 0,
+                checkpoint_pin: None,
             });
-        if matches!(record.phase, OwnerJobSyncPhase::Queued) {
+        if matches!(record.phase, OwnerJobSyncPhase::Queued) && record.checkpoint_pin.is_none() {
             record.phase = OwnerJobSyncPhase::RunningOwn;
         }
     }
@@ -574,9 +668,46 @@ impl PeerOwnerState {
             );
         };
         if let Some(record) = self.jobs.get_mut(&job_id) {
-            if let OwnerJobSyncPhase::Stolen(active) = &record.phase {
-                blob_registry.revoke_archive(&active.attempt.attempt_id);
+            let caller_str = caller.to_string();
+            let mut next_pin = record.checkpoint_pin.clone();
+            match &record.phase {
+                OwnerJobSyncPhase::Stolen(active) => {
+                    blob_registry.revoke_archive(&active.attempt.attempt_id);
+                    if matches!(active.offer.kind, PeerKind::Tla | PeerKind::Quint) {
+                        next_pin = if req.outcome == PeerOutcome::Paused {
+                            Some(PeerCheckpointPin {
+                                peer_id: active.peer_id.clone(),
+                                host_id: active.host_id.clone().unwrap_or_default(),
+                            })
+                        } else {
+                            None
+                        };
+                    }
+                }
+                OwnerJobSyncPhase::Queued => {
+                    let matched = record.timed_out_attempts.iter().find(|old| {
+                        old.peer_id == caller_str
+                            && old.attempt == req.attempt
+                            && old.issued_grants.contains(&req.grant)
+                    });
+                    if let Some(old) = matched {
+                        if matches!(old.kind, PeerKind::Tla | PeerKind::Quint) {
+                            next_pin = if req.outcome == PeerOutcome::Paused {
+                                Some(PeerCheckpointPin {
+                                    peer_id: old.peer_id.clone(),
+                                    host_id: old.host_id.clone().unwrap_or_default(),
+                                })
+                            } else {
+                                None
+                            };
+                        }
+                    }
+                }
+                OwnerJobSyncPhase::Offered(_)
+                | OwnerJobSyncPhase::RunningOwn
+                | OwnerJobSyncPhase::Finished { .. } => {}
             }
+            record.checkpoint_pin = next_pin;
             record.phase = OwnerJobSyncPhase::Finished {
                 outcome: req.outcome.clone(),
                 exit_code: req.exit_code,
@@ -758,7 +889,10 @@ fn map_peer_outcome(outcome: &PeerOutcome, exit_code: Option<i32>) -> Outcome {
         PeerOutcome::Timeout => Outcome::Timeout,
         PeerOutcome::Cancelled => Outcome::Cancelled,
         PeerOutcome::Error => Outcome::Error("peer execution error".into()),
-        PeerOutcome::Paused => Outcome::Error("peer execution paused".into()),
-        PeerOutcome::Unexpected => Outcome::Error("peer unexpected outcome".into()),
+        PeerOutcome::Paused => Outcome::Paused(wrq_runner::Pause::new(
+            wrq_runner::PauseKind::Requested,
+            "paused on peer",
+        )),
+        PeerOutcome::Unexpected => Outcome::Unexpected,
     }
 }

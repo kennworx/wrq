@@ -34,6 +34,8 @@ pub struct PeerQueueSyncConfig {
     pub peer_queue_stale_secs: u64,
     /// Per-job failure count that excludes a peer from stealing that job.
     pub max_steal_failures_per_peer: u32,
+    /// Whether `tla` and `quint` model-check jobs may be offered to peers (P7; default false).
+    pub allow_model_checks: bool,
 }
 
 impl Default for PeerQueueSyncConfig {
@@ -42,6 +44,7 @@ impl Default for PeerQueueSyncConfig {
             peer_after_secs: DEFAULT_PEER_AFTER_SECS,
             peer_queue_stale_secs: DEFAULT_PEER_QUEUE_STALE_SECS,
             max_steal_failures_per_peer: DEFAULT_MAX_STEAL_FAILURES_PER_PEER,
+            allow_model_checks: false,
         }
     }
 }
@@ -144,6 +147,7 @@ pub struct PeerQueuePublisher {
     config: PeerQueueSyncConfig,
     peers: BTreeMap<EndpointId, PeerPublishState>,
     failures: BTreeMap<(String, EndpointId), u32>,
+    pinned_peers: BTreeMap<String, EndpointId>,
 }
 
 impl PeerQueuePublisher {
@@ -154,6 +158,7 @@ impl PeerQueuePublisher {
             config,
             peers: BTreeMap::new(),
             failures: BTreeMap::new(),
+            pinned_peers: BTreeMap::new(),
         }
     }
 
@@ -180,6 +185,31 @@ impl PeerQueuePublisher {
     #[must_use]
     pub const fn peer_after_secs(&self) -> u64 {
         self.config.peer_after_secs
+    }
+
+    /// Whether `kind` is allowed to leave this owner site under the current publisher config.
+    #[must_use]
+    pub const fn allows_kind(&self, kind: &PeerKind) -> bool {
+        match kind {
+            PeerKind::Container => true,
+            PeerKind::Tla | PeerKind::Quint => self.config.allow_model_checks,
+        }
+    }
+
+    /// Pin a checkpointed model-check job to `peer` so only that peer sees it on resume.
+    pub fn pin_job_to_peer(&mut self, job_id: &str, peer: EndpointId) {
+        self.pinned_peers.insert(job_id.to_owned(), peer);
+    }
+
+    /// Clear any peer checkpoint pin for `job_id` once it settles.
+    pub fn unpin_job(&mut self, job_id: &str) {
+        self.pinned_peers.remove(job_id);
+    }
+
+    /// Return the pinned peer for `job_id`, if its checkpoint lives on a specific peer site.
+    #[must_use]
+    pub fn pinned_peer(&self, job_id: &str) -> Option<EndpointId> {
+        self.pinned_peers.get(job_id).copied()
     }
 
     /// Whether `peer` is still below `max_steal_failures_per_peer` for `job_id`.
@@ -223,12 +253,26 @@ impl PeerQueuePublisher {
         let mut next_entries = BTreeMap::new();
         if !queue_held {
             for candidate in candidates {
+                let pinned_to_this_peer = self.pinned_peers.get(&candidate.job_id) == Some(&peer);
+                if self
+                    .pinned_peers
+                    .get(&candidate.job_id)
+                    .is_some_and(|pinned| *pinned != peer)
+                {
+                    continue;
+                }
                 let fail_count = self
                     .failures
                     .get(&(candidate.job_id.clone(), peer))
                     .copied()
                     .unwrap_or(0);
-                if !eligible_for_peer(candidate, policy, &self.config, fail_count) {
+                if !eligible_for_peer(
+                    candidate,
+                    policy,
+                    &self.config,
+                    fail_count,
+                    pinned_to_this_peer,
+                ) {
                     continue;
                 }
                 let entry_id = opaque_entry_id(peer, &candidate.job_id);
@@ -319,14 +363,19 @@ fn eligible_for_peer(
     policy: &PolicySummary,
     config: &PeerQueueSyncConfig,
     peer_failures: u32,
+    pinned_to_this_peer: bool,
 ) -> bool {
-    candidate.kind == PeerKind::Container
+    let kind_allowed = match candidate.kind {
+        PeerKind::Container => true,
+        PeerKind::Tla | PeerKind::Quint => config.allow_model_checks,
+    };
+    kind_allowed
         && !candidate.privileged
         && !candidate.requires_host_local
         && !candidate.pinned
         && !candidate.held
-        && candidate.wait_secs >= config.peer_after_secs
-        && peer_failures < config.max_steal_failures_per_peer
+        && (pinned_to_this_peer || candidate.wait_secs >= config.peer_after_secs)
+        && (pinned_to_this_peer || peer_failures < config.max_steal_failures_per_peer)
         && policy.kinds.contains(&candidate.kind)
         && policy.platforms.contains(&candidate.platform)
         && candidate.cpus <= policy.max_cpus

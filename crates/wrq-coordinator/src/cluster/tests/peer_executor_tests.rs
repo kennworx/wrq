@@ -300,6 +300,7 @@ fn placeholder_reserves_local_ledger_blocks_overcommit_and_enforces_timeouts_and
         max_timeout_secs: 1800,
         claim_timeout_secs: 30,
         priority: BTreeMap::new(),
+        allow_model_checks: false,
     };
     let owner = SecretKey::generate().public();
     let view = PeerQueueView {

@@ -239,6 +239,9 @@ pub struct PeerExecutorState {
     /// Durably retained pre-expiry completions keyed by `"{owner_id}:{attempt_id}"`.
     #[serde(default)]
     pub retained_completions: BTreeMap<String, RetainedCompletion>,
+    /// Local host pins for paused `tla`/`quint` checkpoints keyed by `"{owner_id}:{entry_id}"`.
+    #[serde(default)]
+    pub checkpoint_hosts: BTreeMap<String, String>,
 }
 
 fn attempt_key(owner: EndpointId, attempt: &Attempt) -> String {
@@ -293,6 +296,19 @@ pub fn select_steal_candidate_for_sandbox(
     )
 }
 
+fn checkpoint_key(owner_id: &str, entry_id: &str) -> String {
+    format!("{owner_id}:{entry_id}")
+}
+
+fn parse_steal_kind(kind: &str, allow_model_checks: bool) -> Option<(JobKind, PeerKind)> {
+    match kind {
+        "container" => Some((JobKind::Container, PeerKind::Container)),
+        "tla" if allow_model_checks => Some((JobKind::Tla, PeerKind::Tla)),
+        "quint" if allow_model_checks => Some((JobKind::Quint, PeerKind::Quint)),
+        _ => None,
+    }
+}
+
 fn select_steal_candidate_filtered(
     pool: &Pool,
     views: &[PeerQueueView],
@@ -310,20 +326,29 @@ fn select_steal_candidate_filtered(
             continue;
         }
         for entry in &view.entries {
-            if entry.kind != "container"
-                || entry.cpus == 0
+            let Some((job_kind, _)) = parse_steal_kind(&entry.kind, config.allow_model_checks)
+            else {
+                continue;
+            };
+            if sandbox_hosts.is_some() && job_kind != JobKind::Container {
+                continue;
+            }
+            if entry.cpus == 0
                 || entry.timeout_secs > config.max_timeout_secs
                 || active_steal_cpus.saturating_add(entry.cpus) > config.max_cpus
                 || executor.has_live_placeholder_for(&view.peer_id, &entry.entry_id)
             {
                 continue;
             }
+            let pinned_host = executor.checkpoint_host_for(&view.peer_id, &entry.entry_id);
             let Some(host) = find_fitting_steal_host(
                 pool,
+                job_kind,
                 &entry.platform,
                 entry.cpus,
                 entry.memory_mib,
                 sandbox_hosts,
+                pinned_host,
             ) else {
                 continue;
             };
@@ -355,14 +380,19 @@ fn select_steal_candidate_filtered(
 
 fn find_fitting_steal_host(
     pool: &Pool,
+    kind: JobKind,
     platform: &str,
     cpus: u32,
     memory_mib: u64,
     sandbox_hosts: Option<&BTreeSet<String>>,
+    pinned_host: Option<&str>,
 ) -> Option<String> {
-    pool.steal_eligible_hosts(JobKind::Container, platform, cpus, memory_mib)
+    pool.steal_eligible_hosts(kind, platform, cpus, memory_mib)
         .into_iter()
-        .find(|host| sandbox_hosts.is_none_or(|allowed| allowed.contains(host)))
+        .find(|host| {
+            sandbox_hosts.is_none_or(|allowed| allowed.contains(host))
+                && pinned_host.is_none_or(|pinned| pinned == host)
+        })
 }
 
 impl PeerExecutorState {
@@ -392,6 +422,15 @@ impl PeerExecutorState {
             .any(|ph| ph.stage.holds_capacity() && ph.peer_id == peer_id && ph.entry_id == entry_id)
     }
 
+    /// Return the local executing host pinned to a paused `tla`/`quint` checkpoint for
+    /// `(owner_id, entry_id)`, if any.
+    #[must_use]
+    pub fn checkpoint_host_for(&self, owner_id: &str, entry_id: &str) -> Option<&str> {
+        self.checkpoint_hosts
+            .get(&checkpoint_key(owner_id, entry_id))
+            .map(String::as_str)
+    }
+
     /// Reserve local host ledger capacity first and record a durable `Reserved` steal placeholder.
     pub fn reserve_placeholder(
         &mut self,
@@ -401,6 +440,14 @@ impl PeerExecutorState {
         placeholder_id: impl Into<String>,
     ) -> Option<StealPlaceholder> {
         let placeholder_id = placeholder_id.into();
+        let (job_kind, peer_kind) =
+            parse_steal_kind(&candidate.entry.kind, config.allow_model_checks)?;
+        if self
+            .checkpoint_host_for(&candidate.peer_id, &candidate.entry.entry_id)
+            .is_some_and(|pinned| pinned != candidate.host)
+        {
+            return None;
+        }
         if self.placeholders.contains_key(&placeholder_id)
             || candidate.entry.timeout_secs > config.max_timeout_secs
             || self
@@ -413,7 +460,7 @@ impl PeerExecutorState {
         let admission = pool.reserve_steal_placeholder(
             &candidate.host,
             &placeholder_id,
-            JobKind::Container,
+            job_kind,
             &candidate.entry.platform,
             candidate.entry.cpus,
             candidate.entry.memory_mib,
@@ -426,7 +473,7 @@ impl PeerExecutorState {
             project: candidate.entry.project.clone(),
             job_name: candidate.entry.job_name.clone(),
             branch: candidate.entry.branch.clone(),
-            kind: PeerKind::Container,
+            kind: peer_kind,
             platform: candidate.entry.platform.clone(),
             host: candidate.host.clone(),
             cpus: candidate.entry.cpus,
@@ -975,10 +1022,24 @@ impl PeerExecutorState {
         let ph_id = record.placeholder_id.clone();
         let local_host = record.local_host.clone();
         let grant = record.held_grant.clone();
+        let is_model_check = matches!(record.facts.kind, PeerKind::Tla | PeerKind::Quint);
 
         let _ = pool.release_steal_placeholder(&local_host, &ph_id);
-        if let Some(ph) = self.placeholders.get_mut(&ph_id) {
+        let entry_id = if let Some(ph) = self.placeholders.get_mut(&ph_id) {
             ph.stage = StealPlaceholderStage::Finished;
+            Some(ph.entry_id.clone())
+        } else {
+            None
+        };
+        if is_model_check {
+            if let Some(entry_id) = entry_id {
+                let ck = checkpoint_key(&owner.to_string(), &entry_id);
+                if outcome == PeerOutcome::Paused {
+                    self.checkpoint_hosts.insert(ck, local_host);
+                } else {
+                    self.checkpoint_hosts.remove(&ck);
+                }
+            }
         }
 
         let request = CompleteRequest {
@@ -1098,7 +1159,7 @@ fn handle_repeated_offer(
 }
 
 fn validate_new_offer(offer: &Offer, ph: &StealPlaceholder, now_ms: u64) -> Option<PeerReason> {
-    if offer.kind != PeerKind::Container {
+    if offer.kind != ph.kind {
         return Some(PeerReason::Unsupported);
     }
     if offer.source.privileged

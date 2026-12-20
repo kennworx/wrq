@@ -1660,10 +1660,11 @@ impl Pool {
             return None;
         }
         let job_id = Self::steal_placeholder_job_id(placeholder_id);
+        let size = matches!(kind, JobKind::Tla | JobKind::Quint).then_some(crate::Size::Small);
         let request = JobRequest {
             id: job_id.clone(),
             kind,
-            size: None,
+            size,
             cpus: Some(cpus),
             memory_mib: Some(memory_mib),
             priority: None,
@@ -1710,10 +1711,23 @@ impl Pool {
                     return false;
                 }
                 let config = host.ledger.config();
-                let held_cpus: usize = host.ledger.running().iter().map(Admission::cpu_count).sum();
-                let total_cpus = config.home(Side::General).len() + config.home(Side::Tla).len();
-                let free_cpus =
-                    u32::try_from(total_cpus.saturating_sub(held_cpus)).unwrap_or(u32::MAX);
+                let free_cpus = if matches!(kind, JobKind::Tla | JobKind::Quint) {
+                    let tla_home = config.home(Side::Tla);
+                    let busy_tla: BTreeSet<u32> = host
+                        .ledger
+                        .running()
+                        .iter()
+                        .flat_map(|a| a.cpus.iter().copied())
+                        .filter(|cpu| tla_home.contains(cpu))
+                        .collect();
+                    u32::try_from(tla_home.len().saturating_sub(busy_tla.len())).unwrap_or(u32::MAX)
+                } else {
+                    let held_cpus: usize =
+                        host.ledger.running().iter().map(Admission::cpu_count).sum();
+                    let total_cpus =
+                        config.home(Side::General).len() + config.home(Side::Tla).len();
+                    u32::try_from(total_cpus.saturating_sub(held_cpus)).unwrap_or(u32::MAX)
+                };
                 let free_mem = config
                     .usable_memory_mib()
                     .saturating_sub(host.ledger.held_memory_mib());

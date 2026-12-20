@@ -66,6 +66,8 @@ struct Config {
     #[serde(default)]
     steal_priority: BTreeMap<String, i32>,
     #[serde(default)]
+    peer_allow_model_checks: bool,
+    #[serde(default)]
     restricted_intake: bool,
     #[serde(default)]
     sandbox_hosts: Vec<String>,
@@ -100,6 +102,8 @@ pub struct StealConfig {
     pub claim_timeout_secs: u64,
     /// Optional per-project numeric stealing priority keyed by canonical project URL (default 0).
     pub priority: BTreeMap<String, i32>,
+    /// Whether this site opts into stealing `tla` and `quint` model-check jobs (P7; default false).
+    pub allow_model_checks: bool,
 }
 
 impl Default for StealConfig {
@@ -109,6 +113,7 @@ impl Default for StealConfig {
             max_timeout_secs: default_steal_max_timeout_secs(),
             claim_timeout_secs: default_steal_claim_timeout_secs(),
             priority: BTreeMap::new(),
+            allow_model_checks: false,
         }
     }
 }
@@ -521,12 +526,14 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
             max_timeout_secs: config.steal_max_timeout_secs,
             claim_timeout_secs: config.steal_claim_timeout_secs,
             priority: config.steal_priority,
+            allow_model_checks: config.peer_allow_model_checks,
         },
         spill_order: config.spill_order,
         peer_sync: crate::peer_queue_sync::PeerQueueSyncConfig {
             peer_after_secs: config.peer_after_secs,
             peer_queue_stale_secs: config.peer_queue_stale_secs,
             max_steal_failures_per_peer: config.max_steal_failures_per_peer,
+            allow_model_checks: config.peer_allow_model_checks,
         },
         restricted_intake: config.restricted_intake,
         sandbox_hosts,
