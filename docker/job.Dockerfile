@@ -1,8 +1,10 @@
 # The checkout action needs Node before a project's tools can be installed.
 FROM mirror.gcr.io/library/node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS node
 FROM mirror.gcr.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+ARG TARGETARCH
 ARG MISE_VERSION
 ARG MISE_SHA256
+ARG MISE_SHA256_ARM64
 ARG NODE_VERSION
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY docker/job-image/wrq-tools-install docker/job-image/wrq-tools-exec docker/job-image/wrq-tools-env /usr/local/bin/
@@ -22,8 +24,10 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     libxrandr2 xvfb fonts-noto-color-emoji fonts-unifont libfontconfig1 libfreetype6 \
     xfonts-scalable fonts-liberation fonts-ipafont-gothic fonts-wqy-zenhei \
     fonts-tlwg-loma-otf fonts-freefont-ttf \
- && curl -fsSL "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64.tar.gz" -o /tmp/mise.tar.gz \
- && echo "${MISE_SHA256}  /tmp/mise.tar.gz" | sha256sum -c - \
+ && mise_arch=$([ "$TARGETARCH" = "arm64" ] && echo arm64 || echo x64) \
+ && mise_sha=$([ "$TARGETARCH" = "arm64" ] && echo "${MISE_SHA256_ARM64}" || echo "${MISE_SHA256}") \
+ && curl -fsSL "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mise_arch}.tar.gz" -o /tmp/mise.tar.gz \
+ && echo "${mise_sha}  /tmp/mise.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/mise.tar.gz -C /usr/local/bin --strip-components=2 mise/bin/mise \
  && test "$(node --version)" = "v${NODE_VERSION}" \
  && mise --version && flock --version \
