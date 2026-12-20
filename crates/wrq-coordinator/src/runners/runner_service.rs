@@ -282,8 +282,26 @@ fn replay_runner_heartbeat(
 
 pub(crate) fn forward_to_runner_sock(sock_path: &Path, request_bytes: &[u8]) -> Result<Vec<u8>> {
     use std::io::Read as _;
+    #[derive(serde::Deserialize)]
+    struct VerbHeader {
+        verb: String,
+    }
+    ensure!(
+        !request_bytes.contains(&b'\n') && !request_bytes.contains(&b'\r'),
+        "runner request body must be a single line"
+    );
+    let header: VerbHeader = serde_json::from_slice(request_bytes)
+        .context("decode runner verb for local socket forward")?;
+    ensure!(
+        !header.verb.is_empty()
+            && header.verb.len() < 128
+            && !header.verb.bytes().any(|b| b.is_ascii_control()),
+        "invalid runner verb header"
+    );
     let mut stream = UnixStream::connect(sock_path)
         .with_context(|| format!("connect local runner socket {}", sock_path.display()))?;
+    stream.write_all(header.verb.as_bytes())?;
+    stream.write_all(b"\n")?;
     stream.write_all(request_bytes)?;
     stream.write_all(b"\n")?;
     stream.shutdown(Shutdown::Write)?;

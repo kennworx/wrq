@@ -17,7 +17,7 @@ use iroh::{Endpoint, EndpointAddr};
 use iroh_base::{EndpointId, SecretKey};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -156,6 +156,8 @@ pub struct PeerLink {
     endpoint: Endpoint,
     relay: IrohRelayConfig,
     allowlist: Arc<RwLock<BTreeSet<EndpointId>>>,
+    rpc_conns: Arc<RwLock<BTreeMap<EndpointId, iroh::endpoint::Connection>>>,
+    blob_conns: Arc<RwLock<BTreeMap<EndpointId, iroh::endpoint::Connection>>>,
     blob_limits: PeerBlobLimits,
     stop: Arc<AtomicBool>,
 }
@@ -228,6 +230,8 @@ impl PeerLink {
             endpoint,
             relay,
             allowlist,
+            rpc_conns: Arc::new(RwLock::new(BTreeMap::new())),
+            blob_conns: Arc::new(RwLock::new(BTreeMap::new())),
             blob_limits,
             stop,
         })
@@ -424,24 +428,68 @@ impl PeerLink {
         let target = apply_custom_relay(peer, &self.relay);
         let peer_id = target.id;
         let limits = self.blob_limits;
-        let connection = tokio::time::timeout(
+        let (mut send, mut recv, conn) = tokio::time::timeout(
             PEER_BLOB_CONNECT_TIMEOUT,
-            self.endpoint.connect(target, PEER_BLOB_ALPN),
+            self.open_peer_stream(&self.blob_conns, target, PEER_BLOB_ALPN, "wrq/peer-blob/1"),
         )
         .await
-        .context("peer blob connect timed out")?
-        .with_context(|| format!("connect peer `{peer_id}` on wrq/peer-blob/1"))?;
-        let (mut send, mut recv) = connection.open_bi().await?;
-        let verified =
+        .context("peer blob connect timed out")??;
+        let result =
             fetch_verified_blob_over_stream(&mut send, &mut recv, &req, limits, dest_dir).await;
-        connection.close(0u32.into(), b"done");
-        verified
+        if result.is_err() {
+            evict_peer_conn(&self.blob_conns, peer_id, conn.stable_id());
+        }
+        result
     }
 
-    /// Close the peer endpoint and stop accepting connections.
+    /// Close the peer endpoint, drop cached peer connections, and stop accepting connections.
     pub async fn shutdown(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.rpc_conns
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.blob_conns
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         self.endpoint.close().await;
+    }
+
+    async fn open_peer_stream(
+        &self,
+        pool: &RwLock<BTreeMap<EndpointId, iroh::endpoint::Connection>>,
+        target: EndpointAddr,
+        alpn: &'static [u8],
+        alpn_name: &str,
+    ) -> Result<(
+        iroh::endpoint::SendStream,
+        iroh::endpoint::RecvStream,
+        iroh::endpoint::Connection,
+    )> {
+        let peer_id = target.id;
+        let cached = pool
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&peer_id)
+            .filter(|conn| conn.close_reason().is_none())
+            .cloned();
+        if let Some(conn) = cached {
+            if let Ok((send, recv)) = conn.open_bi().await {
+                return Ok((send, recv, conn));
+            }
+            evict_peer_conn(pool, peer_id, conn.stable_id());
+        }
+        let conn = self
+            .endpoint
+            .connect(target, alpn)
+            .await
+            .with_context(|| format!("connect peer `{peer_id}` on {alpn_name}"))?;
+        let (send, recv) = conn.open_bi().await?;
+        pool.write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(peer_id, conn.clone());
+        Ok((send, recv, conn))
     }
 
     async fn round_trip(
@@ -463,21 +511,47 @@ impl PeerLink {
         );
         let target = apply_custom_relay(peer, &self.relay);
         let peer_id = target.id;
-        let result = tokio::time::timeout(PEER_RPC_TIMEOUT, async {
-            let connection = self
-                .endpoint
-                .connect(target, PEER_ALPN)
-                .await
-                .with_context(|| format!("connect peer `{peer_id}` on wrq/peer/1"))?;
-            let (mut send, mut recv) = connection.open_bi().await?;
+        let (mut send, mut recv, conn) = tokio::time::timeout(
+            PEER_RPC_TIMEOUT,
+            self.open_peer_stream(&self.rpc_conns, target, PEER_ALPN, "wrq/peer/1"),
+        )
+        .await
+        .context("peer RPC timed out")??;
+        let io_res = tokio::time::timeout(PEER_RPC_TIMEOUT, async {
             write_peer_frame(&mut send, request).await?;
             send.finish()?;
             let reply: PeerRpcReply = read_peer_frame(&mut recv).await?;
-            connection.close(0u32.into(), b"done");
             Ok::<_, anyhow::Error>(reply)
         })
         .await;
-        result.context("peer RPC timed out")?
+        let result = io_res.context("peer RPC timed out").and_then(|res| res);
+        if result.is_err() {
+            evict_peer_conn(&self.rpc_conns, peer_id, conn.stable_id());
+        }
+        result
+    }
+}
+
+fn evict_peer_conn(
+    pool: &RwLock<BTreeMap<EndpointId, iroh::endpoint::Connection>>,
+    peer_id: EndpointId,
+    stable_id: usize,
+) {
+    let removed = {
+        let mut guard = pool
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .get(&peer_id)
+            .is_some_and(|conn| conn.stable_id() == stable_id)
+        {
+            guard.remove(&peer_id)
+        } else {
+            None
+        }
+    };
+    if let Some(conn) = removed {
+        conn.close(0u32.into(), b"evict");
     }
 }
 

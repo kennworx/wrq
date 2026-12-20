@@ -403,7 +403,7 @@ async fn live_iroh_peer_link_syncs_read_only_queue_without_leaking_local_metadat
     .await
     .unwrap();
     let peer_link = PeerLink::bind(
-        key_peer,
+        key_peer.clone(),
         IrohRelayConfig::Disabled,
         BTreeSet::from([id_owner]),
         peer_handler,
@@ -495,8 +495,33 @@ async fn live_iroh_peer_link_syncs_read_only_queue_without_leaking_local_metadat
         id_nameless.to_string()
     );
 
-    owner_link.shutdown().await;
+    // Peer restart: cached connection is evicted and caller transparently reconnects.
     peer_link.shutdown().await;
+    let peer_handler_restarted = Arc::new(ReadOnlyPeerHandler::new(
+        BTreeMap::from([(id_owner, peer_policy())]),
+        BTreeMap::from([(id_owner, "owner-site".to_owned())]),
+        Arc::clone(&peer_cache),
+        Arc::new({
+            let c = Arc::clone(&clock);
+            move || c.load(Ordering::SeqCst)
+        }),
+    ));
+    let peer_link_restarted = PeerLink::bind(
+        key_peer,
+        IrohRelayConfig::Disabled,
+        BTreeSet::from([id_owner]),
+        peer_handler_restarted,
+    )
+    .await
+    .unwrap();
+    let restarted_policy = owner_link
+        .call_policy(peer_link_restarted.addr())
+        .await
+        .unwrap();
+    assert_eq!(restarted_policy.max_cpus, 4);
+
+    owner_link.shutdown().await;
+    peer_link_restarted.shutdown().await;
 }
 
 #[test]

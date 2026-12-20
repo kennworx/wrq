@@ -190,8 +190,16 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
     let listener = UnixListener::bind(&sock_path).unwrap();
     listener.set_nonblocking(true).unwrap();
 
-    // Direct error path when socket does not exist.
-    assert!(forward_to_runner_sock(&dir.path().join("missing.sock"), b"{}").is_err());
+    // Direct error paths: missing socket, missing verb, empty/oversized/control-char verb, multiline body.
+    assert!(
+        forward_to_runner_sock(&dir.path().join("missing.sock"), b"{\"verb\":\"ping\"}").is_err()
+    );
+    assert!(forward_to_runner_sock(&sock_path, b"{}").is_err());
+    assert!(forward_to_runner_sock(&sock_path, b"{\"verb\":\"\"}").is_err());
+    assert!(forward_to_runner_sock(&sock_path, b"{\"verb\":\"ping\\nforged\"}").is_err());
+    assert!(forward_to_runner_sock(&sock_path, b"{\"verb\":\"ping\"}\n").is_err());
+    let long_verb = format!("{{\"verb\":\"{}\"}}", "a".repeat(128));
+    assert!(forward_to_runner_sock(&sock_path, long_verb.as_bytes()).is_err());
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_sock = Arc::clone(&stop);
@@ -199,9 +207,13 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
         while !stop_sock.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let mut line = String::new();
+                    let mut verb_line = String::new();
+                    let mut body_line = String::new();
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
-                    let _ = reader.read_line(&mut line);
+                    let _ = reader.read_line(&mut verb_line);
+                    let _ = reader.read_line(&mut body_line);
+                    let body: serde_json::Value = serde_json::from_str(&body_line).unwrap();
+                    assert_eq!(body["verb"].as_str(), Some(verb_line.trim_end()));
                     let reply = RunnerReply {
                         version: wrq_core::PROTOCOL_VERSION,
                         host: Some("node-q".into()),

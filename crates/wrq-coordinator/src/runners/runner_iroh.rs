@@ -140,6 +140,14 @@ pub(crate) fn apply_custom_relay(target: EndpointAddr, relay: &IrohRelayConfig) 
     target
 }
 
+pub(crate) fn custom_relay_map(url: iroh_base::RelayUrl, token: Option<&str>) -> RelayMap {
+    let map = RelayMap::from_iter([url]);
+    match token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => map.with_auth_token(t.to_owned()),
+        None => map,
+    }
+}
+
 pub(crate) fn build_iroh_endpoint_with_alpns(
     secret_key: SecretKey,
     relay: IrohRelayConfig,
@@ -148,7 +156,9 @@ pub(crate) fn build_iroh_endpoint_with_alpns(
     let builder = match relay {
         IrohRelayConfig::Default => Endpoint::builder(presets::N0).relay_mode(RelayMode::Default),
         IrohRelayConfig::Custom(url) => {
-            Endpoint::builder(presets::N0).relay_mode(RelayMode::Custom(RelayMap::from_iter([url])))
+            let token = std::env::var("WRQ_IROH_RELAY_TOKEN").ok();
+            let map = custom_relay_map(url, token.as_deref());
+            Endpoint::builder(presets::N0).relay_mode(RelayMode::Custom(map))
         }
         IrohRelayConfig::Disabled => {
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)

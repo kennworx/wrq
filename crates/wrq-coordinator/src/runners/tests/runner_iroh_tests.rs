@@ -488,6 +488,23 @@ fn iroh_bridge_and_pool_config_round_trip() {
         IrohRelayConfig::Disabled
     );
     assert!(matches!(custom_relay, IrohRelayConfig::Custom(_)));
+    if let IrohRelayConfig::Custom(url) = &custom_relay {
+        let with_tok = crate::runner_iroh::custom_relay_map(url.clone(), Some("  abc123  "));
+        let blank_tok = crate::runner_iroh::custom_relay_map(url.clone(), Some("   "));
+        let no_tok = crate::runner_iroh::custom_relay_map(url.clone(), None);
+        assert_eq!(
+            with_tok
+                .get(url)
+                .and_then(|c| c.auth_token.clone())
+                .as_deref(),
+            Some("abc123")
+        );
+        assert!(blank_tok
+            .get(url)
+            .and_then(|c| c.auth_token.clone())
+            .is_none());
+        assert!(no_tok.get(url).and_then(|c| c.auth_token.clone()).is_none());
+    }
     assert!(IrohRelayConfig::parse("not a url :::").is_err());
 
     let host_toml = dir.path().join("host.toml");
