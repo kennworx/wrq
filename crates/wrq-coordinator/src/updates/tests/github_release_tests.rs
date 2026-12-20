@@ -2,8 +2,9 @@
 
 use crate::{
     github_release::{
-        candidate_release, check_release, github_repo_api, lookup_sha256, normalize_tar_path,
-        server_bundle_name, stage_release_candidate, stage_release_candidate_for_arch,
+        candidate_release, check_release, github_repo_api, http_get_asset, lookup_sha256,
+        normalize_tar_path, server_bundle_name, stage_release_candidate,
+        stage_release_candidate_for_arch,
     },
     update_check::{Check, Gate},
     SqliteStore, Trigger, VersionBuild,
@@ -538,4 +539,107 @@ fn github_release_rejects_unsafe_tar_and_broken_binary() {
             .to_string();
         assert!(err.contains(expected), "{slug}: {err}");
     }
+}
+
+fn read_http_request(stream: &std::net::TcpStream) -> String {
+    use std::io::{BufRead, BufReader};
+    let mut req = String::new();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+        req.push_str(&line);
+    }
+    req
+}
+
+fn serve_raw(listener: &std::net::TcpListener, head: &str, body: &[u8]) -> String {
+    let (mut stream, _) = listener.accept().unwrap();
+    let req = read_http_request(&stream);
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    req
+}
+
+#[test]
+fn http_get_asset_resumes_truncated_downloads_with_range_and_validates_headers() {
+    use std::net::TcpListener;
+
+    let payload: Vec<u8> = (0..3000u32)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let total = payload.len();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let payload_bg = payload.clone();
+    let handle = thread::spawn(move || {
+        // 1. Resume: 503 transient -> 200 early EOF -> 206 short sub-range -> 206 complete.
+        let r0 = serve_raw(
+            &listener,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"",
+        );
+        assert!(r0.contains("Accept-Encoding: identity"), "{r0}");
+        let ok_head =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
+        let _ = serve_raw(&listener, &ok_head, &payload_bg[..1000]);
+        let r2 = serve_raw(
+            &listener,
+            &format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1000-1999/{total}\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n"),
+            &payload_bg[1000..2000],
+        );
+        assert!(r2.contains("Range: bytes=1000-"), "{r2}");
+        let r3 = serve_raw(
+            &listener,
+            &format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2000-{}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                total - 1,
+                total - 2000
+            ),
+            &payload_bg[2000..total],
+        );
+        assert!(r3.contains("Range: bytes=2000-"), "{r3}");
+        // 2. Bad Content-Range mismatch on 206 after truncated 200.
+        let _ = serve_raw(&listener, &ok_head, &payload_bg[..100]);
+        let _ = serve_raw(
+            &listener,
+            &format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/{total}\r\nContent-Length: 100\r\nConnection: close\r\n\r\n"),
+            b"",
+        );
+        // 3. Exhausted attempts when every chunk is truncated.
+        for _ in 0..8 {
+            let _ = serve_raw(&listener, &ok_head, &payload_bg[..10]);
+        }
+        // 4. Fatal 404 fails immediately on a single request without retrying.
+        let _ = serve_raw(
+            &listener,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"",
+        );
+    });
+
+    let url = format!("http://{addr}/asset.tar.gz");
+    assert_eq!(
+        http_get_asset(&url, Duration::from_secs(5), total + 1024).unwrap(),
+        payload
+    );
+    let bad_range = http_get_asset(&url, Duration::from_secs(5), total + 1024)
+        .unwrap_err()
+        .to_string();
+    assert!(bad_range.contains("Content-Range"), "{bad_range}");
+    let truncated = http_get_asset(&url, Duration::from_secs(5), total + 1024)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        truncated.contains("closed before all bytes") || truncated.contains("truncated"),
+        "{truncated}"
+    );
+    let not_found = http_get_asset(&url, Duration::from_secs(5), total + 1024)
+        .unwrap_err()
+        .to_string();
+    assert!(not_found.contains("404"), "{not_found}");
+    handle.join().unwrap();
 }

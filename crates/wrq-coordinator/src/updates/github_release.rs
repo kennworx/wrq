@@ -24,6 +24,7 @@ const CHECKSUMS_CAP_BYTES: usize = 65_536;
 const BUNDLE_CAP_BYTES: usize = 256 * 1024 * 1024;
 const UNPACK_CAP_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ASSET_REDIRECTS: usize = 5;
+const MAX_DOWNLOAD_ATTEMPTS: usize = 8;
 const API_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -125,37 +126,154 @@ fn http_get_json(url: &str, token_file: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn http_get_asset(url: &str, timeout: Duration, cap: usize) -> Result<Vec<u8>> {
+enum OpenAssetError {
+    Transient(anyhow::Error),
+    Fatal(anyhow::Error),
+}
+
+fn open_asset_response(
+    agent: &ureq::Agent,
+    initial: &Url,
+    offset: usize,
+) -> std::result::Result<ureq::Response, OpenAssetError> {
+    let mut current = initial.clone();
+    for _ in 0..=MAX_ASSET_REDIRECTS {
+        let mut req = agent
+            .get(current.as_str())
+            .set("User-Agent", "wrq")
+            .set("Accept", "application/octet-stream")
+            .set("Accept-Encoding", "identity");
+        if offset > 0 {
+            req = req.set("Range", &format!("bytes={offset}-"));
+        }
+        let response = match req.call() {
+            Ok(response) => response,
+            Err(ureq::Error::Status(code, _)) if (500..600).contains(&code) => {
+                return Err(OpenAssetError::Transient(anyhow!(
+                    "GitHub asset download returned HTTP {code} for {current}"
+                )));
+            }
+            Err(ureq::Error::Transport(error)) => {
+                return Err(OpenAssetError::Transient(anyhow!(
+                    "GitHub asset download failed for {current}: {error}"
+                )));
+            }
+            Err(error) => {
+                return Err(OpenAssetError::Fatal(anyhow!(
+                    "GitHub asset download failed for {current}: {error}"
+                )));
+            }
+        };
+        if matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .header("location")
+                .context("GitHub asset redirect missing Location header")
+                .map_err(OpenAssetError::Fatal)?;
+            let next = current
+                .join(location)
+                .with_context(|| format!("invalid redirect Location {location:?}"))
+                .map_err(OpenAssetError::Fatal)?;
+            current = validate_https_url(next.as_str()).map_err(OpenAssetError::Fatal)?;
+            continue;
+        }
+        return Ok(response);
+    }
+    Err(OpenAssetError::Fatal(anyhow!(
+        "GitHub asset download exceeded {MAX_ASSET_REDIRECTS} redirects for {current}"
+    )))
+}
+
+fn validate_asset_status(
+    response: &ureq::Response,
+    url: &Url,
+    body: &mut Vec<u8>,
+    expected_total: &mut Option<usize>,
+    cap: usize,
+) -> Result<()> {
+    match response.status() {
+        200 => {
+            body.clear();
+            *expected_total = response
+                .header("content-length")
+                .and_then(|v| v.parse::<usize>().ok());
+            if let Some(total) = *expected_total {
+                ensure!(total <= cap, "GitHub response exceeds {cap} bytes");
+            }
+            Ok(())
+        }
+        206 => {
+            let offset = body.len();
+            ensure!(offset > 0, "unexpected HTTP 206 without Range request");
+            let range = response
+                .header("content-range")
+                .context("GitHub partial asset response missing Content-Range")?;
+            let prefix = format!("bytes {offset}-");
+            ensure!(
+                range.starts_with(&prefix),
+                "GitHub partial asset Content-Range {range:?} does not start at {offset}"
+            );
+            if let Some(total) = *expected_total {
+                let suffix = format!("/{total}");
+                ensure!(
+                    range.ends_with(&suffix),
+                    "GitHub partial asset Content-Range {range:?} total mismatch (expected {total})"
+                );
+            }
+            Ok(())
+        }
+        status => bail!("GitHub asset download returned HTTP {status} for {url}"),
+    }
+}
+
+/// Download a release asset with bounded size, following HTTPS redirects and resuming truncated
+/// transfers with HTTP `Range` requests.
+pub(crate) fn http_get_asset(url: &str, timeout: Duration, cap: usize) -> Result<Vec<u8>> {
     let agent = crate::http_tls::agent_builder()
         .redirects(0)
         .timeout(timeout)
         .build();
-    let mut current = validate_https_url(url)?;
-    for _ in 0..=MAX_ASSET_REDIRECTS {
-        let response = agent
-            .get(current.as_str())
-            .set("User-Agent", "wrq")
-            .set("Accept", "application/octet-stream")
-            .call()
-            .map_err(|error| anyhow!("GitHub asset download failed for {current}: {error}"))?;
-        let status = response.status();
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            let location = response
-                .header("location")
-                .context("GitHub asset redirect missing Location header")?;
-            let next = current
-                .join(location)
-                .with_context(|| format!("invalid redirect Location {location:?}"))?;
-            current = validate_https_url(next.as_str())?;
-            continue;
-        }
+    let initial = validate_https_url(url)?;
+    let mut body = Vec::new();
+    let mut expected_total = None;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let response = match open_asset_response(&agent, &initial, body.len()) {
+            Ok(response) => response,
+            Err(OpenAssetError::Transient(error)) if attempt < MAX_DOWNLOAD_ATTEMPTS => {
+                let _ = error;
+                continue;
+            }
+            Err(OpenAssetError::Transient(error) | OpenAssetError::Fatal(error)) => {
+                return Err(error);
+            }
+        };
+        validate_asset_status(&response, &initial, &mut body, &mut expected_total, cap)?;
+        let limit = cap.saturating_add(1).saturating_sub(body.len()) as u64;
+        let read_res = response.into_reader().take(limit).read_to_end(&mut body);
+        ensure!(body.len() <= cap, "GitHub response exceeds {cap} bytes");
         ensure!(
-            status == 200,
-            "GitHub asset download returned HTTP {status} for {current}"
+            expected_total.is_none_or(|total| body.len() <= total),
+            "GitHub asset download exceeded expected Content-Length"
         );
-        return read_capped(response, cap);
+        let incomplete = match read_res {
+            Ok(_) => expected_total
+                .filter(|&total| body.len() < total)
+                .map(|total| {
+                    anyhow!(
+                        "GitHub asset download truncated at {}/{total} bytes",
+                        body.len()
+                    )
+                }),
+            Err(error) => Some(error.into()),
+        };
+        let Some(error) = incomplete else {
+            return Ok(body);
+        };
+        if attempt >= MAX_DOWNLOAD_ATTEMPTS {
+            return Err(error);
+        }
     }
-    bail!("GitHub asset download exceeded {MAX_ASSET_REDIRECTS} redirects for {url}");
 }
 
 /// Resolve the latest GitHub Release tag, semver, commit SHA, and asset URLs.
