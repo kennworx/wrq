@@ -36,6 +36,7 @@ fn foreground_window_covers_delayed_submit_replay_and_last_renewal() {
         lease_window_ms: None,
         rerun_on_loss: false,
         critical: false,
+        no_cache: false,
         tla: None,
     }).unwrap();
     let worktree = submission.source.worktree.clone();

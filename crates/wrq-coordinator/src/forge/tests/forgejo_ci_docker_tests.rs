@@ -290,6 +290,7 @@ impl Service {
             lease_window_ms: None,
             rerun_on_loss: false,
             critical: false,
+            no_cache: false,
             tla: None,
         });
         self.call(&request);

@@ -258,6 +258,7 @@ fn submit(
         x_wrq_lease_window_ms: submission.lease_window_ms.map(|ms| ms.to_string()),
         x_wrq_rerun_on_loss: submission.rerun_on_loss.then(|| "true".into()),
         x_wrq_critical: submission.critical.then(|| "true".into()),
+        x_wrq_no_cache: submission.no_cache.then(|| "true".into()),
         body: wrq::client_submit::Form {
             archive: wrq_api::types::UploadFile {
                 filename: None,

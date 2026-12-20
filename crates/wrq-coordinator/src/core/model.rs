@@ -69,6 +69,9 @@ pub struct Submission {
     /// Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub critical: bool,
+    /// Bypass cached ended results and start a fresh attempt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_cache: bool,
     pub name: String,
     pub args: Vec<String>,
     pub archive: String,

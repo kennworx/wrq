@@ -229,6 +229,7 @@ fn container_submit(archive: String) -> Request {
         lease_window_ms: Some(1_320_500),
         rerun_on_loss: false,
         critical: false,
+        no_cache: false,
         tla: None,
     });
     input
@@ -272,6 +273,7 @@ fn model_submit_http_tla_and_quint() {
         let submission = input.submission.as_mut().unwrap();
         submission.job_file = if kind == "tla" { "[jobs.gate]\nkind='tla'\nspec='Spec'\ncfgs=['Spec.cfg']" } else { "[jobs.gate]\nkind='quint'\nmodel='model.qnt'\nmodule='M'\ninit='init'\nstep='step'\ninvariants=['Inv']" }.into();
         submission.args.clear();
+        submission.no_cache = kind == "tla" && size == Some(wrq_core::Size::Small);
         submission.tla = Some(wrq_core::TlaInput {
             configuration: "model file.cfg".into(),
             size,
@@ -299,6 +301,13 @@ fn model_submit_http_tla_and_quint() {
                 .headers()
                 .iter()
                 .any(|h| h.field.equiv("X-Wrq-Lease") && h.value.as_str() == "secret-lease"));
+            let expect_no_cache = kind == "tla" && size == Some(wrq_core::Size::Small);
+            assert_eq!(
+                req.headers()
+                    .iter()
+                    .any(|h| h.field.equiv("X-Wrq-No-Cache") && h.value.as_str() == "true"),
+                expect_no_cache
+            );
             let mut body = Vec::new();
             req.as_reader().read_to_end(&mut body).unwrap();
             assert!(body.windows(7).any(|bytes| bytes == b"archive"));

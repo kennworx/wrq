@@ -70,6 +70,7 @@ impl<S: Store> Coordinator<S> {
             job_file: job.job_file.clone(),
             rerun_on_loss: job.rerun_on_loss,
             critical: job.critical,
+            no_cache: false,
             args: job.args.clone(),
             archive: STANDARD.encode(archive),
             lease: None,

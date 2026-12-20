@@ -1137,6 +1137,7 @@ fn tla(command: &TlaCommand, out: &mut impl Write, stop: &AtomicBool) -> Result<
         TlaCommand::Runs(args) => return crate::history::runs(args, out),
         TlaCommand::Series { run } => return crate::history::series(run, out),
         TlaCommand::Trace { id, json } => return tla_trace_command(id, *json, out, stop),
+        TlaCommand::Check(args) => return tla_check_command(args, out, stop),
         TlaCommand::Resume { id, .. } => ("resume", id),
         TlaCommand::Pause { id, .. } => ("pause", id),
         TlaCommand::Freeze { id } => ("freeze", id),
@@ -2400,6 +2401,7 @@ fn prepare(args: &JobArgs, foreground: bool) -> Result<Vec<Submission>> {
         job_file: legacy_text.into_owned(),
         rerun_on_loss: file.rerun_on_loss(name)?,
         critical: args.critical,
+        no_cache: args.no_cache,
         name: name.to_owned(),
         args: args.args.clone(),
         archive: source::archive(
@@ -2789,6 +2791,55 @@ fn wait_command(
         write!(out, "{}", wrq_runner::format_tla_summary_text(&summary_val))?;
     }
     Ok(code)
+}
+
+fn resolve_check_source(spec: &Path, cwd: &Path) -> Result<wrq_coordinator::Source> {
+    let spec_dir = spec
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(cwd);
+    let mut source = source::identify(cwd)
+        .or_else(|_| source::identify(spec_dir))
+        .map(|(_, s)| s)
+        .unwrap_or_else(|_| {
+            let canonical =
+                std::fs::canonicalize(spec_dir).unwrap_or_else(|_| spec_dir.to_path_buf());
+            let project = canonical
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or("tla")
+                .to_owned();
+            wrq_coordinator::Source {
+                project,
+                worktree: canonical.display().to_string(),
+                agent: std::env::var("WRQ_AGENT").ok(),
+                branch: None,
+                repository: None,
+                owner: None,
+            }
+        });
+    let owner = config::effective()?.owner.value;
+    source.owner = (!owner.is_empty()).then_some(owner);
+    Ok(source)
+}
+
+fn tla_check_command(
+    args: &crate::cli::TlaCheckArgs,
+    out: &mut impl Write,
+    stop: &AtomicBool,
+) -> Result<u8> {
+    let cwd = std::env::current_dir()?;
+    let source = resolve_check_source(&args.spec, &cwd)?;
+    let submission = crate::tla::prepare_check(args, &source)?;
+    let id = submission.id.clone();
+    let mut request = Request::new("submit");
+    request.submission = Some(submission);
+    transport::call(&request)?;
+    if args.wait || args.summary {
+        return wait_command(&id, false, false, args.summary, args.json, out, stop);
+    }
+    writeln!(out, "{id}")?;
+    Ok(0)
 }
 
 fn tla_trace_command(id: &str, json: bool, out: &mut impl Write, stop: &AtomicBool) -> Result<u8> {

@@ -487,6 +487,7 @@ impl<S: Store> Coordinator<S> {
                     });
                 }
                 let reusable_ended = !unseeded_simulate
+                    && !submission.no_cache
                     && (matches!(job.outcome, Some(Outcome::Passed | Outcome::Unexpected))
                         || matches!(
                             job.outcome,

@@ -587,6 +587,45 @@ pub enum TlaCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Submit a standalone `<Spec.tla>` + `<Cfg.cfg>` check without writing a `.wrq.toml`.
+    Check(TlaCheckArgs),
+}
+
+/// Standalone TLA+ check arguments (`wrq tla check <Spec.tla> <Cfg.cfg>`).
+#[derive(Debug, PartialEq, Eq, clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "CLI flags")]
+pub struct TlaCheckArgs {
+    /// Path to the main `<Spec.tla>` module.
+    pub spec: PathBuf,
+    /// Path to the `<Cfg.cfg>` configuration file.
+    pub cfg: PathBuf,
+    /// Checker engine (`tlx` or `tlc`).
+    #[arg(long, value_parser = parse_engine)]
+    pub engine: Option<wrq_core::Engine>,
+    /// Initial TLA size (`small`, `medium`, or `big`).
+    #[arg(long, value_parser = parse_size)]
+    pub size: Option<wrq_core::Size>,
+    /// Running time cap, such as `30m` or `2h`.
+    #[arg(long)]
+    pub timeout: Option<wrq_core::Timeout>,
+    /// Extra files relative to the spec directory to bundle (repeatable).
+    #[arg(long = "extra-file")]
+    pub extra_files: Vec<PathBuf>,
+    /// Environment variables passed to the checker (`KEY=VAL`, repeatable).
+    #[arg(long = "env", value_name = "KEY=VAL")]
+    pub env: Vec<String>,
+    /// Bypass cached ended results and start a fresh attempt.
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Wait for the check to finish after submitting (prints verdict/logs).
+    #[arg(long)]
+    pub wait: bool,
+    /// Wait and print a compact structured summary instead of raw logs.
+    #[arg(long)]
+    pub summary: bool,
+    /// Emit `--summary` output as JSON.
+    #[arg(long, requires = "summary")]
+    pub json: bool,
 }
 
 /// Which runs of one job and configuration `wrq tla runs` lists.
@@ -625,6 +664,7 @@ pub struct RunsArgs {
 
 /// Named job selection; command arguments after -- are appended verbatim.
 #[derive(Debug, PartialEq, Eq, clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "CLI flags")]
 pub struct JobArgs {
     /// Job name in the job file.
     #[arg(required_unless_present = "from")]
@@ -654,9 +694,20 @@ pub struct JobArgs {
     /// reservations, and skip-ahead (checked against coordinator policy on arrival).
     #[arg(long)]
     pub critical: bool,
+    /// Bypass cached ended results and start a fresh attempt.
+    #[arg(long)]
+    pub no_cache: bool,
     /// Arguments appended to the job command.
     #[arg(last = true)]
     pub args: Vec<String>,
+}
+
+fn parse_engine(text: &str) -> Result<wrq_core::Engine, String> {
+    match text {
+        "tlx" => Ok(wrq_core::Engine::Tlx),
+        "tlc" => Ok(wrq_core::Engine::Tlc),
+        _ => Err("expected tlx or tlc".into()),
+    }
 }
 
 fn parse_size(text: &str) -> Result<wrq_core::Size, String> {

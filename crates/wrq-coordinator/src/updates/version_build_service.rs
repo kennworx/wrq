@@ -283,6 +283,7 @@ pub(crate) fn prepare(
         job_file: include_str!("../../../../.wrq.toml").into(),
         rerun_on_loss: false,
         critical: false,
+        no_cache: false,
         name: "runner-version".into(),
         args: build.args().map(str::to_owned).into(),
         archive: String::new(),

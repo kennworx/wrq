@@ -51,6 +51,7 @@ namespace Wrq;
   /** Minimum foreground lease window, including call headroom, in milliseconds. */ @header("X-Wrq-Lease-Window-Ms") leaseWindowMs?: uint64,
   /** Saved opt-in for rerun after fenced placement loss. */ @header("X-Wrq-Rerun-On-Loss") rerunOnLoss?: boolean,
   /** Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead; checked on arrival. */ @header("X-Wrq-Critical") critical?: boolean,
+  /** Bypass cached ended results and start a fresh attempt. */ @header("X-Wrq-No-Cache") noCache?: boolean,
   @multipartBody body: { archive: HttpPart<File<"application/gzip">>; job_file: HttpPart<string>; }
 ): ClientStatus;
 

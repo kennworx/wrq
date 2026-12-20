@@ -656,6 +656,7 @@ fn submit_rejects_wrong_media_and_corrupt_archive() {
             x_wrq_lease_window_ms: None,
             x_wrq_rerun_on_loss: None,
             x_wrq_critical: None,
+            x_wrq_no_cache: None,
             body: wrq_api::client::wrq::client_submit::Form {
                 archive: wrq_api::types::UploadFile {
                     filename: None,
@@ -723,6 +724,7 @@ fn submit_rejects_unbounded_or_invalid_metadata() {
             x_wrq_lease_window_ms: None,
             x_wrq_rerun_on_loss: None,
             x_wrq_critical: None,
+            x_wrq_no_cache: None,
             body: wrq_api::client::wrq::client_submit::Form {
                 archive: wrq_api::types::UploadFile {
                     filename: None,
@@ -779,6 +781,7 @@ fn model_submit_rejects_partial_or_mismatched_metadata() {
         x_wrq_lease_window_ms: None,
         x_wrq_rerun_on_loss: None,
         x_wrq_critical: None,
+        x_wrq_no_cache: None,
         body: wrq_api::client::wrq::client_submit::Form {
             archive: wrq_api::types::UploadFile {
                 filename: None,
@@ -850,6 +853,7 @@ fn generated_submit_matches_exec_and_retries() {
         x_wrq_lease_window_ms: submission.lease_window_ms.map(|ms| ms.to_string()),
         x_wrq_rerun_on_loss: submission.rerun_on_loss.then(|| "true".into()),
         x_wrq_critical: submission.critical.then(|| "true".into()),
+        x_wrq_no_cache: None,
         body: wrq_api::client::wrq::client_submit::Form {
             archive: wrq_api::types::UploadFile {
                 filename: None,

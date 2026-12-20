@@ -155,6 +155,13 @@ impl ClientSubmit for Api {
                         .transpose()
                         .map_err(|_error| bad())?
                         .unwrap_or_default(),
+                    no_cache: input
+                        .x_wrq_no_cache
+                        .as_deref()
+                        .map(str::parse)
+                        .transpose()
+                        .map_err(|_error| bad())?
+                        .unwrap_or_default(),
                     archive: STANDARD.encode(&input.body.archive.contents),
                     lease: input.x_wrq_lease,
                     lease_window_ms: input

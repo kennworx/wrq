@@ -629,7 +629,7 @@ fn client_ls_contract_matches_exec_response() {
 pub(crate) fn submission() -> Submission {
     Submission { id: "job-1".into(), source: Source { project: "test".into(), worktree: "/a".into(), agent: Some("agent".into()), branch: None, repository: None, owner: None, },
         job_file: "[jobs.gate]\nkind='container'\ncpus=1\nmemory='128MiB'\ntimeout='5s'\ncompose='compose.yml'\nservice='job'".into(),
-        name: "gate".into(), args: vec![], archive: crate::archive_tests::archive_files(&[("hello", "hello"), ("compose.yml", "services: {job: {}}")]), lease: Some("secret".into()), lease_window_ms: None, rerun_on_loss: false, critical: false, tla: None }
+        name: "gate".into(), args: vec![], archive: crate::archive_tests::archive_files(&[("hello", "hello"), ("compose.yml", "services: {job: {}}")]), lease: Some("secret".into()), lease_window_ms: None, rerun_on_loss: false, critical: false, no_cache: false, tla: None }
 }
 
 #[test]
@@ -751,6 +751,7 @@ pub(crate) fn tla_submission() -> Submission {
         lease_window_ms: None,
         rerun_on_loss: false,
         critical: false,
+        no_cache: false,
         tla: Some(wrq_core::TlaInput {
             configuration: "Spec.cfg".into(),
             size: None,
@@ -2274,6 +2275,7 @@ fn tla_extra_files_exit65_and_unseeded_simulate_cache_rules() {
         lease_window_ms: None,
         rerun_on_loss: false,
         critical: false,
+        no_cache: false,
         tla: Some(wrq_core::TlaInput {
             configuration: "Spec.cfg".into(),
             size: None,
@@ -2310,4 +2312,40 @@ fn tla_extra_files_exit65_and_unseeded_simulate_cache_rules() {
         Phase::Queued,
         "exit 65 parse error must not be cached"
     );
+}
+
+#[test]
+fn submission_no_cache_bypasses_ended_tla_cache() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let cfg = wrq_core::HostConfig::parse(
+        "[cpus]\ntla=[0,1,2,3]\ngeneral=[4,5]\n[memory]\ntotal='32GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'\n",
+    )
+    .unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut coord = Coordinator::open(store, dir.path().join("root"), cfg, 30_000).unwrap();
+
+    let mut sub = tla_submission();
+    let id = sub.id.clone();
+    let _ = coord.submit(&sub, 1_000).unwrap();
+
+    // While still live (Queued), even no_cache = true reuses the live job.
+    sub.no_cache = true;
+    let live = coord.submit(&sub, 1_200).unwrap();
+    assert_eq!(live.phase, Phase::Queued);
+    assert_eq!(live.attempt_number, 0);
+
+    sub.no_cache = false;
+    let _ = coord.cancel(&id, 1_500).unwrap();
+    let entry = coord.state.jobs.get_mut(&id).unwrap();
+    entry.phase = Phase::Ended;
+    entry.outcome = Some(Outcome::Passed);
+
+    // Without no_cache, returns cached Ended job.
+    let cached = coord.submit(&sub, 2_000).unwrap();
+    assert_eq!(cached.phase, Phase::Ended);
+
+    // With no_cache = true, starts a fresh Queued attempt.
+    sub.no_cache = true;
+    let fresh = coord.submit(&sub, 3_000).unwrap();
+    assert_eq!(fresh.phase, Phase::Queued);
 }
