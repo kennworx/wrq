@@ -19,6 +19,20 @@ impl JobEnv {
         let table = value.as_table().ok_or("env must be a string table")?;
         let mut env = BTreeMap::new();
         for (name, value) in table {
+            let value = value
+                .as_str()
+                .ok_or_else(|| format!("environment `{name}` must be a string without NUL"))?;
+            env.insert(name.clone(), value.to_owned());
+        }
+        let env = Self(env);
+        env.validate()?;
+        Ok(env)
+    }
+
+    /// Validate every variable name and value: `[A-Za-z_][A-Za-z0-9_]*`, no `WRQ_` prefix, no NUL
+    /// bytes, and no reserved Docker/process variables.
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in &self.0 {
             let valid = !name.is_empty()
                 && !name.starts_with("WRQ_")
                 && name.bytes().enumerate().all(|(i, b)| {
@@ -27,15 +41,21 @@ impl JobEnv {
             if !valid {
                 return Err(format!("invalid environment name `{name}`; use [A-Za-z_][A-Za-z0-9_]* without the reserved WRQ_ prefix"));
             }
-            let value = value
-                .as_str()
-                .filter(|v| !v.contains('\0'))
-                .ok_or_else(|| format!("environment `{name}` must be a string without NUL"))?;
-            env.insert(name.clone(), value.to_owned());
+            if value.contains('\0') {
+                return Err(format!("environment `{name}` must be a string without NUL"));
+            }
         }
-        let env = Self(env);
-        env.validate_process()?;
-        Ok(env)
+        self.validate_process()
+    }
+
+    /// Merge `overrides` on top of `self`, letting `overrides` win on duplicate keys.
+    #[must_use]
+    pub fn merge(&self, overrides: &Self) -> Self {
+        let mut merged = self.0.clone();
+        for (name, value) in &overrides.0 {
+            merged.insert(name.clone(), value.clone());
+        }
+        Self(merged)
     }
 
     /// Refuse names that change Docker's endpoint, configuration or executable selection.

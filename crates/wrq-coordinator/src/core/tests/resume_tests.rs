@@ -169,6 +169,7 @@ fn resume_preserves_checkpoint_and_identity_across_failed_start_and_restart() {
             cap_exhausted: true,
             cap_reason: None,
             pause_kind: None,
+            simulate_capped: false,
             tla: wrq_runner::TlaFacts::default(),
         }),
         oom_reason: None,

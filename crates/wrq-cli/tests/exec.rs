@@ -42,6 +42,10 @@ fn quint_preparation_completes_when_output_reader_is_blocked() {
         cap_secs: 2,
         disk_cap_bytes: None,
         identity: "tlx pinned; quint fork; apalache version".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     fs::write(
         root.join("exec.json"),
@@ -107,6 +111,10 @@ fn exec_enforces_cap_with_a_blocked_output_reader() {
         cap_secs: 1,
         disk_cap_bytes: None,
         identity: "tlx pinned".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     fs::write(
         root.join("exec.json"),
@@ -192,6 +200,10 @@ fn exec_checks_identity_and_records_child_status_for_both_engines() {
             cap_secs: 10,
             disk_cap_bytes: None,
             identity,
+            simulate: None,
+            continue_on_error: false,
+            coverage: None,
+            env: std::collections::BTreeMap::new(),
         };
         fs::write(
             root.join("exec.json"),

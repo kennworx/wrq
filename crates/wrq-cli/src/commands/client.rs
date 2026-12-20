@@ -2841,7 +2841,11 @@ pub(crate) fn job_explanation(job: &wrq_coordinator::Job, outcome: &Outcome) -> 
     }
 }
 
-fn explain_outcome(job: &wrq_coordinator::Job, outcome: &Outcome, reason: Option<&str>) -> String {
+pub(crate) fn explain_outcome(
+    job: &wrq_coordinator::Job,
+    outcome: &Outcome,
+    reason: Option<&str>,
+) -> String {
     if let (Outcome::Oom, Some(reason)) = (outcome, reason) {
         let cap = job
             .progress
@@ -2912,6 +2916,9 @@ fn explain_outcome(job: &wrq_coordinator::Job, outcome: &Outcome, reason: Option
                     },
                 );
             format!("unexpected result: expected {expected}; {observed} (exit 1)")
+        }
+        Outcome::Failed(wrq_runner::TLA_PARSE_ERROR_EXIT) if job.tla.is_some() => {
+            "parse or semantic error (exit 65)".into()
         }
         Outcome::Failed(code) => {
             let near_unfreeze = job

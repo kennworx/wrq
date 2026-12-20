@@ -4533,3 +4533,41 @@ fn resolve_host_and_socket_addr_support_flags_and_env() {
         .unwrap_err();
     assert!(crate::client::default_runner_platform().starts_with("linux/"));
 }
+
+#[test]
+fn explain_outcome_describes_tla_parse_error_exit_65() {
+    let mut job: wrq_coordinator::Job = serde_json::from_value(serde_json::json!({
+        "id": "j-parse-65",
+        "source": {
+            "project": "wrq",
+            "worktree": "/tmp/wt",
+            "agent": null,
+            "branch": null,
+            "repository": null,
+            "owner": null
+        },
+        "name": "model",
+        "job_file": "",
+        "args": [],
+        "tree": "/tmp/wt",
+        "phase": "Ended",
+        "outcome": { "Failed": 65 },
+        "submitted_ms": 1000,
+        "cpu_ids": [],
+        "attempt": null,
+        "fault": null,
+        "host": null,
+        "lease_until": 0,
+        "tla": {
+            "configuration": "Spec.cfg",
+            "size": null,
+            "identity": "tlc 1.8"
+        }
+    }))
+    .unwrap();
+    let msg = crate::client::explain_outcome(&job, &wrq_runner::Outcome::Failed(65), None);
+    assert_eq!(msg, "parse or semantic error (exit 65)");
+    job.tla = None;
+    let non_tla = crate::client::explain_outcome(&job, &wrq_runner::Outcome::Failed(65), None);
+    assert_eq!(non_tla, "failed (exit 65)");
+}

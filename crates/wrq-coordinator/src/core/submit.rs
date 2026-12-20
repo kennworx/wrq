@@ -126,10 +126,29 @@ impl<S: Store> Coordinator<S> {
                 None,
             )
         };
+        let unseeded_simulate = kind == Kind::Tla
+            && submission.tla.as_ref().is_some_and(|input| {
+                file.tla(&submission.name)
+                    .ok()
+                    .flatten()
+                    .and_then(|tla| {
+                        tla.cfgs
+                            .iter()
+                            .find(|cfg| cfg.name() == input.configuration)
+                            .map(|cfg| cfg.resolved_settings(tla))
+                    })
+                    .is_some_and(|settings| settings.simulate.is_some_and(|sim| sim.seed.is_none()))
+            });
         let replacing = matches!(intake, Intake::Replacement(_));
-        if let Some(result) =
-            self.restore_or_reuse(submission, kind, now, replacing, &job_file, rerun_on_loss)?
-        {
+        if let Some(result) = self.restore_or_reuse(
+            submission,
+            kind,
+            now,
+            replacing,
+            &job_file,
+            rerun_on_loss,
+            unseeded_simulate,
+        )? {
             return Ok(result);
         }
         let trusted = matches!(intake, Intake::Local(..));
@@ -275,6 +294,10 @@ impl<S: Store> Coordinator<S> {
         Ok((job, true))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal submit reuse helper carrying parsed submission flags"
+    )]
     fn restore_or_reuse(
         &mut self,
         submission: &Submission,
@@ -283,6 +306,7 @@ impl<S: Store> Coordinator<S> {
         replacing: bool,
         job_file: &str,
         rerun_on_loss: bool,
+        unseeded_simulate: bool,
     ) -> Result<Option<(Job, bool)>> {
         if matches!(kind, Kind::Tla | Kind::Quint) {
             self.load_previous_model_job(&submission.id)?;
@@ -290,7 +314,14 @@ impl<S: Store> Coordinator<S> {
         if replacing {
             return Ok(None);
         }
-        self.reusable(submission, kind, now, job_file, rerun_on_loss)
+        self.reusable(
+            submission,
+            kind,
+            now,
+            job_file,
+            rerun_on_loss,
+            unseeded_simulate,
+        )
     }
 
     fn intake_tree(
@@ -432,6 +463,7 @@ impl<S: Store> Coordinator<S> {
         now: u64,
         job_file: &str,
         rerun_on_loss: bool,
+        unseeded_simulate: bool,
     ) -> Result<Option<(Job, bool)>> {
         if let Some(job) = self.state.jobs.get_mut(&submission.id) {
             if matches!(kind, Kind::Tla | Kind::Quint) {
@@ -454,12 +486,13 @@ impl<S: Store> Coordinator<S> {
                         submitted_ms: Some(now),
                     });
                 }
-                if job.phase != Phase::Ended
-                    || matches!(
-                        job.outcome,
-                        Some(Outcome::Passed | Outcome::Unexpected | Outcome::Failed(_))
-                    )
-                {
+                let reusable_ended = !unseeded_simulate
+                    && (matches!(job.outcome, Some(Outcome::Passed | Outcome::Unexpected))
+                        || matches!(
+                            job.outcome,
+                            Some(Outcome::Failed(code)) if code != wrq_runner::TLA_PARSE_ERROR_EXIT
+                        ));
+                if job.phase != Phase::Ended || reusable_ended {
                     if job.phase != Phase::Ended && submission.lease.is_some() {
                         ensure!(
                             job.lease.is_none() || job.lease == submission.lease,
@@ -518,9 +551,9 @@ impl<S: Store> Coordinator<S> {
             .iter()
             .find(|cfg| cfg.name() == input.configuration)
             .context("configuration is not declared in the job file")?;
-        let (size, engine, _, _) = cfg.settings(job);
+        let resolved = cfg.resolved_settings(job);
         ensure!(
-            policy.identity(engine).as_deref() == Some(input.identity.as_str()),
+            policy.identity(resolved.engine).as_deref() == Some(input.identity.as_str()),
             "engine identity differs from the host; refresh capabilities and resubmit"
         );
         let contents = contents(
@@ -536,8 +569,20 @@ impl<S: Store> Coordinator<S> {
             contents.files().iter().any(|f| f.path == spec_path),
             "spec module is missing from the package"
         );
+        let declared_extra: std::collections::BTreeSet<String> = resolved
+            .extra_files
+            .iter()
+            .map(|rel| format!("model/{}", rel.to_string_lossy()))
+            .collect();
+        for expected_extra in &declared_extra {
+            ensure!(
+                contents.files().iter().any(|f| &f.path == expected_extra),
+                "declared extra_file is missing from the package: {expected_extra}"
+            );
+        }
         for file in contents.files() {
             let valid = file.path == "model/job.cfg"
+                || declared_extra.contains(&file.path)
                 || (std::path::Path::new(&file.path)
                     .extension()
                     .is_some_and(|ext| ext == "tla")
@@ -558,10 +603,11 @@ impl<S: Store> Coordinator<S> {
             .find(|f| f.path == "model/job.cfg")
             .context("package has no configuration")?;
         let expectation = wrq_core::tla_expectation(std::str::from_utf8(&configuration.bytes)?);
+        let identity_options = resolved.identity_options(&job.tlc_opts);
         let expected_id = wrq_core::tla_id(&wrq_core::tla_manifest(
             &job.spec,
             &contents,
-            &job.tlc_opts,
+            &identity_options,
             &input.identity,
         ));
         ensure!(
@@ -569,12 +615,12 @@ impl<S: Store> Coordinator<S> {
             "content id does not match TLA inputs"
         );
         Ok((
-            match input.size.or(size) {
+            match input.size.or(resolved.size) {
                 Some(size) => size,
                 None => self.start_size(submission)?,
             },
             expectation,
-            crate::history::RunTrack::of_package(&contents, &job.tlc_opts),
+            crate::history::RunTrack::of_package(&contents, &identity_options),
         ))
     }
 

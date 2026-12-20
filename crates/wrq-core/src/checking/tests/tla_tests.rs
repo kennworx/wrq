@@ -222,3 +222,144 @@ fn tlc_opts_is_part_of_the_content_id() {
     assert_eq!(id(&absent), id(&empty));
     assert_eq!(id(&one), id(&twice));
 }
+
+#[test]
+fn tla_extra_files_env_and_typed_tlc_options_validate_and_merge() {
+    let parsed = crate::JobFile::parse(
+        r#"
+        [jobs.trace]
+        kind = "tla"
+        spec = "Trace"
+        engine = "tlc"
+        extra_files = ["traces/common.ndjson"]
+        [jobs.trace.env]
+        SHARED = "1"
+        JSON = "traces/default.ndjson"
+        [jobs.trace.simulate]
+        depth = 50
+        num = 1000
+        seed = 42
+        [[jobs.trace.cfgs]]
+        name = "t1.cfg"
+        extra_files = ["traces/t1.ndjson"]
+        continue_on_error = true
+        coverage = 5
+        [jobs.trace.cfgs.env]
+        JSON = "traces/t1.ndjson"
+        "#,
+    )
+    .unwrap();
+    let job = parsed.tla("trace").unwrap().unwrap();
+    let resolved = job.cfgs[0].resolved_settings(job);
+    assert_eq!(
+        resolved.extra_files,
+        vec![
+            std::path::PathBuf::from("traces/common.ndjson"),
+            std::path::PathBuf::from("traces/t1.ndjson"),
+        ]
+    );
+    assert_eq!(
+        resolved.env.values().get("SHARED").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        resolved.env.values().get("JSON").map(String::as_str),
+        Some("traces/t1.ndjson")
+    );
+    assert_eq!(
+        resolved.simulate,
+        Some(crate::Simulate {
+            depth: Some(50),
+            num: Some(1000),
+            seed: Some(42),
+        })
+    );
+    assert!(resolved.continue_on_error);
+    assert_eq!(resolved.coverage, Some(5));
+    let opts = resolved.identity_options(&job.tlc_opts);
+    assert!(opts.iter().any(|o| o.starts_with("env:JSON:")));
+    assert!(opts.iter().any(|o| o.starts_with("simulate:")));
+    assert!(opts.iter().any(|o| o == "continue_on_error:true"));
+    assert!(opts.iter().any(|o| o == "coverage:5"));
+
+    // Reject unsupported TLC-only options on tlx with UnsupportedEngine.
+    for (field, snippet) in [
+        ("simulate", "simulate = { depth = 10 }"),
+        ("continue_on_error", "continue_on_error = true"),
+        ("coverage", "coverage = 1"),
+    ] {
+        let err = crate::JobFile::parse(&format!(
+            "[jobs.m]\nkind = \"tla\"\nspec = \"M\"\ncfgs = [\"m.cfg\"]\n{snippet}\n"
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                crate::JobFileError::UnsupportedEngine {
+                    field: f,
+                    engine: "tlx",
+                    suggestion: "tlc",
+                    ..
+                } if f == field
+            ),
+            "unexpected error for {field}: {err:?}"
+        );
+    }
+
+    // Reject unsafe extra_files, zero simulate bounds, and reserved env names (job-level & per-cfg).
+    for bad in [
+        "extra_files = [\"../escape.txt\"]",
+        "extra_files = [\"job.cfg\"]",
+        "extra_files = [\"Spec.tla\"]",
+        "engine = \"tlc\"\nsimulate = { depth = 0 }",
+        "engine = \"tlc\"\nsimulate = { num = 0 }",
+        "[jobs.m.env]\nWRQ_BAD = \"1\"",
+        "[jobs.m.env]\nDOCKER_CONTEXT = \"bad\"",
+        "[jobs.m.env]\nJAVA_TOOL_OPTIONS = \"-Xmx1g\"",
+        "[jobs.m.env]\nBAD_NUL = \"a\\u0000b\"",
+    ] {
+        let toml = format!("[jobs.m]\nkind = \"tla\"\nspec = \"M\"\ncfgs = [\"m.cfg\"]\n{bad}\n");
+        let _ = crate::JobFile::parse(&toml).unwrap_err();
+    }
+
+    // Per-cfg simulate field-level merge and per-cfg validation errors.
+    let merged = crate::JobFile::parse(
+        r#"
+        [jobs.sim]
+        kind = "tla"
+        spec = "M"
+        engine = "tlc"
+        simulate = { depth = 50, num = 1000 }
+        [[jobs.sim.cfgs]]
+        name = "s1.cfg"
+        simulate = { seed = 99 }
+        "#,
+    )
+    .unwrap();
+    let sim_job = merged.tla("sim").unwrap().unwrap();
+    let sim_res = sim_job.cfgs[0].resolved_settings(sim_job);
+    assert_eq!(
+        sim_res.simulate,
+        Some(crate::Simulate {
+            depth: Some(50),
+            num: Some(1000),
+            seed: Some(99),
+        })
+    );
+    for bad_cfg in [
+        "extra_files = [\"../bad\"]",
+        "simulate = { depth = 0 }",
+        "[jobs.m.cfgs.env]\nLD_PRELOAD = \"/tmp/x.so\"",
+    ] {
+        let toml = format!(
+            "[jobs.m]\nkind = \"tla\"\nspec = \"M\"\nengine = \"tlc\"\n[[jobs.m.cfgs]]\nname = \"m.cfg\"\n{bad_cfg}\n"
+        );
+        let _ = crate::JobFile::parse(&toml).unwrap_err();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let non_utf8 = std::path::Path::new(std::ffi::OsStr::from_bytes(b"bad-\xff"));
+        let _ = crate::tla::validate_extra_file(non_utf8).unwrap_err();
+    }
+}

@@ -122,6 +122,18 @@ pub struct ExecRequest {
     pub disk_cap_bytes: Option<u64>,
     /// Checker identity included in the content id.
     pub identity: String,
+    /// Optional TLC simulation parameters (`engine = "tlc"` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulate: Option<wrq_core::Simulate>,
+    /// Pass `-continue` to TLC (`engine = "tlc"` only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_on_error: bool,
+    /// Pass `-coverage <minutes>` to TLC (`engine = "tlc"` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<u32>,
+    /// Validated environment variables applied to the checker process.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 const fn autosymmetry_default() -> bool {
@@ -204,6 +216,9 @@ pub struct ExecFacts {
     /// kind was recorded, which read it from the reason's text.
     #[serde(default)]
     pub pause_kind: Option<crate::PauseKind>,
+    /// True when a TLC simulation run stopped cleanly at its time cap (not a checkpoint pause).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub simulate_capped: bool,
     /// Facts understood by the TLA kind.
     pub tla: TlaFacts,
 }
@@ -275,12 +290,13 @@ pub fn engine_command(
             args
         }
     };
-    args.extend([
-        "-metadir".into(),
-        scratch,
-        "-checkpoint".into(),
-        (checkpoint_interval(request.cap_secs).as_secs() / 60).to_string(),
-    ]);
+    args.extend(["-metadir".into(), scratch]);
+    if request.simulate.is_none() {
+        args.extend([
+            "-checkpoint".into(),
+            (checkpoint_interval(request.cap_secs).as_secs() / 60).to_string(),
+        ]);
+    }
     if request.engine == Engine::Tlx {
         args.push("-progress".into());
         if !request.autosymmetry {
@@ -289,6 +305,8 @@ pub fn engine_command(
         for lib in libs {
             args.extend(["-I".into(), lib.display().to_string()]);
         }
+    } else {
+        append_tlc_typed_args(request, &mut args);
     }
     if let Some(recovery) = &request.recovery {
         args.extend([
@@ -315,6 +333,27 @@ pub fn engine_command(
         .into(),
         args,
     )
+}
+
+fn append_tlc_typed_args(request: &ExecRequest, args: &mut Vec<String>) {
+    if let Some(sim) = request.simulate {
+        args.push("-simulate".into());
+        if let Some(num) = sim.num {
+            args.push(format!("num={num}"));
+        }
+        if let Some(depth) = sim.depth {
+            args.extend(["-depth".into(), depth.to_string()]);
+        }
+        if let Some(seed) = sim.seed {
+            args.extend(["-seed".into(), seed.to_string()]);
+        }
+    }
+    if request.continue_on_error {
+        args.push("-continue".into());
+    }
+    if let Some(minutes) = request.coverage {
+        args.extend(["-coverage".into(), minutes.to_string()]);
+    }
 }
 
 /// Run the packaged job in `root`, refusing a checker installation with a different identity.
@@ -415,6 +454,7 @@ fn exec_inner(root: &Path, engines: &Path, tlc_interval: Duration) -> std::io::R
                     )),
                     preparation_truncated,
                     None,
+                    false,
                 );
             }
             if !status.success() {
@@ -443,6 +483,7 @@ fn exec_inner(root: &Path, engines: &Path, tlc_interval: Duration) -> std::io::R
         Command::new(program)
     };
     command.args(args);
+    command.envs(&request.env);
     supervise_started(
         &request,
         root,
@@ -563,7 +604,7 @@ pub(crate) fn supervise_started(
     } else {
         None
     };
-    let mut tlc_snapshots = if request.engine == Engine::Tlc {
+    let mut tlc_snapshots = if request.engine == Engine::Tlc && request.simulate.is_none() {
         Some(
             crate::supervisor_tlc_snapshot::TlcSnapshots::start_with_interval(
                 &state,
@@ -695,7 +736,10 @@ pub(crate) fn supervise_started(
             }
             let grace_expired =
                 running >= cap && cap_reached.get_or_insert_with(Instant::now).elapsed() >= grace;
-            if running >= cap && (checkpointed || (request.engine == Engine::Tlx && grace_expired))
+            if running >= cap
+                && (request.simulate.is_some()
+                    || checkpointed
+                    || (request.engine == Engine::Tlx && grace_expired))
             {
                 if let Some(status) = child.try_wait()? {
                     break status;
@@ -759,6 +803,9 @@ pub(crate) fn supervise_started(
     } else {
         None
     };
+    let simulate_time_cap = request.simulate.is_some()
+        && disk_stop.is_none()
+        && stopped_by == Some(crate::PauseKind::Cap);
     write_facts(
         &state,
         status,
@@ -766,6 +813,7 @@ pub(crate) fn supervise_started(
         reason,
         forwarding.finish() || preparation_truncated,
         confirmed.as_ref(),
+        simulate_time_cap,
     )
 }
 
@@ -805,6 +853,7 @@ fn write_facts(
     cap: Option<(crate::PauseKind, String)>,
     output_truncated: bool,
     confirmed: Option<&Option<Snapshot>>,
+    simulate: bool,
 ) -> std::io::Result<()> {
     let reader = fs::File::open(state.join("engine.log"))?;
     let length = reader.metadata()?.len();
@@ -816,14 +865,16 @@ fn write_facts(
     } else {
         checkpoint(state)?
     };
+    let cap_exhausted = cap.is_some() && status.signal() == Some(9);
     let facts = ExecFacts {
         output_truncated,
         exit_status: status.code(),
         signal: status.signal(),
         elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-        cap_exhausted: cap.is_some() && status.signal() == Some(9),
+        cap_exhausted,
         pause_kind: cap.as_ref().map(|(kind, _)| *kind),
         cap_reason: cap.map(|(_, reason)| reason),
+        simulate_capped: simulate && cap_exhausted,
         tla,
     };
     let mut file = fs::File::create(state.join("facts.new"))?;

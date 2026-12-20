@@ -2223,3 +2223,91 @@ fn http_logs_source_clone_rewind_and_db_omitted_markers() {
     denied.source.project = "other".into();
     assert!(pc.submit(&denied, 1_000).is_err());
 }
+
+#[test]
+fn tla_extra_files_exit65_and_unseeded_simulate_cache_rules() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Write;
+    let dir = tempfile::TempDir::new().unwrap();
+    let cfg = wrq_core::HostConfig::parse(
+        "[cpus]\ntla=[0,1,2,3]\ngeneral=[4,5]\n[memory]\ntotal='32GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'\njar_version='1.8'\n",
+    )
+    .unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut coord = Coordinator::open(store, dir.path().join("root"), cfg, 30_000).unwrap();
+
+    // 1. TLA job with extra_files + unseeded simulate is accepted when extra_file is present.
+    let job_file = "[jobs.sim]\nkind='tla'\nspec='Spec'\nengine='tlc'\ncfgs=['Spec.cfg']\nextra_files=['traces/t1.ndjson']\nsimulate={ depth=20, num=100 }\n";
+    let parsed = wrq_core::JobFile::parse(job_file).unwrap();
+    let tla_job = parsed.tla("sim").unwrap().unwrap();
+    let resolved = tla_job.cfgs[0].resolved_settings(tla_job);
+    let opts = resolved.identity_options(&tla_job.tlc_opts);
+    let contents = wrq_core::TlaContents::new(
+        vec![
+            wrq_core::TlaFile {
+                path: "model/Spec.tla".into(),
+                bytes: b"---- MODULE Spec ----\n====\n".to_vec(),
+            },
+            wrq_core::TlaFile {
+                path: "model/job.cfg".into(),
+                bytes: b"INIT Init\n".to_vec(),
+            },
+            wrq_core::TlaFile {
+                path: "model/traces/t1.ndjson".into(),
+                bytes: b"{}\n".to_vec(),
+            },
+        ],
+        wrq_core::TlaLimits::default(),
+    )
+    .unwrap();
+    let id = wrq_core::tla_id(&wrq_core::tla_manifest("Spec", &contents, &opts, "tlc 1.8"));
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(&contents.tarball().unwrap()).unwrap();
+    let sub = Submission {
+        id: id.clone(),
+        source: submission().source,
+        job_file: job_file.into(),
+        name: "sim".into(),
+        args: vec![],
+        archive: STANDARD.encode(enc.finish().unwrap()),
+        lease: None,
+        lease_window_ms: None,
+        rerun_on_loss: false,
+        critical: false,
+        tla: Some(wrq_core::TlaInput {
+            configuration: "Spec.cfg".into(),
+            size: None,
+            identity: "tlc 1.8".into(),
+        }),
+    };
+    let job = coord.submit(&sub, 1_000).unwrap();
+    assert_eq!(job.id, id);
+    assert_eq!(job.phase, Phase::Queued);
+
+    // Mark Ended + Passed (and remove from ledger as a finished attempt): unseeded simulate MUST NOT be reused.
+    let _ = coord.cancel(&id, 1_500).unwrap();
+    let entry = coord.state.jobs.get_mut(&id).unwrap();
+    entry.phase = Phase::Ended;
+    entry.outcome = Some(Outcome::Passed);
+    let job2 = coord.submit(&sub, 2_000).unwrap();
+    assert_eq!(
+        job2.phase,
+        Phase::Queued,
+        "unseeded simulate must not reuse Ended cache"
+    );
+
+    // 2. Outcome::Failed(65) on ordinary TLA job MUST NOT be reused from cache.
+    let sub2 = tla_submission();
+    let id2 = sub2.id.clone();
+    let _ = coord.submit(&sub2, 3_000).unwrap();
+    let _ = coord.cancel(&id2, 3_500).unwrap();
+    let entry2 = coord.state.jobs.get_mut(&id2).unwrap();
+    entry2.phase = Phase::Ended;
+    entry2.outcome = Some(Outcome::Failed(wrq_runner::TLA_PARSE_ERROR_EXIT));
+    let job_parse = coord.submit(&sub2, 4_000).unwrap();
+    assert_eq!(
+        job_parse.phase,
+        Phase::Queued,
+        "exit 65 parse error must not be cached"
+    );
+}

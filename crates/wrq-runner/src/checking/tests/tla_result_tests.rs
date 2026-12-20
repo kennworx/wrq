@@ -134,12 +134,28 @@ fn tla_verdicts_follow_tlcq_exit_classes_and_word_boundaries() {
         settle_tla(Some(0), &Expectation::Pass, &pass),
         Outcome::Passed
     );
-    for code in [10, 11, 12, 13, 14, 75, 76, 77, 150, 151] {
+    for code in [10, 11, 12, 13, 14] {
         assert_eq!(
             settle_tla(Some(code), &Expectation::Pass, &pass),
             Outcome::Unexpected
         );
     }
+    for code in [75, 76, 77, 150, 151] {
+        assert_eq!(
+            settle_tla(Some(code), &Expectation::Pass, &pass),
+            Outcome::Failed(crate::TLA_PARSE_ERROR_EXIT)
+        );
+    }
+    let tlx_parse = summarize("Error: Parse error in Spec.tla line 4\n");
+    assert_eq!(
+        settle_tla(Some(1), &Expectation::Pass, &tlx_parse),
+        Outcome::Failed(crate::TLA_PARSE_ERROR_EXIT)
+    );
+    let tlx_sem = summarize("Error: Parsing or semantic analysis failed.\n");
+    assert_eq!(
+        settle_tla(Some(1), &Expectation::Pass, &tlx_sem),
+        Outcome::Failed(crate::TLA_PARSE_ERROR_EXIT)
+    );
     for (code, reason) in [
         (Some(2), "checker did not complete: exit 2"),
         (Some(101), "checker did not complete: exit 101"),

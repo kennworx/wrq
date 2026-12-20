@@ -713,4 +713,4 @@ pub use tla_history_estimate::{
     estimate_from_history, EarlierRun, FromRuns, HistoryEstimate, NoHistoryEstimate, Spread,
 };
 pub use tla_progress::{progress_tla, TlaProgress};
-pub use tla_result::{settle_tla, Counts, Probe, TlaFacts};
+pub use tla_result::{settle_tla, Counts, Probe, TlaFacts, TLA_PARSE_ERROR_EXIT};

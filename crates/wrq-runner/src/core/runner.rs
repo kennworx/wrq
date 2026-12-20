@@ -672,14 +672,22 @@ impl Runner {
         checkpoint: Option<&crate::Checkpoint>,
         mark: impl FnOnce() -> io::Result<()>,
     ) -> Result<Attempt> {
-        // A supervisor baked into the engine image may predate this request field.
-        if exec.engine == wrq_core::Engine::Tlx
-            && !exec.autosymmetry
-            && self.config.supervisor.is_none()
-        {
-            return Err(Error::Invalid(
-                "autosymmetry = false requires a runner-installed supervisor; the image supervisor may not support it".into(),
-            ));
+        // A supervisor baked into the engine image may predate newer request fields.
+        if self.config.supervisor.is_none() {
+            if exec.engine == wrq_core::Engine::Tlx && !exec.autosymmetry {
+                return Err(Error::Invalid(
+                    "autosymmetry = false requires a runner-installed supervisor; the image supervisor may not support it".into(),
+                ));
+            }
+            if exec.simulate.is_some()
+                || exec.continue_on_error
+                || exec.coverage.is_some()
+                || !exec.env.is_empty()
+            {
+                return Err(Error::Invalid(
+                    "simulate, continue_on_error, coverage, and env require a runner-installed supervisor; the image supervisor may not support them".into(),
+                ));
+            }
         }
         let mut exec = exec.clone();
         exec.recovery = checkpoint.map(|checkpoint| checkpoint.recovery.clone());

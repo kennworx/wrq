@@ -751,6 +751,13 @@ pub fn run(command: &Command, out: &mut impl Write) -> ExitCode {
                     eprintln!("{selection}");
                     return ExitCode::from(2);
                 }
+                if let Some(unsupported @ wrq_core::JobFileError::UnsupportedEngine { .. }) = error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<wrq_core::JobFileError>())
+                {
+                    eprintln!("wrq: {unsupported}");
+                    return ExitCode::from(2);
+                }
                 eprintln!("wrq: {error:#}");
                 let code = if error.is::<crate::transport::ConnectionFault>()
                     || error.is::<crate::transport::ExecDeadline>()

@@ -117,12 +117,29 @@ fn number(s: &str) -> Option<u64> {
     s.replace(',', "").parse().ok()
 }
 
+/// Exit code (`EX_DATAERR`) returned for TLA+ configuration or specification parse/semantic errors.
+pub const TLA_PARSE_ERROR_EXIT: i32 = 65;
+
+fn is_parse_or_semantic_error(errors: &[String]) -> bool {
+    errors.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("parse error")
+            || lower.contains("syntax error")
+            || lower.contains("semantic error")
+            || lower.contains("failed to parse")
+            || lower.contains("parsing or semantic analysis failed")
+    })
+}
+
 /// Judge only completed checker verdicts against the configuration's expected result.
 /// Repeating settlement over the same facts produces the same outcome.
 pub fn settle_tla(exit: Option<i32>, expected: &Expectation, facts: &TlaFacts) -> Outcome {
     let code = match exit {
         Some(code @ (0 | 10..=14)) => code,
-        Some(75..=77 | 150..=151) => return Outcome::Unexpected,
+        Some(75..=77 | 150..=151) => return Outcome::Failed(TLA_PARSE_ERROR_EXIT),
+        Some(_) if !facts.out_of_memory && is_parse_or_semantic_error(&facts.errors) => {
+            return Outcome::Failed(TLA_PARSE_ERROR_EXIT);
+        }
         other => {
             return Outcome::Error(if facts.out_of_memory {
                 "engine ran out of memory".into()

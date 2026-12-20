@@ -172,6 +172,10 @@ fn a_run_whose_scratch_is_emptied_between_two_attempts_resumes_from_the_retained
         cap_secs: 60,
         disk_cap_bytes: None,
         identity: "tlx".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     let mut command = std::process::Command::new("sh");
     command.args([

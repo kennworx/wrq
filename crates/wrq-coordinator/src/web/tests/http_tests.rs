@@ -1792,6 +1792,7 @@ fn scoped_status_with_model_series_stays_within_response_limit() {
                         cap_exhausted: false,
                         cap_reason: None,
                         pause_kind: None,
+                        simulate_capped: false,
                         tla: wrq_runner::TlaFacts::default(),
                     });
                 }

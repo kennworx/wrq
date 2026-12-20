@@ -383,11 +383,13 @@ pub use start_estimate::{
 };
 pub use tests_pool::{TestsPool, TestsShare};
 pub use tla::{
-    tla_expectation, CfgTable, Engine, Expectation, QuintJob, TlaCfg, TlaInput, TlaJob, TlaPolicy,
+    tla_expectation, CfgTable, Engine, Expectation, QuintJob, Simulate, TlaCfg, TlaCfgSettings,
+    TlaInput, TlaJob, TlaPolicy,
 };
 pub use tla_contents::{
-    collect as collect_tla, is_safe_path as is_safe_model_path, Contents as TlaContents,
-    Error as TlaContentError, File as TlaFile, Limits as TlaLimits,
+    collect as collect_tla, collect_with_extra as collect_tla_with_extra,
+    is_safe_path as is_safe_model_path, Contents as TlaContents, Error as TlaContentError,
+    File as TlaFile, Limits as TlaLimits,
 };
 pub use tla_id::{id as tla_id, jar_version, manifest as tla_manifest, sha256};
 pub use topology_pinning::{pick_cpus, CpuPick, CpuSet, KindPolicy, WaitReason};

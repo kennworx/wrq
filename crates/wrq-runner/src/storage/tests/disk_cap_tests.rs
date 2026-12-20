@@ -23,6 +23,10 @@ fn request(cap_gib: u64) -> ExecRequest {
         cap_secs: 3600,
         disk_cap_bytes: Some(cap_gib * GIB),
         identity: "tlx pinned".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     }
 }
 

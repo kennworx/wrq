@@ -1660,6 +1660,7 @@ fn running_tla_state(
             cap_exhausted: true,
             cap_reason: None,
             pause_kind: None,
+            simulate_capped: false,
             tla: wrq_runner::TlaFacts {
                 probe: Some(wrq_runner::Probe {
                     queue_percent: 45,

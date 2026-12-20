@@ -282,6 +282,22 @@ pub enum JobFileError {
         /// Invalid field or option.
         reason: String,
     },
+    /// A TLA configuration uses an option unsupported by the selected engine.
+    #[error(
+        "job `{job}` cfg `{cfg}`: `{field}` is not supported with engine = \"{engine}\" (use engine = \"{suggestion}\")"
+    )]
+    UnsupportedEngine {
+        /// Job name.
+        job: String,
+        /// Configuration name.
+        cfg: String,
+        /// Unsupported field name.
+        field: &'static str,
+        /// Selected engine name.
+        engine: &'static str,
+        /// Suggested engine name.
+        suggestion: &'static str,
+    },
     /// The file is not TOML, or not shaped like a job file.
     #[error("the job file is invalid: {0}{hint}", hint = unknown_field_hint(.0, "\n"))]
     Invalid(String),
@@ -609,9 +625,23 @@ fn entry(
         }
         Some(Kind::Tla) => {
             let mut job: crate::TlaJob = table.try_into().map_err(at)?;
-            job.validate().map_err(|reason| JobFileError::Tla {
-                job: name.to_owned(),
-                reason,
+            job.validate().map_err(|error| match error {
+                crate::tla::TlaValidateError::Invalid(reason) => JobFileError::Tla {
+                    job: name.to_owned(),
+                    reason,
+                },
+                crate::tla::TlaValidateError::UnsupportedEngine {
+                    cfg,
+                    field,
+                    engine,
+                    suggestion,
+                } => JobFileError::UnsupportedEngine {
+                    job: name.to_owned(),
+                    cfg,
+                    field,
+                    engine,
+                    suggestion,
+                },
             })?;
             Ok(Entry::Tla(Box::new(job)))
         }

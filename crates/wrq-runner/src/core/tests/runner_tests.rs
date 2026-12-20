@@ -1237,6 +1237,10 @@ fn check_cap_inspection_deadline(stall: bool, legacy: bool, stop_delay: u8) {
         cap_secs: 300,
         disk_cap_bytes: None,
         identity: "tlx pinned".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     fs::write(
         runner.directory("cap-inspect").join("exec.json"),
@@ -1562,6 +1566,10 @@ fn a_quint_job_past_its_cap_is_stopped_within_a_minute() {
         cap_secs: 300,
         disk_cap_bytes: None,
         identity: "tlx pinned".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     fs::write(
         runner.directory("cap").join("exec.json"),
@@ -1706,6 +1714,10 @@ fn quint_cap_backstop_stops_a_container_that_ignores_term() {
         cap_secs: 300,
         disk_cap_bytes: None,
         identity: "tlx pinned".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     fs::write(
         runner.directory("cap").join("exec.json"),
@@ -1858,6 +1870,10 @@ fn check_cap_poll_exited(legacy: bool, retry: bool) {
         cap_secs: 300,
         disk_cap_bytes: None,
         identity: "tlx pinned".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     fs::write(
         runner.directory("cap-exit").join("exec.json"),

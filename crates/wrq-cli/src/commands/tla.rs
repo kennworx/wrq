@@ -106,13 +106,19 @@ pub(crate) fn prepare(
     };
     let mut submissions = Vec::new();
     for cfg in selected.context("missing TLA configuration selection")? {
-        let (_, engine, _, _) = cfg.settings(job);
+        let resolved = cfg.resolved_settings(job);
         let identity = policy
-            .identity(engine)
+            .identity(resolved.engine)
             .context("host has no engine identity configured for the selected checker")?;
         let cfg_bytes = fs::read(dir.join(cfg.name()))
             .with_context(|| format!("configuration {}", cfg.name()))?;
-        let contents = wrq_core::collect_tla(&dir, &job.extends, &cfg_bytes, limits)?;
+        let contents = wrq_core::collect_tla_with_extra(
+            &dir,
+            &job.extends,
+            &cfg_bytes,
+            &resolved.extra_files,
+            limits,
+        )?;
         ensure!(
             contents
                 .files()
@@ -121,10 +127,11 @@ pub(crate) fn prepare(
             "spec module {}.tla is not in the model directory",
             job.spec
         );
+        let identity_options = resolved.identity_options(&job.tlc_opts);
         let id = wrq_core::tla_id(&wrq_core::tla_manifest(
             &job.spec,
             &contents,
-            &job.tlc_opts,
+            &identity_options,
             &identity,
         ));
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());

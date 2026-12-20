@@ -1,8 +1,8 @@
 //! TLA declarations and host submission policy. Configuration headers carry tlcq's expectations.
-use crate::{Kind, Size, Timeout};
+use crate::{JobEnv, Kind, Size, Timeout};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The model checker, whose identity separates cached results.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +25,30 @@ pub enum TlaCfg {
     Table(CfgTable),
 }
 
+/// Typed TLC simulation parameters (`-simulate`, `-depth`, `-seed`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Simulate {
+    /// Maximum trace depth (`-depth`).
+    pub depth: Option<u32>,
+    /// Maximum number of traces (`-simulate num=<n>`).
+    pub num: Option<u64>,
+    /// Deterministic RNG seed (`-seed`); when omitted, TLC picks a fresh seed and results are not cached.
+    pub seed: Option<i64>,
+}
+
+impl Simulate {
+    /// Merge per-configuration simulation overrides onto job defaults field by field.
+    #[must_use]
+    pub fn merge(self, overrides: Self) -> Self {
+        Self {
+            depth: overrides.depth.or(self.depth),
+            num: overrides.num.or(self.num),
+            seed: overrides.seed.or(self.seed),
+        }
+    }
+}
+
 /// Configuration overrides; timeout, size and automatic symmetry affect execution, not the content id.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +63,65 @@ pub struct CfgTable {
     pub autosymmetry: Option<bool>,
     /// Optional running time cap.
     pub timeout: Option<Timeout>,
+    /// Extra files relative to `model_dir` to bundle alongside `TlaJob::extra_files`.
+    #[serde(default)]
+    pub extra_files: Vec<PathBuf>,
+    /// Per-configuration environment variables merged over `TlaJob::env`.
+    #[serde(default)]
+    pub env: JobEnv,
+    /// Optional TLC simulation mode overriding `TlaJob::simulate`.
+    pub simulate: Option<Simulate>,
+    /// Optional TLC `-continue` flag overriding `TlaJob::continue_on_error`.
+    pub continue_on_error: Option<bool>,
+    /// Optional TLC `-coverage <minutes>` interval overriding `TlaJob::coverage`.
+    pub coverage: Option<u32>,
+}
+
+/// Resolved settings for one configuration with `TlaJob` defaults merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlaCfgSettings {
+    /// Effective start size.
+    pub size: Option<Size>,
+    /// Effective checker engine.
+    pub engine: Engine,
+    /// Effective running time cap.
+    pub timeout: Option<Timeout>,
+    /// Effective tlx automatic symmetry setting.
+    pub autosymmetry: bool,
+    /// Deduplicated, sorted extra files relative to `model_dir`.
+    pub extra_files: Vec<PathBuf>,
+    /// Effective environment variables (`CfgTable::env` overrides `TlaJob::env`).
+    pub env: JobEnv,
+    /// Effective TLC simulation parameters.
+    pub simulate: Option<Simulate>,
+    /// Effective TLC `-continue` flag.
+    pub continue_on_error: bool,
+    /// Effective TLC `-coverage` interval in minutes.
+    pub coverage: Option<u32>,
+}
+
+impl TlaCfgSettings {
+    /// Canonical checker options included in the content id alongside `tlc_opts`.
+    #[must_use]
+    pub fn identity_options(&self, tlc_opts: &[String]) -> Vec<String> {
+        let mut options = tlc_opts.to_vec();
+        for (name, value) in self.env.values() {
+            options.push(format!("env:{name}:{}", crate::sha256(value.as_bytes())));
+        }
+        if let Some(sim) = self.simulate {
+            options.push(format!(
+                "simulate:depth={:?}:num={:?}:seed={:?}",
+                sim.depth, sim.num, sim.seed
+            ));
+        }
+        if self.continue_on_error {
+            options.push("continue_on_error:true".into());
+        }
+        if let Some(minutes) = self.coverage {
+            options.push(format!("coverage:{minutes}"));
+        }
+        options
+    }
 }
 
 /// A named TLA job in the job file. Paths are resolved by the client.
@@ -57,6 +140,12 @@ pub struct TlaJob {
     /// Module directories, relative to the model directory.
     #[serde(default)]
     pub extends: Vec<PathBuf>,
+    /// Extra files relative to `model_dir` bundled into every configuration archive.
+    #[serde(default)]
+    pub extra_files: Vec<PathBuf>,
+    /// Environment variables passed to the checker process (overridden per-cfg).
+    #[serde(default)]
+    pub env: JobEnv,
     /// Declared start size; absent means small for a new job.
     pub size: Option<Size>,
     /// Checker, tlx by default.
@@ -75,6 +164,13 @@ pub struct TlaJob {
     /// Deterministic TLC options; currently only -deadlock.
     #[serde(default)]
     pub tlc_opts: Vec<String>,
+    /// Optional TLC simulation mode (`engine = "tlc"` only).
+    pub simulate: Option<Simulate>,
+    /// Pass `-continue` to TLC (`engine = "tlc"` only).
+    #[serde(default)]
+    pub continue_on_error: bool,
+    /// Pass `-coverage <minutes>` to TLC (`engine = "tlc"` only).
+    pub coverage: Option<u32>,
 }
 
 const fn autosymmetry_default() -> bool {
@@ -221,39 +317,191 @@ impl TlaCfg {
             ),
         }
     }
+
+    /// Full resolved settings for this configuration with `job` defaults merged.
+    #[must_use]
+    pub fn resolved_settings(&self, job: &TlaJob) -> TlaCfgSettings {
+        let (size, engine, timeout, autosymmetry) = self.settings(job);
+        match self {
+            Self::Name(_) => TlaCfgSettings {
+                size,
+                engine,
+                timeout,
+                autosymmetry,
+                extra_files: dedup_paths(&job.extra_files, &[]),
+                env: job.env.clone(),
+                simulate: job.simulate,
+                continue_on_error: job.continue_on_error,
+                coverage: job.coverage,
+            },
+            Self::Table(table) => TlaCfgSettings {
+                size,
+                engine,
+                timeout,
+                autosymmetry,
+                extra_files: dedup_paths(&job.extra_files, &table.extra_files),
+                env: job.env.merge(&table.env),
+                simulate: match (job.simulate, table.simulate) {
+                    (Some(base), Some(over)) => Some(base.merge(over)),
+                    (base, over) => over.or(base),
+                },
+                continue_on_error: table.continue_on_error.unwrap_or(job.continue_on_error),
+                coverage: table.coverage.or(job.coverage),
+            },
+        }
+    }
+}
+
+pub(crate) enum TlaValidateError {
+    Invalid(String),
+    UnsupportedEngine {
+        cfg: String,
+        field: &'static str,
+        engine: &'static str,
+        suggestion: &'static str,
+    },
+}
+
+fn dedup_paths(base: &[PathBuf], extra: &[PathBuf]) -> Vec<PathBuf> {
+    let mut set = BTreeSet::new();
+    for path in base.iter().chain(extra.iter()) {
+        set.insert(path.clone());
+    }
+    set.into_iter().collect()
+}
+
+pub(crate) fn validate_extra_file(path: &Path) -> Result<(), String> {
+    let Some(raw) = path.to_str() else {
+        return Err("extra_files entry must be valid UTF-8".into());
+    };
+    if raw.is_empty() || raw.contains('\\') || !crate::is_safe_model_path(raw) {
+        return Err(format!(
+            "extra_files entry {raw:?} must be a safe relative path without `.` or `..`"
+        ));
+    }
+    if raw == "job.cfg" {
+        return Err("extra_files cannot overwrite `job.cfg`".into());
+    }
+    if !raw.contains('/') && path.extension().is_some_and(|ext| ext == "tla") {
+        return Err(format!(
+            "extra_files entry {raw:?} is already bundled as a top-level .tla module"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_simulate(sim: Simulate) -> Result<(), String> {
+    if sim.depth == Some(0) {
+        return Err("simulate.depth must be at least 1".into());
+    }
+    if sim.num == Some(0) {
+        return Err("simulate.num must be at least 1".into());
+    }
+    Ok(())
+}
+
+fn validate_tla_env(env: &JobEnv) -> Result<(), String> {
+    env.validate()?;
+    if let Some(name) = env.values().keys().find(|name| {
+        matches!(
+            name.as_str(),
+            "JAVA_TOOL_OPTIONS"
+                | "_JAVA_OPTIONS"
+                | "JDK_JAVA_OPTIONS"
+                | "CLASSPATH"
+                | "LD_PRELOAD"
+                | "LD_LIBRARY_PATH"
+        )
+    }) {
+        return Err(format!(
+            "environment name `{name}` controls the checker JVM or linker and is reserved"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_cfg_table(table: &CfgTable) -> Result<(), String> {
+    validate_tla_env(&table.env)?;
+    for path in &table.extra_files {
+        validate_extra_file(path)?;
+    }
+    if let Some(sim) = table.simulate {
+        validate_simulate(sim)?;
+    }
+    Ok(())
+}
+
+fn validate_engine_options(
+    cfg_name: &str,
+    resolved: &TlaCfgSettings,
+) -> Result<(), TlaValidateError> {
+    if resolved.engine == Engine::Tlc && !resolved.autosymmetry {
+        return Err(TlaValidateError::Invalid(format!(
+            "cfg {cfg_name:?}: autosymmetry = false is not supported with engine = \"tlc\""
+        )));
+    }
+    if resolved.engine == Engine::Tlx {
+        let unsupported = if resolved.simulate.is_some() {
+            Some("simulate")
+        } else if resolved.continue_on_error {
+            Some("continue_on_error")
+        } else if resolved.coverage.is_some() {
+            Some("coverage")
+        } else {
+            None
+        };
+        if let Some(field) = unsupported {
+            return Err(TlaValidateError::UnsupportedEngine {
+                cfg: cfg_name.to_owned(),
+                field,
+                engine: "tlx",
+                suggestion: "tlc",
+            });
+        }
+    }
+    Ok(())
 }
 
 impl TlaJob {
     /// Validate module names, configurations and the deterministic option allowlist.
-    pub(crate) fn validate(&mut self) -> Result<(), String> {
+    pub(crate) fn validate(&mut self) -> Result<(), TlaValidateError> {
         if self.spec.is_empty()
             || !self
                 .spec
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
-            return Err("spec must be a module name (letters, digits and _)".into());
+            return Err(TlaValidateError::Invalid(
+                "spec must be a module name (letters, digits and _)".into(),
+            ));
         }
         if self.cfgs.is_empty() || self.cfgs.iter().any(|cfg| cfg.name().is_empty()) {
-            return Err("cfgs must name at least one configuration".into());
+            return Err(TlaValidateError::Invalid(
+                "cfgs must name at least one configuration".into(),
+            ));
+        }
+        validate_tla_env(&self.env).map_err(TlaValidateError::Invalid)?;
+        for path in &self.extra_files {
+            validate_extra_file(path).map_err(TlaValidateError::Invalid)?;
+        }
+        if let Some(sim) = self.simulate {
+            validate_simulate(sim).map_err(TlaValidateError::Invalid)?;
         }
         let mut names = BTreeSet::new();
         for cfg in &self.cfgs {
             if !names.insert(cfg.name()) {
-                return Err(format!(
+                return Err(TlaValidateError::Invalid(format!(
                     "cfgs contains duplicate configuration name {:?}",
                     cfg.name()
-                ));
+                )));
             }
-            let (_, engine, _, autosymmetry) = cfg.settings(self);
-            if engine == Engine::Tlc && !autosymmetry {
-                return Err(format!(
-                    "cfg {:?}: autosymmetry = false is not supported with engine = \"tlc\"",
-                    cfg.name()
-                ));
+            if let TlaCfg::Table(table) = cfg {
+                validate_cfg_table(table).map_err(TlaValidateError::Invalid)?;
             }
+            let resolved = cfg.resolved_settings(self);
+            validate_engine_options(cfg.name(), &resolved)?;
         }
-        check_tlc_opts(&mut self.tlc_opts)
+        check_tlc_opts(&mut self.tlc_opts).map_err(TlaValidateError::Invalid)
     }
 }
 

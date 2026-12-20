@@ -146,3 +146,104 @@ fn the_tarball_is_deterministic_and_holds_the_files() {
         ]
     );
 }
+
+#[test]
+fn collect_with_extra_bundles_nested_files_and_rejects_unsafe_or_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("M.tla"), "---- MODULE M ----\n====\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("traces")).unwrap();
+    std::fs::write(dir.path().join("traces/t1.ndjson"), "{\"step\":1}\n").unwrap();
+
+    let contents = crate::collect_tla_with_extra(
+        dir.path(),
+        &[],
+        b"INIT Init\n",
+        &[std::path::PathBuf::from("traces/t1.ndjson")],
+        crate::TlaLimits {
+            bytes: 1024 * 1024,
+            entries: 32,
+        },
+    )
+    .unwrap();
+    assert!(contents
+        .files()
+        .iter()
+        .any(|f| f.path == "model/traces/t1.ndjson" && f.bytes == b"{\"step\":1}\n"));
+
+    let unsafe_err = crate::collect_tla_with_extra(
+        dir.path(),
+        &[],
+        b"INIT Init\n",
+        &[std::path::PathBuf::from("../secret")],
+        crate::TlaLimits {
+            bytes: 1024 * 1024,
+            entries: 32,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(unsafe_err, crate::TlaContentError::BadName { .. }));
+
+    let dir_err = crate::collect_tla_with_extra(
+        dir.path(),
+        &[],
+        b"INIT Init\n",
+        &[std::path::PathBuf::from("traces")],
+        crate::TlaLimits {
+            bytes: 1024 * 1024,
+            entries: 32,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(dir_err, crate::TlaContentError::NotAFile { .. }));
+
+    let missing_dir_err = crate::collect_tla_with_extra(
+        dir.path(),
+        &[],
+        b"INIT Init\n",
+        &[std::path::PathBuf::from("missing/t1.ndjson")],
+        crate::TlaLimits {
+            bytes: 1024 * 1024,
+            entries: 32,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        missing_dir_err,
+        crate::TlaContentError::Read { .. }
+    ));
+
+    let missing_file_err = crate::collect_tla_with_extra(
+        dir.path(),
+        &[],
+        b"INIT Init\n",
+        &[std::path::PathBuf::from("traces/missing.ndjson")],
+        crate::TlaLimits {
+            bytes: 1024 * 1024,
+            entries: 32,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        missing_file_err,
+        crate::TlaContentError::Read { .. }
+    ));
+
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "topsecret").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("linkdir")).unwrap();
+        let link_err = crate::collect_tla_with_extra(
+            dir.path(),
+            &[],
+            b"INIT Init\n",
+            &[std::path::PathBuf::from("linkdir/secret.txt")],
+            crate::TlaLimits {
+                bytes: 1024 * 1024,
+                entries: 32,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(link_err, crate::TlaContentError::NotAFile { .. }));
+    }
+}

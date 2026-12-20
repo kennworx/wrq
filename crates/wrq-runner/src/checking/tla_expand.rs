@@ -26,8 +26,8 @@ pub fn expand_tla(
         .iter()
         .find(|cfg| cfg.name() == input.configuration)
         .ok_or_else(|| Error::Invalid("configuration is not declared in the job file".into()))?;
-    let (_, engine, timeout, autosymmetry) = cfg.settings(job);
-    let cap = timeout.map_or(
+    let resolved = cfg.resolved_settings(job);
+    let cap = resolved.timeout.map_or(
         Duration::from_secs(size.time_cap_secs),
         wrq_core::Timeout::duration,
     );
@@ -38,7 +38,7 @@ pub fn expand_tla(
     Ok(TlaExpansion {
         job: ContainerJob { platforms: None, name: name.into(), priority: job.priority, timeout: cap, resources: Resources { cpus, memory }, compose: "compose.yml".into(), service: "job".into(), command: vec!["wrq".into(), "exec".into(), "/job".into(), "--engines".into(), "/opt/wrq".into()], sidecars: BTreeMap::new(), privileged_services: std::collections::BTreeSet::new(), freeze: false, rerun_on_loss: job.rerun_on_loss, scratch: true, image: None, tools: false, tools_max_bytes: wrq_core::tools_volume::DEFAULT_MAX_BYTES, volumes: vec![], outputs: vec!["state".into()], env: wrq_core::JobEnv::default() },
         compose: format!("services:\n  job:\n    image: localhost/wrq-tla:{}\n    pull_policy: never\n    working_dir: /job\n", include_str!("../../../../docker.compose/tla-image-tag").trim()),
-        exec: ExecRequest { quint: None, prior_levels: Vec::new(), prior_running_ms: 0, recovery: None, engine, autosymmetry, spec: job.spec.clone(), options: job.tlc_opts.clone(), cpus, memory_mib: admission.memory_mib, cap_secs: cap.as_secs(), disk_cap_bytes: size.disk_cap_mib.map(|mib| mib * 1024 * 1024), identity: input.identity.clone() },
+        exec: ExecRequest { quint: None, prior_levels: Vec::new(), prior_running_ms: 0, recovery: None, engine: resolved.engine, autosymmetry: resolved.autosymmetry, spec: job.spec.clone(), options: job.tlc_opts.clone(), cpus, memory_mib: admission.memory_mib, cap_secs: cap.as_secs(), disk_cap_bytes: size.disk_cap_mib.map(|mib| mib * 1024 * 1024), identity: input.identity.clone(), simulate: resolved.simulate, continue_on_error: resolved.continue_on_error, coverage: resolved.coverage, env: resolved.env.values().clone() },
     })
 }
 
@@ -61,6 +61,6 @@ pub fn expand_quint(
     Ok(TlaExpansion {
         job: ContainerJob { platforms: None, name: name.into(), priority: job.priority, timeout: cap, resources: Resources { cpus, memory }, compose: "compose.yml".into(), service: "job".into(), command: vec!["wrq".into(), "exec".into(), "/job".into(), "--engines".into(), "/opt/wrq".into()], sidecars: BTreeMap::new(), privileged_services: std::collections::BTreeSet::new(), freeze: false, rerun_on_loss: job.rerun_on_loss, scratch: true, image: None, tools: false, tools_max_bytes: wrq_core::tools_volume::DEFAULT_MAX_BYTES, volumes: vec![], outputs: vec!["state".into()], env: wrq_core::JobEnv::default() },
         compose: format!("services:\n  job:\n    image: localhost/wrq-quint:{}\n    pull_policy: never\n    working_dir: /job\n", include_str!("../../../../docker.compose/quint-image-tag").trim()),
-        exec: ExecRequest { quint: Some(crate::QuintPrepare { model: input.configuration.clone().into(), module: job.module.clone(), init: job.init.clone(), step: job.step.clone(), invariants: job.invariants.clone(), temporal: job.temporal.clone(), constraint: job.constraint.clone() }), prior_levels: Vec::new(), prior_running_ms: 0, recovery: None, engine: job.engine, autosymmetry: true, spec: format!("{}_Quint", job.module), options: job.tlc_opts.clone(), cpus, memory_mib: admission.memory_mib, cap_secs: cap.as_secs(), disk_cap_bytes: size.disk_cap_mib.map(|mib| mib * 1024 * 1024), identity: input.identity.clone() },
+        exec: ExecRequest { quint: Some(crate::QuintPrepare { model: input.configuration.clone().into(), module: job.module.clone(), init: job.init.clone(), step: job.step.clone(), invariants: job.invariants.clone(), temporal: job.temporal.clone(), constraint: job.constraint.clone() }), prior_levels: Vec::new(), prior_running_ms: 0, recovery: None, engine: job.engine, autosymmetry: true, spec: format!("{}_Quint", job.module), options: job.tlc_opts.clone(), cpus, memory_mib: admission.memory_mib, cap_secs: cap.as_secs(), disk_cap_bytes: size.disk_cap_mib.map(|mib| mib * 1024 * 1024), identity: input.identity.clone(), simulate: None, continue_on_error: false, coverage: None, env: BTreeMap::new() },
     })
 }

@@ -567,6 +567,10 @@ fn model_check_backstop(
         cap_secs: 3 * 3600,
         disk_cap_bytes: None,
         identity: "tlc fixture".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     let started = runner
         .start_tla(
@@ -627,6 +631,10 @@ fn a_restarted_runner_keeps_the_attempts_original_start() {
         cap_secs: 3 * 3600,
         disk_cap_bytes: None,
         identity: "tlc fixture".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     let started = runner
         .start_tla(
@@ -788,6 +796,10 @@ fn docker_tla_rejects_checkpoint_links_without_publishing_a_snapshot() {
         cap_secs: 30,
         disk_cap_bytes: None,
         identity: "tlx fixture".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     runner
         .start_tla(
@@ -925,6 +937,7 @@ fn tla_facts_cases(cases: &[&str]) {
         cap_exhausted: false,
         cap_reason: None,
         pause_kind: None,
+        simulate_capped: false,
         tla: TlaFacts {
             errors: vec!["Error: Invariant Safety is violated.".into()],
             ..TlaFacts::default()
@@ -996,6 +1009,10 @@ fn tla_facts_cases(cases: &[&str]) {
             cap_secs: 30,
             disk_cap_bytes: None,
             identity: "tlx fake".into(),
+            simulate: None,
+            continue_on_error: false,
+            coverage: None,
+            env: std::collections::BTreeMap::new(),
         };
         runner
             .start_tla(
@@ -1353,6 +1370,10 @@ fn model_state_copy_cap_counts_tar_hard_links() {
         cap_secs: 30,
         disk_cap_bytes: None,
         identity: "tlx fake".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     runner
         .start_tla(

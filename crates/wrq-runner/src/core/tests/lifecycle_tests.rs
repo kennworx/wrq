@@ -856,6 +856,7 @@ fn a_supervisors_stop_gets_the_kind_it_recorded_or_the_one_its_text_means() {
         cap_exhausted: true,
         cap_reason: reason.map(Into::into),
         pause_kind: kind,
+        simulate_capped: false,
         tla: crate::TlaFacts::default(),
     };
     for (reason, kind, want) in [
@@ -878,4 +879,166 @@ fn a_supervisors_stop_gets_the_kind_it_recorded_or_the_one_its_text_means() {
         assert_eq!(pause.kind, want, "{reason:?} {kind:?}");
         assert_eq!(pause.text, reason.unwrap_or("at its 60s cap"));
     }
+}
+
+#[test]
+fn runner_rejects_new_tla_fields_without_installed_supervisor() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = crate::Runner::open(
+        dir.path().join("attempts"),
+        crate::RunnerConfig {
+            supervisor: None,
+            ..crate::RunnerConfig::default()
+        },
+    )
+    .unwrap();
+    let mut exec = crate::ExecRequest {
+        quint: None,
+        prior_levels: Vec::new(),
+        prior_running_ms: 0,
+        recovery: None,
+        engine: wrq_core::Engine::Tlc,
+        autosymmetry: true,
+        spec: "M".into(),
+        options: vec![],
+        cpus: 1,
+        memory_mib: 512,
+        cap_secs: 30,
+        disk_cap_bytes: None,
+        identity: "tlc 1".into(),
+        simulate: Some(wrq_core::Simulate {
+            depth: Some(10),
+            num: None,
+            seed: None,
+        }),
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
+    };
+    let job = wrq_core::ContainerJob {
+        platforms: None,
+        name: "m".into(),
+        priority: None,
+        timeout: std::time::Duration::from_secs(30),
+        resources: wrq_core::Resources {
+            cpus: 1,
+            memory: "512MiB".parse().unwrap(),
+        },
+        compose: "compose.yml".into(),
+        service: "job".into(),
+        command: vec![],
+        sidecars: std::collections::BTreeMap::new(),
+        privileged_services: std::collections::BTreeSet::new(),
+        freeze: false,
+        rerun_on_loss: false,
+        scratch: true,
+        image: None,
+        tools: false,
+        tools_max_bytes: wrq_core::tools_volume::DEFAULT_MAX_BYTES,
+        volumes: vec![],
+        outputs: vec!["state".into()],
+        env: wrq_core::JobEnv::default(),
+    };
+    let req = crate::RunRequest {
+        id: "sim-nosup",
+        tree: dir.path(),
+        job: &job,
+        cpu_ids: &[0],
+        tests_pool: None,
+        args: &[],
+        project: "wrq",
+        worktree: "/tmp/wt",
+        owner: None,
+    };
+    let err = runner
+        .start_tla_from_marked(
+            req,
+            "services: {}",
+            &exec,
+            &wrq_core::Expectation::Pass,
+            None,
+            || Ok(()),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("runner-installed supervisor"));
+    exec.simulate = None;
+    exec.env.insert("FOO".into(), "bar".into());
+    let err2 = runner
+        .start_tla_from_marked(
+            req,
+            "services: {}",
+            &exec,
+            &wrq_core::Expectation::Pass,
+            None,
+            || Ok(()),
+        )
+        .unwrap_err();
+    assert!(err2.to_string().contains("runner-installed supervisor"));
+}
+
+#[test]
+fn simulate_capped_settles_cleanly_without_pausing() {
+    use crate::lifecycle::settle_tla_facts;
+    let mk = |cap_exhausted: bool, simulate_capped: bool, errors: Vec<String>, oom: bool| {
+        crate::ExecFacts {
+            output_truncated: false,
+            exit_status: (!cap_exhausted).then_some(0),
+            signal: cap_exhausted.then_some(9),
+            elapsed_ms: 1000,
+            cap_exhausted,
+            cap_reason: cap_exhausted.then(|| "at its 1s cap".into()),
+            pause_kind: cap_exhausted.then_some(PauseKind::Cap),
+            simulate_capped,
+            tla: crate::TlaFacts {
+                errors,
+                out_of_memory: oom,
+                ..crate::TlaFacts::default()
+            },
+        }
+    };
+    assert_eq!(
+        settle_tla_facts(
+            &mk(true, true, vec![], false),
+            &wrq_core::Expectation::Pass,
+            1000
+        ),
+        Outcome::Passed
+    );
+    assert_eq!(
+        settle_tla_facts(
+            &mk(
+                true,
+                true,
+                vec!["Error: Invariant Safe is violated.".into()],
+                false,
+            ),
+            &wrq_core::Expectation::Pass,
+            1000,
+        ),
+        Outcome::Unexpected
+    );
+    assert_eq!(
+        settle_tla_facts(
+            &mk(true, true, vec![], true),
+            &wrq_core::Expectation::Pass,
+            1000
+        ),
+        Outcome::Error("engine ran out of memory".into())
+    );
+    assert!(matches!(
+        settle_tla_facts(
+            &mk(true, false, vec![], false),
+            &wrq_core::Expectation::Pass,
+            1000
+        ),
+        Outcome::Paused(_)
+    ));
+    assert_eq!(
+        settle_tla_facts(
+            &mk(false, false, vec![], false),
+            &wrq_core::Expectation::Pass,
+            1000
+        ),
+        Outcome::Passed
+    );
 }

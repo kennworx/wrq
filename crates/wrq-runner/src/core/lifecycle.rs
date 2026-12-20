@@ -1161,11 +1161,7 @@ impl Runner {
             {
                 Ok(facts) => {
                     if matches!(outcome, Outcome::Passed | Outcome::Failed(_)) {
-                        outcome = if facts.cap_exhausted {
-                            Outcome::Paused(cap_stop(&facts, attempt.timeout_ms))
-                        } else {
-                            crate::settle_tla(facts.exit_status, expected, &facts.tla)
-                        };
+                        outcome = settle_tla_facts(&facts, expected, attempt.timeout_ms);
                     }
                     attempt.facts = Some(facts);
                 }
@@ -1190,7 +1186,10 @@ impl Runner {
             }
             if !matches!(
                 outcome,
-                Outcome::Passed | Outcome::Unexpected | Outcome::Cancelled
+                Outcome::Passed
+                    | Outcome::Unexpected
+                    | Outcome::Cancelled
+                    | Outcome::Failed(crate::tla_result::TLA_PARSE_ERROR_EXIT)
             ) {
                 attempt.checkpoint = self.keep_checkpoint(attempt, outputs_complete)?;
                 // The size is only shown, so a snapshot that cannot be measured never fails the settle.
@@ -1669,6 +1668,29 @@ pub(crate) fn record_output_error(
 
 pub(crate) fn is_main(attempt: &Attempt, container: &Container) -> bool {
     container.config.labels.get("com.docker.compose.service") == Some(&attempt.service)
+}
+
+/// Settle a TLA/Quint attempt from supervisor `facts`, letting clean simulation time-cap stops
+/// settle as normal verdicts rather than checkpoint pauses.
+pub(crate) fn settle_tla_facts(
+    facts: &crate::ExecFacts,
+    expected: &wrq_core::Expectation,
+    timeout_ms: u64,
+) -> Outcome {
+    if !facts.cap_exhausted {
+        return crate::settle_tla(facts.exit_status, expected, &facts.tla);
+    }
+    if facts.simulate_capped && facts.pause_kind == Some(crate::PauseKind::Cap) {
+        let synthetic_exit = if facts.tla.out_of_memory {
+            None
+        } else if facts.tla.errors.is_empty() {
+            Some(0)
+        } else {
+            Some(12)
+        };
+        return crate::settle_tla(synthetic_exit, expected, &facts.tla);
+    }
+    Outcome::Paused(cap_stop(facts, timeout_ms))
 }
 
 /// The pause of a supervisor that stopped the engine at a checkpoint. Facts from before the kind

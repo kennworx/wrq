@@ -404,6 +404,10 @@ fn request() -> ExecRequest {
         cap_secs: 5,
         disk_cap_bytes: None,
         identity: "tlx pinned".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     }
 }
 
@@ -893,6 +897,10 @@ fn tla_command_matches_admitted_resources() {
         cap_secs: 300,
         disk_cap_bytes: None,
         identity: "tlx pinned".into(),
+        simulate: None,
+        continue_on_error: false,
+        coverage: None,
+        env: std::collections::BTreeMap::new(),
     };
     let (program, args) = engine_command(&request, Path::new("/job"), &["/job/lib/2".into()]);
     assert_eq!(program, "tlx");
@@ -1321,4 +1329,25 @@ fn deadlock_expansion(extra: &str) -> crate::TlaExpansion {
         },
     )
     .unwrap()
+}
+
+#[test]
+fn engine_command_emits_tlc_simulate_continue_and_coverage_flags() {
+    let mut req = request();
+    req.engine = wrq_core::Engine::Tlc;
+    req.simulate = Some(wrq_core::Simulate {
+        depth: Some(100),
+        num: Some(5000),
+        seed: Some(7),
+    });
+    req.continue_on_error = true;
+    req.coverage = Some(5);
+    let (program, args) = crate::engine_command(&req, Path::new("/job"), &[]);
+    assert_eq!(program, "java");
+    assert!(!args.iter().any(|a| a == "-checkpoint"), "args: {args:?}");
+    assert!(args.windows(2).any(|w| w == ["-simulate", "num=5000"]));
+    assert!(args.windows(2).any(|w| w == ["-depth", "100"]));
+    assert!(args.windows(2).any(|w| w == ["-seed", "7"]));
+    assert!(args.iter().any(|a| a == "-continue"));
+    assert!(args.windows(2).any(|w| w == ["-coverage", "5"]));
 }

@@ -1052,3 +1052,24 @@ fn tla_runs_and_series_send_their_query_and_print_the_answer_as_json() {
         serde_json::from_slice(&fs::read(fixture.root().join("series.json")).unwrap()).unwrap();
     assert_eq!(sent["id"], "abc-1");
 }
+
+#[test]
+fn tla_unsupported_engine_option_exits_2_with_suggestion() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root().join(".wrq.toml"),
+        r#"
+[jobs.sim]
+kind = "tla"
+spec = "Spec"
+cfgs = ["Spec.cfg"]
+simulate = { depth = 50, num = 100 }
+"#,
+    )
+    .unwrap();
+    let output = fixture.cmd(&["submit", "sim"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("simulate"), "stderr: {stderr}");
+    assert!(stderr.contains("engine = \"tlc\""), "stderr: {stderr}");
+}

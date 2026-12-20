@@ -156,7 +156,51 @@ pub fn collect(
     cfg: &[u8],
     limits: Limits,
 ) -> Result<Contents, Error> {
-    with_cfg(&modules_of(dir, extends)?, cfg, limits)
+    collect_with_extra(dir, extends, cfg, &[], limits)
+}
+
+/// Collect the job of `dir`, with `extends` modules, `extra_files` relative to `dir`, and `cfg`.
+pub fn collect_with_extra(
+    dir: &Path,
+    extends: &[PathBuf],
+    cfg: &[u8],
+    extra_files: &[PathBuf],
+    limits: Limits,
+) -> Result<Contents, Error> {
+    let mut files = modules_of(dir, extends)?;
+    for rel in extra_files {
+        let raw = rel.to_string_lossy().into_owned();
+        if raw.contains('\\') || !is_safe_path(&raw) {
+            return Err(Error::BadName { path: raw });
+        }
+        let mut cursor = dir.to_path_buf();
+        let parts: Vec<&str> = raw.split('/').collect();
+        for &segment in parts.iter().take(parts.len().saturating_sub(1)) {
+            cursor.push(segment);
+            let meta = std::fs::symlink_metadata(&cursor).map_err(|source| Error::Read {
+                path: cursor.clone(),
+                source,
+            })?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(Error::NotAFile { path: cursor });
+            }
+        }
+        let full = dir.join(rel);
+        let read = |source| Error::Read {
+            path: full.clone(),
+            source,
+        };
+        let meta = std::fs::symlink_metadata(&full).map_err(read)?;
+        if !meta.is_file() {
+            return Err(Error::NotAFile { path: full });
+        }
+        let bytes = std::fs::read(&full).map_err(read)?;
+        files.push(File {
+            path: format!("model/{raw}"),
+            bytes,
+        });
+    }
+    with_cfg(&files, cfg, limits)
 }
 
 /// The modules of `dir` under `model/`, and of each `extends` directory under
