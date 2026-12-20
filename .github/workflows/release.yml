@@ -49,10 +49,10 @@ jobs:
             runner: ubuntu-24.04-arm
             include_server: true
           - target: aarch64-apple-darwin
-            runner: macos-14
+            runner: macos-latest
             include_server: false
           - target: x86_64-apple-darwin
-            runner: macos-14
+            runner: macos-latest
             include_server: false
     runs-on: ${{ matrix.runner }}
     steps:
