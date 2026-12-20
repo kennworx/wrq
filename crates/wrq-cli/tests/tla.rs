@@ -1073,3 +1073,111 @@ simulate = { depth = 50, num = 100 }
     assert!(stderr.contains("simulate"), "stderr: {stderr}");
     assert!(stderr.contains("engine = \"tlc\""), "stderr: {stderr}");
 }
+
+#[test]
+fn help_lists_exit_codes_and_wait_summary_and_tla_trace_work() {
+    let fixture = Fixture::new();
+    let help = fixture.cmd(&["--help"]).output().unwrap();
+    assert!(help.status.success());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("Exit codes:"), "{help_text}");
+    assert!(help_text.contains("65"), "{help_text}");
+    assert!(help_text.contains("75"), "{help_text}");
+
+    let log_text = "Progress(2) at now: 30 states generated, 15 distinct states found, 0 states left on queue.\nError: Invariant Safe is violated.\nState 1: <Initial predicate>\n/\\ x = 0\nState 2: <Bump line 8, col 1 of module Spec>\n/\\ x = 1\n";
+    let job = serde_json::json!({
+        "id": "j-trace-1",
+        "name": "model",
+        "job_file": "",
+        "args": [],
+        "tree": "/host",
+        "source": {"project": "fixture", "worktree": "/fixture", "agent": null},
+        "phase": "Ended",
+        "outcome": "Unexpected",
+        "submitted_ms": 1000,
+        "cpu_ids": [],
+        "lease_until": 0,
+        "size": "Small",
+        "tla": {"configuration": "Spec.cfg", "size": null, "identity": "tlc 1.8"},
+        "attempt": {
+            "host": "host",
+            "started_ms": 1000,
+            "ended_ms": 1500,
+            "memory_limit": 1024,
+            "usage": {"cpu_millis": 0, "peak_cpu_millis": 0, "memory": 0, "peak_memory": 0},
+            "steps": [],
+            "diagnostics": [],
+            "facts": {
+                "output_truncated": false,
+                "exit_status": 12,
+                "signal": null,
+                "elapsed_ms": 500,
+                "cap_exhausted": false,
+                "tla": {
+                    "counts": {"depth": 2, "generated": 30, "distinct": 15, "queue": 0},
+                    "errors": ["Error: Invariant Safe is violated."],
+                    "out_of_memory": false,
+                    "checkpoint": null
+                }
+            }
+        }
+    });
+    fs::write(
+        fixture.root().join("reply.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": wrq_core::PROTOCOL_VERSION,
+            "jobs": [job],
+            "logs": [{
+                "sequence": 1,
+                "newline": true,
+                "timestamp_ms": 1100,
+                "service": "job",
+                "stream": "Stdout",
+                "text": log_text
+            }],
+            "cursor": 1,
+            "progress": "ended",
+            "error": null,
+            "code": 0
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let summary_json = fixture
+        .cmd(&["wait", "j-trace-1", "--summary", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(summary_json.status.code(), Some(1));
+    let parsed: wrq_runner::TlaSummary = serde_json::from_slice(&summary_json.stdout).unwrap();
+    assert_eq!(parsed.engine.as_deref(), Some("tlc"));
+    assert_eq!(parsed.outcome, "unexpected");
+    assert_eq!(parsed.violation_type.as_deref(), Some("invariant"));
+    assert_eq!(parsed.violation_name.as_deref(), Some("Safe"));
+    assert_eq!(parsed.trace_length, 2);
+    assert_eq!(parsed.actions, vec!["Bump"]);
+    assert_eq!(parsed.running_ms, 500);
+
+    let summary_txt = fixture
+        .cmd(&["wait", "j-trace-1", "--summary"])
+        .output()
+        .unwrap();
+    assert_eq!(summary_txt.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&summary_txt.stdout).contains("violation: invariant Safe"));
+
+    let trace_json = fixture
+        .cmd(&["tla", "trace", "j-trace-1", "--json"])
+        .output()
+        .unwrap();
+    assert!(trace_json.status.success());
+    let trace: wrq_runner::TlaTrace = serde_json::from_slice(&trace_json.stdout).unwrap();
+    assert_eq!(trace.states.len(), 2);
+    assert_eq!(trace.actions, vec!["Bump"]);
+
+    let trace_txt = fixture
+        .cmd(&["tla", "trace", "j-trace-1"])
+        .output()
+        .unwrap();
+    assert!(trace_txt.status.success());
+    assert!(String::from_utf8_lossy(&trace_txt.stdout).contains("State 2: <Bump>"));
+}

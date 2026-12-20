@@ -30,3 +30,7 @@ pub(crate) mod tla_result;
 #[cfg(test)]
 #[path = "tests/tla_result_tests.rs"]
 pub(crate) mod tla_result_tests;
+pub(crate) mod tla_trace;
+#[cfg(test)]
+#[path = "tests/tla_trace_tests.rs"]
+pub(crate) mod tla_trace_tests;

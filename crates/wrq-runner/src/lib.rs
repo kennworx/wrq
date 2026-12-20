@@ -111,6 +111,17 @@ pub(crate) use checking::tla_result_tests;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
+pub(crate) use checking::tla_trace;
+#[cfg(test)]
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
+pub(crate) use checking::tla_trace_tests;
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
 pub(crate) use core::accepted;
 #[cfg(test)]
 #[allow(
@@ -714,3 +725,8 @@ pub use tla_history_estimate::{
 };
 pub use tla_progress::{progress_tla, TlaProgress};
 pub use tla_result::{settle_tla, Counts, Probe, TlaFacts, TLA_PARSE_ERROR_EXIT};
+pub use tla_trace::{
+    detect_optimization_reduced, format_tla_summary_text, format_tla_trace_text,
+    parse_tla_parse_error, parse_tla_trace, parse_tla_violation, summarize_tla_log, TlaSummary,
+    TlaSummaryCounts, TlaTrace, TlaViolation, TraceLasso, TraceState,
+};

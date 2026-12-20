@@ -120,15 +120,19 @@ fn number(s: &str) -> Option<u64> {
 /// Exit code (`EX_DATAERR`) returned for TLA+ configuration or specification parse/semantic errors.
 pub const TLA_PARSE_ERROR_EXIT: i32 = 65;
 
-fn is_parse_or_semantic_error(errors: &[String]) -> bool {
-    errors.iter().any(|line| {
-        let lower = line.to_ascii_lowercase();
-        lower.contains("parse error")
-            || lower.contains("syntax error")
-            || lower.contains("semantic error")
-            || lower.contains("failed to parse")
-            || lower.contains("parsing or semantic analysis failed")
-    })
+pub(crate) fn is_parse_or_semantic_error_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("parse error")
+        || lower.contains("syntax error")
+        || lower.contains("semantic error")
+        || lower.contains("failed to parse")
+        || lower.contains("parsing or semantic analysis failed")
+}
+
+pub(crate) fn is_parse_or_semantic_error(errors: &[String]) -> bool {
+    errors
+        .iter()
+        .any(|line| is_parse_or_semantic_error_line(line))
 }
 
 /// Judge only completed checker verdicts against the configuration's expected result.
@@ -182,6 +186,14 @@ pub fn settle_tla(exit: Option<i32>, expected: &Expectation, facts: &TlaFacts) -
     }
 }
 
+pub(crate) fn is_violation_detail(detail: &str) -> bool {
+    let violation = detail.starts_with("is violated") || detail.starts_with("was violated");
+    let unwitnessed = detail.starts_with("never witnessed")
+        || detail.starts_with("was never witnessed")
+        || (detail.starts_with("at line ") && detail.ends_with("was never witnessed."));
+    violation || unwitnessed
+}
+
 fn violated_property(line: &str) -> Option<&str> {
     let rest = [
         "Error: Invariant ",
@@ -193,9 +205,5 @@ fn violated_property(line: &str) -> Option<&str> {
     .into_iter()
     .find_map(|prefix| line.strip_prefix(prefix))?;
     let (name, detail) = rest.split_once(' ')?;
-    let violation = detail.starts_with("is violated") || detail.starts_with("was violated");
-    let unwitnessed = detail.starts_with("never witnessed")
-        || detail.starts_with("was never witnessed")
-        || (detail.starts_with("at line ") && detail.ends_with("was never witnessed."));
-    (violation || unwitnessed).then_some(name)
+    is_violation_detail(detail).then_some(name)
 }

@@ -16,7 +16,7 @@ const EXIT_WRQ_ERROR: u8 = 70;
     name = "wrq",
     version,
     about,
-    after_help = "HTTP run/wait: queued status at start and every 10s (WRQ_PROGRESS_SECS overrides); running prints new logs only. Polls sleep 1s, 5s, then 10s with inactivity; queued-to-running and output reset the pace.\nExit 69: coordinator unavailable after retries; job exit codes pass through unchanged."
+    after_help = "HTTP run/wait: queued status at start and every 10s (WRQ_PROGRESS_SECS overrides); running prints new logs only. Polls sleep 1s, 5s, then 10s with inactivity; queued-to-running and output reset the pace.\n\nExit codes:\n  0: passed\n  1: property/check violation, unexpected verdict, or failed command\n  2: configuration selection or unsupported-engine option\n  64: CLI usage or invalid job file\n  65: TLA+ configuration or specification parse/semantic error (uncached)\n  69: coordinator unavailable after retries\n  70: wrq internal or I/O error\n  75: paused at checkpoint or running-time cap (resumable)\n  124: timeout reached\n  130: cancelled\n  137: out of memory (OOM)\nContainer job exit codes pass through unchanged."
 )]
 struct Cli {
     /// The Docker context that reaches the runner; beats `WRQ_CONTEXT` and the config file.
@@ -259,6 +259,12 @@ pub enum Command {
         /// Also print the lines of the job's sidecars, which are left out by default.
         #[arg(long)]
         sidecars: bool,
+        /// Print a compact structured summary after the job ends instead of streaming raw logs.
+        #[arg(long)]
+        summary: bool,
+        /// Emit the `--summary` output as JSON.
+        #[arg(long, requires = "summary")]
+        json: bool,
     },
     /// Show jobs in the current worktree, or with `--runner` what the runner uses of its own.
     Status(StatusArgs),
@@ -572,6 +578,14 @@ pub enum TlaCommand {
     Series {
         /// The run id from `runs`.
         run: String,
+    },
+    /// Extract and display a counterexample trace from a TLA+ job's retained log.
+    Trace {
+        /// Job content id.
+        id: String,
+        /// Emit the parsed trace as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 

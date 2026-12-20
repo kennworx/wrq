@@ -37,7 +37,7 @@ pub(crate) fn execute_with_stop(
     stop: &AtomicBool,
 ) -> Result<u8> {
     match command {
-        Command::Tla { command } => tla(command, out),
+        Command::Tla { command } => tla(command, out, stop),
         Command::Queue { command } => queue(command, out),
         Command::Update {
             build_only,
@@ -65,7 +65,9 @@ pub(crate) fn execute_with_stop(
             id,
             replay,
             sidecars,
-        } => wait_command(id, *replay, *sidecars, out, stop),
+            summary,
+            json,
+        } => wait_command(id, *replay, *sidecars, *summary, *json, out, stop),
         Command::Ls(args) => list("ls", &args.scope, Some(args), None, out),
         Command::Status(args) => status(args, out),
         Command::Cancel {
@@ -1130,10 +1132,11 @@ fn supervisor() -> Option<std::path::PathBuf> {
         .filter(|_| cfg!(target_os = "linux"))
 }
 
-fn tla(command: &TlaCommand, out: &mut impl Write) -> Result<u8> {
+fn tla(command: &TlaCommand, out: &mut impl Write, stop: &AtomicBool) -> Result<u8> {
     let (verb, id) = match command {
         TlaCommand::Runs(args) => return crate::history::runs(args, out),
         TlaCommand::Series { run } => return crate::history::series(run, out),
+        TlaCommand::Trace { id, json } => return tla_trace_command(id, *json, out, stop),
         TlaCommand::Resume { id, .. } => ("resume", id),
         TlaCommand::Pause { id, .. } => ("pause", id),
         TlaCommand::Freeze { id } => ("freeze", id),
@@ -2606,6 +2609,7 @@ pub(crate) fn http_wait(
     http_wait_with_lease(base, id, sidecars, out, err, stop, None)
 }
 
+#[cfg(test)]
 pub(crate) fn http_wait_with_lease(
     base: &str,
     id: &str,
@@ -2614,6 +2618,23 @@ pub(crate) fn http_wait_with_lease(
     err: &mut impl Write,
     stop: &AtomicBool,
     request: Option<&Request>,
+) -> Result<Option<u8>> {
+    http_wait_with_lease_inner(base, id, sidecars, out, err, stop, request, None)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal HTTP follow entry threading optional captured job slot"
+)]
+fn http_wait_with_lease_inner(
+    base: &str,
+    id: &str,
+    sidecars: bool,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    stop: &AtomicBool,
+    request: Option<&Request>,
+    captured_job: Option<&mut Option<wrq_coordinator::Job>>,
 ) -> Result<Option<u8>> {
     use crate::follow::{Cursor, HttpReplay, ReplayClient};
     let foreground = request.filter(|request| request.lease.is_some());
@@ -2691,7 +2712,7 @@ pub(crate) fn http_wait_with_lease(
         .take()
         .map(crate::lease::LeaseGuard::finish)
         .transpose()?;
-    finish_http_follow(result, id, finished_job, &client.client, err)
+    finish_http_follow(result, id, finished_job, &client.client, err, captured_job)
 }
 
 fn finish_http_follow(
@@ -2700,6 +2721,7 @@ fn finish_http_follow(
     finished_job: Option<wrq_coordinator::Job>,
     client: &crate::follow::HttpReplay,
     err: &mut impl Write,
+    captured_job: Option<&mut Option<wrq_coordinator::Job>>,
 ) -> Result<Option<u8>> {
     match result {
         Ok(code) => {
@@ -2709,6 +2731,9 @@ fn finish_http_follow(
                 .or_else(|| http_job_once(id, &client.base, &client.transport).ok());
             if let Some(job) = &job {
                 crate::http_transport::record_job_timing(job.submitted_ms, job.ended_ms);
+            }
+            if let Some(slot) = captured_job {
+                *slot = job.clone();
             }
             match job.and_then(|job| job.outcome.clone().map(|outcome| (job, outcome))) {
                 Some((job, outcome)) => {
@@ -2729,12 +2754,157 @@ fn wait_command(
     id: &str,
     replay: bool,
     sidecars: bool,
+    summary: bool,
+    json: bool,
     out: &mut impl Write,
     stop: &AtomicBool,
 ) -> Result<u8> {
     let mut request = wait_request(id, None, &std::env::current_dir()?)?;
-    request.verdict_only = !replay;
-    wait_with_request(id, sidecars, out, &mut std::io::stderr(), stop, request)
+    if !summary {
+        request.verdict_only = !replay;
+        return wait_with_request(id, sidecars, out, &mut std::io::stderr(), stop, request);
+    }
+    request.verdict_only = false;
+    let mut captured = Vec::new();
+    let mut captured_err = Vec::new();
+    let mut captured_job = None;
+    let code = wait_with_request_inner(
+        id,
+        sidecars,
+        &mut captured,
+        &mut captured_err,
+        stop,
+        request,
+        Some(&mut captured_job),
+    )?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(code);
+    }
+    let log_text = String::from_utf8_lossy(&captured);
+    let summary_val = build_tla_summary(id, captured_job.as_ref(), i32::from(code), &log_text);
+    if json {
+        serde_json::to_writer(&mut *out, &summary_val)?;
+        writeln!(out)?;
+    } else {
+        write!(out, "{}", wrq_runner::format_tla_summary_text(&summary_val))?;
+    }
+    Ok(code)
+}
+
+fn tla_trace_command(id: &str, json: bool, out: &mut impl Write, stop: &AtomicBool) -> Result<u8> {
+    let mut request = wait_request(id, None, &std::env::current_dir()?)?;
+    request.verdict_only = false;
+    let mut captured = Vec::new();
+    let mut captured_err = Vec::new();
+    let code = wait_with_request_inner(
+        id,
+        false,
+        &mut captured,
+        &mut captured_err,
+        stop,
+        request,
+        None,
+    )?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(code);
+    }
+    let trace = wrq_runner::parse_tla_trace(&String::from_utf8_lossy(&captured));
+    if json {
+        serde_json::to_writer(&mut *out, &trace)?;
+        writeln!(out)?;
+    } else {
+        write!(out, "{}", wrq_runner::format_tla_trace_text(&trace))?;
+    }
+    Ok(0)
+}
+
+pub(crate) fn build_tla_summary(
+    id: &str,
+    job: Option<&wrq_coordinator::Job>,
+    exit_code: i32,
+    log: &str,
+) -> wrq_runner::TlaSummary {
+    let parsed_facts = wrq_runner::summarize_tla_log(log);
+    let stored_facts = job
+        .and_then(|j| j.attempt.as_ref())
+        .and_then(|a| a.facts.as_ref());
+    let errors = stored_facts
+        .map(|f| f.tla.errors.as_slice())
+        .filter(|e| !e.is_empty())
+        .unwrap_or(&parsed_facts.errors);
+    let counts = stored_facts
+        .and_then(|f| f.tla.counts)
+        .or(parsed_facts.counts)
+        .map(|c| {
+            wrq_runner::TlaSummaryCounts::from_counts(
+                c,
+                wrq_runner::detect_optimization_reduced(log),
+            )
+        });
+    let violation = wrq_runner::parse_tla_violation(errors);
+    let parse_error = wrq_runner::parse_tla_parse_error(errors);
+    let trace = wrq_runner::parse_tla_trace(log);
+    let engine = job
+        .and_then(|j| j.tla.as_ref())
+        .and_then(|t| t.identity.split_whitespace().next())
+        .map(str::to_owned);
+    let outcome = job
+        .and_then(|j| j.outcome.as_ref())
+        .map_or_else(|| fallback_outcome_label(exit_code), outcome_kind_label);
+    let running_ms = job.map_or(0, |j| {
+        let attempt_ms = stored_facts.map_or_else(
+            || {
+                j.attempt.as_ref().map_or(0, |a| {
+                    a.ended_ms
+                        .unwrap_or(a.started_ms)
+                        .saturating_sub(a.started_ms)
+                })
+            },
+            |f| f.elapsed_ms,
+        );
+        j.prior_running_ms.saturating_add(attempt_ms)
+    });
+    wrq_runner::TlaSummary {
+        id: id.to_owned(),
+        engine,
+        outcome,
+        exit_code,
+        violation_type: violation.as_ref().map(|v| v.kind.clone()),
+        violation_name: violation.and_then(|v| v.name),
+        parse_error,
+        counts,
+        running_ms,
+        trace_length: trace.states.len(),
+        actions: trace.actions,
+        lasso: trace.lasso,
+    }
+}
+
+fn fallback_outcome_label(exit_code: i32) -> String {
+    match exit_code {
+        0 => "passed",
+        70 => "error",
+        75 => "paused",
+        124 => "timeout",
+        130 => "cancelled",
+        137 => "oom",
+        _ => "failed",
+    }
+    .to_owned()
+}
+
+fn outcome_kind_label(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Passed => "passed",
+        Outcome::Unexpected => "unexpected",
+        Outcome::Failed(_) => "failed",
+        Outcome::Oom => "oom",
+        Outcome::Timeout => "timeout",
+        Outcome::Cancelled => "cancelled",
+        Outcome::Paused(_) => "paused",
+        Outcome::Error(_) => "error",
+    }
+    .to_owned()
 }
 
 pub(crate) fn wait(
@@ -2765,12 +2935,24 @@ fn wait_with_request(
     out: &mut impl Write,
     err: &mut impl Write,
     stop: &AtomicBool,
+    request: Request,
+) -> Result<u8> {
+    wait_with_request_inner(id, sidecars, out, err, stop, request, None)
+}
+
+fn wait_with_request_inner(
+    id: &str,
+    sidecars: bool,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    stop: &AtomicBool,
     mut request: Request,
+    mut captured_job: Option<&mut Option<wrq_coordinator::Job>>,
 ) -> Result<u8> {
     crate::http_transport::begin_job_timing();
     let settings = config::effective()?;
     if http_wait_allowed(&settings.url.value) {
-        if let Some(code) = http_wait_with_lease(
+        if let Some(code) = http_wait_with_lease_inner(
             &settings.url.value,
             id,
             sidecars,
@@ -2778,6 +2960,7 @@ fn wait_with_request(
             err,
             stop,
             Some(&request),
+            captured_job.as_deref_mut(),
         )? {
             return Ok(code);
         }
@@ -2810,6 +2993,9 @@ fn wait_with_request(
             .context("coordinator did not return the waited job")?;
         if let Some(outcome) = &job.outcome {
             crate::http_transport::record_job_timing(job.submitted_ms, job.ended_ms);
+            if let Some(slot) = captured_job {
+                *slot = Some(job.clone());
+            }
             writeln!(err, "wrq: job {id} {}", job_explanation(job, outcome))?;
             return Ok(u8::try_from(outcome.exit_code()).unwrap_or(70));
         }
