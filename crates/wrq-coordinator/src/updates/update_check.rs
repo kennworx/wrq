@@ -101,6 +101,9 @@ fn metadata(url: &str, token_file: &std::path::Path) -> Result<serde_json::Value
 
 pub(crate) fn candidate_release(config: &UpdateConfig, commit: &str) -> Result<String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
+    if config.source == wrq_core::UpdateSource::GithubRelease {
+        return crate::github_release::candidate_release(config, commit);
+    }
     let metadata = |route: &str, sha: &str| {
         let repo = repository_api(&config.repository)?;
         metadata(&format!("{repo}/git/{route}/{sha}"), &config.token_file)
@@ -143,6 +146,9 @@ pub(crate) fn candidate_release(config: &UpdateConfig, commit: &str) -> Result<S
 }
 
 fn read(config: &UpdateConfig, running: &str) -> Result<Check> {
+    if config.source == wrq_core::UpdateSource::GithubRelease {
+        return crate::github_release::check_release(config, running);
+    }
     let current = wrq_core::version_commit(running)
         .filter(|sha| {
             sha.bytes()

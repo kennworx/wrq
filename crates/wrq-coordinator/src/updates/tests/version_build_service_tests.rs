@@ -294,7 +294,7 @@ struct FailingFetch;
 
 impl VersionBuilder for FailingFetch {
     fn ensure_job(&mut self, _: &str, _: &VersionBuild) -> Result<Job> {
-        Err(SourceFailure("fetch failed").into())
+        Err(SourceFailure::from_msg("fetch failed").into())
     }
 }
 
@@ -680,4 +680,48 @@ fn version_build_service_refuses_a_refspec() {
         error.to_string(),
         "runner version source: validate branch failed"
     );
+}
+
+#[test]
+fn version_build_service_github_release_wraps_errors_as_source_failure() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
+    let gh_update: wrq_core::UpdateConfig = toml::from_str(
+        "source = 'github-release'\nrepository = 'http://127.0.0.1:1/kennworx/wrq'\n",
+    )
+    .unwrap();
+    let mut host_cfg = coordinator.state.ledger.config().clone();
+    host_cfg.update = Some(gh_update);
+    coordinator.state.ledger.reload(host_cfg);
+    let (send, recv) = mpsc::channel::<Decision>();
+    let quota = wrq_core::BuildQuota::default();
+    let stop = AtomicBool::new(false);
+    let prepare_fn =
+        |_: &str,
+         _: &VersionBuild,
+         _: &Path,
+         _: &AtomicBool,
+         _: Option<&UpdateConfig>|
+         -> Result<Submission> { Err(anyhow::anyhow!("github-release skips git")) };
+    let mut local = Local {
+        root: dir.path(),
+        send,
+        stop: &stop,
+        prepare: &prepare_fn,
+    };
+    let build = VersionBuild::new(
+        "http://127.0.0.1:1/kennworx/wrq",
+        "",
+        COMMIT,
+        VERSION,
+        Trigger::Person,
+    )
+    .unwrap();
+    let handle = thread::spawn(move || {
+        let decision = recv.recv().unwrap();
+        decision(&mut coordinator, &quota);
+    });
+    let err = local.ensure_job("ver-gh-fail", &build).unwrap_err();
+    assert!(err.is::<SourceFailure>(), "expected SourceFailure: {err}");
+    handle.join().unwrap();
 }

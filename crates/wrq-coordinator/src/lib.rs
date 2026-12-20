@@ -930,6 +930,7 @@ pub(crate) use telemetry::usage_tests;
     reason = "re-exported at crate root for sibling modules"
 )]
 pub(crate) use updates::autoupdate;
+pub(crate) use updates::github_release;
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"

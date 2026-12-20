@@ -1,4 +1,8 @@
 pub(crate) mod autoupdate;
+pub(crate) mod github_release;
+#[cfg(test)]
+#[path = "tests/github_release_tests.rs"]
+pub(crate) mod github_release_tests;
 pub(crate) mod handover;
 pub(crate) mod switch;
 pub(crate) mod switch_check;

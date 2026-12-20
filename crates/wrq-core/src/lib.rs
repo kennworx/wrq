@@ -346,7 +346,7 @@ pub use host_config::{
     AdmitByHistory, AdmitByLoad, ConfigError, CpuId, CpuPercentile, CpuPolicy, CriticalPolicy,
     ForgeConfig, ForgejoConfig, ForgejoScope, GiteaConfig, GithubAuth, GithubConfig, GithubScope,
     GitlabConfig, GitlabScope, HostConfig, LogPolicy, MemoryAging, OverloadThresholds,
-    RetentionPolicy, SizeSpec, ToolsPolicy, UpdateConfig, ENGINE_LOG_CAP_MIB,
+    RetentionPolicy, SizeSpec, ToolsPolicy, UpdateConfig, UpdateSource, ENGINE_LOG_CAP_MIB,
 };
 pub use host_contact::{
     host_lost_message, job_contact, ContactPolicy, HostChange, HostContact, HostEvent, HostState,

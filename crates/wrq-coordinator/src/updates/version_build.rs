@@ -71,6 +71,12 @@ impl VersionBuild {
     pub fn version(&self) -> &str {
         &self.version
     }
+
+    /// Full 40-character lowercase hexadecimal commit SHA.
+    #[must_use]
+    pub(crate) fn commit(&self) -> &str {
+        &self.commit
+    }
 }
 
 fn version_time(version: &str, commit: &str) -> Option<u64> {

@@ -1119,6 +1119,9 @@ pub enum ConfigError {
         /// The configuration error.
         reason: String,
     },
+    /// The `[update]` table is missing fields required by its selected source.
+    #[error("host config `[update]`: {0}")]
+    InvalidUpdate(&'static str),
     /// The shared tools cap is not a positive size.
     #[error("host config `tools.max_size`: {0}")]
     BadToolsSize(crate::JobUnitError),
@@ -1540,15 +1543,31 @@ const fn default_ci_memory_gib() -> u32 {
     8
 }
 
+/// Where the coordinator checks for and fetches runner updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdateSource {
+    /// Forgejo repository branch head, status gate, and local container build.
+    #[default]
+    Forgejo,
+    /// GitHub Releases (`releases/latest`) with prebuilt verified server bundles.
+    GithubRelease,
+}
+
 /// Where the coordinator checks for a runner update.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateConfig {
-    /// Credential-free Forgejo repository URL.
+    /// Update source (`forgejo` default, or `github-release` for prebuilt GitHub Release binaries).
+    #[serde(default)]
+    pub source: UpdateSource,
+    /// Credential-free repository URL (Forgejo or GitHub).
     pub repository: String,
-    /// Branch whose head is checked.
+    /// Branch whose head is checked (Forgejo source only).
+    #[serde(default)]
     pub branch: String,
-    /// Path to the read-only repository API token used by update checks.
+    /// Path to the read-only repository API token (required for Forgejo; optional for public GitHub).
+    #[serde(default)]
     pub token_file: std::path::PathBuf,
     /// Runner-local file containing the dedicated read-only Git `username:token`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1842,8 +1861,27 @@ fn parse_raw_config(text: &str) -> Result<(RawConfig, BuildQuota), ConfigError> 
     if raw.lend_ci_as_pool && !raw.lend_tla_as_pool {
         return Err(ConfigError::CiLendingNeedsLentPool);
     }
+    validate_update(raw.update.as_ref())?;
     let build = raw.build.quota()?;
     Ok((raw, build))
+}
+
+fn validate_update(update: Option<&UpdateConfig>) -> Result<(), ConfigError> {
+    if let Some(config) = update {
+        if config.source == UpdateSource::Forgejo {
+            if config.branch.trim().is_empty() {
+                return Err(ConfigError::InvalidUpdate(
+                    "`branch` is required when `source = \"forgejo\"`",
+                ));
+            }
+            if config.token_file.as_os_str().is_empty() {
+                return Err(ConfigError::InvalidUpdate(
+                    "`token_file` is required when `source = \"forgejo\"`",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn memory_sizes(raw: &RawMemory) -> Result<(u64, u64), ConfigError> {

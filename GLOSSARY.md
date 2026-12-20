@@ -288,9 +288,11 @@ A complete runner version published in `versions/` but excluded from both startu
 until explicit apply. Its history says `never applied` when published.
 
 **Runner update check**:
-A read of the configured Forgejo branch and its named gate status context. It compares the head
-with the running version's recorded commit, reports missing gate evidence as unknown, and builds
-nothing. A version without a recorded commit cannot establish whether the head is newer.
+A read of the configured update source — either a Forgejo branch and its named gate status context,
+or GitHub Releases (`source = "github-release"`, reading `releases/latest` and its tag commit). It
+compares the target commit with the running version's recorded commit, reports missing Forgejo gate
+evidence as unknown, and builds nothing. A version without a recorded commit cannot establish
+whether the target is newer.
 
 **Main gate publisher**:
 The Forgejo Actions workflow that runs the gate on the pushed `main` commit through wrq and

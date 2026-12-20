@@ -131,6 +131,13 @@ impl VersionBuilder for Local<'_> {
                 coordinator.state.ledger.config().update.clone(),
             )
         })?;
+        if let Some(config) = update
+            .as_ref()
+            .filter(|u| u.source == wrq_core::UpdateSource::GithubRelease)
+        {
+            return crate::github_release::stage_release_candidate(self.root, id, build, config)
+                .map_err(|error| anyhow::Error::new(SourceFailure::from_msg(error.to_string())));
+        }
         if let Some(job) = job {
             ensure!(
                 trusted_input(self.root, &job) && job.args == build.args(),
@@ -295,35 +302,35 @@ pub(crate) fn prepare(
 
 fn fetch_header(config: Option<&UpdateConfig>, repository: &str, branch: &str) -> Result<String> {
     const MAX_BYTES: u64 = 4096;
-    let config = config.ok_or(SourceFailure("[update] is not configured"))?;
+    let config = config.ok_or_else(|| SourceFailure::from_msg("[update] is not configured"))?;
     ensure!(
         config.repository == repository,
-        SourceFailure("build repository does not match [update].repository")
+        SourceFailure::from_msg("build repository does not match [update].repository")
     );
     ensure!(
         config.branch == branch,
-        SourceFailure("build branch does not match [update].branch")
+        SourceFailure::from_msg("build branch does not match [update].branch")
     );
     let path = config
         .fetch_token_file
         .as_ref()
-        .ok_or(SourceFailure("[update].fetch_token_file is not configured"))?;
+        .ok_or_else(|| SourceFailure::from_msg("[update].fetch_token_file is not configured"))?;
     // Refuse special files without waiting for a writer to open a FIFO.
-    let unreadable = || SourceFailure("[update].fetch_token_file cannot be read");
+    let unreadable = || SourceFailure::from_msg("[update].fetch_token_file cannot be read");
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .map_err(|error| {
             if error.kind() == ErrorKind::NotFound {
-                SourceFailure("[update].fetch_token_file is missing")
+                SourceFailure::from_msg("[update].fetch_token_file is missing")
             } else {
                 unreadable()
             }
         })?;
     ensure!(
         file.metadata().map_err(|_error| unreadable())?.is_file(),
-        SourceFailure("[update].fetch_token_file is not a regular file")
+        SourceFailure::from_msg("[update].fetch_token_file is not a regular file")
     );
     let mut value = String::new();
     file.take(MAX_BYTES + 1)
@@ -331,26 +338,32 @@ fn fetch_header(config: Option<&UpdateConfig>, repository: &str, branch: &str) -
         .map_err(|_error| unreadable())?;
     ensure!(
         value.len() as u64 <= MAX_BYTES,
-        SourceFailure("[update].fetch_token_file exceeds 4096 bytes")
+        SourceFailure::from_msg("[update].fetch_token_file exceeds 4096 bytes")
     );
     let value = value.trim_end_matches(['\r', '\n']);
     ensure!(
         !value.is_empty(),
-        SourceFailure("[update].fetch_token_file is empty")
+        SourceFailure::from_msg("[update].fetch_token_file is empty")
     );
     ensure!(
         value.bytes().all(|byte| byte.is_ascii_graphic())
             && value
                 .split_once(':')
                 .is_some_and(|(user, token)| !user.is_empty() && !token.is_empty()),
-        SourceFailure("[update].fetch_token_file must contain username:token")
+        SourceFailure::from_msg("[update].fetch_token_file must contain username:token")
     );
     Ok(format!("Authorization: Basic {}", STANDARD.encode(value)))
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("runner version source: {0}")]
-pub(crate) struct SourceFailure(&'static str);
+pub(crate) struct SourceFailure(std::borrow::Cow<'static, str>);
+
+impl SourceFailure {
+    pub(crate) fn from_msg(msg: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        Self(msg.into())
+    }
+}
 
 #[expect(
     unsafe_code,
@@ -363,10 +376,13 @@ fn git_step(command: &mut Command, stop: &AtomicBool, step: &'static str) -> Res
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| SourceFailure(step))?;
+        .map_err(|_err| SourceFailure::from_msg(step))?;
     loop {
-        if let Some(status) = child.try_wait().map_err(|_| SourceFailure(step))? {
-            ensure!(status.success(), SourceFailure(step));
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|_err| SourceFailure::from_msg(step))?
+        {
+            ensure!(status.success(), SourceFailure::from_msg(step));
             return Ok(());
         }
         if stop.load(Ordering::Relaxed) {

@@ -1558,3 +1558,30 @@ fn storage_shared_volumes_parses_and_validates() {
         assert!(error.contains("shared_volumes"), "{error}");
     }
 }
+
+#[test]
+fn update_source_validates_required_fields_for_forgejo_and_allows_github_release() {
+    let gh = HostConfig::parse(&format!(
+        "{PVE}\n[update]\nsource = 'github-release'\nrepository = 'https://github.com/kennworx/wrq'\n"
+    ))
+    .unwrap();
+    let update = gh.update.unwrap();
+    assert_eq!(update.source, crate::UpdateSource::GithubRelease);
+    assert_eq!(update.branch, "");
+    assert!(update.token_file.as_os_str().is_empty());
+
+    let missing_branch = refused(&format!(
+        "{PVE}\n[update]\nrepository = 'https://forge.invalid/wrq'\ntoken_file = '/run/secrets/tok'\n"
+    ));
+    assert!(
+        matches!(missing_branch, ConfigError::InvalidUpdate(msg) if msg.contains("branch")),
+        "{missing_branch}"
+    );
+    let missing_token = refused(&format!(
+        "{PVE}\n[update]\nrepository = 'https://forge.invalid/wrq'\nbranch = 'main'\n"
+    ));
+    assert!(
+        matches!(missing_token, ConfigError::InvalidUpdate(msg) if msg.contains("token_file")),
+        "{missing_token}"
+    );
+}
