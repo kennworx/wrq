@@ -22,7 +22,7 @@ A single queue that schedules every job developers, agents, and CI need to run o
   - **P**: Peer allowlist, Peer policy selector, Peer queue, Placement lease, Placement preparation, Placement take-back, Placement expiry enforcer, Private replay backend, Preparation refusal, Pre-schema ledger backup, Privileged service, Prepared image claim, Pool intake reservation epoch, Priority, Pool, Placement generation, Pool load, Platform contract, Pause kind, Probe, Pool job source, Progress, Progress panel, Poll round
   - **Q**: Quiet moment, Queue hold, Queue snapshot
   - **R**: Rerun on loss, Replay cursor, Runner stop, Recovering, Runner launcher, Runner handover record, Runner version fetch credential, Runner version candidate, Runner update check, Runner update hold, Runner update ledger backup, Runner update intent, Runner update rollback, Runner image smoke check, Reserve, Reclaim, Reclaim deadline, Runner usage minute, Run figures, Ramp, Refused run, Runner endpoint identity, Runner registration, Registration reference, Run comparison, Runner fact, Run history, Run entry, Runner use
-  - **S**: Site, Spill order, Steal claim, Steal placeholder, Supervisor, Settlement grant, Startup step, Staged runner version, Schema-changing runner version, Step, Sidecar, Selected job image, Start number, Slot, Size, Split job, Sample, State volume size, State split, Staged borrower, Start confirmation deadline, Start confirmation fence
+  - **S**: Site, Source archive receipt, Spill order, Steal claim, Steal placeholder, Supervisor, Settlement grant, Startup step, Staged runner version, Schema-changing runner version, Step, Sidecar, Selected job image, Start number, Slot, Size, Split job, Sample, State volume size, State split, Staged borrower, Start confirmation deadline, Start confirmation fence
   - **T**: Tools volume, Tools namespace, Tmpfs reservation, Tests pool, Typical duration, Thread CPU report
   - **U**: Upkeep identity fence, Unsettled volume-name reservation, Usage profile
   - **V**: Version switch, Volume margin
@@ -67,7 +67,8 @@ facts. Schema 18 tracks retained run presence, identity, start and pause times, 
 hashes, excluding resumed time. Schema 19 tracks retained checkpoint presence, attempt,
 recovery CPU count and fingerprint, and byte count independently of the computed checkpoint
 thread count. Schema 20 tracks retained resume presence and size, reusing the existing
-resume timeout and memory. Earlier list and Stats facts stay ready during backfill.
+resume timeout and memory. Schema 21 tracks retained source archive receipt digests
+(`archive_sha256` and `source_tree_sha256`). Earlier list and Stats facts stay ready during backfill.
 
 **Supervisor**:
 The process inside a TLA or Quint job's container that runs the checking engine, enforces the timeout and writes the facts about the attempt for the runner to read.
@@ -400,6 +401,9 @@ pinning and CPU/memory limits, but the container can step outside both limits.
 **Job tree**:
 The project's working tree as the client ships it to the host and the runner unpacks it: the build context of a container job. A job's compose file is named by its path from the tree's root, and no service may bind-mount it.
 _Avoid_: Workspace, checkout
+
+**Source archive receipt**:
+The pair of SHA-256 digests recorded on an uploaded container job: `archive_sha256` (`sha256:<64-hex>` of the compressed `.tar.gz` bytes received by the coordinator) and `source_tree_sha256` (`sha256:<64-hex>` of the canonical sorted manifest covering every regular file's Git mode and content hash and every symlink's target hash). Returned in `wrq submit --json`, `wrq status --json`, `wrq ls --json`, and job API records, and enforceable fail-closed via `--expect-source-sha256`.
 
 **Image build**:
 A host operation keyed by the resolved build context, Dockerfile and build arguments. Requests for one key on the same runner share its result and separate build log. A prepared Compose build uses `localhost/wrq-build/<instance>:<key>`, so separate runners on one engine build independently. It has its own CPU quota and memory limit but no time cap; losing a requester does not stop it.

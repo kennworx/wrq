@@ -1306,6 +1306,7 @@ fn http_intake_refusal(address: &str, input: crate::Submission) -> crate::Respon
             x_wrq_rerun_on_loss: None,
             x_wrq_critical: None,
             x_wrq_no_cache: None,
+            x_wrq_expect_source_sha256: None,
             body: client_submit::Form {
                 job_file: input.job_file,
                 archive: wrq_api::types::UploadFile {

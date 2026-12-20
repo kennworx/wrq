@@ -196,3 +196,135 @@ fn an_archive_with_a_corrupt_gzip_trailer_is_refused_for_a_tree_and_for_model_in
     let error = crate::submit::contents(&bad, limits, tla).unwrap_err();
     assert!(error.to_string().contains("checksum"), "{error}");
 }
+
+#[test]
+fn source_archive_receipt_binds_regular_executable_and_symlink_entries_and_enforces_expectation() {
+    use crate::{
+        canonical_git_mode, hash_source_manifest, normalize_sha256_digest,
+        store_archive_with_receipt,
+    };
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    assert_eq!(canonical_git_mode(0o644), "100644");
+    assert_eq!(canonical_git_mode(0o755), "100755");
+    assert_eq!(canonical_git_mode(0o700), "100755");
+
+    let bare = "A".repeat(64);
+    let expected_norm = format!("sha256:{}", "a".repeat(64));
+    assert_eq!(normalize_sha256_digest(&bare).unwrap(), expected_norm);
+    assert_eq!(
+        normalize_sha256_digest(&format!("sha256:{bare}")).unwrap(),
+        expected_norm
+    );
+    let _ = normalize_sha256_digest("not-a-hash").unwrap_err();
+
+    let mut tar_buf = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_buf);
+        let mut f1 = tar::Header::new_gnu();
+        f1.set_size(5);
+        f1.set_mode(0o644);
+        f1.set_cksum();
+        builder
+            .append_data(&mut f1, "a.txt", &b"hello"[..])
+            .unwrap();
+
+        let mut f2 = tar::Header::new_gnu();
+        f2.set_size(9);
+        f2.set_mode(0o755);
+        f2.set_cksum();
+        builder
+            .append_data(&mut f2, "run.sh", &b"#!/bin/sh"[..])
+            .unwrap();
+
+        let mut ln = tar::Header::new_gnu();
+        ln.set_entry_type(tar::EntryType::Symlink);
+        ln.set_size(0);
+        ln.set_mode(0o777);
+        ln.set_cksum();
+        builder.append_link(&mut ln, "link.txt", "a.txt").unwrap();
+        builder.finish().unwrap();
+    }
+    let mut gz = flate2::GzBuilder::new()
+        .mtime(0)
+        .write(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, &tar_buf).unwrap();
+    let compressed = gz.finish().unwrap();
+    let encoded = STANDARD.encode(&compressed);
+
+    let mut expected_manifest = BTreeMap::new();
+    expected_manifest.insert(
+        b"a.txt".to_vec(),
+        ("F 100644", format!("{:x}", Sha256::digest(b"hello"))),
+    );
+    expected_manifest.insert(
+        b"link.txt".to_vec(),
+        ("L 120000", format!("{:x}", Sha256::digest(b"a.txt"))),
+    );
+    expected_manifest.insert(
+        b"run.sh".to_vec(),
+        ("F 100755", format!("{:x}", Sha256::digest(b"#!/bin/sh"))),
+    );
+    let expected_tree_sha = hash_source_manifest(&expected_manifest);
+    let expected_archive_sha = format!("sha256:{:x}", Sha256::digest(&compressed));
+
+    // Mismatched expectation must fail closed before writing anything to `archives/`.
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let err = store_archive_with_receipt(
+        dir.path(),
+        &encoded,
+        ArchiveLimits::default(),
+        Some(&"0".repeat(64)),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("source tree digest mismatch"), "{err}");
+    assert!(!dir.path().join("archives").exists());
+
+    // Matching expectation (bare hex) succeeds and returns both digests.
+    let bare_tree = expected_tree_sha.strip_prefix("sha256:").unwrap();
+    let stored = store_archive_with_receipt(
+        dir.path(),
+        &encoded,
+        ArchiveLimits::default(),
+        Some(bare_tree),
+    )
+    .unwrap();
+    assert_eq!(stored.archive_sha256, expected_archive_sha);
+    assert_eq!(stored.source_tree_sha256, expected_tree_sha);
+
+    // Reusing the already-published tree still returns identical digests.
+    let reused = store_archive_with_receipt(
+        dir.path(),
+        &encoded,
+        ArchiveLimits::default(),
+        Some(&expected_tree_sha),
+    )
+    .unwrap();
+    assert_eq!(reused, stored);
+
+    // Duplicate regular-file entries at the same path are rejected.
+    let mut dup_tar = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut dup_tar);
+        for body in [&b"one"[..], &b"two"[..]] {
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(body.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_cksum();
+            builder.append_data(&mut hdr, "dup.txt", body).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+    let mut gz = flate2::GzBuilder::new()
+        .mtime(0)
+        .write(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, &dup_tar).unwrap();
+    let dup_encoded = STANDARD.encode(gz.finish().unwrap());
+    let dup_err =
+        store_archive_with_receipt(dir.path(), &dup_encoded, ArchiveLimits::default(), None)
+            .unwrap_err()
+            .to_string();
+    assert!(dup_err.contains("duplicate archive entry"), "{dup_err}");
+}

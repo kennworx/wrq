@@ -532,6 +532,8 @@ impl<S: Store> Coordinator<S> {
                 name,
                 args: vec![],
                 tree,
+                archive_sha256: None,
+                source_tree_sha256: None,
                 phase: Phase::Queued,
                 outcome: None,
                 written_bytes: None,

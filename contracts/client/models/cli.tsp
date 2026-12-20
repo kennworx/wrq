@@ -130,7 +130,7 @@ model ClientJob {
   admitted: ClientAdmitted | null; run: ClientRunTrack; prior_level_series: ClientLevel[]; meter: ClientMeter;
   prior_running_ms: uint64; checkpoint: ClientCheckpoint | null; checkpoint_bytes: uint64 | null; resume: ClientResume | null;
   attempt_number: uint64; platforms: string[] | null; host: string | null; id: string; source: Source; forgejo: ClientForgejoSource | null; name: string;
-  privileged_services: string[]; job_file: string; args: string[]; tree: string; phase: string; outcome: RunOutcome | null; written_bytes?: int64 | null; log_bytes?: uint64;
+  privileged_services: string[]; job_file: string; args: string[]; tree: string; archive_sha256?: string; source_tree_sha256?: string; phase: string; outcome: RunOutcome | null; written_bytes?: int64 | null; log_bytes?: uint64;
   /** Present for a single-job listing; empty when the job has no sidecars. */
   main_service?: string;
   submitted_ms: uint64; cpu_ids: uint32[]; attempt: ClientAttempt | null; fault: string | null; tla: ClientTlaInput | null;
@@ -154,6 +154,7 @@ model ClientJobSummary {
   cleaning_up?: boolean;
   original_selection?: OriginalJobSelection;
   id: string; name: string; source: Source; forgejo: ClientForgejoSource | null;
+  archive_sha256?: string; source_tree_sha256?: string;
   phase: string; outcome: RunOutcome | null; written_bytes?: int64 | null; log_bytes?: uint64; submitted_ms: uint64; ended_ms: uint64 | null;
   host: string | null; host_state: string | null; admitted: ClientAdmitted | null;
   privileged_services: string[]; attempt: ClientAttemptSummary | null; attempt_number?: uint64; attempts?: AttemptEnd[]; attempt_lines?: uint64; priority: int32 | null;

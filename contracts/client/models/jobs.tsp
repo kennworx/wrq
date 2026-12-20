@@ -30,7 +30,7 @@ model JobListRecord {
   mem_gib: float64; memory_note: string | null; cpu_rounding?: string; queued_s_ago: uint64; elapsed_s: uint64;
   cap_s: uint64 | null; enforced_cap_s?: uint64; position: uint64 | null; lines: uint64; live: boolean; container_count: uint64 | null;
   exit_code: int32 | null; expected: string | null; note: string | null;
-  submitted_ms: uint64; ended_ms: uint64 | null; spec?: string; size?: string;
+  submitted_ms: uint64; ended_ms: uint64 | null; archive_sha256?: string; source_tree_sha256?: string; spec?: string; size?: string;
   cache_id?: string; workers?: uint32; checkpoint_workers?: uint32 | null; log_error?: string; attempts?: AttemptEnd[];
 }
 // The bounded page omits platform and cache details; truncation is reported per row.

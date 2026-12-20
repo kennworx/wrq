@@ -171,6 +171,12 @@ impl ClientSubmit for Api {
                         .transpose()
                         .map_err(|_error| bad())?,
                     tla,
+                    expect_source_sha256: input
+                        .x_wrq_expect_source_sha256
+                        .as_deref()
+                        .map(crate::normalize_sha256_digest)
+                        .transpose()
+                        .map_err(|_error| bad())?,
                 });
                 answer(context, request).await
             },

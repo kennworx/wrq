@@ -52,13 +52,15 @@ pub(crate) fn read(
           attempt_container_count,attempt_overload_freeze,freeze_since_ms,freeze_total_ms,
           freeze_last_unfreeze_ms,freeze_control_revision,
           attempt_frozen,attempt_runner_instance,attempt_pause_requested,attempt_oom_reason,
-          run_id,run_started_ms,run_paused_ms,run_spec_hash,run_config_hash
+          run_id,run_started_ms,run_paused_ms,run_spec_hash,run_config_hash,
+          archive_sha256,source_tree_sha256
          FROM ended_jobs WHERE id=?1 AND projection_sha256 IS NOT NULL
          AND projection_v11_sha256 IS NOT NULL AND projection_v12_sha256 IS NOT NULL
          AND projection_v13_sha256 IS NOT NULL AND projection_v14_sha256 IS NOT NULL
          AND projection_v15_sha256 IS NOT NULL AND projection_v16_sha256 IS NOT NULL
          AND projection_v17_sha256 IS NOT NULL AND projection_v18_sha256 IS NOT NULL
-         AND projection_v19_sha256 IS NOT NULL AND projection_v20_sha256 IS NOT NULL",
+         AND projection_v19_sha256 IS NOT NULL AND projection_v20_sha256 IS NOT NULL
+         AND projection_v21_sha256 IS NOT NULL",
     )?;
     let mut rows = stmt.query([id])?;
     rows.next()?
@@ -96,6 +98,8 @@ fn build(
         "forgejo":forgejo, "outcome":outcome(row)?, "admitted":admission(row)?,
     });
     let mut job: Job = serde_json::from_value(submission)?;
+    job.archive_sha256 = row.get("archive_sha256")?;
+    job.source_tree_sha256 = row.get("source_tree_sha256")?;
     finish(db, row, request, &id, &mut job)?;
     Ok(ProjectedJob {
         job,

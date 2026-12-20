@@ -76,6 +76,7 @@ impl<S: Store> Coordinator<S> {
             lease: None,
             lease_window_ms: None,
             tla: Some(tla),
+            expect_source_sha256: None,
         };
         self.submit_input(
             &submission,

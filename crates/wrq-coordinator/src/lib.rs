@@ -1170,7 +1170,10 @@ pub use update_apply::{
     settle_apply_before_launch, settle_apply_startup_failure, settle_manual_rollback, PreparedApply,
 };
 
-pub use archive::{store_archive, ArchiveLimits};
+pub use archive::{
+    canonical_git_mode, hash_source_manifest, normalize_sha256_digest, store_archive,
+    store_archive_bytes_with_receipt, store_archive_with_receipt, ArchiveLimits, StoredArchive,
+};
 pub use clickhouse_store::{ClickHouseClient, ClickHouseConfig, CLICKHOUSE_SCHEMA_SQL};
 pub use cloud_provider::{CloudInstance, CloudInstanceStatus, CloudProvider};
 pub use coordinator::Coordinator;

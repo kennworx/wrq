@@ -249,6 +249,8 @@ pub enum Command {
     Run(JobArgs),
     /// Submit a named job and print its id.
     Submit(JobArgs),
+    /// Compute the canonical source tree and archive SHA-256 digests without submitting a job.
+    SourceDigest(SourceDigestArgs),
     /// Wait for a job's verdict, streaming output if still live; interrupt leaves it running.
     Wait {
         /// Job id.
@@ -670,7 +672,7 @@ pub struct JobArgs {
     #[arg(required_unless_present = "from")]
     pub name: Option<String>,
     /// Start a smaller check from saved inputs of a failed resume or ended check (submit only).
-    #[arg(long, value_name = "JOB_ID", requires = "size", conflicts_with_all = ["name", "file", "config", "args", "json", "sidecars"])]
+    #[arg(long, value_name = "JOB_ID", requires = "size", conflicts_with_all = ["name", "file", "config", "args", "json", "sidecars", "expect_source_sha256"])]
     pub from: Option<String>,
     /// Explicit job file, instead of searching parents.
     #[arg(short = 'f')]
@@ -697,9 +699,24 @@ pub struct JobArgs {
     /// Bypass cached ended results and start a fresh attempt.
     #[arg(long)]
     pub no_cache: bool,
+    /// Fail closed unless the packaged container source tree matches this SHA-256 digest
+    /// (`sha256:<64-hex>` or `<64-hex>`), checked both before upload and on the coordinator.
+    #[arg(long, value_name = "SHA256")]
+    pub expect_source_sha256: Option<String>,
     /// Arguments appended to the job command.
     #[arg(last = true)]
     pub args: Vec<String>,
+}
+
+/// Options for `wrq source-digest`.
+#[derive(Debug, PartialEq, Eq, clap::Args)]
+pub struct SourceDigestArgs {
+    /// Directory inside the Git worktree (defaults to the current working directory).
+    #[arg(long)]
+    pub dir: Option<PathBuf>,
+    /// Print JSON `{source_tree_sha256, archive_sha256, file_count}`.
+    #[arg(long)]
+    pub json: bool,
 }
 
 fn parse_engine(text: &str) -> Result<wrq_core::Engine, String> {

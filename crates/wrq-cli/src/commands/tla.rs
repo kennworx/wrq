@@ -90,6 +90,7 @@ pub(crate) fn prepare(
                 size: args.size,
                 identity,
             }),
+            expect_source_sha256: None,
         }]);
     }
     let job = file.tla(name)?.context("missing TLA declaration")?;
@@ -153,6 +154,7 @@ pub(crate) fn prepare(
                 size: args.size,
                 identity,
             }),
+            expect_source_sha256: None,
         });
     }
     Ok(submissions)
@@ -333,5 +335,6 @@ pub(crate) fn prepare_check(
             size: args.size,
             identity,
         }),
+        expect_source_sha256: None,
     })
 }

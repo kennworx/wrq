@@ -2095,6 +2095,7 @@ pub mod wrq {
             pub x_wrq_rerun_on_loss: Option<String>,
             pub x_wrq_critical: Option<String>,
             pub x_wrq_no_cache: Option<String>,
+            pub x_wrq_expect_source_sha256: Option<String>,
 
             pub body: Form,
         }
@@ -2188,6 +2189,9 @@ pub mod wrq {
             }
             if let Some(value) = &input.x_wrq_no_cache {
                 builder = builder.header("X-Wrq-No-Cache", value.as_str());
+            }
+            if let Some(value) = &input.x_wrq_expect_source_sha256 {
+                builder = builder.header("X-Wrq-Expect-Source-Sha256", value.as_str());
             }
             let mut parts: Vec<MultipartPart> = Vec::new();
             for value in std::iter::once(&input.body.archive) {

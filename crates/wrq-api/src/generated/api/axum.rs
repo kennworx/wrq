@@ -3284,6 +3284,7 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
         pub const X_WRQ_CRITICAL_DESCRIPTION: &'static str = r#"Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead; checked on arrival."#;
         pub const X_WRQ_NO_CACHE_DESCRIPTION: &'static str =
             r#"Bypass cached ended results and start a fresh attempt."#;
+        pub const X_WRQ_EXPECT_SOURCE_SHA256_DESCRIPTION: &'static str = r#"Expected canonical source tree SHA-256 (`sha256:<64-hex>`); coordinator rejects container upload on mismatch."#;
 
         #[derive(Debug)]
         pub struct Input {
@@ -3307,6 +3308,7 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
             pub x_wrq_rerun_on_loss: Option<String>,
             pub x_wrq_critical: Option<String>,
             pub x_wrq_no_cache: Option<String>,
+            pub x_wrq_expect_source_sha256: Option<String>,
 
             pub body: Form,
         }
@@ -3420,7 +3422,7 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
             path = "/api/v1/client/submit",
             operation_id = "clientSubmit",
             description = "Submit a container or model-check job: gzip archive and job_file, with model metadata when\napplicable. The lease travels only in X-Wrq-Lease. Retrying the same id follows the existing\nmodel reuse and container idempotence rules. Each query value is at most 1024 UTF-8 bytes, with at most 32 args;\nthe encoded query is at most 4096 bytes. The job file is at most 65536 bytes.",
-            params(("id" = String, Query, description = "Unique submission id."), ("project" = String, Query, description = "Source project."), ("worktree" = String, Query, description = "Source worktree path."), ("agent" = Option<String>, Query, description = "Source agent, if any."), ("branch" = Option<String>, Query, description = "Source branch or detached commit, if any."), ("repository" = Option<String>, Query, description = "Git repository identity for base image alias ownership."), ("owner" = Option<String>, Query, description = "Unauthenticated submitter label, if known."), ("name" = String, Query, description = "Job name in the job file."), ("args" = Option<Vec<String>>, Query, description = "Command arguments, one query pair per argument."), ("kind" = Option<String>, Query, description = "Model kind; absent for container jobs."), ("configuration" = Option<String>, Query, description = "Selected configuration or Quint model path."), ("size" = Option<String>, Query, description = "Explicit size override."), ("identity" = Option<String>, Query, description = "Advertised immutable checker identity."), ("X-Wrq-Lease" = Option<String>, Header, description = "Foreground lease secret; never put it in a URL."), ("X-Wrq-Lease-Window-Ms" = Option<u64>, Header, description = "Minimum foreground lease window, including call headroom, in milliseconds."), ("X-Wrq-Rerun-On-Loss" = Option<bool>, Header, description = "Saved opt-in for rerun after fenced placement loss."), ("X-Wrq-Critical" = Option<bool>, Header, description = "Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead; checked on arrival."), ("X-Wrq-No-Cache" = Option<bool>, Header, description = "Bypass cached ended results and start a fresh attempt.")),
+            params(("id" = String, Query, description = "Unique submission id."), ("project" = String, Query, description = "Source project."), ("worktree" = String, Query, description = "Source worktree path."), ("agent" = Option<String>, Query, description = "Source agent, if any."), ("branch" = Option<String>, Query, description = "Source branch or detached commit, if any."), ("repository" = Option<String>, Query, description = "Git repository identity for base image alias ownership."), ("owner" = Option<String>, Query, description = "Unauthenticated submitter label, if known."), ("name" = String, Query, description = "Job name in the job file."), ("args" = Option<Vec<String>>, Query, description = "Command arguments, one query pair per argument."), ("kind" = Option<String>, Query, description = "Model kind; absent for container jobs."), ("configuration" = Option<String>, Query, description = "Selected configuration or Quint model path."), ("size" = Option<String>, Query, description = "Explicit size override."), ("identity" = Option<String>, Query, description = "Advertised immutable checker identity."), ("X-Wrq-Lease" = Option<String>, Header, description = "Foreground lease secret; never put it in a URL."), ("X-Wrq-Lease-Window-Ms" = Option<u64>, Header, description = "Minimum foreground lease window, including call headroom, in milliseconds."), ("X-Wrq-Rerun-On-Loss" = Option<bool>, Header, description = "Saved opt-in for rerun after fenced placement loss."), ("X-Wrq-Critical" = Option<bool>, Header, description = "Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead; checked on arrival."), ("X-Wrq-No-Cache" = Option<bool>, Header, description = "Bypass cached ended results and start a fresh attempt."), ("X-Wrq-Expect-Source-Sha256" = Option<String>, Header, description = "Expected canonical source tree SHA-256 (`sha256:<64-hex>`); coordinator rejects container upload on mismatch.")),
             responses((status = 200, description = "The request has succeeded.", body = crate::types::ClientStatus, content_type = "application/json")),
         )]
         pub(crate) async fn run(AxState(call): AxState<Call>, request: AxRequest) -> AxResponse {
@@ -3516,6 +3518,10 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
                 x_wrq_no_cache: parts
                     .headers
                     .get("X-Wrq-No-Cache")
+                    .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
+                x_wrq_expect_source_sha256: parts
+                    .headers
+                    .get("X-Wrq-Expect-Source-Sha256")
                     .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
                 body,
             };

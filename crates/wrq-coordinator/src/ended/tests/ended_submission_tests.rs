@@ -995,6 +995,97 @@ fn ended_resume_upgrade_keeps_earlier_readiness_and_refreshes_edited_facts() {
 }
 
 #[test]
+fn ended_source_receipt_upgrade_backfills_and_invalidates() {
+    let mut db = schema_eighteen();
+    db.execute_batch(include_str!("../ended_checkpoint.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../ended_resume.sql"))
+        .unwrap();
+    db.pragma_update(None, "user_version", 20).unwrap();
+    let mut job = base_job();
+    job.archive_sha256 = Some(format!("sha256:{}", "a".repeat(64)));
+    job.source_tree_sha256 = Some(format!("sha256:{}", "b".repeat(64)));
+    insert(&db, &job);
+    db.execute_batch(
+        "UPDATE ended_jobs SET cursor_ms=42,projection_sha256=zeroblob(32),
+         projection_v11_sha256=zeroblob(32),projection_v12_sha256=zeroblob(32),
+         projection_v13_sha256=zeroblob(32),projection_v14_sha256=zeroblob(32),
+         projection_v15_sha256=zeroblob(32),projection_v16_sha256=zeroblob(32),
+         projection_v17_sha256=zeroblob(32),projection_v18_sha256=zeroblob(32),
+         projection_v19_sha256=zeroblob(32),projection_v20_sha256=zeroblob(32);
+         UPDATE ended_job_scan SET after_id=(SELECT max(id) FROM ended_jobs),
+                                   last_id=(SELECT max(id) FROM ended_jobs);",
+    )
+    .unwrap();
+
+    migrate(&db, 20).unwrap();
+    let receipt_values = |db: &Connection| -> (Value, Value, Value) {
+        db.query_row(
+            "SELECT archive_sha256,source_tree_sha256,projection_v21_sha256 FROM ended_jobs WHERE id=?",
+            [&job.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    };
+    let pending = (Value::Null, Value::Null, Value::Null);
+    assert_eq!(receipt_values(&db), pending);
+    assert_eq!(backfill_batch(&mut db).unwrap(), 1);
+    assert_eq!(backfill_batch(&mut db).unwrap(), 0);
+    assert_eq!(
+        receipt_values(&db),
+        (
+            Value::Text(format!("sha256:{}", "a".repeat(64))),
+            Value::Text(format!("sha256:{}", "b".repeat(64))),
+            Value::Blob(Sha256::digest(payload(&job).as_bytes()).to_vec()),
+        )
+    );
+
+    let mut edited = job.clone();
+    edited.archive_sha256 = None;
+    edited.source_tree_sha256 = None;
+    db.execute(
+        "UPDATE ended_jobs SET json=?2 WHERE id=?1",
+        params![job.id, payload(&edited)],
+    )
+    .unwrap();
+    assert_eq!(receipt_values(&db), pending);
+    assert_eq!(backfill_batch(&mut db).unwrap(), 1);
+    assert_eq!(
+        receipt_values(&db),
+        (
+            Value::Null,
+            Value::Null,
+            Value::Blob(Sha256::digest(payload(&edited).as_bytes()).to_vec()),
+        )
+    );
+}
+
+#[test]
+fn ended_source_receipt_write_failure_rolls_back_the_projection_batch() {
+    let mut db = schema_eleven();
+    migrate(&db, 11).unwrap();
+    let job = base_job();
+    insert(&db, &job);
+    db.execute_batch(
+        "CREATE TRIGGER refuse_source_receipt BEFORE UPDATE OF projection_v21_sha256 ON ended_jobs
+         WHEN NEW.projection_v21_sha256 IS NOT NULL BEGIN
+             SELECT RAISE(ABORT,'source receipt write refused');
+         END;",
+    )
+    .unwrap();
+    let error = backfill_batch(&mut db).unwrap_err();
+    assert!(format!("{error:#}").contains("source receipt write refused"));
+    let ready: (Option<Vec<u8>>, Option<Vec<u8>>) = db
+        .query_row(
+            "SELECT projection_sha256,projection_v21_sha256 FROM ended_jobs WHERE id=?",
+            [&job.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(ready, (None, None));
+}
+
+#[test]
 fn ended_attempt_status_write_failure_rolls_back_the_projection_batch() {
     let mut db = schema_eleven();
     migrate(&db, 11).unwrap();

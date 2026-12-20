@@ -52,6 +52,7 @@ namespace Wrq;
   /** Saved opt-in for rerun after fenced placement loss. */ @header("X-Wrq-Rerun-On-Loss") rerunOnLoss?: boolean,
   /** Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead; checked on arrival. */ @header("X-Wrq-Critical") critical?: boolean,
   /** Bypass cached ended results and start a fresh attempt. */ @header("X-Wrq-No-Cache") noCache?: boolean,
+  /** Expected canonical source tree SHA-256 (`sha256:<64-hex>`); coordinator rejects container upload on mismatch. */ @header("X-Wrq-Expect-Source-Sha256") expectSourceSha256?: string,
   @multipartBody body: { archive: HttpPart<File<"application/gzip">>; job_file: HttpPart<string>; }
 ): ClientStatus;
 

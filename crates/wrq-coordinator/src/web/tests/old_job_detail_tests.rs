@@ -105,6 +105,18 @@ pub(super) struct OldJobDetail {
     pub written_bytes: Option<Option<i64>>,
     #[serde(rename = "log_bytes", default, skip_serializing_if = "Option::is_none")]
     pub log_bytes: Option<u64>,
+    #[serde(
+        rename = "archive_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub archive_sha256: Option<String>,
+    #[serde(
+        rename = "source_tree_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_tree_sha256: Option<String>,
     #[serde(rename = "priority")]
     pub priority: i32,
     #[serde(rename = "source")]

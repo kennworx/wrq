@@ -231,6 +231,7 @@ fn container_submit(archive: String) -> Request {
         critical: false,
         no_cache: false,
         tla: None,
+        expect_source_sha256: None,
     });
     input
 }

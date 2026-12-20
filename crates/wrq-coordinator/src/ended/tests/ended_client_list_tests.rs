@@ -29,6 +29,10 @@ struct OldJob {
     phase: String,
     #[serde(deserialize_with = "nullable")]
     outcome: Option<types::RunOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_tree_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     written_bytes: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]

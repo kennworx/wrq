@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) const SCHEMA: u32 = 20;
+pub(crate) const SCHEMA: u32 = 21;
 const BATCH_LIMIT: u32 = 64;
 
 /// An indexed filter on ended-job summaries.
@@ -135,7 +135,10 @@ pub(crate) fn migrate(db: &Connection, previous: u32) -> Result<()> {
     if previous < 19 {
         transaction.execute_batch(include_str!("ended_checkpoint.sql"))?;
     }
-    transaction.execute_batch(include_str!("ended_resume.sql"))?;
+    if previous < 20 {
+        transaction.execute_batch(include_str!("ended_resume.sql"))?;
+    }
+    transaction.execute_batch(include_str!("ended_source_receipt.sql"))?;
     transaction.pragma_update(None, "user_version", SCHEMA)?;
     transaction.commit()?;
     Ok(())

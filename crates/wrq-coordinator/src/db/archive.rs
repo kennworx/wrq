@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     fs,
     io::{self, Read},
+    os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -113,29 +114,107 @@ impl Default for ArchiveLimits {
     }
 }
 
+/// Unpacked archive directory together with its transport-side SHA-256 receipt digests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredArchive {
+    /// Content-addressed directory containing the unpacked job tree.
+    pub tree: PathBuf,
+    /// SHA-256 digest (`sha256:<64-hex>`) of the compressed `.tar.gz` bytes received.
+    pub archive_sha256: String,
+    /// SHA-256 digest (`sha256:<64-hex>`) of the canonical sorted source tree manifest.
+    pub source_tree_sha256: String,
+}
+
+/// Validate and normalize a SHA-256 digest (`sha256:<64-hex>` or bare `<64-hex>`) to lowercase
+/// `sha256:<64-hex>`.
+pub fn normalize_sha256_digest(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
+    ensure!(
+        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid SHA-256 digest: expected 64 hex characters (optionally prefixed with `sha256:`)"
+    );
+    Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
+}
+
+/// Map a Unix permission mode to its canonical Git regular-file mode (`100755` or `100644`).
+#[must_use]
+pub const fn canonical_git_mode(unix_mode: u32) -> &'static str {
+    if unix_mode & 0o111 != 0 {
+        "100755"
+    } else {
+        "100644"
+    }
+}
+
+/// Hash a lexicographically sorted source tree manifest into `sha256:<64-hex>`.
+#[must_use]
+pub fn hash_source_manifest(entries: &BTreeMap<Vec<u8>, (&'static str, String)>) -> String {
+    let mut hasher = Sha256::new();
+    for (path, (kind_mode, content_hex)) in entries {
+        hasher.update(kind_mode.as_bytes());
+        hasher.update(b" ");
+        hasher.update(content_hex.as_bytes());
+        hasher.update(b" ");
+        hasher.update(path);
+        hasher.update(b"\0");
+    }
+    format!("sha256:{:x}", hasher.finalize())
+}
+
 /// Validate, hash and unpack a base64 gzip tar. Reusing identical content never re-extracts it.
 pub fn store_archive(root: &Path, encoded: &str, limits: ArchiveLimits) -> Result<PathBuf> {
+    Ok(store_archive_with_receipt(root, encoded, limits, None)?.tree)
+}
+
+/// Validate, hash, optionally verify against `expect_source_sha256`, and unpack a base64 gzip tar.
+pub fn store_archive_with_receipt(
+    root: &Path,
+    encoded: &str,
+    limits: ArchiveLimits,
+    expect_source_sha256: Option<&str>,
+) -> Result<StoredArchive> {
     ensure!(
         encoded.len() as u64 <= limits.compressed.saturating_mul(4).div_ceil(3) + 4,
         "archive exceeds compressed size cap"
     );
     let bytes = STANDARD.decode(encoded)?;
-    store_archive_bytes(root, &bytes, limits)
+    store_archive_bytes_with_receipt(root, &bytes, limits, expect_source_sha256)
 }
 
 /// Validate, hash and unpack raw gzip tar bytes. Reusing identical content never re-extracts it.
 pub fn store_archive_bytes(root: &Path, bytes: &[u8], limits: ArchiveLimits) -> Result<PathBuf> {
+    Ok(store_archive_bytes_with_receipt(root, bytes, limits, None)?.tree)
+}
+
+/// Validate, hash, optionally verify against `expect_source_sha256`, and unpack raw gzip tar bytes.
+pub fn store_archive_bytes_with_receipt(
+    root: &Path,
+    bytes: &[u8],
+    limits: ArchiveLimits,
+    expect_source_sha256: Option<&str>,
+) -> Result<StoredArchive> {
     ensure!(
         bytes.len() as u64 <= limits.compressed,
         "archive exceeds compressed size cap"
     );
+    let expected_tree = expect_source_sha256
+        .map(normalize_sha256_digest)
+        .transpose()?;
     let hash = format!("{:x}", Sha256::digest(bytes));
+    let archive_sha256 = format!("sha256:{hash}");
     // The tar is read as a stream, once to check it and once to unpack it: never held whole, where
     // a cap of 512 MiB made a submission take that much of the heap.
     let mut checked = expanded(bytes, limits);
-    let links = checked_links(&mut checked);
+    let verified = checked_links_and_manifest(&mut checked);
     drain(&mut checked)?;
-    let links = links?;
+    let (links, source_tree_sha256) = verified?;
+    if let Some(expected) = expected_tree {
+        ensure!(
+            source_tree_sha256 == expected,
+            "source tree digest mismatch: expected {expected}, got {source_tree_sha256}"
+        );
+    }
     let archives = root.join("archives");
     fs::create_dir_all(&archives)?;
     let target = archives.join(&hash);
@@ -148,7 +227,11 @@ pub fn store_archive_bytes(root: &Path, bytes: &[u8], limits: ArchiveLimits) -> 
             fs::write(&staging, bytes)?;
             fs::rename(staging, &compressed)?;
         }
-        return Ok(target);
+        return Ok(StoredArchive {
+            tree: target,
+            archive_sha256,
+            source_tree_sha256,
+        });
     }
     let staging = archives.join(format!("{hash}.new"));
     if staging.exists() {
@@ -162,7 +245,11 @@ pub fn store_archive_bytes(root: &Path, bytes: &[u8], limits: ArchiveLimits) -> 
     }
     fs::write(compressed, bytes)?;
     fs::rename(staging, &target)?;
-    Ok(target)
+    Ok(StoredArchive {
+        tree: target,
+        archive_sha256,
+        source_tree_sha256,
+    })
 }
 
 /// The expanded tar of a gzip archive, cut one byte past the cap so that exceeding it shows.
@@ -183,12 +270,13 @@ pub(crate) fn drain<R: Read>(stream: &mut std::io::Take<R>) -> Result<()> {
     Ok(())
 }
 
-fn checked_links(data: impl Read) -> Result<BTreeMap<PathBuf, PathBuf>> {
+fn checked_links_and_manifest(data: impl Read) -> Result<(BTreeMap<PathBuf, PathBuf>, String)> {
     let mut links = BTreeMap::new();
+    let mut manifest = BTreeMap::new();
     let mut paths = Vec::new();
     let mut archive = tar::Archive::new(data);
     for entry in archive.entries()? {
-        let entry = entry?;
+        let mut entry = entry?;
         let path = entry.path()?;
         ensure!(
             !path.as_os_str().is_empty()
@@ -210,9 +298,36 @@ fn checked_links(data: impl Read) -> Result<BTreeMap<PathBuf, PathBuf>> {
             let link = entry
                 .link_name()?
                 .ok_or_else(|| anyhow::anyhow!("missing symlink target"))?;
+            let link_owned = link.into_owned();
+            let target_hex = format!("{:x}", Sha256::digest(link_owned.as_os_str().as_bytes()));
             ensure!(
-                links.insert(path, link.into_owned()).is_none(),
-                "duplicate archive symlink"
+                manifest
+                    .insert(
+                        path.as_os_str().as_bytes().to_vec(),
+                        ("L 120000", target_hex),
+                    )
+                    .is_none(),
+                "duplicate archive entry"
+            );
+            links.insert(path, link_owned);
+        } else if kind.is_file() {
+            let mode = entry.header().mode().unwrap_or(0o644);
+            let kind_mode = if canonical_git_mode(mode) == "100755" {
+                "F 100755"
+            } else {
+                "F 100644"
+            };
+            let mut hasher = Sha256::new();
+            io::copy(&mut entry, &mut hasher)?;
+            let content_hex = format!("{:x}", hasher.finalize());
+            ensure!(
+                manifest
+                    .insert(
+                        path.as_os_str().as_bytes().to_vec(),
+                        (kind_mode, content_hex)
+                    )
+                    .is_none(),
+                "duplicate archive entry"
             );
         }
     }
@@ -228,7 +343,7 @@ fn checked_links(data: impl Read) -> Result<BTreeMap<PathBuf, PathBuf>> {
     for path in links.keys() {
         resolve_link(path, &links)?;
     }
-    Ok(links)
+    Ok((links, hash_source_manifest(&manifest)))
 }
 
 fn resolve_link(path: &Path, links: &BTreeMap<PathBuf, PathBuf>) -> Result<()> {

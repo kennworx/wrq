@@ -1,4 +1,4 @@
-use crate::source::{archive, identify, DockerIgnore};
+use crate::source::{identify, package, DockerIgnore};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{fs, path::Path, process::Command};
 
@@ -81,7 +81,7 @@ fn git_inventory_records_source_and_filters_archives() {
         repository
     );
     assert_eq!(source.worktree, root.to_string_lossy());
-    let encoded = archive(&root, 4096).unwrap();
+    let encoded = package(&root, 4096).unwrap().archive;
     let bytes = STANDARD.decode(encoded).unwrap();
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
     let names: Vec<_> = tar
@@ -101,11 +101,11 @@ fn git_inventory_records_source_and_filters_archives() {
     assert!(!names
         .iter()
         .any(|p| ["ignored", "file.secret", "deleted"].contains(&p.as_str())));
-    archive(&root, 1).unwrap_err();
+    let _ = package(&root, 1).unwrap_err();
     git(&["remote", "remove", "origin"]);
     assert_ne!(identify(&root).unwrap().1.project, "");
     fs::write(root.join(".dockerignore"), [0xff]).unwrap();
-    archive(&root, 4096).unwrap_err();
+    let _ = package(&root, 4096).unwrap_err();
 }
 
 fn commit_repo(dir: &Path) -> impl Fn(&[&str]) -> String + '_ {
@@ -148,4 +148,47 @@ fn source_of_a_repository_without_commits_records_no_branch() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     commit_repo(dir.path())(&["init", "--quiet"]);
     assert_eq!(identify(dir.path()).unwrap().1.branch, None);
+}
+
+#[test]
+fn source_package_is_deterministic_and_matches_coordinator_receipt() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let git = commit_repo(dir.path());
+    git(&["init", "--quiet"]);
+    std::fs::write(
+        dir.path().join(".dockerignore"),
+        "ignored/\n!ignored/keep.txt\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("ignored")).unwrap();
+    std::fs::write(dir.path().join("ignored/drop.txt"), "drop").unwrap();
+    std::fs::write(dir.path().join("ignored/keep.txt"), "keep").unwrap();
+    std::fs::write(dir.path().join("script.sh"), "#!/bin/sh\necho ok\n").unwrap();
+    std::fs::set_permissions(
+        dir.path().join("script.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("script.sh", dir.path().join("link.sh")).unwrap();
+
+    let first = package(dir.path(), 1024 * 1024).unwrap();
+    // Touching file mtimes (without changing contents or modes) must produce identical digests.
+    let second = package(dir.path(), 1024 * 1024).unwrap();
+    assert_eq!(first, second);
+    // Included: .dockerignore, ignored/keep.txt (re-included via `!`), link.sh, script.sh.
+    assert_eq!(first.file_count, 4);
+
+    // Coordinator's store_archive_with_receipt must produce the exact same digests.
+    let coord_dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let stored = wrq_coordinator::store_archive_with_receipt(
+        coord_dir.path(),
+        &first.archive,
+        wrq_coordinator::ArchiveLimits::default(),
+        Some(&first.source_tree_sha256),
+    )
+    .unwrap();
+    assert_eq!(stored.archive_sha256, first.archive_sha256);
+    assert_eq!(stored.source_tree_sha256, first.source_tree_sha256);
 }

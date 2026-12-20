@@ -2175,6 +2175,20 @@ pub struct ClientJob {
     pub args: Vec<String>,
     #[serde(rename = "tree")]
     pub tree: String,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "archive_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub archive_sha256: Option<String>,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "source_tree_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_tree_sha256: Option<String>,
     #[serde(rename = "phase")]
     pub phase: String,
     #[schema(required = true)]
@@ -3494,6 +3508,20 @@ pub struct ClientJobSummary {
     #[schema(required = true)]
     #[serde(rename = "forgejo", deserialize_with = "required_option")]
     pub forgejo: Option<ClientForgejoSource>,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "archive_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub archive_sha256: Option<String>,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "source_tree_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_tree_sha256: Option<String>,
     #[serde(rename = "phase")]
     pub phase: String,
     #[schema(required = true)]
@@ -4764,6 +4792,20 @@ pub struct JobListRecord {
     #[serde(rename = "ended_ms", deserialize_with = "required_option")]
     pub ended_ms: Option<u64>,
     #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "archive_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub archive_sha256: Option<String>,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "source_tree_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_tree_sha256: Option<String>,
+    #[schema(value_type = String, required = false)]
     #[serde(rename = "spec", default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<String>,
     #[schema(value_type = String, required = false)]
@@ -5044,6 +5086,20 @@ pub struct PageJobRecord {
     #[serde(rename = "ended_ms", deserialize_with = "required_option")]
     pub ended_ms: Option<u64>,
     #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "archive_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub archive_sha256: Option<String>,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "source_tree_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_tree_sha256: Option<String>,
+    #[schema(value_type = String, required = false)]
     #[serde(rename = "spec", default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<String>,
     #[schema(value_type = String, required = false)]
@@ -5231,6 +5287,20 @@ pub struct JobDetail {
     #[schema(required = true)]
     #[serde(rename = "ended_ms", deserialize_with = "required_option")]
     pub ended_ms: Option<u64>,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "archive_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub archive_sha256: Option<String>,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "source_tree_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_tree_sha256: Option<String>,
     #[schema(value_type = String, required = false)]
     #[serde(rename = "spec", default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<String>,
@@ -6416,6 +6486,20 @@ pub struct HistoryJob {
     #[schema(required = true)]
     #[serde(rename = "ended_ms", deserialize_with = "required_option")]
     pub ended_ms: Option<u64>,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "archive_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub archive_sha256: Option<String>,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "source_tree_sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_tree_sha256: Option<String>,
     #[schema(value_type = String, required = false)]
     #[serde(rename = "spec", default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<String>,

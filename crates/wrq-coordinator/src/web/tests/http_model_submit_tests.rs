@@ -33,6 +33,7 @@ fn submit(
         x_wrq_rerun_on_loss: submission.rerun_on_loss.then(|| "true".into()),
         x_wrq_critical: submission.critical.then(|| "true".into()),
         x_wrq_no_cache: submission.no_cache.then(|| "true".into()),
+        x_wrq_expect_source_sha256: submission.expect_source_sha256.clone(),
         body: wrq_api::client::wrq::client_submit::Form {
             archive: wrq_api::types::UploadFile {
                 filename: None,

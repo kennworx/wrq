@@ -297,6 +297,7 @@ pub(crate) fn prepare(
         lease: None,
         lease_window_ms: None,
         tla: None,
+        expect_source_sha256: None,
     })
 }
 

@@ -70,6 +70,10 @@ pub(crate) struct CommonListRecord {
     note: Option<String>,
     submitted_ms: u64,
     ended_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_tree_sha256: Option<String>,
     #[serde(flatten)]
     pub(crate) model: Option<ModelListFields>,
     #[serde(skip)]
@@ -385,6 +389,12 @@ pub(crate) fn job_fields_at(
         }
     }
     add_io_sizes(&mut value, job, attempt);
+    if let Some(archive_sha256) = &job.archive_sha256 {
+        value["archive_sha256"] = json!(archive_sha256);
+    }
+    if let Some(source_tree_sha256) = &job.source_tree_sha256 {
+        value["source_tree_sha256"] = json!(source_tree_sha256);
+    }
     if job
         .admitted
         .as_ref()

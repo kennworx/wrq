@@ -30,7 +30,7 @@ pub(crate) fn read(
           cpu_rounding,pool_size,pool_lent,main_service,image_build_warning,priority,held,frozen,pause_requested,
           attempt_started_ms,attempt_ended_ms,attempt_last_output_ms,attempt_written_bytes,attempt_scratch_dir,
           attempt_number,attempt_lines,has_progress,progress_waiting_for,progress_position,contact,contact_since_ms,
-          grace_left_secs,written_bytes,log_bytes FROM ended_jobs WHERE id=?1",
+          grace_left_secs,written_bytes,log_bytes,archive_sha256,source_tree_sha256 FROM ended_jobs WHERE id=?1",
     )?;
     let mut rows = stmt.query([id])?;
     let row = rows.next()?.context("projected ended job is absent")?;
@@ -92,6 +92,8 @@ fn encode(
         }
     }
     let mut encoded: ClientJobSummary = serde_json::from_value(value)?;
+    encoded.archive_sha256 = text("archive_sha256")?;
+    encoded.source_tree_sha256 = text("source_tree_sha256")?;
     encoded.written_bytes = unsigned(row, "written_bytes")?
         .map(i64::try_from)
         .transpose()?

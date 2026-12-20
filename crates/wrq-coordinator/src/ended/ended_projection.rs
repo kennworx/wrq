@@ -203,7 +203,9 @@ pub(crate) fn write(
     let run_written = write_run(db, &job.id, json, sha, run)?;
     let checkpoint_written = write_checkpoint(db, job, json, sha)?;
     let resume_written = write_resume(db, job, json, sha)?;
-    Ok(resume_written
+    let receipt_written = write_source_receipt(db, job, json, sha)?;
+    Ok(receipt_written
+        || resume_written
         || checkpoint_written
         || run_written
         || status_written
@@ -383,6 +385,23 @@ fn write_resume(db: &Connection, job: &Job, json: &str, sha: &[u8]) -> Result<bo
         .execute(params![
             job.resume.is_some(),
             size.map(wrq_core::Size::name),
+            sha,
+            job.id,
+            json
+        ])?;
+    Ok(written != 0)
+}
+
+fn write_source_receipt(db: &Connection, job: &Job, json: &str, sha: &[u8]) -> Result<bool> {
+    let written = db
+        .prepare_cached(
+            "UPDATE ended_jobs SET archive_sha256=?,source_tree_sha256=?,projection_v21_sha256=?
+             WHERE id=? AND json=? AND projection_v21_sha256 IS NULL
+             AND projection_v20_sha256 IS NOT NULL",
+        )?
+        .execute(params![
+            job.archive_sha256,
+            job.source_tree_sha256,
             sha,
             job.id,
             json

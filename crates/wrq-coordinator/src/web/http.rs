@@ -401,6 +401,8 @@ impl ContextData {
                 value["attempt_number"] = serde_json::json!(job.attempt_number);
             }
             let mut encoded: wrq_api::types::ClientJobSummary = serde_json::from_value(value)?;
+            encoded.archive_sha256 = job.archive_sha256.clone();
+            encoded.source_tree_sha256 = job.source_tree_sha256.clone();
             encoded.written_bytes = job.written_bytes.map(i64::try_from).transpose()?.map(Some);
             encoded.log_bytes = job.log_bytes;
             if !append(encoded, index)? {

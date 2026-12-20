@@ -758,6 +758,7 @@ impl Fixture {
             critical: false,
             no_cache: false,
             tla: None,
+            expect_source_sha256: None,
         });
         request
     }

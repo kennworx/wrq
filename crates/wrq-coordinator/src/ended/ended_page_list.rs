@@ -28,7 +28,8 @@ pub(crate) fn read(
          lease_expired,fault,image_build_warning,manager_note,expected,is_ci,ci_uses_registration_secret,
          model_spec,model_size,checkpoint_cpus,resume_memory_mib,resume_timeout_secs,written_bytes,
          attempt_number,attempt_started_ms,attempt_ended_ms,attempt_timeout_ms,attempt_memory_limit,
-         attempt_container_count,attempt_log_lines,attempt_overload_freeze FROM ended_jobs WHERE id=?1"
+         attempt_container_count,attempt_log_lines,attempt_overload_freeze,archive_sha256,
+         source_tree_sha256 FROM ended_jobs WHERE id=?1"
     )?;
     let mut rows = select.query([id])?;
     let row = rows.next()?.context("missing projected ended job")?;
@@ -102,6 +103,10 @@ fn display_facts(
     })
 }
 
+fn source_receipt(row: &Row<'_>) -> Result<(Option<String>, Option<String>)> {
+    Ok((row.get("archive_sha256")?, row.get("source_tree_sha256")?))
+}
+
 fn encode(
     db: &Connection,
     row: &Row<'_>,
@@ -129,6 +134,7 @@ fn encode(
         .get::<_, bool>("has_platforms")?
         .then(|| text_items(db, id, "platform"))
         .transpose()?;
+    let (archive_sha256, source_tree_sha256) = source_receipt(row)?;
     Ok(CommonListRecord {
         id: id.to_owned(),
         name: row.get("name")?,
@@ -176,6 +182,8 @@ fn encode(
         note,
         submitted_ms: unsigned(row, "submitted_ms")?.context("missing submission time")?,
         ended_ms: unsigned(row, "actual_ended_ms")?.or(attempt_end),
+        archive_sha256,
+        source_tree_sha256,
         model,
         attempt_times: attempt_start.map(|start| (start, attempt_end)),
         unstarted_container_memory: limits.unstarted,

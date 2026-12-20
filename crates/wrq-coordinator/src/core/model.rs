@@ -82,6 +82,9 @@ pub struct Submission {
     pub lease_window_ms: Option<u64>,
     #[serde(default)]
     pub tla: Option<wrq_core::TlaInput>,
+    /// Optional expected canonical source tree SHA-256 (`sha256:<64-hex>`) enforced on upload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_source_sha256: Option<String>,
 }
 
 // Raw declarations and archives may carry secrets; debug only identifying metadata.
@@ -402,6 +405,12 @@ pub struct Job {
     pub main_service: Option<String>,
     pub args: Vec<String>,
     pub tree: PathBuf,
+    /// SHA-256 digest (`sha256:<64-hex>`) of the uploaded `.tar.gz` bytes for container jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_sha256: Option<String>,
+    /// SHA-256 digest (`sha256:<64-hex>`) of the canonical sorted source tree manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tree_sha256: Option<String>,
     pub phase: Phase,
     pub outcome: Option<Outcome>,
     /// Final sampled bytes written by the attempt, absent when unknown.

@@ -1,5 +1,5 @@
 //! Validate submissions and reuse only completed TLA checking results.
-use crate::{store_archive, Coordinator, Job, Store, Submission};
+use crate::{Coordinator, Job, Store, Submission};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::Read;
@@ -8,11 +8,14 @@ use wrq_runner::{Outcome, Phase};
 
 const MAX_CLIENT_LEASE_WINDOW_SECS: u64 = 3600;
 
-fn parse_declaration(
-    submission: &Submission,
-) -> Result<(JobFile, Kind, std::borrow::Cow<'_, str>, bool)> {
+fn parse_declaration<'a>(
+    submission: &'a Submission,
+    intake: &Intake<'_>,
+) -> Result<(JobFile, Kind, std::borrow::Cow<'a, str>, bool)> {
+    validate_lease_window(submission)?;
     let file = JobFile::parse(&submission.job_file)?;
     let kind = file.kind(&submission.name)?;
+    validate_source_expectation(submission, kind, intake)?;
     let rerun_on_loss = submission.rerun_on_loss || file.rerun_on_loss(&submission.name)?;
     let job_file = JobFile::legacy_text(&submission.job_file)?;
     Ok((file, kind, job_file, rerun_on_loss))
@@ -27,6 +30,20 @@ fn validate_lease_window(submission: &Submission) -> Result<()> {
         ensure!(
             window <= MAX_CLIENT_LEASE_WINDOW_SECS * 1000,
             "client lease window longer than {MAX_CLIENT_LEASE_WINDOW_SECS} seconds"
+        );
+    }
+    Ok(())
+}
+
+fn validate_source_expectation(
+    submission: &Submission,
+    kind: Kind,
+    intake: &Intake<'_>,
+) -> Result<()> {
+    if submission.expect_source_sha256.is_some() {
+        ensure!(
+            kind == Kind::Container && matches!(intake, Intake::Upload),
+            "expected source SHA-256 applies only to uploaded container jobs"
         );
     }
     Ok(())
@@ -67,11 +84,10 @@ impl<S: Store> Coordinator<S> {
         now: u64,
         intake: Intake<'_>,
     ) -> Result<(Job, bool)> {
-        validate_lease_window(submission)?;
         if submission.critical {
             self.check_critical_allowed(submission)?;
         }
-        let (file, kind, job_file, rerun_on_loss) = parse_declaration(submission)?;
+        let (file, kind, job_file, rerun_on_loss) = parse_declaration(submission, &intake)?;
         let mut run = crate::history::RunTrack::default();
         let (mut request, expectation) = if kind == Kind::Tla {
             let (size, expectation, package) = self.check_tla(submission, &file)?;
@@ -152,7 +168,8 @@ impl<S: Store> Coordinator<S> {
             return Ok(result);
         }
         let trusted = matches!(intake, Intake::Local(..));
-        let tree = self.intake_tree(submission, &mut request, intake)?;
+        let (tree, archive_sha256, source_tree_sha256) =
+            self.intake_tree(submission, kind, &mut request, intake)?;
         let (privileged_services, tmpfs_mib, log_reserve_mib) = compose_intake(
             &file,
             &submission.name,
@@ -221,6 +238,8 @@ impl<S: Store> Coordinator<S> {
             critical: submission.critical,
             args: submission.args.clone(),
             tree,
+            archive_sha256,
+            source_tree_sha256,
             phase: Phase::Queued,
             outcome: None,
             written_bytes: None,
@@ -327,17 +346,31 @@ impl<S: Store> Coordinator<S> {
     fn intake_tree(
         &self,
         submission: &Submission,
+        kind: Kind,
         request: &mut JobRequest,
         intake: Intake<'_>,
-    ) -> Result<std::path::PathBuf> {
+    ) -> Result<(std::path::PathBuf, Option<String>, Option<String>)> {
         match intake {
             Intake::Local(tree, quota) => {
                 request.cpus = request.cpus.map(|cpus| cpus.min(quota.cpus));
                 request.memory_mib = request.memory_mib.map(|mem| mem.min(quota.memory_mib));
-                Ok(tree)
+                Ok((tree, None, None))
             }
-            Intake::Upload => store_archive(&self.root, &submission.archive, self.limits),
-            Intake::Replacement(tree) => Ok(tree),
+            Intake::Upload => {
+                let stored = crate::store_archive_with_receipt(
+                    &self.root,
+                    &submission.archive,
+                    self.limits,
+                    submission.expect_source_sha256.as_deref(),
+                )?;
+                let (archive_sha256, source_tree_sha256) = if kind == Kind::Container {
+                    (Some(stored.archive_sha256), Some(stored.source_tree_sha256))
+                } else {
+                    (None, None)
+                };
+                Ok((stored.tree, archive_sha256, source_tree_sha256))
+            }
+            Intake::Replacement(tree) => Ok((tree, None, None)),
         }
     }
 

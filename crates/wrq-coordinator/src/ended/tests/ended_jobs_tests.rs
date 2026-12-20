@@ -417,6 +417,7 @@ fn assert_schema_ten_rows(
             "projection_v18_sha256",
             "projection_v19_sha256",
             "projection_v20_sha256",
+            "projection_v21_sha256",
         ] {
             assert_eq!(
                 row.get_ref(checksum).unwrap().as_blob().unwrap(),
@@ -440,6 +441,7 @@ fn assert_schema_ten_rows(
                     | "projection_v18_sha256"
                     | "projection_v19_sha256"
                     | "projection_v20_sha256"
+                    | "projection_v21_sha256"
                     | "tree"
             ) {
                 let value = expected
@@ -730,6 +732,8 @@ fn parent_values(job: &crate::Job) -> BTreeMap<String, serde_json::Value> {
         "checkpoint_bytes": full.pointer("/checkpoint_bytes"),
         "has_resume": i64::from(job.resume.is_some()),
         "resume_size": job.resume.as_ref().and_then(|r| r.size).map(wrq_core::Size::name),
+        "archive_sha256": job.archive_sha256,
+        "source_tree_sha256": job.source_tree_sha256,
         "freeze_since_ms": full.pointer("/attempt/overload_freeze/since_ms"),
         "freeze_total_ms": full.pointer("/attempt/overload_freeze/total_ms"),
         "freeze_last_unfreeze_ms": full.pointer("/attempt/overload_freeze/last_unfreeze_ms"),

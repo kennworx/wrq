@@ -3,9 +3,11 @@ use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use globset::{GlobBuilder, GlobMatcher};
 use regex_automata::meta::Regex;
+use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -294,7 +296,29 @@ impl DockerIgnore {
     }
 }
 
-pub(crate) fn archive(root: &Path, cap: u64) -> Result<String> {
+/// Packaged deterministic container job archive together with its transport-side receipt digests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourcePackage {
+    pub(crate) archive: String,
+    pub(crate) archive_sha256: String,
+    pub(crate) source_tree_sha256: String,
+    pub(crate) file_count: usize,
+}
+
+fn normalized_tar_header(entry_type: tar::EntryType, mode: u32, size: u64) -> tar::Header {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(entry_type);
+    header.set_mode(mode);
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_mtime(0);
+    header.set_size(size);
+    header.set_cksum();
+    header
+}
+
+pub(crate) fn package(root: &Path, cap: u64) -> Result<SourcePackage> {
+    use std::os::unix::ffi::OsStrExt;
     let ignore = match fs::read_to_string(root.join(".dockerignore")) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -311,11 +335,17 @@ pub(crate) fn archive(root: &Path, cap: u64) -> Result<String> {
             "-z",
         ],
     )?;
-    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let sorted: BTreeSet<&[u8]> = paths
+        .split(|b| *b == 0)
+        .filter(|name| !name.is_empty())
+        .collect();
+    let encoder = flate2::GzBuilder::new()
+        .mtime(0)
+        .write(Vec::new(), flate2::Compression::fast());
     let mut tar = tar::Builder::new(encoder);
     tar.follow_symlinks(false);
-    for name in paths.split(|b| *b == 0).filter(|name| !name.is_empty()) {
-        use std::os::unix::ffi::OsStrExt;
+    let mut manifest: BTreeMap<Vec<u8>, (&'static str, String)> = BTreeMap::new();
+    for name in sorted {
         let path = Path::new(std::ffi::OsStr::from_bytes(name));
         if !ignore.includes(path) {
             continue;
@@ -329,12 +359,39 @@ pub(crate) fn archive(root: &Path, cap: u64) -> Result<String> {
         if metadata.is_dir() {
             continue;
         }
-        tar.append_path_with_name(&full, path)?;
+        if metadata.file_type().is_symlink() {
+            let target = fs::read_link(&full)?;
+            let target_hex = format!("{:x}", Sha256::digest(target.as_os_str().as_bytes()));
+            let mut header = normalized_tar_header(tar::EntryType::Symlink, 0o777, 0);
+            tar.append_link(&mut header, path, &target)?;
+            manifest.insert(name.to_vec(), ("L 120000", target_hex));
+        } else {
+            let data = fs::read(&full)?;
+            let exec =
+                wrq_coordinator::canonical_git_mode(metadata.permissions().mode()) == "100755";
+            let (tar_mode, kind_mode) = if exec {
+                (0o755, "F 100755")
+            } else {
+                (0o644, "F 100644")
+            };
+            let mut header =
+                normalized_tar_header(tar::EntryType::Regular, tar_mode, data.len() as u64);
+            tar.append_data(&mut header, path, data.as_slice())?;
+            let content_hex = format!("{:x}", Sha256::digest(&data));
+            manifest.insert(name.to_vec(), (kind_mode, content_hex));
+        }
     }
     let bytes = tar.into_inner()?.finish()?;
     ensure!(
         bytes.len() as u64 <= cap,
         "archive exceeds compressed size cap ({cap} bytes)"
     );
-    Ok(STANDARD.encode(bytes))
+    let archive_sha256 = format!("sha256:{:x}", Sha256::digest(&bytes));
+    let source_tree_sha256 = wrq_coordinator::hash_source_manifest(&manifest);
+    Ok(SourcePackage {
+        archive: STANDARD.encode(bytes),
+        archive_sha256,
+        source_tree_sha256,
+        file_count: manifest.len(),
+    })
 }

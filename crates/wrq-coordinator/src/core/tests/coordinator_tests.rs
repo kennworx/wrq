@@ -629,7 +629,7 @@ fn client_ls_contract_matches_exec_response() {
 pub(crate) fn submission() -> Submission {
     Submission { id: "job-1".into(), source: Source { project: "test".into(), worktree: "/a".into(), agent: Some("agent".into()), branch: None, repository: None, owner: None, },
         job_file: "[jobs.gate]\nkind='container'\ncpus=1\nmemory='128MiB'\ntimeout='5s'\ncompose='compose.yml'\nservice='job'".into(),
-        name: "gate".into(), args: vec![], archive: crate::archive_tests::archive_files(&[("hello", "hello"), ("compose.yml", "services: {job: {}}")]), lease: Some("secret".into()), lease_window_ms: None, rerun_on_loss: false, critical: false, no_cache: false, tla: None }
+        name: "gate".into(), args: vec![], archive: crate::archive_tests::archive_files(&[("hello", "hello"), ("compose.yml", "services: {job: {}}")]), lease: Some("secret".into()), lease_window_ms: None, rerun_on_loss: false, critical: false, no_cache: false, tla: None, expect_source_sha256: None }
 }
 
 #[test]
@@ -757,6 +757,7 @@ pub(crate) fn tla_submission() -> Submission {
             size: None,
             identity: "tlx abc".into(),
         }),
+        expect_source_sha256: None,
     }
 }
 
@@ -2281,6 +2282,7 @@ fn tla_extra_files_exit65_and_unseeded_simulate_cache_rules() {
             size: None,
             identity: "tlc 1.8".into(),
         }),
+        expect_source_sha256: None,
     };
     let job = coord.submit(&sub, 1_000).unwrap();
     assert_eq!(job.id, id);
@@ -2348,4 +2350,10 @@ fn submission_no_cache_bypasses_ended_tla_cache() {
     sub.no_cache = true;
     let fresh = coord.submit(&sub, 3_000).unwrap();
     assert_eq!(fresh.phase, Phase::Queued);
+
+    // Non-container submissions carrying expect_source_sha256 are rejected before cache reuse.
+    sub.no_cache = false;
+    sub.expect_source_sha256 = Some(format!("sha256:{}", "a".repeat(64)));
+    let err = coord.submit(&sub, 4_000).unwrap_err().to_string();
+    assert!(err.contains("uploaded container jobs"), "{err}");
 }

@@ -255,7 +255,7 @@ pub(crate) fn container_submission_with_compose(id: &str, compose: &str) -> Resu
     tar.append_data(&mut header, "compose.yml", compose.as_bytes())?;
     Ok(Submission { id: id.into(), source: Source { project: "test".into(), worktree: "/a".into(), agent: Some("agent".into()), branch: None, repository: None, owner: None, },
         job_file: "[jobs.gate]\nkind='container'\ncpus=1\nmemory='128MiB'\ntimeout='5s'\ncompose='compose.yml'\nservice='job'".into(),
-        name: "gate".into(), args: vec![], archive: STANDARD.encode(tar.into_inner()?.finish()?), lease: Some("secret".into()), lease_window_ms: None, rerun_on_loss: false, critical: false, no_cache: false, tla: None })
+        name: "gate".into(), args: vec![], archive: STANDARD.encode(tar.into_inner()?.finish()?), lease: Some("secret".into()), lease_window_ms: None, rerun_on_loss: false, critical: false, no_cache: false, tla: None, expect_source_sha256: None })
 }
 
 pub(crate) fn tla_submission() -> Result<Submission> {
@@ -292,6 +292,7 @@ pub(crate) fn tla_submission() -> Result<Submission> {
             size: None,
             identity: "tlx abc".into(),
         }),
+        expect_source_sha256: None,
     })
 }
 
