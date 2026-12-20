@@ -584,6 +584,26 @@ pub(crate) fn supervise_with_grace(
     )
 }
 
+fn has_extra_files(model: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(model) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name != "job.cfg" && !name.ends_with(".tla")
+    })
+}
+
+fn engine_work_dir(request: &ExecRequest, root: &Path) -> PathBuf {
+    let model = root.join("model");
+    if request.quint.is_none() && has_extra_files(&model) {
+        model
+    } else {
+        root.to_path_buf()
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the supervision loop coordinates progress sampling, checkpoint observation and child cleanup"
@@ -619,7 +639,7 @@ pub(crate) fn supervise_started(
     let mut pending = String::new();
     let mut series = open_series(request, &state)?;
     let mut child = command
-        .current_dir(root)
+        .current_dir(engine_work_dir(request, root))
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)

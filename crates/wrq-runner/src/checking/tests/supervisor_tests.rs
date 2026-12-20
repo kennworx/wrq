@@ -1351,3 +1351,27 @@ fn engine_command_emits_tlc_simulate_continue_and_coverage_flags() {
     assert!(args.iter().any(|a| a == "-continue"));
     assert!(args.windows(2).any(|w| w == ["-coverage", "5"]));
 }
+
+#[test]
+fn supervise_started_runs_tla_engine_in_model_dir_when_present() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("model")).unwrap();
+    std::fs::write(dir.path().join("model/sample.ndjson"), "{}\n").unwrap();
+    let req = request();
+    let mut cmd = std::process::Command::new("pwd");
+    crate::supervisor::supervise_started(
+        &req,
+        dir.path(),
+        &mut cmd,
+        std::time::Instant::now(),
+        false,
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(60),
+    )
+    .unwrap();
+    let log = std::fs::read_to_string(dir.path().join("state/engine.log")).unwrap();
+    assert!(
+        log.trim().ends_with("/model"),
+        "expected engine cwd to be model dir, got: {log:?}"
+    );
+}

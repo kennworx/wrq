@@ -186,3 +186,42 @@ Back to state 1: <Reset line 15, col 1 of module Live>
     assert!(rendered.contains("trace: length=2 actions=[Loop]"));
     assert!(rendered.contains("lasso: back_to_state (Reset)"));
 }
+
+#[test]
+fn parses_tlx_optimization_reduced_without_leaking_footer_and_parses_simulation_counts() {
+    let tlx_log = "\
+Error: Invariant Safety is violated.
+State 1: <Initial predicate>
+/\\ x = 0
+State 2: <Step>
+/\\ x = 1
+336 states generated, 112 distinct states found, 0 states left on queue (optimization-reduced).
+";
+    assert!(detect_optimization_reduced(tlx_log));
+    let trace = parse_tla_trace(tlx_log);
+    assert_eq!(trace.states.len(), 2);
+    assert_eq!(trace.states[1].body, "/\\ x = 1");
+
+    let sim_log = "\
+Running Random Simulation with seed 42.
+Error: Invariant Safety is violated.
+State 1: <Initial predicate>
+/\\ x = 0
+The number of states generated: 18,747
+The maximum length of the traces is 25.
+800 traces generated.
+";
+    let sim_trace = parse_tla_trace(sim_log);
+    assert_eq!(sim_trace.states.len(), 1);
+    assert_eq!(sim_trace.states[0].body, "/\\ x = 0");
+    let facts = summarize_tla_log(sim_log);
+    assert_eq!(
+        facts.counts,
+        Some(Counts {
+            depth: 25,
+            generated: 18_747,
+            distinct: 0,
+            queue: 0,
+        })
+    );
+}

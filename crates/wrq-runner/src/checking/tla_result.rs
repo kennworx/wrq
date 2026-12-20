@@ -70,6 +70,18 @@ pub(crate) fn summarize(log: &str) -> TlaFacts {
                 counts.depth = depth;
             }
         }
+        if let Some(generated) = line
+            .strip_prefix("The number of states generated:")
+            .and_then(|s| number(s.trim().trim_end_matches('.')))
+        {
+            facts.counts.get_or_insert_default().generated = generated;
+        }
+        if let Some(depth) = line
+            .strip_prefix("The maximum length of the traces is ")
+            .and_then(|s| number(s.trim().trim_end_matches('.')))
+        {
+            facts.counts.get_or_insert_default().depth = depth;
+        }
         if line.starts_with("Error: ") {
             facts.errors.push(line.into());
         }

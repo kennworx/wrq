@@ -363,3 +363,33 @@ fn tla_extra_files_env_and_typed_tlc_options_validate_and_merge() {
         let _ = crate::tla::validate_extra_file(non_utf8).unwrap_err();
     }
 }
+
+#[test]
+fn tla_cfg_unknown_field_names_the_bad_field_and_rejects_wrong_type() {
+    let err = crate::JobFile::parse(
+        r#"
+        [jobs.m]
+        kind = "tla"
+        spec = "M"
+        cfgs = [{ name = "NdjsonLive.cfg", size = "small", bogus_flag = true }]
+        "#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("bogus_flag"), "expected field name in: {err}");
+
+    let wrong_type = crate::JobFile::parse(
+        r#"
+        [jobs.m]
+        kind = "tla"
+        spec = "M"
+        cfgs = [123]
+        "#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        wrong_type.contains("configuration filename string or a configuration table"),
+        "wrong_type: {wrong_type}"
+    );
+}

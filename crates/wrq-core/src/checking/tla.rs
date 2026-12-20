@@ -16,13 +16,43 @@ pub enum Engine {
 }
 
 /// A configuration, as a filename or a table overriding job defaults.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TlaCfg {
     /// A configuration using job defaults.
     Name(String),
     /// A configuration with its own overrides.
     Table(CfgTable),
+}
+
+impl<'de> Deserialize<'de> for TlaCfg {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct TlaCfgVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for TlaCfgVisitor {
+            type Value = TlaCfg;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a configuration filename string or a configuration table")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(TlaCfg::Name(value.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                CfgTable::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(TlaCfg::Table)
+            }
+        }
+
+        deserializer.deserialize_any(TlaCfgVisitor)
+    }
 }
 
 /// Typed TLC simulation parameters (`-simulate`, `-depth`, `-seed`).

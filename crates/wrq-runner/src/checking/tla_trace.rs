@@ -155,6 +155,7 @@ pub fn detect_optimization_reduced(log: &str) -> bool {
         let lower = line.to_ascii_lowercase();
         lower.contains("symmetry")
             && (lower.contains("reduc") || lower.contains("detected") || lower.contains("enabled"))
+            || lower.contains("optimization-reduced")
             || lower.contains("optimization reduced")
     })
 }
@@ -329,5 +330,7 @@ fn is_trace_terminator(trimmed: &str) -> bool {
         || trimmed.starts_with("Finished in ")
         || trimmed.starts_with("Error: ")
         || trimmed.starts_with("The depth of the complete state graph")
+        || trimmed.starts_with("The number of states generated:")
+        || (trimmed.contains("states generated, ") && trimmed.contains("distinct states found"))
         || trimmed.ends_with("states left on queue.")
 }
