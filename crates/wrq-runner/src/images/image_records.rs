@@ -295,10 +295,17 @@ pub fn retention_records(
     Ok((needed, eligibility))
 }
 
+fn has_model_check_images(expected: &[String]) -> bool {
+    expected
+        .iter()
+        .any(|name| name.starts_with("ghcr.io/kennworx/wrq-model-check:"))
+        || (expected.iter().any(|name| name.starts_with("wrq-tla:"))
+            && expected.iter().any(|name| name.starts_with("wrq-quint:")))
+}
+
 fn validate_record(record: &Record, expected: &[String]) -> Result<()> {
     if !expected.iter().any(|name| name == "wrq-job:current")
-        || !expected.iter().any(|name| name.starts_with("wrq-tla:"))
-        || !expected.iter().any(|name| name.starts_with("wrq-quint:"))
+        || !has_model_check_images(expected)
         || !record.needed.contains_key("wrq-launcher")
         || expected
             .iter()
@@ -326,8 +333,7 @@ pub fn needed_for_versions(
 ) -> Result<NeededImages> {
     if versions.is_empty()
         || !expected.iter().any(|name| name == "wrq-job:current")
-        || !expected.iter().any(|name| name.starts_with("wrq-tla:"))
-        || !expected.iter().any(|name| name.starts_with("wrq-quint:"))
+        || !has_model_check_images(expected)
     {
         return Err(Error::Invalid(
             "image versions or required expected names are missing".into(),

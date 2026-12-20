@@ -1,12 +1,11 @@
-# Quint checker image
+# Quint checking (unified model-check image)
 
-Build the matching TLA image first, then run `just quint-image`. The result is
-`localhost/wrq-quint:<quint-image-tag>` on the machine's wrq Docker context
-(`wrq config show`, default `pve`). It contains Node, upstream `informalsystems/quint` at the commit in `just/deps/quint.rev` with `docker.compose/quint-emit-dir.patch` applied at build time, the checksum-verified
-Apalache distribution and the same checker tools as the TLA image. The image
+Quint and TLA+ share the single unified image `ghcr.io/kennworx/wrq-model-check:<model-check-image-tag>`,
+published multi-arch to GHCR (or built locally with `just model-check-image`). It contains Node, upstream `informalsystems/quint` at the commit in `just/deps/quint.rev` with `docker.compose/quint-emit-dir.patch` applied at build time, the checksum-verified
+Apalache distribution and the TLA+ checker tools (`tlx`, TLC, CommunityModules). The image
 contains the compiler's distribution, so checking needs no network. Existing
-tags are refused; change `quint-image-tag` when its sources or pins change.
-The host's `[tla]` identities must match the TLA checker image, as described in
+tags are refused; change `model-check-image-tag` when its sources or pins change.
+The host's `[tla]` identities must match the model-checking image, as described in
 `TLA.md`.
 
 A model-checking job can be declared as:
@@ -48,7 +47,7 @@ deadlock; an invariant violation still fails and is still named.
 Each option is part of the cache id, and an absent field and `[]` are one job.
 
 The pinned Quint commit, but not the patch content, is part of a Quint job's cache id:
-any edit to `quint-emit-dir.patch` must come with a new `quint-image-tag` and a `quint.rev` move
+any edit to `quint-emit-dir.patch` must come with a new `model-check-image-tag` and a `quint.rev` move
 (or a documented reason that verdicts are unaffected). The models are typechecked and run by the
 tooling Quint in `mise.toml` (`0.33.1`), while the checker image carries `0.35.0`.
 The pinned Quint commit is part of a Quint job's cache id. This pin move changes the

@@ -21,7 +21,7 @@ function withFixture(fn) {
     fs.writeFileSync(path.join(root, ".wrq.toml"), "");
     fs.mkdirSync(path.join(root, "docker.compose"), { recursive: true });
     const dockerfile = (kind) => path.join(root, `docker.compose/${kind}.Dockerfile`);
-    for (const kind of ["tla", "quint"]) {
+    for (const kind of ["model-check"]) {
       fs.writeFileSync(dockerfile(kind), `FROM rust AS wrq\nWORKDIR /src\n${COPY}${BUILD}`);
     }
     const check = () => spawnSync(process.execPath, [CHECK], { cwd: root, encoding: "utf8" });
@@ -36,12 +36,11 @@ test("copy after build is too late", () => {
     fs.writeFileSync(source, 'const INPUT: &str = include_str!("../../../.wrq.toml");\n');
     const present = check();
     assert.equal(present.status, 0, present.stderr);
-    const tla = dockerfile("tla");
-    fs.writeFileSync(tla, fs.readFileSync(tla, "utf8").replace(COPY + BUILD, BUILD + COPY));
+    const modelCheck = dockerfile("model-check");
+    fs.writeFileSync(modelCheck, fs.readFileSync(modelCheck, "utf8").replace(COPY + BUILD, BUILD + COPY));
     const late = check();
     assert.equal(late.status, 1);
-    assert.match(late.stderr, /tla\.Dockerfile wrq stage does not copy \.wrq\.toml/);
-    assert.doesNotMatch(late.stderr, /quint\.Dockerfile/);
+    assert.match(late.stderr, /model-check\.Dockerfile wrq stage does not copy \.wrq\.toml/);
   });
 });
 
@@ -56,9 +55,7 @@ test("missing input is reported with each macro delimiter", () => {
       fs.writeFileSync(source, `const INPUT: &str = include_str! ${left}"../../../DESIGN.md"${right};\n`);
       const missing = check();
       assert.equal(missing.status, 1);
-      for (const kind of ["tla", "quint"]) {
-        assert.match(missing.stderr, new RegExp(`${kind}\\.Dockerfile wrq stage does not copy DESIGN\\.md`));
-      }
+      assert.match(missing.stderr, /model-check\.Dockerfile wrq stage does not copy DESIGN\.md/);
     }
   });
 });

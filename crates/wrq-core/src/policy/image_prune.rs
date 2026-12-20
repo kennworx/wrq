@@ -117,7 +117,7 @@ pub fn plan_image_prune<S: std::hash::BuildHasher>(
             Some(ImagePruneReason::Unmanaged)
         } else if !matches!(
             image.component.as_str(),
-            "runner-image" | "ci-image" | "tla-image" | "quint-image"
+            "runner-image" | "ci-image" | "model-check-image" | "tla-image" | "quint-image"
         ) {
             Some(ImagePruneReason::OutOfScope)
         } else if image.version.is_none() {

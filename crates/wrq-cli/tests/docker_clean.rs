@@ -129,13 +129,9 @@ fn fixture() -> Vec<(&'static str, Value)> {
         .find_map(|line| line.strip_prefix("tag="))
         .unwrap()
         .to_owned();
-    let tla = format!(
-        "localhost/wrq-tla:{}",
-        pin_file("docker.compose/tla-image-tag")
-    );
-    let quint = format!(
-        "localhost/wrq-quint:{}",
-        pin_file("docker.compose/quint-image-tag")
+    let model_check = format!(
+        "ghcr.io/kennworx/wrq-model-check:{}",
+        pin_file("docker.compose/model-check-image-tag")
     );
     let old = |component| wrq(component, 10);
     vec![
@@ -223,8 +219,11 @@ fn fixture() -> Vec<(&'static str, Value)> {
                     &["localhost/wrq-job:current".into()]
                 ),
                 image("i-custom", &old("job"), &["custom-job:latest".into()]),
-                image("i-tla-pin", &old("tla-image"), &[tla]),
-                image("i-quint-pin", &old("quint-image"), &[quint]),
+                image(
+                    "i-model-check-pin",
+                    &old("model-check-image"),
+                    &[model_check]
+                ),
                 image(
                     "i-unlabelled",
                     &json!({}),
@@ -401,8 +400,7 @@ fn pinned_and_in_use_objects_are_kept() {
         "i-job-pin",
         "i-current",
         "i-custom",
-        "i-tla-pin",
-        "i-quint-pin",
+        "i-model-check-pin",
         "i-in-use",
         "i-runner",
         "v-in-use",

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Check that both model images copy the inputs embedded in their wrq binary.
+// Check that the unified model-check image copies the inputs embedded in its wrq binary.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -94,7 +94,7 @@ for (const entry of fs.readdirSync("crates", { withFileTypes: true }).sort((a, b
 }
 
 const errors: string[] = [];
-for (const kind of ["tla", "quint"]) {
+for (const kind of ["model-check"]) {
   const dockerfile = `docker.compose/${kind}.Dockerfile`;
   const copies = copiedPaths(dockerfile);
   for (const [rel, source] of [...inputs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -113,4 +113,4 @@ if (errors.length > 0) {
   console.error(errors.join("\n"));
   process.exit(1);
 }
-console.log(`${inputs.size} external Rust inputs copied into both model images`);
+console.log(`${inputs.size} external Rust inputs copied into model-check image`);

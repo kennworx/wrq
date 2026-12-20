@@ -18,7 +18,7 @@ case "$*" in
         localhost/wrq-job:selected) printf '%s' "$source" > "$CALLS.selected" ;;
         docker.io/library/wrq-job:current) printf '%s' "$source" > "$CALLS.short" ;;
     esac ;;
- *' build '*wrq.component=tla-image*)
+ *' build '*wrq.component=model-check-image*)
     context=${!#}
     for input in .wrq.toml just/deps/job-image docker/job-image/wrq-tools-{install,env} just/scripts/runner-version-{build,manifest}.sh; do
         if ! cmp -s "$input" "$context/$input"; then
@@ -38,19 +38,18 @@ EOF
 printf '%s\n' '#!/usr/bin/env bash' 'printf "%040d\n" 1' > "$work/bin/git"
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH" CALLS="$work/calls" WRQ_IMAGE_VERSION=0.1.0-1795514291 WRQ_CI_DOCKER_CONTEXT=fake
-for kind in runner job tla quint; do
+for kind in runner job model-check; do
  : > "$CALLS"
  case $kind in
- runner) bash just/scripts/runner.sh image fixture; content=fixture ;;
- job) bash just/scripts/ci-run.sh image; source just/deps/job-image; content=$tag ;;
- tla) bash just/scripts/tla-image.sh "$work/jars"; content=$(<docker.compose/tla-image-tag) ;;
- quint) bash just/scripts/quint-image.sh; content=$(<docker.compose/quint-image-tag) ;;
+ runner) bash just/scripts/runner.sh image fixture; content=fixture; repo="localhost/wrq-runner" ;;
+ job) bash just/scripts/ci-run.sh image; source just/deps/job-image; content=$tag; repo="localhost/wrq-job" ;;
+ model-check) bash just/scripts/model-check-image.sh "$work/jars"; content=$(<docker.compose/model-check-image-tag); repo="ghcr.io/kennworx/wrq-model-check" ;;
  esac
  grep -Fq -- '--label wrq.managed=true' "$CALLS"
  grep -Fq -- "--label wrq.version=$WRQ_IMAGE_VERSION" "$CALLS"
  grep -Fq -- "--label wrq.image.content=$content" "$CALLS"
- grep -Fq -- "-t localhost/wrq-$kind:$content" "$CALLS"
- grep -Fq -- "tag localhost/wrq-$kind:$content localhost/wrq-$kind:$WRQ_IMAGE_VERSION" "$CALLS"
+ grep -Fq -- "-t $repo:$content" "$CALLS"
+ grep -Fq -- "tag $repo:$content $repo:$WRQ_IMAGE_VERSION" "$CALLS"
 done
 : > "$CALLS"
 # Recovery after promotion A wrote the short name in Docker's separate namespace.

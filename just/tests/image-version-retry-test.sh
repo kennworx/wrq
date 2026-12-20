@@ -31,20 +31,19 @@ export PATH="$work/bin:$PATH" WRQ_IMAGE_VERSION=0.1.0-1 WRQ_CI_DOCKER_CONTEXT=fa
 export CALLS="$work/calls" BUILT="$work/built" FAILED="$work/failed"
 export ARTIFACT_COMMIT
 printf -v ARTIFACT_COMMIT '%040d' 1
-for kind in job tla quint runner; do
+for kind in job model-check runner; do
  rm -f "$BUILT" "$FAILED"; : > "$CALLS"
  case $kind in
- job) source just/deps/job-image; export CONTENT=$tag; cmd=(bash just/scripts/ci-run.sh image);;
- tla) export CONTENT=$(<docker.compose/tla-image-tag); cmd=(bash just/scripts/tla-image.sh "$work/jars");;
- quint) export CONTENT=$(<docker.compose/quint-image-tag); cmd=(bash just/scripts/quint-image.sh);;
- runner) export CONTENT=fixture; cmd=(bash just/scripts/runner.sh image fixture);;
+ job) source just/deps/job-image; export CONTENT=$tag; cmd=(bash just/scripts/ci-run.sh image); repo="localhost/wrq-job";;
+ model-check) export CONTENT=$(<docker.compose/model-check-image-tag); cmd=(bash just/scripts/model-check-image.sh "$work/jars"); repo="ghcr.io/kennworx/wrq-model-check";;
+ runner) export CONTENT=fixture; cmd=(bash just/scripts/runner.sh image fixture); repo="localhost/wrq-runner";;
  esac
  if "${cmd[@]}"; then echo "first tag unexpectedly succeeded: $kind" >&2; exit 1; fi
  "${cmd[@]}"
  [[ $(grep -c ' build ' "$CALLS") = 1 ]]
- source_tag="localhost/wrq-$kind:$CONTENT"
+ source_tag="$repo:$CONTENT"
  [[ $kind != runner ]] || source_tag=sha256:fixture
- grep -Fq "tag $source_tag localhost/wrq-$kind:$WRQ_IMAGE_VERSION" "$CALLS"
+ grep -Fq "tag $source_tag $repo:$WRQ_IMAGE_VERSION" "$CALLS"
 done
 : > "$CALLS"
 if IMAGE_VERSION=other "${cmd[@]}"; then echo 'accepted an image from another version' >&2; exit 1; fi

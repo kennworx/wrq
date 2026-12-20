@@ -136,7 +136,7 @@ fn overlapping_quint_starts_use_their_own_compose_files() {
         assert_eq!(saved.tree.join(&saved.compose), base);
         assert!(fs::read_to_string(&base)
             .unwrap()
-            .contains("localhost/wrq-quint:"));
+            .contains("ghcr.io/kennworx/wrq-model-check:"));
         assert_compose_calls(&docker.cgroup_root(), &saved.project_name, &tree, &base);
         let exec: wrq_runner::ExecRequest = serde_json::from_slice(
             &fs::read(runner.directory(&input.id).join("exec.json")).unwrap(),

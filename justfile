@@ -42,13 +42,9 @@ runner-status:
 docker-clean *args:
     @bash just/scripts/docker-clean.sh "$@"
 
-# Build the TLA checker image on the CI Docker host; jars are checksum-pinned.
-tla-image jars="":
-    bash just/scripts/tla-image.sh {{ quote(jars) }}
-
-# Build the offline Quint checker image from the matching TLA image.
-quint-image:
-    bash just/scripts/quint-image.sh
+# Build the unified TLA+ and Quint model-checking image on the CI Docker host; jars are checksum-pinned.
+model-check-image jars="":
+    bash just/scripts/model-check-image.sh {{ quote(jars) }}
 
 # cargo-crap file excludes (globs are workspace-relative). Test code is not
 # subject to the CRAP/coverage gates: integration tests (`**/tests/**`), split-out

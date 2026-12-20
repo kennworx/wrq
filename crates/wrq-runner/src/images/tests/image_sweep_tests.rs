@@ -804,6 +804,11 @@ fn image_sweep_preserves_recent_used_claimed_and_protected_images() {
     f.reassign_tag("base:v1", &recent);
     let alias = f.image("example:current", "job", "100");
     let engine = f.image("wrq-tla:pinned", "job", "100");
+    let model_check = f.image(
+        "ghcr.io/kennworx/wrq-model-check:pinned",
+        "model-check-image",
+        "100",
+    );
     let pinned = f.image("renamed:pinned", "ci-image", "100");
     f.reassign_tag("renamed:pinned", &recent);
     f.reassign_tag("job:claimed", &recent);
@@ -838,6 +843,7 @@ fn image_sweep_preserves_recent_used_claimed_and_protected_images() {
         &unlabelled,
         &alias,
         &engine,
+        &model_check,
     ] {
         assert!(f.exists(id), "lost {id}");
     }
@@ -871,6 +877,7 @@ fn image_sweep_preserves_recent_used_claimed_and_protected_images() {
         &unlabelled,
         &alias,
         &engine,
+        &model_check,
     ] {
         f.docker(&["image", "rm", id]);
     }

@@ -233,3 +233,27 @@ fn a_missing_version_record_makes_the_lookup_fail_closed() {
     std::fs::write(root.path().join("versions/1.0.0.json"), "invalid").unwrap();
     needed_for_versions(root.path(), &["1.0.0".into()], &expected()).unwrap_err();
 }
+
+#[test]
+fn unified_model_check_image_record_is_accepted() {
+    let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
+    std::fs::create_dir(root.path().join("versions")).unwrap();
+    let expected = vec![
+        "wrq-job:current".to_owned(),
+        "ghcr.io/kennworx/wrq-model-check:1".to_owned(),
+    ];
+    let id = format!("sha256:{}", "a".repeat(64));
+    let needed = serde_json::json!({
+        "wrq-job:current": id,
+        "ghcr.io/kennworx/wrq-model-check:1": id,
+        "wrq-launcher": id,
+    });
+    std::fs::write(
+        root.path().join("versions/2.0.0.json"),
+        serde_json::json!({"format":2,"expected":expected,"version":"2.0.0","recorded_at":1,"needed":needed})
+            .to_string(),
+    )
+    .unwrap();
+    let loaded = needed_for_versions(root.path(), &["2.0.0".into()], &expected).unwrap();
+    assert_eq!(loaded.by_version["2.0.0"].len(), 1);
+}

@@ -51,14 +51,19 @@ pub(crate) fn runner_image(image: &ImageInfo) -> bool {
 fn pinned_or_configured(image: &ImageInfo, configured: &[String]) -> bool {
     matches!(
         label(image, "wrq.component"),
-        "job-base-image" | "ci-image" | "tla-image" | "quint-image"
+        "job-base-image" | "ci-image" | "model-check-image" | "tla-image" | "quint-image"
     ) || image.configured(configured)
         || image.repo_tags.iter().any(|tag| {
             let tag = local(tag);
             tag.ends_with(":current")
-                || ["wrq-job:", "wrq-tla:", "wrq-quint:"]
-                    .iter()
-                    .any(|prefix| tag.starts_with(prefix))
+                || [
+                    "wrq-job:",
+                    "ghcr.io/kennworx/wrq-model-check:",
+                    "wrq-tla:",
+                    "wrq-quint:",
+                ]
+                .iter()
+                .any(|prefix| tag.starts_with(prefix))
         })
 }
 

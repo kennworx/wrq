@@ -55,7 +55,7 @@ printf '%s\0' \
     'bash just/tests/runner-version-entry-test.sh' \
     'bash just/tests/ci-no-script-test.sh' \
     'bash just/tests/ci-via-test.sh' \
-    'bash just/tests/tla-image-test.sh' \
+    'bash just/tests/model-check-image-test.sh' \
     'node --test just/tests/model-image-inputs-test.ts' \
     'bash just/tests/quint-dist-test.sh' \
     'bash just/tests/ci-signal-test.sh' \

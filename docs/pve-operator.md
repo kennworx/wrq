@@ -1743,32 +1743,28 @@ after the last readable sample may be missed; a missing row (including on older 
 The job-wide total still uses the current runner's observed counters, so after a restart it can
 be smaller than the saved breakdown.
 
-### The checker images and jars
+### The checker image and jars
 
-TLA and Quint jobs run in two images that must already be on the runner's Docker host, because
-their Compose projects never pull (`pull_policy: never`); a missing image fails the job at its
-start. Their tags are the pin files in the checkout the runner is built from:
+TLA and Quint jobs run in one unified image (`ghcr.io/kennworx/wrq-model-check:<tag>`), whose Compose
+projects pull when missing (`pull_policy: missing`). Its tag is the pin file in the checkout the
+runner is built from:
 
-| Image | Tag file | Built by |
+| Image | Tag file | Built locally by |
 | --- | --- | --- |
-| `localhost/wrq-tla:<tag>` (Java, tlx, the two jars) | `docker.compose/tla-image-tag` | `just tla-image` |
-| `localhost/wrq-quint:<tag>` (Node, patched upstream Quint, Apalache) | `docker.compose/quint-image-tag` | `just quint-image`, after the TLA image |
+| `ghcr.io/kennworx/wrq-model-check:<tag>` (Java, `tlx`, the two jars, Node, patched upstream Quint, Apalache) | `docker.compose/model-check-image-tag` | `just model-check-image` (or pulled from GHCR) |
 
-Check them before a deploy, and build only the one that is missing (an existing tag is refused;
-change the tag file when an image's sources or pins change):
+Check it before a deploy, and pull or build it only when missing (a local build refuses an existing
+tag; change the tag file when the image's sources or pins change):
 
 ```sh
-docker --context pve images --format '{{.Repository}}:{{.Tag}}' | grep -E 'wrq-(tla|quint)'
-echo "wrq-tla:$(cat docker.compose/tla-image-tag) wrq-quint:$(cat docker.compose/quint-image-tag)"
+docker --context pve images --format '{{.Repository}}:{{.Tag}}' | grep 'wrq-model-check'
+echo "ghcr.io/kennworx/wrq-model-check:$(cat docker.compose/model-check-image-tag)"
 ```
 
-`just tla-image` takes `tla2tools.jar` and `CommunityModules-deps.jar` from its argument,
+`just model-check-image` takes `tla2tools.jar` and `CommunityModules-deps.jar` from its argument,
 `WRQ_JARS` or `~/.local/share/wrq/jars`, and checks each against `docker.compose/jars.sha256`
 before the build; the image keeps them in `/opt/wrq/jars`. On a machine without them, copy them
-out of the image on pve (the commands are in [TLA.md](../docker.compose/TLA.md)). On 2026-11-17
-pve had `wrq-tla:29` and `wrq-quint:9`, which are the tags on `main`, and
-`wrq-ci:1.99.1-3-amd64`; the acceptance of
- used exactly those.
+out of the image (the commands are in [TLA.md](../docker.compose/TLA.md)).
 
 ### Cut over the Quint pin and image
 

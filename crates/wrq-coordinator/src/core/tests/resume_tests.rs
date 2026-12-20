@@ -60,12 +60,12 @@ fn resume_request_keeps_model_kind() {
             std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         if expected == wrq_core::JobKind::Quint {
-            assert!(expansion.compose.contains("localhost/wrq-quint:"));
+            assert!(expansion.compose.contains("ghcr.io/kennworx/wrq-model-check:"));
             expansion.exec.identity = "tlx abc; quint revision; apalache version".into();
             std::fs::write(attempt_dir.join("state/emit/holder_Quint.tla"), "kept").unwrap();
             std::fs::write(attempt_dir.join("state/emit/holder_Quint.cfg"), "kept").unwrap();
         } else {
-            assert!(expansion.compose.contains("localhost/wrq-tla:"));
+            assert!(expansion.compose.contains("ghcr.io/kennworx/wrq-model-check:"));
         }
         expansion.exec.cap_secs = 0;
         std::fs::write(attempt_dir.join("exec.json"), serde_json::to_vec(&expansion.exec).unwrap()).unwrap();

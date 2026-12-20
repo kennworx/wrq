@@ -119,8 +119,7 @@ fn managed_label(script: &str, line: &str) -> bool {
     }
     let shared = [
         "just/scripts/ci-run.sh",
-        "just/scripts/tla-image.sh",
-        "just/scripts/quint-image.sh",
+        "just/scripts/model-check-image.sh",
         "just/scripts/runner.sh",
     ];
     shared.contains(&script)
@@ -149,8 +148,7 @@ fn image_script_does_not_create_volumes() {
 fn pinned_images_carry_their_pin_label() {
     for (script, pin) in [
         ("just/scripts/ci-run.sh", "wrq.pin=$tag"),
-        ("just/scripts/tla-image.sh", "wrq.pin=$tag"),
-        ("just/scripts/quint-image.sh", "wrq.pin=$tag"),
+        ("just/scripts/model-check-image.sh", "wrq.pin=$tag"),
         ("just/scripts/runner.sh", "wrq.pin=$tag"),
     ] {
         let (_, lines) = scripts("just")
@@ -186,8 +184,7 @@ fn pinned_images_carry_their_pin_label() {
 fn component(script: &str) -> &'static str {
     match script {
         "just/scripts/ci-run.sh" => "ci-image",
-        "just/scripts/tla-image.sh" => "tla-image",
-        "just/scripts/quint-image.sh" => "quint-image",
+        "just/scripts/model-check-image.sh" => "model-check-image",
         _ => "runner-image",
     }
 }
@@ -225,14 +222,13 @@ fn removes(line: &str) -> bool {
 /// Every script that removes a Docker object, with the owner label it checks on the inspected
 /// object. A script that removes and is not listed here, or one that lists a label it does not use,
 /// fails: a new removal gets an owner label before it gets in.
-const REMOVERS: [(&str, &str); 7] = [
+const REMOVERS: [(&str, &str); 6] = [
     ("just/scripts/ci-clean.sh", "wrq.ci.run"),
     ("just/scripts/ci-leaks.sh", "wrq.ci.run"),
     ("just/scripts/dev.sh", "wrq.dev.run"),
     ("just/scripts/docker-clean.sh", "wrq.managed"),
-    ("just/scripts/quint-image.sh", "wrq.quint.build"),
+    ("just/scripts/model-check-image.sh", "wrq.model-check.build"),
     ("just/scripts/runner.sh", "wrq.runner"),
-    ("just/scripts/tla-image.sh", "wrq.tla.build"),
 ];
 
 #[test]

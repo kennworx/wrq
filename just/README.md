@@ -241,11 +241,11 @@ Everything wrq creates on the Docker host carries the wrq labels (`GLOSSARY.md`,
 | Label | Value |
 | --- | --- |
 | `wrq.managed` | `true` |
-| `wrq.component` | `ci-image`, `tla-image`, `quint-image`, `runner-image` (the image builds); `ci-run` (the guard, containers, networks and images of a CI run, and what its tests create unless they say `test`); `job` (the resources of a container job, from the compose override and the persistent volumes); `test` (a test fixture); `runner` (the runner container and its volumes) |
+| `wrq.component` | `ci-image`, `model-check-image` (and legacy `tla-image`, `quint-image`), `runner-image` (the image builds); `ci-run` (the guard, containers, networks and images of a CI run, and what its tests create unless they say `test`); `job` (the resources of a container job, from the compose override and the persistent volumes); `test` (a test fixture); `runner` (the runner container and its volumes) |
 | `wrq.created` | UTC time in Unix milliseconds (`$(date -u +%s)000` in a script) |
-| `wrq.pin` | on a pinned image, its tag: the generic job image uses its content tag, the TLA, Quint and runner images their tag |
+| `wrq.pin` | on a pinned image, its tag: the generic job image uses its content tag, the model-check and runner images their tag |
 
-`wrq.ci.run`, `wrq.job`, `wrq.host`, `wrq.persistent`, `wrq.source.*`, `wrq.tla.build` and the other labels stay as they were. A runner adds `wrq.runner=<instance id>` to every job resource it creates (an image build has `wrq.image.runner`), and its sweep removes only what carries its own id; the runner's own container and volumes carry `wrq.runner=<container name>` instead. Every script of `just/` and `docker/` that runs `docker build`, `create`, `run`, `volume create` or `network create` passes `--label wrq.managed=true`, except the two shared cache volumes (see above), which it creates by name and does not label; `crates/wrq-cli/tests/labels.rs` checks this without Docker. Images already on the host are not rebuilt for it: they carry the labels from their next build.
+`wrq.ci.run`, `wrq.job`, `wrq.host`, `wrq.persistent`, `wrq.source.*`, `wrq.model-check.build` and the other labels stay as they were. A runner adds `wrq.runner=<instance id>` to every job resource it creates (an image build has `wrq.image.runner`), and its sweep removes only what carries its own id; the runner's own container and volumes carry `wrq.runner=<container name>` instead. Every script of `just/` and `docker/` that runs `docker build`, `create`, `run`, `volume create` or `network create` passes `--label wrq.managed=true`, except the two shared cache volumes (see above), which it creates by name and does not label; `crates/wrq-cli/tests/labels.rs` checks this without Docker. Images already on the host are not rebuilt for it: they carry the labels from their next build.
 
 ## What removes what
 
@@ -261,7 +261,7 @@ keeps the scripts to this):
 | `just/scripts/ci-clean.sh`, the end of `just e2e` (`just/scripts/ci-leaks.sh`) | labelled containers, networks, volumes, images (`just e2e`: those its tests left) | `wrq.ci.run=<run>` |
 | `just/scripts/dev.sh` (`just dev`, `just shots`) | its fixture server and browser containers and images | `wrq.dev.run=<run>` |
 | `just runner-down` | the runner's container, when no unit manages it (its state and config volumes stay) | `wrq.runner=<container name>` |
-| image builds (`just/scripts/runner.sh image`, `tla-image.sh`, `quint-image.sh`) | their intermediate images | `wrq.runner.build`, `wrq.tla.build`, `wrq.quint.build` |
+| image builds (`just/scripts/runner.sh image`, `model-check-image.sh`) | their intermediate images | `wrq.runner.build`, `wrq.model-check.build` |
 | Docker-backed test fixtures (`wrq-runner/tests/support/scratch.rs`, `wrq-cli/tests/support/owned.rs`, `wrq-coordinator/src/docker_fixture_tests.rs`) | the objects their own runner made on the test's unique host | `wrq.runner=<the test's runner id>` and `wrq.host`, plus `wrq.job` for a kill; a test's own build marker for its image |
 | `just docker-clean` | old, unused containers, networks and volumes | `wrq.managed=true` and `wrq.created` |
 

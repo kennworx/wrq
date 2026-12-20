@@ -383,13 +383,24 @@ fn keeps_dangling_needed_ids_and_versions_retained_by_label() {
 
 #[test]
 fn one_version_drops_previous_but_never_current_even_at_zero() {
+    let mut model_check = image(
+        "three",
+        Some("0.1.0-2"),
+        true,
+        &["ghcr.io/kennworx/wrq-model-check:1"],
+    );
+    model_check.component = "model-check-image".into();
     let images = vec![
         image("one", Some("0.1.0-1"), true, &["wrq-tla:0.1.0-1"]),
         image("two", Some("0.1.0-2"), true, &["wrq-tla:0.1.0-2"]),
+        model_check,
     ];
     let needed = BTreeMap::from([
         ("0.1.0-1".into(), BTreeSet::from(["one".into()])),
-        ("0.1.0-2".into(), BTreeSet::from(["two".into()])),
+        (
+            "0.1.0-2".into(),
+            BTreeSet::from(["two".into(), "three".into()]),
+        ),
     ]);
     for count in [0, 1] {
         let plan = plan_image_prune(
@@ -407,5 +418,9 @@ fn one_version_drops_previous_but_never_current_even_at_zero() {
         assert!(plan
             .keep
             .contains(&("wrq-tla:0.1.0-2".into(), ImagePruneReason::Needed)));
+        assert!(plan.keep.contains(&(
+            "ghcr.io/kennworx/wrq-model-check:1".into(),
+            ImagePruneReason::Needed
+        )));
     }
 }

@@ -1297,12 +1297,8 @@ pub(crate) fn quarantine_reason(runner: &Runner, id: &str) -> Option<String> {
 pub(crate) fn protected_image_names(mut names: Vec<String>) -> Vec<String> {
     names.push("wrq-job:current".into());
     names.push(format!(
-        "wrq-tla:{}",
-        include_str!("../../../../docker.compose/tla-image-tag").trim()
-    ));
-    names.push(format!(
-        "wrq-quint:{}",
-        include_str!("../../../../docker.compose/quint-image-tag").trim()
+        "ghcr.io/kennworx/wrq-model-check:{}",
+        include_str!("../../../../docker.compose/model-check-image-tag").trim()
     ));
     names
 }

@@ -24,7 +24,7 @@ mkdir -p "$work/bin" "$work/tree/just/deps" "$work/tree/just/scripts" "$work/tre
 mkdir -p "$work/tree/docker/job-image"
 cp docker/job.Dockerfile "$work/tree/docker/"
 cp docker/job-image/wrq-tools-{install,exec,env} "$work/tree/docker/job-image/"
-cp just/deps/job-image just/deps/mise.sha256 "$work/tree/just/deps/"
+cp just/deps/job-image just/deps/mise.sha256 just/deps/mise-arm64.sha256 "$work/tree/just/deps/"
 cp justfile rust-toolchain.toml .cargo-crap.toml "$work/tree/"
 cp just/scripts/*.sh "$work/tree/just/scripts/"
 cp just/lib/*.awk "$work/tree/just/lib/"

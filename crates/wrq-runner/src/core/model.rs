@@ -97,12 +97,8 @@ impl RunnerConfig {
         let mut names = vec![
             "wrq-job:current".into(),
             format!(
-                "wrq-tla:{}",
-                include_str!("../../../../docker.compose/tla-image-tag").trim()
-            ),
-            format!(
-                "wrq-quint:{}",
-                include_str!("../../../../docker.compose/quint-image-tag").trim()
+                "ghcr.io/kennworx/wrq-model-check:{}",
+                include_str!("../../../../docker.compose/model-check-image-tag").trim()
             ),
         ];
         names.extend(
