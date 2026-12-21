@@ -1242,8 +1242,8 @@ pub use planner_bridge::{
 };
 pub use pool_config::{
     host_policy, load_configured_pool, load_mgr_secret_key, load_pool, load_runner_secret_key,
-    mgr_id, ConfiguredPool, ElasticGroupConfig, IrohRelayConfig, Peer, SpillDestination,
-    StealConfig,
+    mgr_id, ConfiguredPool, ElasticGroupConfig, IrohRelayConfig, Peer, ProvisioningStrategy,
+    SpillDestination, StealConfig,
 };
 pub use pool_service::{
     serve_pool, serve_pool_with_options, serve_pool_with_quic, IrohPoolOptions, QuicPoolOptions,

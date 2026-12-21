@@ -133,8 +133,8 @@ pub enum Command {
     },
     /// Serve the global queue using runners in a pool configuration.
     Coordinate {
-        /// Optional pool TOML for static hosts/peers (omit for dynamic QUIC runner self-registration).
-        #[arg(long)]
+        /// Optional mgr/pool TOML for static hosts/elastic/peers (omit for dynamic QUIC runner self-registration).
+        #[arg(long, alias = "config")]
         pool: Option<PathBuf>,
         /// Compressed input archive cap in bytes.
         #[arg(long, default_value_t = 67_108_864)]
@@ -346,8 +346,8 @@ pub enum Command {
 pub enum MgrCommand {
     /// Print only the existing mgr public key.
     Id {
-        /// Coordinator pool TOML.
-        #[arg(long)]
+        /// Coordinator mgr/pool TOML.
+        #[arg(long, alias = "config")]
         pool: PathBuf,
     },
 }

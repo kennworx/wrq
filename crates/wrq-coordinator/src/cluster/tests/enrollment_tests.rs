@@ -341,6 +341,23 @@ fn elastic_pool_config_validates_bounds_platform_kinds_and_credentials() {
     let fake_cfg = load_configured_pool(&fake_pool).unwrap();
     assert_eq!(fake_cfg.elastic_groups[0].kinds.len(), 3);
 
+    // Multi-zone template group with burst default min_hosts = 0 and explicit provisioning_strategy.
+    let tpl_pool = write_elastic_pool(
+        &dir,
+        "[[elastic]]\nname = \"gcp-burst\"\nprovider = \"gce\"\nproject = \"proj-1\"\nzones = [\"europe-west4-a\", \"europe-west4-b\"]\ninstance_template = \"wrq-tpl\"\nprovisioning_strategy = \"try_spot_then_std\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmax_hosts = 4\ncredentials_file = \"sa.json\"\n",
+    );
+    let tpl_cfg = load_configured_pool(&tpl_pool).unwrap();
+    let burst = &tpl_cfg.elastic_groups[0];
+    assert_eq!(burst.min_hosts, 0);
+    assert_eq!(burst.zones, vec!["europe-west4-a", "europe-west4-b"]);
+    assert!(burst.allows_zone("europe-west4-b"));
+    assert!(!burst.allows_zone("us-central1-a"));
+    assert_eq!(burst.instance_template.as_deref(), Some("wrq-tpl"));
+    assert_eq!(
+        burst.provisioning_strategy,
+        crate::pool_config::ProvisioningStrategy::TrySpotThenStd
+    );
+
     let bad_tpl = dir.path().join("bad-host.toml");
     fs::write(&bad_tpl, "not valid toml = = =").unwrap();
 
@@ -357,6 +374,11 @@ fn elastic_pool_config_validates_bounds_platform_kinds_and_credentials() {
         "[[elastic]]\nname = \"dup\"\nprovider = \"fake\"\nproject = \"p\"\nzone = \"z\"\ninstance_group = \"m\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmin_hosts = 0\nmax_hosts = 2\n\n[[elastic]]\nname = \"dup\"\nprovider = \"fake\"\nproject = \"p\"\nzone = \"z\"\ninstance_group = \"m\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmin_hosts = 0\nmax_hosts = 2\n",
         "[[elastic]]\nname = \"no-tpl\"\nprovider = \"fake\"\nproject = \"p\"\nzone = \"z\"\ninstance_group = \"m\"\nplatform = \"linux/amd64\"\nhost_template = \"missing.toml\"\nmin_hosts = 0\nmax_hosts = 2\n",
         "[[elastic]]\nname = \"bad-tpl\"\nprovider = \"fake\"\nproject = \"p\"\nzone = \"z\"\ninstance_group = \"m\"\nplatform = \"linux/amd64\"\nhost_template = \"bad-host.toml\"\nmin_hosts = 0\nmax_hosts = 2\n",
+        "[[elastic]]\nname = \"both-zones\"\nprovider = \"fake\"\nproject = \"p\"\nzone = \"a\"\nzones = [\"b\"]\ninstance_group = \"m\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmax_hosts = 2\n",
+        "[[elastic]]\nname = \"empty-zone\"\nprovider = \"fake\"\nproject = \"p\"\nzone = \"\"\ninstance_group = \"m\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmax_hosts = 2\n",
+        "[[elastic]]\nname = \"dup-zones\"\nprovider = \"fake\"\nproject = \"p\"\nzones = [\"a\", \"a\"]\ninstance_template = \"t\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmax_hosts = 2\n",
+        "[[elastic]]\nname = \"multi-zone-mig\"\nprovider = \"fake\"\nproject = \"p\"\nzones = [\"a\", \"b\"]\ninstance_group = \"m\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmax_hosts = 2\n",
+        "[[elastic]]\nname = \"both-mig-tpl\"\nprovider = \"fake\"\nproject = \"p\"\nzone = \"a\"\ninstance_group = \"m\"\ninstance_template = \"t\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmax_hosts = 2\n",
     ] {
         let p = write_elastic_pool(&dir, bad);
         assert!(load_configured_pool(&p).is_err(), "expected error for:\n{bad}");
@@ -834,7 +856,10 @@ async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_r
         provider: "gce".into(),
         project: "my-proj".into(),
         zone: "us-central1-a".into(),
+        zones: vec!["us-central1-a".into()],
         instance_group: "wrq-ig".into(),
+        instance_template: None,
+        provisioning_strategy: crate::pool_config::ProvisioningStrategy::TrySpotThenStd,
         platform: "linux/amd64".into(),
         host_template: host_tpl.clone(),
         kinds: vec![JobKind::Container, JobKind::Tla],
@@ -1275,7 +1300,10 @@ async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_r
             provider: "gce".into(),
             project: "my-proj".into(),
             zone: "us-central1-a".into(),
+            zones: vec!["us-central1-a".into()],
             instance_group: "wrq-ig".into(),
+            instance_template: None,
+            provisioning_strategy: crate::pool_config::ProvisioningStrategy::TrySpotThenStd,
             platform: "linux/amd64".into(),
             host_template: host_tpl.clone(),
             kinds: vec![JobKind::Container],

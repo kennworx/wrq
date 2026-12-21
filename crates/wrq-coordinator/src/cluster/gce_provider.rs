@@ -1,13 +1,14 @@
-//! Google Compute Engine Managed Instance Group (MIG) backend for [`CloudProvider`].
+//! Google Compute Engine cloud backend for [`CloudProvider`].
 //!
 //! Authenticates with a secret-mounted service account `credentials_file` (RS256 OAuth2 JWT bearer
-//! flow), scales out via `resize`, deletes named instances via `deleteInstances`, and lists MIGs.
+//! flow), supporting both multi-zone template `instances.insert` (with Spot/Standard fallback) and
+//! Managed Instance Group (`resize`, `deleteInstances`, `listManagedInstances`) operations.
 
 use crate::{
     cloud_provider::{
         validate_resource_segment, CloudInstance, CloudInstanceStatus, CloudProvider,
     },
-    pool_config::ElasticGroupConfig,
+    pool_config::{ElasticGroupConfig, ProvisioningStrategy},
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::{
@@ -35,6 +36,7 @@ const TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(60);
 const JWT_LIFETIME_SECS: u64 = 3600;
 const MAX_LIST_PAGES: usize = 50;
 const MAX_TOKEN_RESPONSE_BYTES: u64 = 64 * 1024;
+const MAX_ERROR_RESPONSE_BYTES: u64 = 8 * 1024;
 const MAX_LIST_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -49,11 +51,13 @@ struct CachedAccessToken {
     expires_at: Instant,
 }
 
-/// Google Compute Engine MIG cloud provider backed by a service account `credentials_file`.
+/// Google Compute Engine cloud provider (multi-zone `instances.insert` or MIG) backed by a
+/// service account `credentials_file`.
 pub struct GceProvider {
     api_base: String,
     agent: ureq::Agent,
     tokens: Mutex<BTreeMap<PathBuf, CachedAccessToken>>,
+    instance_zones: Mutex<BTreeMap<(String, String), String>>,
 }
 
 impl GceProvider {
@@ -74,6 +78,7 @@ impl GceProvider {
                 .timeout(HTTP_TIMEOUT)
                 .build(),
             tokens: Mutex::new(BTreeMap::new()),
+            instance_zones: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -117,20 +122,52 @@ impl GceProvider {
 
     fn send_authed_once(
         &self,
+        method: &str,
         url: &str,
         token: &str,
         body: Option<&str>,
     ) -> std::result::Result<ureq::Response, ureq::Error> {
         let req = self
             .agent
-            .post(url)
+            .request(method, url)
             .set("Authorization", &format!("Bearer {token}"));
         match body {
             Some(json) => req
                 .set("Content-Type", "application/json")
                 .send_string(json),
-            None => req.send_bytes(&[]),
+            None if method == "POST" => req.send_bytes(&[]),
+            None => req.call(),
         }
+    }
+
+    fn request_authed_raw(
+        &self,
+        group: &ElasticGroupConfig,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+    ) -> Result<std::result::Result<ureq::Response, ureq::Error>> {
+        let token = self.access_token(group, false)?;
+        match self.send_authed_once(method, url, &token, body) {
+            Err(ureq::Error::Status(401, _)) => {
+                self.invalidate_token(group);
+                let fresh = self.access_token(group, true)?;
+                Ok(self.send_authed_once(method, url, &fresh, body))
+            }
+            other => Ok(other),
+        }
+    }
+
+    fn request_authed(
+        &self,
+        group: &ElasticGroupConfig,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        operation: &str,
+    ) -> Result<ureq::Response> {
+        self.request_authed_raw(group, method, url, body)?
+            .map_err(|err| sanitize_ureq_error(operation, err))
     }
 
     fn post_authed(
@@ -140,17 +177,7 @@ impl GceProvider {
         body: Option<&str>,
         operation: &str,
     ) -> Result<ureq::Response> {
-        let token = self.access_token(group, false)?;
-        match self.send_authed_once(url, &token, body) {
-            Ok(resp) => Ok(resp),
-            Err(ureq::Error::Status(401, _)) => {
-                self.invalidate_token(group);
-                let fresh = self.access_token(group, true)?;
-                self.send_authed_once(url, &fresh, body)
-                    .map_err(|err| sanitize_ureq_error(operation, err))
-            }
-            Err(err) => Err(sanitize_ureq_error(operation, err)),
-        }
+        self.request_authed(group, "POST", url, body, operation)
     }
 
     fn fetch_access_token(
@@ -210,16 +237,8 @@ impl GceProvider {
             self.api_base, group.project, group.zone, group.instance_group
         ))
     }
-}
 
-impl Default for GceProvider {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl CloudProvider for GceProvider {
-    fn list(&self, group: &ElasticGroupConfig) -> Result<Vec<CloudInstance>> {
+    fn list_mig_instances(&self, group: &ElasticGroupConfig) -> Result<Vec<CloudInstance>> {
         let base = self.mig_base_url(group)?;
         let mut out = Vec::new();
         let mut page_token: Option<String> = None;
@@ -251,13 +270,211 @@ impl CloudProvider for GceProvider {
         bail!("GCE listManagedInstances exceeded {MAX_LIST_PAGES} pages");
     }
 
+    fn list_template_instances(&self, group: &ElasticGroupConfig) -> Result<Vec<CloudInstance>> {
+        validate_resource_segment("project", &group.project)?;
+        let label = gce_label_value(&group.name);
+        let filter = format!("labels.wrq-group={label}");
+        let mut out = Vec::new();
+        for zone in group.effective_zones() {
+            validate_resource_segment("zone", zone)?;
+            let mut seen_in_zone = std::collections::BTreeSet::new();
+            let mut page_token: Option<String> = None;
+            let mut finished = false;
+            for _ in 0..MAX_LIST_PAGES {
+                let mut qs = form_urlencoded::Serializer::new(String::new());
+                qs.append_pair("filter", &filter);
+                if let Some(pt) = &page_token {
+                    qs.append_pair("pageToken", pt);
+                }
+                let url = format!(
+                    "{}/projects/{}/zones/{zone}/instances?{}",
+                    self.api_base,
+                    group.project,
+                    qs.finish()
+                );
+                let response =
+                    self.request_authed(group, "GET", &url, None, "GCE instances.list")?;
+                let page: ListInstancesResponse =
+                    serde_json::from_reader(response.into_reader().take(MAX_LIST_RESPONSE_BYTES))
+                        .context("parse GCE instances.list response")?;
+                for item in page.items {
+                    if item.name.trim().is_empty() {
+                        continue;
+                    }
+                    seen_in_zone.insert(item.name.clone());
+                    out.push(CloudInstance {
+                        name: item.name,
+                        status: map_gce_status("", &item.status),
+                    });
+                }
+                match page.next_page_token {
+                    Some(next) if !next.is_empty() => page_token = Some(next),
+                    _ => {
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+            ensure!(
+                finished,
+                "GCE instances.list exceeded {MAX_LIST_PAGES} pages"
+            );
+            let mut cache = self
+                .instance_zones
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.retain(|(cached_group, name), cached_zone| {
+                cached_group != &group.name || cached_zone != zone || seen_in_zone.contains(name)
+            });
+            for name in seen_in_zone {
+                cache.insert((group.name.clone(), name), zone.to_owned());
+            }
+        }
+        Ok(out)
+    }
+
+    fn create_template_instances(
+        &self,
+        group: &ElasticGroupConfig,
+        template: &str,
+        desired_size: u32,
+    ) -> Result<()> {
+        validate_resource_segment("project", &group.project)?;
+        validate_resource_segment("instance_template", template)?;
+        let live = u32::try_from(
+            self.list_template_instances(group)?
+                .iter()
+                .filter(|inst| inst.status.is_live())
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        let needed = desired_size.saturating_sub(live);
+        for _ in 0..needed {
+            self.insert_one_instance(group, template)?;
+        }
+        Ok(())
+    }
+
+    fn insert_one_instance(&self, group: &ElasticGroupConfig, template: &str) -> Result<()> {
+        let plan = provisioning_plan(group);
+        let label = gce_label_value(&group.name);
+        let template_ref = format!(
+            "projects/{}/global/instanceTemplates/{template}",
+            group.project
+        );
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("sourceInstanceTemplate", &template_ref)
+            .finish();
+        for (zone, is_spot) in plan {
+            validate_resource_segment("zone", zone)?;
+            let name = new_instance_name(&group.name);
+            let url = format!(
+                "{}/projects/{}/zones/{zone}/instances?{query}",
+                self.api_base, group.project
+            );
+            let body = build_insert_body(&name, &label, is_spot)?;
+            match self.request_authed_raw(group, "POST", &url, Some(&body))? {
+                Ok(_) => {
+                    self.instance_zones
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert((group.name.clone(), name), zone.to_owned());
+                    return Ok(());
+                }
+                Err(ureq::Error::Status(code, resp)) => {
+                    let mut snippet = String::new();
+                    let _ = resp
+                        .into_reader()
+                        .take(MAX_ERROR_RESPONSE_BYTES)
+                        .read_to_string(&mut snippet);
+                    if is_capacity_exhausted(&snippet) {
+                        continue;
+                    }
+                    bail!("GCE instances.insert failed with HTTP {code}");
+                }
+                Err(err) => return Err(sanitize_ureq_error("GCE instances.insert", err)),
+            }
+        }
+        bail!(
+            "GCE instances.insert exhausted capacity across all configured zones for group {:?}",
+            group.name
+        )
+    }
+
+    fn delete_template_instances(
+        &self,
+        group: &ElasticGroupConfig,
+        instances: &[String],
+    ) -> Result<()> {
+        validate_resource_segment("project", &group.project)?;
+        for name in instances {
+            validate_resource_segment("instance", name)?;
+        }
+        let missing_any = {
+            let cache = self
+                .instance_zones
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            instances
+                .iter()
+                .any(|name| !cache.contains_key(&(group.name.clone(), name.clone())))
+        };
+        if missing_any {
+            let _ = self.list_template_instances(group)?;
+        }
+        for name in instances {
+            let key = (group.name.clone(), name.clone());
+            let zone = self
+                .instance_zones
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| group.zone.clone());
+            validate_resource_segment("zone", &zone)?;
+            let url = format!(
+                "{}/projects/{}/zones/{zone}/instances/{name}",
+                self.api_base, group.project
+            );
+            match self.request_authed_raw(group, "DELETE", &url, None)? {
+                Ok(_) | Err(ureq::Error::Status(404, _)) => {
+                    self.instance_zones
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&key);
+                }
+                Err(err) => return Err(sanitize_ureq_error("GCE instances.delete", err)),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for GceProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CloudProvider for GceProvider {
+    fn list(&self, group: &ElasticGroupConfig) -> Result<Vec<CloudInstance>> {
+        if group.instance_template.is_some() {
+            self.list_template_instances(group)
+        } else {
+            self.list_mig_instances(group)
+        }
+    }
+
     fn create(&self, group: &ElasticGroupConfig, desired_size: u32) -> Result<()> {
         ensure!(
             desired_size <= group.max_hosts,
-            "requested GCE MIG size {desired_size} exceeds group {:?} max_hosts ({})",
+            "requested GCE size {desired_size} exceeds group {:?} max_hosts ({})",
             group.name,
             group.max_hosts
         );
+        if let Some(template) = group.instance_template.as_deref() {
+            return self.create_template_instances(group, template, desired_size);
+        }
         let base = self.mig_base_url(group)?;
         let url = format!("{base}/resize?size={desired_size}");
         let _response = self.post_authed(group, &url, None, "GCE instanceGroupManagers.resize")?;
@@ -267,6 +484,9 @@ impl CloudProvider for GceProvider {
     fn delete(&self, group: &ElasticGroupConfig, instances: &[String]) -> Result<()> {
         if instances.is_empty() {
             return Ok(());
+        }
+        if group.instance_template.is_some() {
+            return self.delete_template_instances(group, instances);
         }
         let base = self.mig_base_url(group)?;
         let mut refs = Vec::with_capacity(instances.len());
@@ -285,6 +505,100 @@ impl CloudProvider for GceProvider {
         )?;
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListInstancesResponse {
+    #[serde(default)]
+    items: Vec<InstanceItem>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct InstanceItem {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    status: String,
+}
+
+fn provisioning_plan(group: &ElasticGroupConfig) -> Vec<(&str, bool)> {
+    let zones = group.effective_zones();
+    match group.provisioning_strategy {
+        ProvisioningStrategy::SpotOnly => zones.into_iter().map(|z| (z, true)).collect(),
+        ProvisioningStrategy::StdOnly => zones.into_iter().map(|z| (z, false)).collect(),
+        ProvisioningStrategy::TrySpotThenStd => {
+            let mut plan: Vec<(&str, bool)> = zones.iter().copied().map(|z| (z, true)).collect();
+            plan.extend(zones.into_iter().map(|z| (z, false)));
+            plan
+        }
+    }
+}
+
+fn is_capacity_exhausted(body: &str) -> bool {
+    body.contains("ZONE_RESOURCE_POOL_EXHAUSTED") || body.contains("RESOURCE_POOL_EXHAUSTED")
+}
+
+pub(crate) fn gce_label_value(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            let lower = c.to_ascii_lowercase();
+            if lower.is_ascii_alphanumeric() || matches!(lower, '-' | '_') {
+                lower
+            } else {
+                '-'
+            }
+        })
+        .take(63)
+        .collect();
+    if cleaned.is_empty() {
+        "wrq".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+pub(crate) fn new_instance_name(group_name: &str) -> String {
+    let prefix: String = group_name
+        .chars()
+        .map(|c| {
+            let lower = c.to_ascii_lowercase();
+            if lower.is_ascii_alphanumeric() || lower == '-' {
+                lower
+            } else {
+                '-'
+            }
+        })
+        .take(40)
+        .collect();
+    let trimmed = prefix.trim_matches('-');
+    let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    if trimmed.is_empty() {
+        format!("wrq-{suffix}")
+    } else {
+        format!("wrq-{trimmed}-{suffix}")
+    }
+}
+
+fn build_insert_body(name: &str, group_label: &str, is_spot: bool) -> Result<String> {
+    let scheduling = if is_spot {
+        serde_json::json!({
+            "provisioningModel": "SPOT",
+            "instanceTerminationAction": "DELETE"
+        })
+    } else {
+        serde_json::json!({
+            "provisioningModel": "STANDARD"
+        })
+    };
+    serde_json::to_string(&serde_json::json!({
+        "name": name,
+        "labels": { "wrq-group": group_label },
+        "scheduling": scheduling
+    }))
+    .context("serialize GCE instances.insert request")
 }
 
 #[derive(Deserialize)]

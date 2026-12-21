@@ -358,7 +358,7 @@ impl EnrolledHosts {
             .find(|g| {
                 g.provider == instance.provider
                     && g.project == instance.project_id
-                    && g.zone == instance.zone
+                    && g.allows_zone(&instance.zone)
             })
             .with_context(|| {
                 format!(

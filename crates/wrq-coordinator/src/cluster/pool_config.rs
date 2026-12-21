@@ -118,19 +118,38 @@ impl Default for StealConfig {
     }
 }
 
+/// Provisioning strategy for GCE elastic instances created from an instance template.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvisioningStrategy {
+    /// Spot VMs only (try each configured zone; fail if all zones lack Spot capacity).
+    SpotOnly,
+    /// Standard on-demand VMs only (try each configured zone).
+    StdOnly,
+    /// Try Spot across all configured zones first, then fall back to Standard on stockout.
+    #[default]
+    TrySpotThenStd,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ElasticGroupToml {
     name: Spanned<String>,
     provider: Spanned<String>,
     project: String,
-    zone: String,
+    zone: Option<String>,
+    #[serde(default)]
+    zones: Vec<String>,
+    #[serde(default)]
     instance_group: String,
+    instance_template: Option<String>,
+    #[serde(default)]
+    provisioning_strategy: ProvisioningStrategy,
     platform: Option<Spanned<String>>,
     host_template: Spanned<PathBuf>,
     #[serde(default = "default_elastic_kinds")]
     kinds: Vec<Kind>,
-    min_hosts: Spanned<u32>,
+    min_hosts: Option<Spanned<u32>>,
     max_hosts: u32,
     #[serde(default = "default_scale_out_after_secs")]
     scale_out_after_secs: u64,
@@ -154,7 +173,7 @@ fn default_max_host_hours_per_day() -> u32 {
     24
 }
 
-/// Validated `[[elastic]]` group configuration loaded from `pool.toml`.
+/// Validated `[[elastic]]` group configuration loaded from `mgr.toml` / `pool.toml`.
 ///
 /// Credentials file contents are never loaded into this struct or exposed in status/HTTP views.
 #[derive(Clone, Debug)]
@@ -165,17 +184,23 @@ pub struct ElasticGroupConfig {
     pub provider: String,
     /// Cloud project identifier matched against enrollment credentials.
     pub project: String,
-    /// Cloud zone matched against enrollment credentials.
+    /// Primary cloud zone (first entry of `zones`).
     pub zone: String,
-    /// Managed instance group name.
+    /// Ordered list of cloud zones to try when creating instances and validating enrollment.
+    pub zones: Vec<String>,
+    /// Managed instance group name (empty when using `instance_template`).
     pub instance_group: String,
+    /// Instance template name for direct multi-zone `instances.insert` (replaces MIG).
+    pub instance_template: Option<String>,
+    /// Spot / Standard provisioning strategy for `instance_template` launches.
+    pub provisioning_strategy: ProvisioningStrategy,
     /// Target container platform (e.g. `"linux/amd64"`).
     pub platform: String,
     /// Parsed host capacity template applied to enrolled hosts in this group.
     pub host_template: HostConfig,
     /// Allowed job kinds (defaults to `["container"]`).
     pub kinds: Vec<JobKind>,
-    /// Minimum desired hosts in this group (`<= max_hosts`).
+    /// Minimum desired hosts in this group (`<= max_hosts`; defaults to `0` for burst/on-demand).
     pub min_hosts: u32,
     /// Maximum desired hosts in this group.
     pub max_hosts: u32,
@@ -187,6 +212,24 @@ pub struct ElasticGroupConfig {
     pub max_host_hours_per_day: u32,
     /// Optional path to provider credentials file (required for live `"gce"`).
     pub credentials_file: Option<PathBuf>,
+}
+
+impl ElasticGroupConfig {
+    /// Ordered zones configured for this group (falls back to `[self.zone]` if `zones` is empty).
+    #[must_use]
+    pub fn effective_zones(&self) -> Vec<&str> {
+        if self.zones.is_empty() {
+            vec![self.zone.as_str()]
+        } else {
+            self.zones.iter().map(String::as_str).collect()
+        }
+    }
+
+    /// Whether `zone` belongs to this group's configured zones.
+    #[must_use]
+    pub fn allows_zone(&self, zone: &str) -> bool {
+        self.effective_zones().contains(&zone)
+    }
 }
 
 #[derive(Deserialize)]
@@ -571,12 +614,32 @@ fn parse_one_elastic_group(
         !name.is_empty(),
         "line {name_line}: elastic group name must not be empty"
     );
-    let min_line = config_line(source, group.min_hosts.span().start);
-    let min_hosts = *group.min_hosts.get_ref();
+    let (min_hosts, min_line) = match group.min_hosts {
+        Some(spanned) => (
+            *spanned.get_ref(),
+            config_line(source, spanned.span().start),
+        ),
+        None => (0, name_line),
+    };
     ensure!(
         min_hosts <= group.max_hosts,
         "line {min_line}: elastic group {name:?} min_hosts ({min_hosts}) exceeds max_hosts ({})",
         group.max_hosts
+    );
+    let zones = validate_elastic_zones(name_line, &name, group.zone, group.zones)?;
+    let zone = zones[0].clone();
+    let instance_group = group.instance_group.trim().to_owned();
+    let instance_template = group
+        .instance_template
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty());
+    ensure!(
+        instance_group.is_empty() ^ instance_template.is_none(),
+        "line {name_line}: elastic group {name:?} must set exactly one of instance_group or instance_template"
+    );
+    ensure!(
+        instance_template.is_some() || zones.len() == 1,
+        "line {name_line}: elastic group {name:?} with instance_group supports only one zone"
     );
     let platform_span = group
         .platform
@@ -624,8 +687,11 @@ fn parse_one_elastic_group(
         name,
         provider,
         project: group.project,
-        zone: group.zone,
-        instance_group: group.instance_group,
+        zone,
+        zones,
+        instance_group,
+        instance_template,
+        provisioning_strategy: group.provisioning_strategy,
         platform,
         host_template,
         kinds,
@@ -636,6 +702,36 @@ fn parse_one_elastic_group(
         max_host_hours_per_day: group.max_host_hours_per_day,
         credentials_file,
     })
+}
+
+fn validate_elastic_zones(
+    name_line: usize,
+    name: &str,
+    zone: Option<String>,
+    zones: Vec<String>,
+) -> Result<Vec<String>> {
+    let resolved = match (zone, zones.is_empty()) {
+        (Some(z), true) => vec![z],
+        (None, false) => zones,
+        _ => {
+            anyhow::bail!(
+                "line {name_line}: elastic group {name:?} must set exactly one of zone or zones"
+            );
+        }
+    };
+    let cleaned: Vec<String> = resolved.into_iter().map(|z| z.trim().to_owned()).collect();
+    ensure!(
+        !cleaned.is_empty() && cleaned.iter().all(|z| !z.is_empty()),
+        "line {name_line}: elastic group {name:?} zones must be non-empty"
+    );
+    let mut seen = BTreeSet::new();
+    for z in &cleaned {
+        ensure!(
+            seen.insert(z.as_str()),
+            "line {name_line}: elastic group {name:?} contains duplicate zone {z:?}"
+        );
+    }
+    Ok(cleaned)
 }
 
 fn validate_elastic_credentials(

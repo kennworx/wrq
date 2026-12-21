@@ -73,7 +73,10 @@ fn test_group(creds: Option<PathBuf>) -> ElasticGroupConfig {
         provider: "gce".into(),
         project: "test-proj".into(),
         zone: "europe-west4-a".into(),
+        zones: vec!["europe-west4-a".into()],
         instance_group: "wrq-mig".into(),
+        instance_template: None,
+        provisioning_strategy: crate::pool_config::ProvisioningStrategy::TrySpotThenStd,
         platform: "linux/amd64".into(),
         host_template,
         kinds: vec![JobKind::Container],
@@ -88,6 +91,7 @@ fn test_group(creds: Option<PathBuf>) -> ElasticGroupConfig {
 
 #[derive(Debug, Clone)]
 struct RecordedReq {
+    method: String,
     path: String,
     auth: Option<String>,
     body: String,
@@ -137,6 +141,11 @@ fn spawn_fake_gce_server(
                 buf.extend_from_slice(&chunk[..n]);
             }
             let first_line = head.lines().next().unwrap_or("");
+            let method = first_line
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_owned();
             let path = first_line
                 .split_whitespace()
                 .nth(1)
@@ -149,7 +158,12 @@ fn spawn_fake_gce_server(
             });
             let body =
                 String::from_utf8_lossy(&buf[header_end..header_end + content_len]).into_owned();
-            let req = RecordedReq { path, auth, body };
+            let req = RecordedReq {
+                method,
+                path,
+                auth,
+                body,
+            };
             let (status, resp_body) = handler(&req);
             recorded_bg.lock().unwrap().push(req);
             let reason = if status == 200 { "OK" } else { "ERROR" };
@@ -414,4 +428,137 @@ fn gce_provider_enforces_bounds_sanitizes_errors_and_rejects_bad_inputs() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("transport error"), "got {err}");
+}
+
+fn handle_template_req(
+    req: &RecordedReq,
+    insert_calls: &std::sync::atomic::AtomicUsize,
+) -> (u16, String) {
+    if req.path == "/token" {
+        return (
+            200,
+            serde_json::json!({"access_token": "tok-tpl", "expires_in": 3600}).to_string(),
+        );
+    }
+    if req.method == "GET" && req.path.contains("/zones/zone-a/instances?") {
+        if req.path.contains("pageToken=p2") {
+            return (
+                200,
+                serde_json::json!({"items": [{"name": "wrq-existing-a", "status": "RUNNING"}]})
+                    .to_string(),
+            );
+        }
+        return (
+            200,
+            serde_json::json!({"items": [{"name": "", "status": "RUNNING"}], "nextPageToken": "p2"})
+                .to_string(),
+        );
+    }
+    if req.method == "GET" && req.path.contains("/zones/zone-b/instances?") {
+        return (
+            200,
+            serde_json::json!({"items": [{"name": "wrq-existing-b", "status": "PROVISIONING"}]})
+                .to_string(),
+        );
+    }
+    if req.method == "POST" && req.path.contains("/instances?sourceInstanceTemplate=") {
+        let n = insert_calls.fetch_add(1, Ordering::SeqCst);
+        if matches!(n, 0 | 1 | 3 | 4) {
+            return (
+                404,
+                serde_json::json!({"error": {"code": 404, "message": "ZONE_RESOURCE_POOL_EXHAUSTED"}})
+                    .to_string(),
+            );
+        }
+        if n == 6 {
+            return (403, "forbidden".to_owned());
+        }
+        return (200, serde_json::json!({"status": "RUNNING"}).to_string());
+    }
+    if req.method == "DELETE" && req.path.contains("/zones/zone-a/instances/wrq-existing-a") {
+        return (200, "{}".to_owned());
+    }
+    if req.method == "DELETE" && req.path.contains("/zones/zone-b/instances/wrq-existing-b") {
+        return (404, "{}".to_owned());
+    }
+    if req.method == "DELETE" && req.path.contains("/zones/zone-a/instances/wrq-unknown") {
+        return (500, "boom".to_owned());
+    }
+    (404, format!("unexpected {} {}", req.method, req.path))
+}
+
+#[test]
+fn gce_provider_template_multi_zone_spot_fallback_list_and_delete() {
+    let dir = TempDir::new().unwrap();
+    let insert_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let insert_bg = Arc::clone(&insert_calls);
+
+    // fresh_provider: 1 token + create(3): 3 list + 3 inserts + list: 3 list
+    // delete_provider: 1 token + delete(cache miss): 3 list + 2 deletes + delete(unknown -> 500): 3 list + 1 delete
+    // fresh_provider: spot_only create: 3 list + 2 inserts + std_only create: 3 list + 1 insert
+    // + 403 create: 3 list + 1 insert = 33 requests
+    let (base, seen, handle) =
+        spawn_fake_gce_server(33, move |req| handle_template_req(req, &insert_bg));
+
+    let creds = write_sa_file(&dir, &format!("{base}/token"));
+    let mut group = test_group(Some(creds));
+    group.zone = "zone-a".into();
+    group.zones = vec!["zone-a".into(), "zone-b".into()];
+    group.instance_group.clear();
+    group.instance_template = Some("wrq-runner-tpl".into());
+    group.provisioning_strategy = crate::pool_config::ProvisioningStrategy::TrySpotThenStd;
+
+    // Test delete cache-miss refresh on a fresh provider (and pre-network invalid name rejection).
+    let fresh_provider = GceProvider::with_api_base(&base);
+    assert!(fresh_provider
+        .delete(&group, &["../bad".to_owned()])
+        .is_err());
+    fresh_provider.create(&group, 3).unwrap();
+    assert_eq!(fresh_provider.list(&group).unwrap().len(), 2);
+    let delete_provider = GceProvider::with_api_base(&base);
+    // Cache-miss triggers list across both zones, then deletes in each VM's actual zone.
+    delete_provider
+        .delete(
+            &group,
+            &["wrq-existing-a".to_owned(), "wrq-existing-b".to_owned()],
+        )
+        .unwrap();
+    // Unknown VM falls back to primary zone and surfaces sanitized HTTP 500.
+    let del_err = delete_provider
+        .delete(&group, &["wrq-unknown".to_owned()])
+        .unwrap_err()
+        .to_string();
+    assert!(del_err.contains("HTTP 500"), "got {del_err}");
+
+    group.provisioning_strategy = crate::pool_config::ProvisioningStrategy::SpotOnly;
+    let err = fresh_provider.create(&group, 3).unwrap_err().to_string();
+    assert!(err.contains("exhausted capacity"), "got {err}");
+
+    group.provisioning_strategy = crate::pool_config::ProvisioningStrategy::StdOnly;
+    fresh_provider.create(&group, 3).unwrap();
+    let err_403 = fresh_provider.create(&group, 3).unwrap_err().to_string();
+    assert!(err_403.contains("HTTP 403"), "got {err_403}");
+
+    handle.join().unwrap();
+    let reqs = seen.lock().unwrap();
+    let inserts: Vec<&RecordedReq> = reqs
+        .iter()
+        .filter(|r| r.method == "POST" && r.path.contains("sourceInstanceTemplate="))
+        .collect();
+    assert_eq!(inserts.len(), 7);
+    assert!(inserts[0].path.contains("/zones/zone-a/") && inserts[0].body.contains("\"SPOT\""));
+    assert!(inserts[1].path.contains("/zones/zone-b/") && inserts[1].body.contains("\"SPOT\""));
+    assert!(inserts[2].path.contains("/zones/zone-a/") && inserts[2].body.contains("\"STANDARD\""));
+    assert!(inserts[5].path.contains("/zones/zone-a/") && inserts[5].body.contains("\"STANDARD\""));
+
+    // Cover helper edge cases (special chars, empty group name, empty zones fallback).
+    assert_eq!(
+        crate::gce_provider::gce_label_value("My.Group!"),
+        "my-group-"
+    );
+    assert_eq!(crate::gce_provider::gce_label_value(""), "wrq");
+    assert!(crate::gce_provider::new_instance_name("My.Group!").starts_with("wrq-my-group-"));
+    assert!(crate::gce_provider::new_instance_name("---").starts_with("wrq-"));
+    group.zones.clear();
+    assert_eq!(group.effective_zones(), vec!["zone-a"]);
 }
