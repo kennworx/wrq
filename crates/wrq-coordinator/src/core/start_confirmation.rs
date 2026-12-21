@@ -290,6 +290,7 @@ fn abandon(job: &mut Job, secs: u32) -> bool {
     job.model_dispatch_instance = None;
     job.host = None;
     job.admitted = None;
+    job.admitted_ms = None;
     job.cpu_ids.clear();
     job.direct_lent_launch_cpus = None;
     job.lent_launch_cpus = None;

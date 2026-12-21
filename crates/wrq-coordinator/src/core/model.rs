@@ -327,6 +327,10 @@ pub struct Job {
     /// What the job was admitted with; none while it waits, and none on a record kept before this was.
     #[serde(default)]
     pub admitted: Option<Admitted>,
+    /// Wall-clock Unix ms when the current attempt was admitted (`Running`), used for elapsed
+    /// time until the runner reports a started container attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) admitted_ms: Option<u64>,
     /// Latest successful lent-pool move, absent for old jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lent_move: Option<LentMove>,
@@ -1025,6 +1029,7 @@ impl Job {
                 .and_then(|source| source.workflow_id.clone());
         }
         self.cpu_ids.clone_from(&admission.cpus);
+        self.admitted_ms = Some(crate::service::now());
         self.admitted = Some(Admitted {
             cpus: u32::try_from(admission.cpu_count()).unwrap_or(u32::MAX),
             cpu_rounded_from: admission.cpu_rounded_from,
@@ -1047,6 +1052,23 @@ impl Job {
             cap_secs,
             disk_cap_mib,
         });
+    }
+
+    /// Effective `(started_ms, ended_ms)` for elapsed-time views: the current attempt's timestamps
+    /// once started (`started_ms > 0`) or ended, or the job's admission timestamp while
+    /// `Running`/`Stopping` before the runner reports a started attempt.
+    pub(crate) fn active_times(&self) -> Option<(u64, Option<u64>)> {
+        if let Some(attempt) = self
+            .attempt
+            .as_ref()
+            .filter(|a| a.started_ms > 0 || a.ended_ms.is_some())
+        {
+            return Some((attempt.started_ms, attempt.ended_ms));
+        }
+        matches!(self.phase, Phase::Running | Phase::Stopping)
+            .then_some(self.admitted_ms)
+            .flatten()
+            .map(|start| (start, self.ended_ms))
     }
 
     /// The memory limit from an observed attempt or its retained admission, in bytes.

@@ -199,6 +199,7 @@ impl<S: Store> Coordinator<S> {
         )?;
         let job = Job {
             admitted: None,
+            admitted_ms: None,
             lent_move: None,
             lent_placement: None,
             lent_growth_pending: None,

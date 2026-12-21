@@ -1635,6 +1635,7 @@ fn retry_prepared_start<S: Store>(
     job.phase = Phase::Queued;
     job.host = None;
     job.admitted = None;
+    job.admitted_ms = None;
     job.cpu_ids.clear();
     job.direct_lent_launch_cpus = None;
     job.fault = None;

@@ -77,6 +77,7 @@ fn requeue_after_loss(job: &mut crate::Job, host: &str, count: u64) {
     job.host = None;
     job.host_state = None;
     job.admitted = None;
+    job.admitted_ms = None;
     job.cpu_ids.clear();
     job.attempt = None;
     job.attempt_lines = None;

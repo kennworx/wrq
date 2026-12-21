@@ -100,6 +100,7 @@ impl<S: Store> Coordinator<S> {
         job.attempt = None;
         job.cpu_ids.clear();
         job.admitted = None;
+        job.admitted_ms = None;
         job.fault = None;
         job.cleaning_up = false;
         job.lease_expired = false;

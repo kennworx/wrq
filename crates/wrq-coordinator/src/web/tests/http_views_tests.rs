@@ -2779,3 +2779,73 @@ fn the_host_record_shows_the_tests_pool_as_one_block_with_its_jobs() {
         json!({"cpus":[0, 1], "size":2, "used":0, "jobs":[], "load":null, "mode":"limit"})
     );
 }
+
+#[test]
+fn running_jobs_report_elapsed_time_from_admitted_ms_before_attempt_starts() {
+    let now = crate::service::now();
+    let mut model_id = String::new();
+    let fixture = Fixture::with_state(|coordinator| {
+        coordinator.state.ledger.reload(
+            wrq_core::HostConfig::parse(
+                "[cpus]\ntla=[0,1,2,3]\ngeneral=[4,5]\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'",
+            )
+            .unwrap(),
+        );
+        let container = coordinator.state.jobs.get_mut("job-1").unwrap();
+        container.phase = wrq_runner::Phase::Running;
+        container.attempt = None;
+        container.admitted_ms = Some(now.saturating_sub(45_000));
+
+        let tla_sub = crate::coordinator_tests::tla_submission();
+        model_id = tla_sub.id.clone();
+        coordinator
+            .submit(&tla_sub, now.saturating_sub(100_000))
+            .unwrap();
+        let model = coordinator.state.jobs.get_mut(&model_id).unwrap();
+        model.phase = wrq_runner::Phase::Running;
+        model.attempt = None;
+        model.admitted_ms = Some(now.saturating_sub(90_000));
+    });
+
+    let (status, list) = fixture.get("/api/v1/jobs");
+    assert_eq!(status, 200);
+    let rows = list.as_array().unwrap();
+    let c_row = rows.iter().find(|r| r["id"] == "job-1").unwrap();
+    let m_row = rows.iter().find(|r| r["id"] == model_id).unwrap();
+    let c_elapsed = c_row["elapsed_s"].as_u64().unwrap();
+    let m_elapsed = m_row["elapsed_s"].as_u64().unwrap();
+    assert!(
+        (45..=50).contains(&c_elapsed),
+        "container elapsed_s={c_elapsed}"
+    );
+    assert!(
+        (90..=95).contains(&m_elapsed),
+        "model elapsed_s={m_elapsed}"
+    );
+
+    let (status, m_detail) = fixture.get(&format!("/api/v1/jobs/{model_id}"));
+    assert_eq!(status, 200);
+    let m_running = m_detail["tla"]["running_s"].as_u64().unwrap();
+    assert!(
+        (90..=95).contains(&m_running),
+        "model tla.running_s={m_running}"
+    );
+
+    // Once the container attempt starts with started_ms > 0, active_times switches to it.
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let coordinator = crate::fixtures::basic(root.path()).unwrap();
+    let mut job = coordinator.state.jobs["job-1"].clone();
+    job.phase = wrq_runner::Phase::Running;
+    job.admitted_ms = Some(now.saturating_sub(60_000));
+    job.attempt = Some(
+        serde_json::from_value(json!({
+            "host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0,
+            "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
+            "last_output_ms":null, "steps":[], "diagnostics":[]
+        }))
+        .unwrap(),
+    );
+    assert_eq!(job.active_times(), Some((now.saturating_sub(60_000), None)));
+    job.attempt.as_mut().unwrap().started_ms = now.saturating_sub(10_000);
+    assert_eq!(job.active_times(), Some((now.saturating_sub(10_000), None)));
+}

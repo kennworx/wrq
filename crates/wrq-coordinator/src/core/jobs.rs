@@ -427,10 +427,7 @@ pub(crate) fn compact_list(
         .as_ref()
         .and_then(|attempt| attempt.timeout_ms)
         .map(|ms| ms / 1000);
-    compact.attempt_times = job
-        .attempt
-        .as_ref()
-        .map(|attempt| (attempt.started_ms, attempt.ended_ms));
+    compact.attempt_times = job.active_times();
     compact.unstarted_container_memory = unstarted_container_memory(state, job)?;
     compact.selected_host.clone_from(&job.host);
     compact.display_host = job

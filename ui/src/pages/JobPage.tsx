@@ -113,7 +113,7 @@ function Header({ job, attemptS }: { job: JobDetail; attemptS: number }) {
         {job.forgejo && <Fact label="Forgejo actor"><span className="break-all">{job.forgejo.actor ?? "(unverified)"}</span></Fact>}
         {job.forgejo && <Fact label="Forgejo event"><span className="break-all">{job.forgejo.event ?? "(unknown)"}</span></Fact>}
         <Fact label="Priority">{job.priority}</Fact>
-        <Fact label="Elapsed">{job.state === "queued" ? `waiting ${dur(job.queued_s_ago)}` : dur(job.elapsed_s)}</Fact>
+        <Fact label="Elapsed">{job.state === "queued" ? `waiting ${dur(job.queued_s_ago)}` : dur(attemptS)}</Fact>
         {job.attempt_number > 0 && <Fact label="Attempts">{timing}</Fact>}
         {Array.from({ length: job.attempt_number }, (_, i) => {
           const waited = rows.find((row) => row.attempt === i)?.waited_s;

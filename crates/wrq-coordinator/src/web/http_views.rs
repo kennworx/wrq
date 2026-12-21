@@ -339,12 +339,8 @@ pub(crate) fn job_fields_at(
         .iter()
         .position(|id| id == &JobId::new(&job.id))
         .map(|index| index + 1);
-    let elapsed = attempt.map_or(0, |attempt| {
-        attempt
-            .ended_ms
-            .unwrap_or(now)
-            .saturating_sub(attempt.started_ms)
-            / 1000
+    let elapsed = job.active_times().map_or(0, |(start, end)| {
+        end.unwrap_or(now).saturating_sub(start) / 1000
     });
     let mut value = json!({
         "id":job.id, "name":job.name, "kind":kind.as_str(), "state":job_state(job), "hold":job.held, "pause_requested":job.pause_requested,
@@ -653,12 +649,10 @@ fn tla_panel(job: &Job, size_cap_s: u64, now: u64) -> Value {
     // attempts' plus this one's, and never behind the latest level.
     let running_ms = job
         .prior_running_ms
-        .saturating_add(attempt.map_or(0, |attempt| {
-            attempt
-                .ended_ms
-                .unwrap_or(now)
-                .saturating_sub(attempt.started_ms)
-        }))
+        .saturating_add(
+            job.active_times()
+                .map_or(0, |(start, end)| end.unwrap_or(now).saturating_sub(start)),
+        )
         .max(levels.last().map_or(0, |record| record.running_ms));
     json!({
         "running_s": running_ms / 1000,

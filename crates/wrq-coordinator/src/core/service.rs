@@ -2229,6 +2229,7 @@ fn requeue_prepared_start<S: Store>(
     }
     job.phase = Phase::Queued;
     job.admitted = None;
+    job.admitted_ms = None;
     job.cpu_ids.clear();
     job.direct_lent_launch_cpus = None;
     entry.requeue(&mut coordinator.state.ledger, now);
