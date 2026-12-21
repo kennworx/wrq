@@ -71,9 +71,6 @@ impl PendingJob {
         }
         let source = &self.source;
         let event = source.event.as_deref().ok_or("missing event")?;
-        if event != "push" {
-            return Err(format!("event {event:?} not accepted"));
-        }
         for (what, value, list) in [
             ("event", Some(event), accept.events.as_deref()),
             ("actor", source.actor.as_deref(), accept.actors.as_deref()),
@@ -84,7 +81,18 @@ impl PendingJob {
             ),
         ] {
             let value = value.ok_or_else(|| format!("missing {what}"))?;
-            if !list.is_some_and(|list| list.iter().any(|entry| entry == value)) {
+            let matched = list.is_some_and(|list| match what {
+                "actor" => {
+                    let lower = value.to_ascii_lowercase();
+                    list.iter()
+                        .any(|entry| wrq_core::matches_glob(&entry.to_ascii_lowercase(), &lower))
+                }
+                "branch" => list
+                    .iter()
+                    .any(|entry| wrq_core::matches_glob(entry, value)),
+                _ => list.iter().any(|entry| entry == value),
+            });
+            if !matched {
                 return Err(format!("{what} {value:?} not accepted"));
             }
         }
@@ -185,11 +193,19 @@ impl Gitlab {
         if pool_accept.is_some() {
             return pool_accept;
         }
-        if config.accept_actors.is_empty() && config.accept_branches.is_empty() {
+        if config.accept_actors.is_empty()
+            && config.accept_branches.is_empty()
+            && config.accept_events.is_empty()
+        {
             return None;
         }
+        let events = if config.accept_events.is_empty() {
+            vec!["push".to_owned()]
+        } else {
+            config.accept_events.clone()
+        };
         Some(PoolAccept {
-            events: Some(vec!["push".to_owned()]),
+            events: Some(events),
             actors: (!config.accept_actors.is_empty()).then(|| config.accept_actors.clone()),
             branches: (!config.accept_branches.is_empty()).then(|| config.accept_branches.clone()),
             ..PoolAccept::default()

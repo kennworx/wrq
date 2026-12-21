@@ -60,6 +60,9 @@ pub struct GitlabConfig {
     /// Accepted GitLab branches/refs for single-host launch eligibility (when no pool accept policy is set).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accept_branches: Vec<String>,
+    /// Accepted GitLab pipeline sources/events for single-host launch eligibility (defaults to `["push"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accept_events: Vec<String>,
 }
 
 const fn default_gitlab_poll_interval_secs() -> u64 {
@@ -255,6 +258,7 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GitlabConfig, Conf
     }
     let accept_actors = raw.words("accept_actors")?;
     let accept_branches = raw.words("accept_branches")?;
+    let accept_events = raw.words("accept_events")?;
     if let Some(key) = raw.table.keys().next() {
         return Err(raw.error(key, "is not valid for this kind"));
     }
@@ -277,6 +281,7 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GitlabConfig, Conf
         poll_interval_secs,
         accept_actors,
         accept_branches,
+        accept_events,
         token_file: token_file?,
         scope: scope?,
     })

@@ -374,7 +374,7 @@ pub use pool::{
     Outlook, PlacementLeasePolicy, Pool, PoolAdmission, PoolError, PoolForgeSource, PoolHost,
     PoolJob, PoolJobSource, PoolWaitingView, RetiredPlacement,
 };
-pub use pool_accept::PoolAccept;
+pub use pool_accept::{matches_glob, PoolAccept};
 pub use pool_load::{CpuLoads, PoolLoad};
 pub use protocol::{accepts, accepts_from, INTAKE_REPLY_SECS, OLDEST_SERVED, PROTOCOL_VERSION};
 pub use start_estimate::{

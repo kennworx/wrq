@@ -2,8 +2,9 @@
 use crate::{JobKind, Kind, PoolJob};
 use serde::{Deserialize, Serialize};
 
-/// Exact matches required for placement. An absent list imposes no restriction;
-/// an explicit empty list matches nothing. Forge lists apply only to CI jobs.
+/// Matches required for placement (`actors` and `branches` support `*` wildcards; all other
+/// lists are exact matches). An absent list imposes no restriction; an explicit empty list
+/// matches nothing. Forge lists apply only to CI jobs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoolAccept {
@@ -68,14 +69,14 @@ impl PoolAccept {
                 "accept.repositories",
             ),
             (
-                ci && rejects_ignore_ascii_case(
+                ci && rejects_glob_ignore_ascii_case(
                     self.actors.as_deref(),
                     forge.and_then(|forge| forge.actor.as_deref()),
                 ),
                 "accept.actors",
             ),
             (
-                ci && rejects(
+                ci && rejects_glob(
                     self.branches.as_deref(),
                     forge
                         .and(source)
@@ -102,12 +103,48 @@ fn rejects<T: PartialEq<U>, U: ?Sized>(list: Option<&[T]>, actual: Option<&U>) -
     })
 }
 
-fn rejects_ignore_ascii_case(list: Option<&[String]>, actual: Option<&str>) -> bool {
+/// Match `text` against a `*` wildcard pattern (exact match when `pattern` contains no `*`).
+#[must_use]
+pub fn matches_glob(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti) = (0, 0);
+    let mut star = None;
+    let mut match_ti = 0;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            match_ti = ti;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn rejects_glob(list: Option<&[String]>, actual: Option<&str>) -> bool {
+    list.is_some_and(|list| {
+        actual.is_none_or(|actual| !list.iter().any(|allowed| matches_glob(allowed, actual)))
+    })
+}
+
+fn rejects_glob_ignore_ascii_case(list: Option<&[String]>, actual: Option<&str>) -> bool {
     list.is_some_and(|list| {
         actual.is_none_or(|actual| {
+            let lower = actual.to_ascii_lowercase();
             !list
                 .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(actual))
+                .any(|allowed| matches_glob(&allowed.to_ascii_lowercase(), &lower))
         })
     })
 }

@@ -233,18 +233,41 @@ fn gitlab_group_poll_eligibility_and_ssrf_guard() {
 
     // No accept policy refuses launch.
     assert!(pending[0].launch_eligibility(None).is_err());
-    let accept = PoolAccept {
-        events: Some(vec!["push".into(), "merge_request_event".into()]),
+    let push_only = PoolAccept {
+        events: Some(vec!["push".into()]),
         actors: Some(vec!["alice".into()]),
         branches: Some(vec!["main".into()]),
         ..PoolAccept::default()
     };
-    assert!(pending[0].launch_eligibility(Some(&accept)).is_ok());
-    assert!(pending[1].launch_eligibility(Some(&accept)).is_err());
+    assert!(pending[0].launch_eligibility(Some(&push_only)).is_ok());
+    assert!(pending[1].launch_eligibility(Some(&push_only)).is_err());
     // Tag spoofing (`tag: true` with `ref: "main"`) is refused.
-    assert!(pending[2].launch_eligibility(Some(&accept)).is_err());
-    // Non-push event (`merge_request_event`) is refused.
-    assert!(pending[3].launch_eligibility(Some(&accept)).is_err());
+    assert!(pending[2].launch_eligibility(Some(&push_only)).is_err());
+    // Unlisted event (`merge_request_event`) is refused when only `push` is accepted.
+    assert!(pending[3].launch_eligibility(Some(&push_only)).is_err());
+
+    // Explicit `merge_request_event` + wildcard branch/actor patterns are accepted; tags stay refused.
+    let expanded = PoolAccept {
+        events: Some(vec!["push".into(), "merge_request_event".into()]),
+        actors: Some(vec!["AL*".into()]),
+        branches: Some(vec!["m*".into(), "feat/*".into()]),
+        ..PoolAccept::default()
+    };
+    assert!(pending[0].launch_eligibility(Some(&expanded)).is_ok());
+    assert!(pending[2].launch_eligibility(Some(&expanded)).is_err());
+    assert!(pending[3].launch_eligibility(Some(&expanded)).is_ok());
+    let mut cfg_with_events = cfg.clone();
+    cfg_with_events.accept_events = vec!["push".into(), "merge_request_event".into()];
+    let synthesized = Gitlab::effective_accept(&cfg_with_events, None).unwrap();
+    assert_eq!(
+        synthesized.events,
+        Some(vec!["push".into(), "merge_request_event".into()])
+    );
+    let mut empty_cfg = cfg.clone();
+    empty_cfg.accept_actors.clear();
+    empty_cfg.accept_branches.clear();
+    empty_cfg.accept_events.clear();
+    assert!(Gitlab::effective_accept(&empty_cfg, None).is_none());
 
     // Cross-origin Link header fails poll.
     assert!(poller

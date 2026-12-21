@@ -40,7 +40,8 @@ grace = '1m'
 freeze_cap_secs = 90
 poll_interval_secs = 10
 accept_actors = ['alice']
-accept_branches = ['main']
+accept_branches = ['main', 'features/*']
+accept_events = ['push', 'merge_request_event']
 ";
 
 #[test]
@@ -73,7 +74,19 @@ fn gitlab_config_parses_projects_and_group_and_roundtrips_ledger() {
     assert_eq!(corp.freeze_cap_secs.get(), 90);
     assert_eq!(corp.poll_interval_secs, 10);
     assert_eq!(corp.accept_actors, vec!["alice"]);
-    assert_eq!(corp.accept_branches, vec!["main"]);
+    assert_eq!(corp.accept_branches, vec!["main", "features/*"]);
+    assert_eq!(corp.accept_events, vec!["push", "merge_request_event"]);
+    assert!(crate::matches_glob("*", "anything"));
+    assert!(crate::matches_glob("*", "*a"));
+    assert!(crate::matches_glob("*a", "*ba"));
+    assert!(crate::matches_glob("**", "foo"));
+    assert!(crate::matches_glob("", ""));
+    assert!(!crate::matches_glob("", "a"));
+    assert!(crate::matches_glob("features/*", "features/870-fix"));
+    assert!(crate::matches_glob("a*b*c", "axxxbyyyc"));
+    assert!(crate::matches_glob("main*", "main"));
+    assert!(!crate::matches_glob("features/*", "main"));
+    assert!(!crate::matches_glob("a*b", "axxxc"));
     assert_eq!(config.forges["corp"].freeze_cap_secs().get(), 90);
     assert_eq!(config.ci_freeze_cap_secs_for(Some("corp")), 90);
 
