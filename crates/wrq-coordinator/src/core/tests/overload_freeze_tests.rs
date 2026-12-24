@@ -1148,3 +1148,23 @@ fn overload_freeze_retries_blocks_admission_and_counts_confirmation() {
     assert_eq!(c.state.ledger.freezes(), 1);
     assert_eq!(c.state.ledger.admit_next().unwrap().id, JobId::new("job-3"));
 }
+
+#[test]
+fn load_freeze_skips_orphaned_running_entries_without_panicking() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut c = running_pool(dir.path());
+    assert!(c.state.ledger.load_freeze_candidate(|_| true).is_some());
+    let orphan = c.state.ledger.running()[0].id.clone();
+    // Drop all job records so the overbooked ledger entries are orphaned (e.g., steal placeholders).
+    c.state.jobs.clear();
+
+    // Feed high load sample above hold_pressure_pct.
+    set_load(&mut c.state.ledger, 95.0, 60_000);
+    assert!(c.state.ledger.load_freeze_sample(60_000).is_some());
+    // Must not panic and must not falsely freeze an orphaned entry.
+    assert!(!refresh(&mut c, 60_000));
+
+    // Even if a load-frozen entry is missing from jobs, reconcile_load stays pending and quiet.
+    c.state.ledger.freeze_by_load(&orphan, 95.0, None, 60_000);
+    assert!(!refresh(&mut c, 60_000));
+}

@@ -68,12 +68,12 @@ fn update(
     }
     let mut changed = false;
     if let Some(id) = last {
-        let job = &jobs[&id.to_string()];
-        if job.phase != Phase::Running
-            || job.attempt.as_ref().is_none_or(|a| a.frozen != job.frozen)
-        {
+        let Some(job) = jobs.get(&id.to_string()).filter(|job| {
+            job.phase == Phase::Running
+                && job.attempt.as_ref().is_some_and(|a| a.frozen == job.frozen)
+        }) else {
             return false;
-        }
+        };
         changed = ledger.confirm_overload(&id, job.frozen);
         if changed {
             ledger.record_overbooking(now);
@@ -97,13 +97,17 @@ fn update(
         OverloadAction::NoCandidate => {
             let marked = ledger.running().iter().any(|a| {
                 a.tests_pool.as_ref().is_some_and(|share| !share.lent)
-                    && overload_freeze_ready(&jobs[&a.id.to_string()])
+                    && jobs
+                        .get(&a.id.to_string())
+                        .is_some_and(overload_freeze_ready)
             });
             ledger.note_no_freeze_ready(!marked);
             return changed;
         }
     };
-    jobs.get_mut(&id.to_string()).expect("admitted job").frozen = freeze;
+    if let Some(job) = jobs.get_mut(&id.to_string()) {
+        job.frozen = freeze;
+    }
     true
 }
 
@@ -146,7 +150,10 @@ fn reconcile_load(
     let mut pending = false;
     let disabled = !ledger.config().admit_by_load.enabled;
     for id in ids.iter().rev() {
-        let job = jobs.get_mut(&id.to_string()).expect("frozen job");
+        let Some(job) = jobs.get_mut(&id.to_string()) else {
+            pending = true;
+            continue;
+        };
         if disabled {
             changed |= ledger.withdraw_load_freeze(id);
         }
@@ -242,36 +249,49 @@ fn update_load(
     // The fresh ten-second average is the recovery window. Admission's burst
     // forecasts must not keep a paused job out of an already recovered pool.
     if let Some(id) = top.filter(|_| load.avg10 <= f64::from(settings.resume_pressure_pct)) {
-        jobs.get_mut(&id.to_string()).expect("frozen job").frozen = false;
-        ledger.note_load_thaw_requested(&id);
-        return true;
+        return jobs.get_mut(&id.to_string()).is_some_and(|job| {
+            job.frozen = false;
+            ledger.note_load_thaw_requested(&id);
+            true
+        });
     }
     if load.avg10 < f64::from(settings.hold_pressure_pct) {
         return false;
     }
     let Some(id) = ledger
         .load_freeze_candidate(|id| {
-            let job = &jobs[&id.to_string()];
-            job.phase == Phase::Running
-                && job.attempt.is_some()
-                && (!remote || observed_runner(job).is_some())
-                && job.freeze_ready()
-                && !job.ci_freeze_cap_reached
-                && !ci_freeze_expired(job, ledger, caps, now, remote)
+            jobs.get(&id.to_string()).is_some_and(|job| {
+                job.phase == Phase::Running
+                    && job.attempt.is_some()
+                    && (!remote || observed_runner(job).is_some())
+                    && job.freeze_ready()
+                    && !job.ci_freeze_cap_reached
+                    && !ci_freeze_expired(job, ledger, caps, now, remote)
+            })
         })
         .cloned()
     else {
-        let any = ledger.load_freeze_candidate(|_| true).is_some();
+        let any = ledger
+            .load_freeze_candidate(|id| jobs.contains_key(&id.to_string()))
+            .is_some();
         let marked = ledger
-            .load_freeze_candidate(|id| jobs[&id.to_string()].freeze_ready())
+            .load_freeze_candidate(|id| {
+                jobs.get(&id.to_string())
+                    .is_some_and(crate::Job::freeze_ready)
+            })
             .is_some();
         ledger.note_no_freeze_ready(any && !marked);
         return false;
     };
-    let runner = observed_runner(&jobs[&id.to_string()]).map(str::to_owned);
+    let runner = jobs
+        .get(&id.to_string())
+        .and_then(observed_runner)
+        .map(str::to_owned);
     ledger.freeze_by_load(&id, load.avg10, runner, now);
     ledger.record_overbooking(now);
-    jobs.get_mut(&id.to_string()).expect("admitted job").frozen = true;
+    if let Some(job) = jobs.get_mut(&id.to_string()) {
+        job.frozen = true;
+    }
     true
 }
 
