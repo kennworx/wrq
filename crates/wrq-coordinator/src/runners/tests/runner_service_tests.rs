@@ -3332,3 +3332,31 @@ fn stopping_the_service_waits_for_its_threads_and_only_logs_a_docker_fault() {
     })));
     assert!(format!("{:#}", panicked.unwrap_err()).contains("maintenance panicked"));
 }
+
+#[test]
+fn runner_info_keeps_host_telemetry_when_volume_inventory_fails() {
+    let fake = wrq_runner::MockEngine::install();
+    fake.on_call(|_engine, op| {
+        if op == "list_volumes" {
+            return Some(Err(std::io::Error::other("/volumes timed out")));
+        }
+        None
+    });
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut config = wrq_runner::RunnerConfig::default();
+    config.host = "pve2".into();
+    let runner = wrq_runner::Runner::open(root.path().join("attempts"), config).unwrap();
+    let request = crate::runner_transport::RunnerRequest::new("runner-info", "");
+    let mut reply = crate::runner_transport::RunnerReply::default();
+    crate::runner_service::answer_runner_info(&runner, &request, &mut reply).unwrap();
+    assert!(reply.volumes.is_empty());
+    assert!(reply
+        .volumes_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("/volumes timed out"));
+    assert_eq!(reply.host.as_deref(), Some("pve2"));
+    assert!(reply.disk.iter().any(|space| space.total_bytes > 0));
+    assert!(reply.retention_policy.is_some());
+    assert!(reply.model_dispatch_fence);
+}

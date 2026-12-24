@@ -16,7 +16,7 @@ ENV TAR_OPTIONS=--no-same-owner \
     BUN_INSTALL_CACHE_DIR=/opt/wrq/tools/bun
 # Chromium dependencies: playwright-core 1.56.1 install-deps --dry-run chromium, debian13-x64.
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
-    build-essential pkg-config libssl-dev git jq util-linux procps curl ca-certificates \
+    build-essential pkg-config libssl-dev git jq util-linux procps curl ca-certificates python3 \
     postgresql-client iproute2 nftables \
     libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 \
     libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 \

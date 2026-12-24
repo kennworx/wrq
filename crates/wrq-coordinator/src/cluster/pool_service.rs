@@ -1349,10 +1349,16 @@ pub(crate) fn observing<S: Store>(
     Ok(request)
 }
 
-fn bind_expected_host(request: &mut RunnerRequest, job: &crate::Job) {
+pub(crate) fn bind_expected_host(request: &mut RunnerRequest, job: &crate::Job) {
+    let lent_admission = request
+        .admission
+        .as_ref()
+        .and_then(|admission| admission.tests_pool.as_ref())
+        .is_some_and(|share| share.lent);
     if request.image_reservation.is_some()
         || request.placement_cleanup.is_some()
         || request.check_lent_create
+        || lent_admission
         || job.direct_lent_launch_cpus.is_some()
         || job.host_lost_cpu_hold
         || request.model_dispatch_instance.is_some()
@@ -1859,10 +1865,14 @@ fn observe<S: Store>(
             }
         }
         if let Ok(reply) = result {
-            let volumes_changed = host.volumes != reply.volumes;
-            coordinator.unsaved |= volumes_changed;
-            coordinator.urgent_unsaved |= volumes_changed;
-            host.volumes = reply.volumes;
+            if let Some(error) = &reply.volumes_error {
+                eprintln!("wrq: runner {name}: {error}");
+            } else {
+                let volumes_changed = host.volumes != reply.volumes;
+                coordinator.unsaved |= volumes_changed;
+                coordinator.urgent_unsaved |= volumes_changed;
+                host.volumes = reply.volumes;
+            }
             host.ledger.observe_disk(reply.disk);
             if reply.host.as_deref() == Some(name) {
                 host.ledger.image_report = reply.image_report;
@@ -2553,7 +2563,6 @@ pub(crate) fn tick_at<S: Store>(
             request.verb = crate::runner_transport::MODEL_START.into();
             request.model_dispatch_instance = Some(instance.clone());
         }
-        bind_expected_host(&mut request, job);
         if let Some(preparation) = &job.placement_preparation {
             request.verb = crate::runner_transport::PLACEMENT_PREPARE.into();
             request.expected_host.clone_from(&job.host);
@@ -2574,6 +2583,7 @@ pub(crate) fn tick_at<S: Store>(
             })
             .transpose()?;
         request.admission = Some(placed.admission);
+        bind_expected_host(&mut request, job);
         request.images = coordinator.image_checks.take(&id);
         // Runners need the declaration but not the foreground lease or the origin journal.
         let mut execution = job.clone();

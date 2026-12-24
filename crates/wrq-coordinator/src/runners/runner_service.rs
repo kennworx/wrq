@@ -1303,13 +1303,22 @@ pub(crate) fn protected_image_names(mut names: Vec<String>) -> Vec<String> {
     names
 }
 
-fn answer_runner_info(
+pub(crate) fn answer_runner_info(
     runner: &Runner,
     request: &RunnerRequest,
     reply: &mut RunnerReply,
 ) -> Result<()> {
     if request.verb == "runner-info" {
-        reply.volumes = inventory(&runner.config().host)?;
+        match inventory(&runner.config().host) {
+            Ok(volumes) => reply.volumes = volumes,
+            Err(error) => {
+                eprintln!(
+                    "wrq: runner {}: volume inventory failed: {error}",
+                    runner.config().host
+                );
+                reply.volumes_error = Some(error.to_string());
+            }
+        }
         reply.disk = runner.disk_space();
         reply.state_volume = runner.state_volume_size();
         reply.image_report = runner.image_report();

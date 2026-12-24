@@ -72,6 +72,12 @@ pub struct RunnerInfoReply {
     #[serde(rename = "volumes")]
     pub volumes: Vec<String>,
     #[serde(
+        rename = "volumes_error",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub volumes_error: Option<String>,
+    #[serde(
         rename = "model_dispatch_fence",
         default,
         skip_serializing_if = "Option::is_none"

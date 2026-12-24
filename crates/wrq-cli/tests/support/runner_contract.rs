@@ -48,7 +48,9 @@ fn compare_reply(verb: &str, direct: &mut serde_json::Value, generated: &mut ser
     for wire in [&mut *direct, &mut *generated] {
         if verb == "runner-info" {
             for fs in wire["disk"].as_array_mut().unwrap() {
-                assert!(fs.as_object_mut().unwrap().remove("free_bytes").is_some());
+                let obj = fs.as_object_mut().unwrap();
+                assert!(obj.remove("free_bytes").is_some());
+                assert!(obj.remove("total_bytes").is_some());
             }
             wire.as_object_mut().unwrap().remove("cpu_pressure");
         }

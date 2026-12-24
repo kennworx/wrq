@@ -3016,3 +3016,124 @@ fn a_held_queue_is_one_reason_whatever_the_number_of_hosts() {
         assert_eq!(record["waiting"][0]["waiting_for"], "queue held");
     }
 }
+
+#[test]
+fn runner_info_volume_error_preserves_volumes_and_updates_telemetry() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = crate::Coordinator::open_pool(
+        crate::SqliteStore::open(&root.path().join("state.sqlite")).unwrap(),
+        root.path().into(),
+        crate::pool_config_tests::pool(&["linux/amd64"]),
+        120_000,
+    )
+    .unwrap();
+    let now = crate::service::now();
+    let initial = crate::runner_transport::RunnerReply {
+        host: Some("0".into()),
+        volumes: std::collections::BTreeSet::from(["cargo-registry".into()]),
+        ..Default::default()
+    };
+    crate::pool_service::settle_task(&mut coordinator, "@0", Ok(initial), now).unwrap();
+    let reading = wrq_core::DiskWriteReading {
+        device: "nvme1n1".into(),
+        sampled_at_ms: Some(now),
+        written_today_bytes: Some(1234),
+        written_24h_bytes: Some(5678),
+        window_secs: Some(86_400),
+        approximate: Some(false),
+    };
+    let pressure = wrq_core::CpuPressure {
+        avg10: 12.5,
+        avg60: 8.0,
+        load1_per_cpu: 1.5,
+    };
+    let degraded = crate::runner_transport::RunnerReply {
+        host: Some("0".into()),
+        volumes_error: Some("/volumes timed out".into()),
+        disk_writes: Some(reading),
+        cpu_pressure: Some(pressure),
+        state_volume: Some(wrq_core::StateVolumeSize {
+            attempts_bytes: 42,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    crate::pool_service::settle_task(&mut coordinator, "@0", Ok(degraded), now).unwrap();
+    let host = coordinator
+        .state
+        .pool
+        .as_ref()
+        .unwrap()
+        .hosts
+        .get("0")
+        .unwrap();
+    assert!(host.volumes.contains("cargo-registry"));
+    assert_eq!(host.ledger.cpu_pressure, Some(pressure));
+    assert_eq!(
+        host.ledger.state_volume.as_ref().map(|s| s.attempts_bytes),
+        Some(42)
+    );
+    assert_eq!(
+        host.ledger
+            .disk_writes(now)
+            .and_then(|d| d.written_today_bytes),
+        Some(1234)
+    );
+}
+
+#[test]
+fn bind_expected_host_sets_host_for_lent_pool_admission() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = crate::Coordinator::open_pool(
+        crate::SqliteStore::open(&root.path().join("state.sqlite")).unwrap(),
+        root.path().into(),
+        crate::pool_config_tests::pool(&["linux/amd64"]),
+        120_000,
+    )
+    .unwrap();
+    crate::fixtures::submit(
+        &mut coordinator,
+        crate::fixtures::container_submission("j1").unwrap(),
+        1_000,
+    )
+    .unwrap();
+    let mut job = coordinator.state.jobs.get("j1").unwrap().clone();
+    job.host = Some("pve2".into());
+    let mut lent_req = crate::runner_transport::RunnerRequest::new("runner-start", "a1");
+    lent_req.admission = Some(wrq_core::Admission {
+        id: wrq_core::JobId::new("j1"),
+        cpus: vec![4, 5],
+        memory_mib: 1024,
+        borrowed: vec![4, 5],
+        tests_pool: Some(wrq_core::TestsShare {
+            ids: vec![4, 5],
+            cpus: 2,
+            lent: true,
+        }),
+        cpu_rounded_from: None,
+        tmpfs_mib: 0,
+        log_reserve_mib: 0,
+        tools_max_bytes: wrq_core::tools_volume::DEFAULT_MAX_BYTES,
+    });
+    crate::pool_service::bind_expected_host(&mut lent_req, &job);
+    assert_eq!(lent_req.expected_host.as_deref(), Some("pve2"));
+
+    let mut normal_req = crate::runner_transport::RunnerRequest::new("runner-start", "a2");
+    normal_req.admission = Some(wrq_core::Admission {
+        id: wrq_core::JobId::new("j2"),
+        cpus: vec![16, 17],
+        memory_mib: 1024,
+        borrowed: vec![],
+        tests_pool: Some(wrq_core::TestsShare {
+            ids: vec![16, 17],
+            cpus: 2,
+            lent: false,
+        }),
+        cpu_rounded_from: None,
+        tmpfs_mib: 0,
+        log_reserve_mib: 0,
+        tools_max_bytes: wrq_core::tools_volume::DEFAULT_MAX_BYTES,
+    });
+    crate::pool_service::bind_expected_host(&mut normal_req, &job);
+    assert_eq!(normal_req.expected_host, None);
+}

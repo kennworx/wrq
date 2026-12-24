@@ -2,9 +2,9 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, lazyPlugins } from "vite-plus";
 
-// The fake wrq backend; `/api` is proxied to it in dev and in preview alike.
+// The fake or live wrq backend; `/api` is proxied to it in dev and preview (secure: false allows local self-signed HTTPS).
 const proxy = {
-  "/api": { target: process.env.WRQ_API ?? "http://127.0.0.1:4100", changeOrigin: true },
+  "/api": { target: process.env.WRQ_API ?? "http://127.0.0.1:4100", changeOrigin: true, secure: false },
 };
 
 export default defineConfig({

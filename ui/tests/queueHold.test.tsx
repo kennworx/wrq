@@ -55,29 +55,37 @@ const app = () => (
 );
 const bar = () => document.querySelector("header") as HTMLElement;
 
-test("the bar shows the worst disk, its state, and all filesystems", async () => {
+test("the bar hides healthy disk and memory, and alerts only when disk is low or short", async () => {
   const gib = 2 ** 30;
   const disk = (free: number, floor: number, short = false) => ({ filesystem: "/data", free_bytes: free * gib, total_bytes: 590 * gib, floor_bytes: floor * gib, short });
   const h = (name: string, disks: ReturnType<typeof disk>[]) => ({ host: name, free_memory_mib: 1024, waiting: [], disk: disks }) as Host;
   const spy = vi.mocked(api.hosts);
-  for (const [free, short, colour] of [[100, false, ""], [80, false, "text-amber-"], [12, true, "text-red-"]] as const) {
+
+  // Healthy disk + memory are shown on the Hosts page, not in the top bar.
+  spy.mockResolvedValue([h("pve", [disk(100, 59, false)]), h("other", [disk(200, 59)]), h("empty", [])]);
+  const healthy = render(app());
+  await within(bar()).findByLabelText(/3\/3 hosts up/);
+  expect(within(bar()).queryByText(/disk/i)).toBeNull();
+  expect(within(bar()).queryByText(/memory/i)).toBeNull();
+  expect(within(bar()).queryByText(/snapshot|stale/i)).toBeNull();
+  healthy.unmount();
+
+  for (const [free, short, label, colour] of [
+    [80, false, "pve disk low", "text-amber-"],
+    [12, true, "pve disk short", "text-red-"],
+  ] as const) {
     spy.mockResolvedValue([h("pve", [disk(free, 59, short)]), h("other", [disk(200, 59)]), h("empty", [])]);
     const view = render(app());
-    const figure = await within(bar()).findByText(`disk ${free.toFixed(1)} GiB free of 590 GiB · floor 59 GiB${short ? " · short" : ""}`);
-    if (colour) expect(figure.className).toContain(colour);
-    else expect(figure.className).not.toMatch(/text-(amber|red)-/);
-    expect(figure.title).toContain("new jobs are not admitted while free space is under the floor");
-    expect(figure.title).toContain("pve · /data");
-    expect(figure.title).toContain("other · /data");
+    const alert = await within(bar()).findByText(label);
+    expect(alert.className).toContain(colour);
+    expect(alert.title).toContain("new jobs are not admitted while free space is under the floor");
+    expect(alert.title).toContain("pve · /data");
+    expect(alert.title).toContain("other · /data");
     view.unmount();
   }
-  spy.mockResolvedValue([h("empty", [])]);
-  render(app());
-  await within(bar()).findByText("memory 1.0 GiB free");
-  expect(within(bar()).queryByText(/^disk /)).toBeNull();
 });
 
-test("the worst disk is relative to its floor across filesystems and hosts", async () => {
+test("the worst disk alert is relative to its floor across filesystems and hosts", async () => {
   const gib = 2 ** 30;
   const disk = (filesystem: string, free: number, floor: number) => ({ filesystem, free_bytes: free * gib, total_bytes: 590 * gib, floor_bytes: floor * gib, short: false });
   vi.mocked(api.hosts).mockResolvedValue([
@@ -85,11 +93,11 @@ test("the worst disk is relative to its floor across filesystems and hosts", asy
     { host: "other", free_memory_mib: 0, waiting: [], disk: [disk("/other", 20, 10)] } as Host,
   ]);
   render(app());
-  const figure = await within(bar()).findByText("disk 100.0 GiB free of 590 GiB · floor 80 GiB");
-  expect(figure.className).toContain("text-amber-");
-  expect(figure.title).toContain("pve · /small");
-  expect(figure.title).toContain("pve · /large");
-  expect(figure.title).toContain("other · /other");
+  const alert = await within(bar()).findByText("pve disk low");
+  expect(alert.className).toContain("text-amber-");
+  expect(alert.title).toContain("pve · /small");
+  expect(alert.title).toContain("pve · /large");
+  expect(alert.title).toContain("other · /other");
 });
 
 test("queue disk reason repeats its host's figures", () => {

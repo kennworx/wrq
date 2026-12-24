@@ -2844,6 +2844,7 @@ impl ContainerEngine for MockEngine {
     }
 
     fn list_volumes(&self, _bound: Duration) -> io::Result<Vec<serde_json::Value>> {
+        self.run_hook("list_volumes")?;
         let mut state = self.lock();
         state.calls.push("list_volumes".to_owned());
         Ok(state.volumes.values().cloned().collect())

@@ -84,6 +84,7 @@ model RunnerInfoRequest {
 model RunnerInfoReply {
   ...ReplyHeader;
   volumes: string[];
+  volumes_error?: string;
   model_dispatch_fence?: boolean;
   start_confirmation_fence?: boolean;
   placement_lease?: boolean;

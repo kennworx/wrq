@@ -247,12 +247,12 @@ test("the_queue_keeps_showing_the_cached_snapshot_age_after_a_failed_refresh", a
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [running], snapshotAgeMs: 27000 });
   window.history.replaceState(null, "", "/");
   render(app(client));
-  expect(await screen.findByText("queue snapshot: 27s old")).toBeTruthy();
+  expect(await screen.findByText("stale · 27s")).toBeTruthy();
   vi.setSystemTime(NOW + 5000);
   vi.mocked(api.jobs).mockRejectedValue(new Error("refresh failed"));
   await client.invalidateQueries({ queryKey: ["jobs"] });
   expect(await screen.findByText("unreachable · refresh failed")).toBeTruthy();
-  expect(screen.getByText("queue snapshot: 32s old")).toBeTruthy();
+  expect(screen.getByText("stale · 32s")).toBeTruthy();
   expect(screen.getByText("cached running job")).toBeTruthy();
 });
 
@@ -309,11 +309,11 @@ test("host_config_is_an_icon_only_button_at_the_right_end_of_the_bar", async () 
   expect(button.getAttribute("title")).toBe("Host config");
   expect(button.querySelector("svg")).toBeTruthy();
   expect(button.getAttribute("aria-current")).toBeNull();
-  // The last element of the bar, after the free memory and the live time.
+  // The last element of the bar, after the connection indicator and queue hold button.
   const bar = header.firstElementChild as HTMLElement;
   expect(bar.lastElementChild).toBe(button);
-  // The queue's hold button is the one before it, and the free memory and live time come before that.
-  expect(button.previousElementSibling?.previousElementSibling?.textContent).toContain("live ·");
+  // The queue's hold button is the one before it, and the live status dot comes before that.
+  expect(button.previousElementSibling?.previousElementSibling?.querySelector("[aria-label^='Live ·'], [aria-label^='Connecting']")).toBeTruthy();
   fireEvent.click(button);
   expect(await screen.findByText(/^Host config · pve/)).toBeTruthy();
   expect(window.location.pathname).toBe("/config");

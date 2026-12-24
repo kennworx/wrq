@@ -74,6 +74,8 @@ function AppNav({ path, statsPage }: { path: string; statsPage: boolean }) {
   );
 }
 
+const STALE_SNAPSHOT_SECONDS = 10;
+
 function ConnectionStatus({
   narrow,
   hosts,
@@ -91,31 +93,53 @@ function ConnectionStatus({
   dataUpdatedAt: number;
   snapshotAgeSeconds?: number;
 }) {
-  const freeGiB = hosts && hosts.reduce((sum, host) => sum + host.free_memory_mib, 0) / 1024;
   const disks = diskReports(hosts);
   const worst = worstDisk(disks.map(({ disk }) => disk));
+  const worstEntry = worst ? disks.find(({ disk }) => disk === worst) : undefined;
+  const diskAlert = worst && (worst.short || (worst.floor_bytes > 0 && worst.free_bytes < 1.5 * worst.floor_bytes)) ? worstEntry : undefined;
   const diskDetails = [
     "new jobs are not admitted while free space is under the floor",
     ...disks.map(({ host, disk }) => `${host} · ${disk.filesystem}: ${diskFigures(disk)}`),
   ];
-  const diskTone = worst?.short
+  const diskTone = diskAlert?.disk.short
     ? "text-red-600 dark:text-red-400"
-    : worst && worst.free_bytes < 1.5 * worst.floor_bytes && "text-amber-700 dark:text-amber-400";
+    : diskAlert && "text-amber-700 dark:text-amber-400";
+  const downHosts = (hosts ?? []).filter((host) => host.state === "down" || host.available === false);
+  const stale = snapshotAgeSeconds !== undefined && snapshotAgeSeconds >= STALE_SNAPSHOT_SECONDS;
+  const hostCount = hosts ? `${hosts.length - downHosts.length}/${hosts.length} hosts up` : undefined;
+  const liveTitle = [
+    dataUpdatedAt ? `Live · ${new Date(dataUpdatedAt).toLocaleTimeString()}` : "Connecting…",
+    hostCount,
+  ].filter(Boolean).join(" · ");
 
   if (narrow) {
+    const summary = isError
+      ? "Unreachable"
+      : downHosts.length
+        ? `${downHosts.length} ${downHosts.length === 1 ? "host" : "hosts"} down`
+        : stale
+          ? `stale · ${snapshotAgeSeconds}s`
+          : diskAlert
+            ? `${diskAlert.host} disk ${diskAlert.disk.short ? "short" : "low"}`
+            : dataUpdatedAt
+              ? "Live"
+              : "connecting…";
+    const summaryTone = isError || downHosts.length
+      ? "text-red-600 dark:text-red-400"
+      : stale
+        ? "text-amber-700 dark:text-amber-400"
+        : diskTone;
     return (
       <details className="ml-auto min-w-0 flex-1 text-right text-xs text-zinc-500 dark:text-zinc-400">
-        <summary className={clsx("cursor-pointer truncate py-2 tabular-nums", isError ? "text-red-600 dark:text-red-400" : diskTone)}>
-          {isError ? "Unreachable" : snapshotAgeSeconds !== undefined ? `snapshot: ${snapshotAgeSeconds}s old` : dataUpdatedAt ? "Live" : "connecting…"}
-        </summary>
+        <summary className={clsx("cursor-pointer truncate py-2 tabular-nums", summaryTone)}>{summary}</summary>
         <div className="absolute inset-x-3 top-full rounded-lg border border-zinc-200 bg-white p-3 text-left shadow-md dark:border-zinc-800 dark:bg-zinc-950">
           <p>
             job runner · {window.location.host}
             {version && <span title={version}> · {shortVersion(version)}</span>}
           </p>
-          {freeGiB != null && <p>memory {freeGiB.toFixed(1)} GiB free</p>}
+          {hostCount && <p>{hostCount}</p>}
           {isError && <p className="wrap-anywhere">{errorMessage}</p>}
-          {worst && diskDetails.map((line) => <p key={line} className="wrap-anywhere">{line}</p>)}
+          {diskAlert && diskDetails.map((line) => <p key={line} className="wrap-anywhere">{line}</p>)}
         </div>
       </details>
     );
@@ -123,26 +147,50 @@ function ConnectionStatus({
 
   return (
     <div className="order-3 flex w-full items-center gap-2 text-xs text-zinc-500 lg:order-none lg:w-auto lg:min-w-0 lg:flex-1 lg:flex-wrap lg:justify-end lg:wrap-anywhere dark:text-zinc-400">
-      {freeGiB != null && <span className="tabular-nums">memory {freeGiB.toFixed(1)} GiB free</span>}
-      {worst && <span className={clsx("tabular-nums", diskTone)} title={diskDetails.join("\n")}>disk {diskFigures(worst)}</span>}
+      {downHosts.length > 0 && (
+        <a
+          href="/hosts"
+          className="font-medium text-red-600 hover:underline dark:text-red-400"
+          title={downHosts.map((host) => `${host.host}: ${host.state ?? "unavailable"}`).join("\n")}
+          onClick={(e) => {
+            e.preventDefault();
+            navigate("/hosts");
+          }}
+        >
+          {downHosts.length} {downHosts.length === 1 ? "host" : "hosts"} down
+        </a>
+      )}
+      {diskAlert && (
+        <a
+          href="/hosts"
+          className={clsx("tabular-nums hover:underline", diskTone)}
+          title={diskDetails.join("\n")}
+          onClick={(e) => {
+            e.preventDefault();
+            navigate("/hosts");
+          }}
+        >
+          {diskAlert.host} disk {diskAlert.disk.short ? "short" : "low"}
+        </a>
+      )}
       <div className="contents lg:flex lg:min-w-0 lg:items-center lg:gap-2">
         {isError ? (
           <>
             <span className="size-2 rounded-full bg-red-500 ring-4 ring-red-500/15 lg:shrink-0" />
             <span className="text-red-600 dark:text-red-400">unreachable · {errorMessage}</span>
+            {snapshotAgeSeconds !== undefined && <span className="tabular-nums">stale · {snapshotAgeSeconds}s</span>}
+          </>
+        ) : stale ? (
+          <>
+            <span className="size-2 rounded-full bg-amber-500 ring-4 ring-amber-500/15 lg:shrink-0" />
+            <span className="tabular-nums text-amber-700 dark:text-amber-400">stale · {snapshotAgeSeconds}s</span>
           </>
         ) : (
-          <>
-            <span className="relative flex size-2 lg:shrink-0">
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-              <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
-            </span>
-            {snapshotAgeSeconds === undefined && (
-              <span className="tabular-nums">live · {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "connecting…"}</span>
-            )}
-          </>
+          <span role="img" className="relative flex size-2 lg:shrink-0" title={liveTitle} aria-label={liveTitle}>
+            <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+            <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+          </span>
         )}
-        {snapshotAgeSeconds !== undefined && <span className="tabular-nums">queue snapshot: {snapshotAgeSeconds}s old</span>}
       </div>
     </div>
   );

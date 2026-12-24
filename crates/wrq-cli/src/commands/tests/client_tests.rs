@@ -111,6 +111,27 @@ fn foreground_window_covers_delayed_submit_replay_and_last_renewal() {
 }
 
 #[test]
+fn runner_config_for_host_preserves_host_and_tla_cpus() {
+    let parsed = wrq_core::HostConfig::parse(
+        "[cpus]\ntla=[4, 5, 6]\ngeneral=[16, 17]\n[memory]\ntotal='16GiB'\nreserve='2GiB'\n",
+    )
+    .unwrap();
+    let topology = wrq_coordinator::cpu_discovery::runner_topology(&parsed);
+    let runner_cfg = crate::client::runner_config_for_host(
+        "pve2".into(),
+        &parsed,
+        topology.clone(),
+        Some(std::time::Duration::from_secs(90)),
+    );
+    assert_eq!(runner_cfg.host, "pve2");
+    assert_eq!(runner_cfg.tla_cpus, vec![4, 5, 6]);
+    assert_eq!(runner_cfg.timeout_cap, std::time::Duration::from_secs(90));
+    let serve_cfg = crate::client::runner_config_for_host("pve1".into(), &parsed, topology, None);
+    assert_eq!(serve_cfg.host, "pve1");
+    assert_eq!(serve_cfg.tla_cpus, vec![4, 5, 6]);
+}
+
+#[test]
 fn switching_note_reports_only_an_actual_switch() {
     assert_eq!(switching_note(None), "");
     assert_eq!(

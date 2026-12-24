@@ -1,4 +1,5 @@
 import type { Disk, Host, ImageReport, Job, TestsPool } from "../api/api";
+import { diskFigures } from "../lib/disk";
 import { dur, usageContainers, writtenText } from "../lib/format";
 import { shortVersion } from "../lib/version";
 import { JobCell } from "../components/JobCell";
@@ -40,35 +41,88 @@ function ranges(ids: number[]): string {
   return parts.join(", ");
 }
 
-/** The ids below the host's highest listed CPU that its config leaves out: the reserve, which no job is pinned to. */
-function untouchable(cpus: Cpu[]): string {
+/** Consecutive ranges of ids below the host's highest listed CPU that its config leaves out: the reserve, which no job is pinned to. */
+function untouchableRuns(cpus: Cpu[]): { first: number; last: number }[] {
   const listed = new Set(cpus.map((cpu) => cpu.id));
   const top = Math.max(-1, ...listed);
-  return ranges(Array.from({ length: top + 1 }, (_, id) => id).filter((id) => !listed.has(id)));
+  const out: { first: number; last: number }[] = [];
+  for (let id = 0; id <= top; id++) {
+    if (listed.has(id)) continue;
+    const last = out[out.length - 1];
+    if (last && last.last + 1 === id) last.last = id;
+    else out.push({ first: id, last: id });
+  }
+  return out;
+}
+
+type CpuEntry =
+  | { first: number; kind: "untouchable"; last: number }
+  | { first: number; kind: "run"; run: Run }
+  | { first: number; kind: "pool"; pool: TestsPool; lent: boolean };
+
+/** All CPU rows and pool blocks in ascending CPU id order, including untouchable reserve CPUs. */
+function cpuEntries(host: Host): CpuEntry[] {
+  const entries: CpuEntry[] = [
+    ...untouchableRuns(host.cpus).map(({ first, last }) => ({ first, last, kind: "untouchable" as const })),
+    ...runs(host).map((run) => ({ first: run.first, kind: "run" as const, run })),
+  ];
+  if (host.tests_pool) {
+    const first = host.tests_pool.cpus.length ? Math.min(...host.tests_pool.cpus) : Number.MAX_SAFE_INTEGER;
+    entries.push({ first, kind: "pool", pool: host.tests_pool, lent: false });
+  }
+  if (host.lent_pool) {
+    const first = host.lent_pool.cpus.length ? Math.min(...host.lent_pool.cpus) : Number.MAX_SAFE_INTEGER;
+    entries.push({ first, kind: "pool", pool: host.lent_pool, lent: true });
+  }
+  return entries.sort((a, b) => a.first - b.first);
 }
 
 const gib = (bytes: number) => (bytes / 2 ** 30).toFixed(1);
 
+const SECTION_LABEL = "text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400";
+const METRIC_VALUE = "text-xs tabular-nums text-zinc-800 dark:text-zinc-200";
+const METRIC_SUB = "text-xs tabular-nums text-zinc-500 dark:text-zinc-400";
+
 /** Last reported image sweep, without an engine request. */
 function HostImages({ report }: { report: ImageReport }) {
+  const kept = Object.entries(report.kept);
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
-      <span title="Estimate: shared layers may count more than once">{report.count} images ({report.wrq_count} wrq-produced), {gib(report.total_bytes)} GiB estimated</span>
-      <span>Last sweep: {new Date(report.sweep_ms).toLocaleString()}, removed {report.removed}</span>
-      {report.dangling != null && <span>{report.dangling} dangling</span>}
-      {report.warn && <Badge tone="warn">image count exceeds {report.count_warn}{report.no_progress_passes != null && `; no removals in ${report.no_progress_passes} consecutive sweeps`}</Badge>}
-      {report.sweep_error && <span>{report.sweep_error}</span>}
-      {Object.entries(report.kept).map(([reason, count]) => <span key={reason}>kept {count}: {reason}</span>)}
+    <div className="space-y-1">
+      <div className={SECTION_LABEL}>Images</div>
+      <div className={METRIC_VALUE} title="Estimate: shared layers may count more than once">
+        {report.count} ({report.wrq_count} wrq-produced), {gib(report.total_bytes)} GiB estimated
+      </div>
+      <div className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 ${METRIC_SUB}`}>
+        <span>Last sweep: {new Date(report.sweep_ms).toLocaleString()}, removed {report.removed}</span>
+        {report.dangling != null && <span>{report.dangling} dangling</span>}
+        {report.warn && <Badge tone="warn">image count exceeds {report.count_warn}{report.no_progress_passes != null && `; no removals in ${report.no_progress_passes} consecutive sweeps`}</Badge>}
+        {report.sweep_error && <span className="text-red-600 dark:text-red-400">{report.sweep_error}</span>}
+      </div>
+      {kept.length > 0 && (
+        <details className={METRIC_SUB}>
+          <summary className="cursor-pointer hover:text-zinc-700 dark:hover:text-zinc-300">
+            Kept breakdown ({kept.length})
+          </summary>
+          <ul className="mt-1 space-y-0.5 pl-3">
+            {kept.map(([reason, count]) => <li key={reason}>kept {count}: {reason}</li>)}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }
 
 function DiskFree({ disk }: { disk: Disk }) {
+  const tone = disk.short
+    ? "text-red-600 dark:text-red-400"
+    : disk.floor_bytes > 0 && disk.free_bytes < 1.5 * disk.floor_bytes
+      ? "text-amber-700 dark:text-amber-400"
+      : "text-zinc-800 dark:text-zinc-200";
   return (
-    <>
-      <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">disk {gib(disk.free_bytes)} GiB free</span>
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className={`text-xs tabular-nums ${tone}`} title={`${disk.filesystem}: ${diskFigures(disk)}`}>{diskFigures(disk)}</span>
       {disk.short && <Badge tone="warn">below the {gib(disk.floor_bytes)} GiB floor: no new jobs</Badge>}
-    </>
+    </div>
   );
 }
 
@@ -218,25 +272,6 @@ function reasonText(reason: string | null, job: Job | undefined, host: Host): st
   return reason!.trim();
 }
 
-/** The server's topology, grouped only by the configured CPU sets. */
-function Topology({ host }: { host: Host }) {
-  if (!host.topology?.length) return <Muted className="border-t border-zinc-100 px-4 py-2 dark:border-zinc-800">CPU topology unavailable</Muted>;
-  const sets = [
-    { name: "tla", cpus: host.topology.filter((cpu) => host.tla_cpus.includes(cpu.id)) },
-    { name: "general", cpus: host.topology.filter((cpu) => host.general_cpus.includes(cpu.id)) },
-    { name: "reserve", cpus: host.topology.filter((cpu) => !host.tla_cpus.includes(cpu.id) && !host.general_cpus.includes(cpu.id)) },
-  ];
-  return <div className="border-t border-zinc-100 px-4 py-3 dark:border-zinc-800">
-    <h3 className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">CPU topology · {(host.topology_source ?? "unknown").slice(0, 32)}</h3>
-    {sets.filter((set) => set.cpus.length).map((set) => <section key={set.name} className="mt-2">
-      <h4 className="text-xs font-semibold text-zinc-500">{set.name}</h4>
-      <div className="mt-1 grid gap-x-4 gap-y-1 sm:grid-cols-2 xl:grid-cols-3">
-        {set.cpus.map((cpu) => <div key={cpu.id} className="text-xs tabular-nums text-zinc-600 dark:text-zinc-300">{`CPU ${cpu.id} · ${cpu.kind.slice(0, 32)} · siblings ${cpu.siblings.slice(0, 8).join(", ") || "unknown"}${cpu.siblings.length > 8 ? " …" : ""}`}</div>)}
-      </div>
-    </section>)}
-  </div>;
-}
-
 /** The hosts' ledgers: each CPU run in id order with the job holding it, and the jobs waiting. */
 export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[]; jobs?: Job[] | undefined; queueHeld?: boolean; usage?: string | null | undefined; version?: string | undefined }) {
   const byId = new Map((jobs ?? []).map((job) => [job.id, job]));
@@ -244,25 +279,32 @@ export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[
     <div className="space-y-5">
       <h1 className="text-xl font-semibold">Hosts and ledger</h1>
       {hosts.map((host) => {
-        const reserve = untouchable(host.cpus);
         const size = host.state_volume;
         const held = holdings(host);
         const shown = new Set<string>();
         return (
-          <Card key={host.host} title={host.host} actions={
-              <>
-                {queueHeld && <Badge tone="warn">queue held: no new jobs</Badge>}
-                {host.disk?.map((disk) => <DiskFree key={disk.filesystem} disk={disk} />)}
-                <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">memory {(host.free_memory_mib / 1024).toFixed(1)} GiB free{host.log_reserve_mib === undefined ? "" : ` · logs ${host.log_reserve_mib} MiB of the reserve`}</span>
-                <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">{host.cpu_pressure ? `CPU stalled ${host.cpu_pressure.avg10.toFixed(1)}% (10s) / ${host.cpu_pressure.avg60.toFixed(1)}% (60s) · load ${host.cpu_pressure.load1_per_cpu.toFixed(2)} per CPU` : "no CPU pressure data"}</span>
-              </>
-            }>
+          <Card key={host.host} title={host.host} actions={queueHeld ? <Badge tone="warn">queue held: no new jobs</Badge> : undefined}>
             {Object.entries(host.forge_status ?? {}).map(([name, status]) => (
               <Muted key={name} className="break-words px-4 py-2">{name} — {status}</Muted>
             ))}
-            {host.image_report && <HostImages report={host.image_report} />}
             <Table className="phone-table host-cpus-phone" head={["CPUs", "Set", "Job", "Holds", "Phase", "Time"]}>
-              {runs(host).map((run) => {
+              {cpuEntries(host).map((entry) => {
+                if (entry.kind === "untouchable") {
+                  return (
+                    <tr key={`untouchable-${entry.first}`} className="cpu-reserve">
+                      <Td className="font-mono tabular-nums">{range(entry.first, entry.last)}</Td>
+                      <Td><Badge>reserve</Badge></Td>
+                      <Td><span className={NEUTRAL}>untouchable</span></Td>
+                      <Td />
+                      <Td />
+                      <Td />
+                    </tr>
+                  );
+                }
+                if (entry.kind === "pool") {
+                  return <PoolRows key={entry.lent ? "lent-pool" : "tests-pool"} pool={entry.pool} byId={byId} lent={entry.lent} />;
+                }
+                const { run } = entry;
                 const job = run.job ? byId.get(run.job) : undefined;
                 const id = run.job;
                 const mine = id ? held.get(id)! : undefined;
@@ -288,49 +330,82 @@ export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[
                   </tr>
                 );
               })}
-              {host.tests_pool && <PoolRows pool={host.tests_pool} byId={byId} />}
-              {host.lent_pool && <PoolRows pool={host.lent_pool} byId={byId} lent />}
             </Table>
-            {host.tests_pool && <Muted className="border-t border-zinc-100 px-4 py-2 dark:border-zinc-800">CI jobs use the tests pool first and can borrow only when CI lending is enabled.</Muted>}
-            {reserve && <Muted className="border-t border-zinc-100 px-4 py-2 dark:border-zinc-800">untouchable {reserve}</Muted>}
-            <Topology host={host} />
-            <div className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs text-zinc-500 dark:text-zinc-400">
-              <span>{host.disk_writes?.text ?? "disk: not configured"}</span>
-              {host.disk_writes?.level === "warn" && <Badge tone="warn">ALERT</Badge>}
+            <div className="grid gap-4 border-t border-zinc-200 bg-zinc-50/40 px-4 py-3.5 sm:grid-cols-2 lg:grid-cols-3 dark:border-zinc-800 dark:bg-zinc-900/30">
+              <div className="space-y-1">
+                <div className={SECTION_LABEL}>Memory</div>
+                <div className={METRIC_VALUE}>
+                  {(host.free_memory_mib / 1024).toFixed(1)} GiB free{host.log_reserve_mib === undefined ? "" : ` · logs ${host.log_reserve_mib} MiB of the reserve`}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className={SECTION_LABEL}>CPU pressure</div>
+                <div className={host.cpu_pressure ? METRIC_VALUE : METRIC_SUB}>
+                  {host.cpu_pressure
+                    ? `stalled ${host.cpu_pressure.avg10.toFixed(1)}% (10s) / ${host.cpu_pressure.avg60.toFixed(1)}% (60s) · load ${host.cpu_pressure.load1_per_cpu.toFixed(2)} per CPU`
+                    : "no data"}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className={SECTION_LABEL}>Disk space</div>
+                {host.disk?.length ? (
+                  <div className="space-y-1">
+                    {host.disk.map((disk) => <DiskFree key={disk.filesystem} disk={disk} />)}
+                  </div>
+                ) : (
+                  <div className={METRIC_SUB}>not reported</div>
+                )}
+              </div>
+              <div className="space-y-1">
+                <div className={SECTION_LABEL}>Disk writes</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={host.disk_writes ? METRIC_VALUE : METRIC_SUB}>
+                    {host.disk_writes ? host.disk_writes.text.replace(/^disk\s+/i, "") : "not configured"}
+                  </span>
+                  {host.disk_writes?.level === "warn" && <Badge tone="warn">ALERT</Badge>}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className={SECTION_LABEL}>State volume{size?.partial && " · partial"}</div>
+                {size ? (
+                  <div className={`flex flex-wrap gap-x-3 gap-y-0.5 ${METRIC_VALUE}`}>
+                    {(["database", "backups", "attempts", "archives", "samples"] as const).map((kind) => {
+                      const status = size.incomplete?.[kind];
+                      const figure = status === "unknown" ? "unknown" : writtenText(size[`${kind}_bytes`]);
+                      return <span key={kind}>{kind} {figure}{status === "partial" && " (partial)"}</span>;
+                    })}
+                  </div>
+                ) : (
+                  <div className={METRIC_SUB}>unknown</div>
+                )}
+              </div>
+              {host.image_report && <HostImages report={host.image_report} />}
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pb-2 text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
-              <span>State volume:{!size && " unknown"}{size?.partial && " partial"}</span>
-              {size && (["database", "backups", "attempts", "archives", "samples"] as const).map((kind) => {
-                const status = size.incomplete?.[kind];
-                const figure = status === "unknown" ? "unknown" : writtenText(size[`${kind}_bytes`]);
-                return <span key={kind}>{kind} {figure}{status === "partial" && " (partial)"}</span>;
-              })}
-            </div>
-            <h3 className="border-t border-zinc-200 px-4 py-2 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:border-zinc-800 dark:text-zinc-400">Waiting</h3>
-            {host.waiting.length ? (
-              <Table className="phone-table" head={["Job", "Waiting for"]}>
-                {host.waiting.map((record) => {
-                  const wait = currentHostWait(record, host.snapshot, byId);
-                  const queued = byId.get(wait.id);
-                  const fallback = reasonText(wait.waiting_for, queued, host);
-                  const short = wait.short || wait.why;
-                  const label = short ? waitingCause(wait.waiting_for, short, fallback) : fallback;
-                  const title = short ? waitingCause(wait.waiting_for, wait.why || short, fallback) : undefined;
-                  return (
-                    <tr key={wait.id} className={CLICKABLE} onClick={() => navigate(`/jobs/${wait.id}`)}>
-                      <Td>
-                        <Who id={wait.id} job={queued} />
-                      </Td>
-                      <Td>
-                        <div className="max-w-96 truncate" title={title}>{label}</div>
-                        {queued && <Muted>waited {dur(queued.queued_s_ago)}</Muted>}
-                      </Td>
-                    </tr>
-                  );
-                })}
-              </Table>
-            ) : (
-              <p className="px-4 py-3 text-sm text-zinc-500 dark:text-zinc-400">No queued jobs.</p>
+            {host.waiting.length > 0 && (
+              <>
+                <h3 className="border-t border-zinc-200 px-4 py-2 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:border-zinc-800 dark:text-zinc-400">Waiting</h3>
+                <Table className="phone-table" head={["Job", "Waiting for"]}>
+                  {host.waiting.map((record) => {
+                    const wait = currentHostWait(record, host.snapshot, byId);
+                    const queued = byId.get(wait.id);
+                    const fallback = reasonText(wait.waiting_for, queued, host);
+                    const short = wait.short || wait.why;
+                    const label = short ? waitingCause(wait.waiting_for, short, fallback) : fallback;
+                    const title = short ? waitingCause(wait.waiting_for, wait.why || short, fallback) : undefined;
+                    return (
+                      <tr key={wait.id} className={CLICKABLE} onClick={() => navigate(`/jobs/${wait.id}`)}>
+                        <Td>
+                          <Who id={wait.id} job={queued} />
+                        </Td>
+                        <Td>
+                          <div className="max-w-96 truncate" title={title}>{label}</div>
+                          {queued && <Muted>waited {dur(queued.queued_s_ago)}</Muted>}
+                        </Td>
+                      </tr>
+                    );
+                  })}
+                </Table>
+              </>
             )}
           </Card>
         );

@@ -38,7 +38,7 @@ test("Hosts marks only freeze-ready jobs", () => {
 test("Hosts shows image counts and the sweep, with a marker only above the limit", () => {
   const image_report = { count: 300, wrq_count: 250, total_bytes: 2 ** 30, count_warn: 300, warn: false, sweep_ms: 1000, removed: 12, kept: {} };
   const view = render(hosts(host({ image_report })));
-  expect(screen.getByText("300 images (250 wrq-produced), 1.0 GiB estimated")).toBeTruthy();
+  expect(screen.getByText("300 (250 wrq-produced), 1.0 GiB estimated")).toBeTruthy();
   expect(screen.getByText(/Last sweep: .*removed 12/)).toBeTruthy();
   expect(screen.queryByText(/image count exceeds/)).toBeNull();
   view.rerender(hosts(host({ image_report: { ...image_report, count: 301, warn: true, removed: 0, kept: { "used by a container": 301 } } })));
@@ -83,7 +83,6 @@ test("hosts group lent CPUs and identify borrowers", () => {
   expect(row.getByText("Workflow: verify.yml")).toBeTruthy();
   expect(row.getByLabelText("lent pool")).toBeTruthy();
   expect(screen.getByText(/lent pool 4–5/)).toBeTruthy();
-  expect(screen.getByText(/CI jobs use the tests pool first/)).toBeTruthy();
   expect(screen.getByText("load unknown")).toBeTruthy();
   expect(screen.getByText("load 40% (10 s) · 20% (60 s) · busiest 60% (10 s)")).toBeTruthy();
   expect(document.querySelectorAll("tr.cpu-run")).toHaveLength(0);
@@ -92,49 +91,19 @@ test("hosts group lent CPUs and identify borrowers", () => {
 test("hosts show server disk write text and warn styling", () => {
   const text = "disk nvme0n1: written today 6.1 TB (approx., from the sampled hours) (warn at 6 TB), last ~24 h 3.4 TB, level warn";
   render(hosts(host({ disk_writes: { device: "nvme0n1", text, level: "warn" } } as Partial<Host>)));
-  expect(screen.getByText(text)).toBeTruthy();
+  expect(screen.getByText("nvme0n1: written today 6.1 TB (approx., from the sampled hours) (warn at 6 TB), last ~24 h 3.4 TB, level warn")).toBeTruthy();
   expect(screen.getByText("ALERT")).toBeTruthy();
   cleanup();
   render(hosts(host({ disk_writes: { device: "nvme0n1", text: "disk nvme0n1: written today unknown, level unknown", level: null } } as Partial<Host>)));
-  expect(screen.getByText("disk nvme0n1: written today unknown, level unknown")).toBeTruthy();
+  expect(screen.getByText("nvme0n1: written today unknown, level unknown")).toBeTruthy();
   expect(screen.queryByText("ALERT")).toBeNull();
   cleanup();
   render(hosts(host({ disk_writes: { device: "nvme0n1", text: "disk nvme0n1: written today 1.2 TB (approx., from the sampled hours), level ok", level: "ok" } } as Partial<Host>)));
-  expect(screen.getByText("disk nvme0n1: written today 1.2 TB (approx., from the sampled hours), level ok")).toBeTruthy();
+  expect(screen.getByText("nvme0n1: written today 1.2 TB (approx., from the sampled hours), level ok")).toBeTruthy();
   expect(screen.queryByText("ALERT")).toBeNull();
   cleanup();
   render(hosts(host({})));
-  expect(screen.getByText("disk: not configured")).toBeTruthy();
-});
-
-test("host topology shows the reported kinds and siblings by CPU set", () => {
-  const h = host({
-    tla_cpus: [4, 5], general_cpus: [16], cpus: cpus([4, 5, 16], null),
-    topology_source: "sysfs", topology: [
-      { id: 0, kind: "performance", core_id: 0, siblings: [0, 1] },
-      { id: 4, kind: "performance", core_id: 2, siblings: [4, 5] },
-      { id: 5, kind: "performance", core_id: 2, siblings: [4, 5] },
-      { id: 16, kind: "efficiency", core_id: 16, siblings: [16] },
-    ],
-  } as Partial<Host>);
-  render(hosts(h));
-  expect(within(screen.getByRole("heading", { name: "tla" }).parentElement!).getByText("CPU 4 · performance · siblings 4, 5")).toBeTruthy();
-  expect(within(screen.getByRole("heading", { name: "general" }).parentElement!).getByText("CPU 16 · efficiency · siblings 16")).toBeTruthy();
-  expect(within(screen.getByRole("heading", { name: "reserve" }).parentElement!).getByText("CPU 0 · performance · siblings 0, 1")).toBeTruthy();
-  expect(screen.getByText("CPU topology · sysfs")).toBeTruthy();
-});
-
-test("host topology handles unknown and bounded reports", () => {
-  render(hosts(host({ topology_source: "unknown", topology: [{ id: 0, kind: "unknown", core_id: null, siblings: [] }] })));
-  expect(screen.getByText("CPU 0 · unknown · siblings unknown")).toBeTruthy();
-  cleanup();
-  render(hosts(host({})));
-  expect(screen.getByText("CPU topology unavailable")).toBeTruthy();
-  cleanup();
-  const topology = Array.from({ length: 65 }, (_, id) => ({ id, kind: "x".repeat(50), core_id: id, siblings: range(0, 9) }));
-  render(hosts(host({ general_cpus: range(0, 64), topology })));
-  expect(screen.getByText(`CPU 0 · ${"x".repeat(32)} · siblings 0, 1, 2, 3, 4, 5, 6, 7 …`)).toBeTruthy();
-  expect(screen.getByText(`CPU 64 · ${"x".repeat(32)} · siblings 0, 1, 2, 3, 4, 5, 6, 7 …`)).toBeTruthy();
+  expect(screen.getByText("not configured")).toBeTruthy();
 });
 
 test("shows CPU allocations in id order, grouped by job, with every datum of each job", async () => {
@@ -158,13 +127,15 @@ test("shows CPU allocations in id order, grouped by job, with every datum of eac
   ]);
   expect(screen.getByText("big-check").getAttribute("title")).toBe(LONG);
   expect(screen.queryByText(LONG)).toBeNull();
-  expect(screen.getByText("untouchable 0-3")).toBeTruthy();
-  expect(screen.getByText("memory 2.0 GiB free")).toBeTruthy();
+  const reserveRow = document.querySelector("tr.cpu-reserve")!;
+  expect(cells(reserveRow)).toEqual(["0-3", "reserve", "untouchable", "", "", ""]);
+  expect(reserveRow.nextElementSibling).toBe(rows[0]);
+  expect(screen.getByText("2.0 GiB free")).toBeTruthy();
 });
 
 test("hosts name the charge against the memory reserve", () => {
   render(hosts(host({ log_reserve_mib: 384 })));
-  expect(screen.getByText("memory 1.0 GiB free · logs 384 MiB of the reserve")).toBeTruthy();
+  expect(screen.getByText("1.0 GiB free · logs 384 MiB of the reserve")).toBeTruthy();
 });
 
 test("running rows show live writes, including unknown and zero", () => {
@@ -313,26 +284,27 @@ test("a waiting job shows its size, kind, source, how long it waited and what it
   ]);
 });
 
-test("a job whose CPU ids are not consecutive gets a row per run, and an empty queue says so", () => {
+test("a job whose CPU ids are not consecutive gets a row per run, and an empty waiting list is omitted", () => {
   render(hosts(host({ general_cpus: [0, 1, 2], cpus: [{ id: 0, job: "x", borrowed: false }, { id: 1, job: null, borrowed: false }, { id: 2, job: "x", borrowed: false }] })));
   expect([...document.querySelectorAll("tr.cpu-run")].map((tr) => cells(tr).join("|"))).toEqual(["0|general|x|||", "1|general|free · 1 CPU of general · 1.0 GiB memory|||", "2|general|x|||"]);
-  expect(screen.getByText("No queued jobs.")).toBeTruthy();
+  expect(screen.queryByText("Waiting")).toBeNull();
+  expect(screen.queryByText("No queued jobs.")).toBeNull();
   expect(screen.queryByText(/untouchable/)).toBeNull();
 });
 
 test("a host shows the free space of its disk and says when it is under the floor", () => {
   const disk = (free: number, short: boolean) => ({ filesystem: "/dev/mapper/pve-podman", free_bytes: free * 2 ** 30, total_bytes: 590 * 2 ** 30, floor_bytes: 59 * 2 ** 30, short });
   render(hosts(host({ disk: [disk(300, false)] })));
-  expect(screen.getByText("disk 300.0 GiB free")).toBeTruthy();
-  expect(screen.queryByText(/floor/)).toBeNull();
+  expect(screen.getByText("300.0 GiB free of 590 GiB · floor 59 GiB")).toBeTruthy();
+  expect(screen.queryByText(/below the .* floor/)).toBeNull();
   cleanup();
   render(hosts(host({ disk: [disk(12.5, true)] })));
-  expect(screen.getByText("disk 12.5 GiB free")).toBeTruthy();
+  expect(screen.getByText("12.5 GiB free of 590 GiB · floor 59 GiB · short")).toBeTruthy();
   expect(screen.getByText("below the 59.0 GiB floor: no new jobs")).toBeTruthy();
   cleanup();
   render(hosts(host({})));
-  expect(screen.getByText("disk: not configured")).toBeTruthy();
-  expect(screen.queryByText(/^disk .* GiB free$/)).toBeNull();
+  expect(screen.getByText("not configured")).toBeTruthy();
+  expect(screen.queryByText(/GiB free of /)).toBeNull();
 });
 
 /** The phase cell of a one-CPU host row holding `j`. */

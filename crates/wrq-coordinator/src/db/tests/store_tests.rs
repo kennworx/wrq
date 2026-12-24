@@ -494,7 +494,7 @@ fn duration_history_is_bounded_and_old_state_loads_empty() {
     let mut legacy = encoded;
     legacy.as_object_mut().unwrap().remove("duration_history");
     let restored: State = serde_json::from_value(legacy).unwrap();
-    assert_eq!(restored.recent_durations("gate"), []);
+    assert!(restored.recent_durations("gate").is_empty());
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn duration_history_evicts_least_recent_name_at_capacity() {
         value.recent_durations("name-0"),
         [10, 20].map(std::time::Duration::from_secs)
     );
-    assert_eq!(value.recent_durations("name-1"), []);
+    assert!(value.recent_durations("name-1").is_empty());
     assert_eq!(
         value.recent_durations("new"),
         [std::time::Duration::from_secs(30)]

@@ -290,6 +290,9 @@ pub(crate) struct RunnerReply {
     /// A `runner-retain` reply names the runner instance and the highest start number it gave.
     #[serde(default)]
     pub coverage: Option<wrq_runner::Coverage>,
+    /// Volume inventory error when the container engine timed out or failed; `volumes` is then empty and the coordinator keeps its last inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumes_error: Option<String>,
     /// A `runner-info` reply holds the free space of the filesystems the runner writes to; an
     /// older runner sends none, and the ledger then has no disk guard for its host.
     #[serde(default)]
