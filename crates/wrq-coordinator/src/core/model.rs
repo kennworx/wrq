@@ -1631,12 +1631,119 @@ impl State {
         }
     }
 
+    fn job_holds_running_reservation(&self, job: &Job, host: Option<&str>) -> bool {
+        host.is_none_or(|name| job.host.as_deref() == Some(name))
+            && (matches!(job.phase, Phase::Running | Phase::Stopping)
+                || (job.phase == Phase::Ended
+                    && (job.host_lost_cpu_hold || self.retains_lost_load_hold(job))))
+    }
+
+    /// Release single-host active ledger entries (running or frozen) with no live owning job.
+    pub(crate) fn reap_orphaned_ledger_entries(&mut self) -> bool {
+        let orphans: Vec<wrq_core::JobId> = self
+            .ledger
+            .running()
+            .iter()
+            .chain(self.ledger.frozen())
+            .filter(|admission| {
+                let key = admission.id.to_string();
+                !self
+                    .jobs
+                    .get(&key)
+                    .is_some_and(|job| self.job_holds_running_reservation(job, None))
+            })
+            .map(|admission| admission.id.clone())
+            .collect();
+        let mut reaped = false;
+        for id in orphans {
+            eprintln!("wrq: releasing orphaned running reservation {id}");
+            reaped |= self.ledger.finish(&id);
+        }
+        reaped
+    }
+
+    fn pool_reservation_is_live(
+        &self,
+        pool: &wrq_core::Pool,
+        key: &str,
+        host: Option<&str>,
+    ) -> bool {
+        self.jobs
+            .get(key)
+            .is_some_and(|job| self.job_holds_running_reservation(job, host))
+            || key
+                .strip_prefix("steal:")
+                .and_then(|pid| self.peer_executor.placeholders.get(pid))
+                .is_some_and(|placeholder| {
+                    host.is_none_or(|name| placeholder.host == name)
+                        && placeholder.stage.holds_capacity()
+                })
+            || key
+                .strip_prefix("!lost:")
+                .and_then(|attempt| pool.retired_placements.get(attempt))
+                .is_some_and(|retired| host.is_none_or(|name| retired.host == name))
+    }
+
+    /// Release pool host active ledger entries (running or frozen) with no live job, steal
+    /// placeholder, or retired placement on that host.
+    pub(crate) fn reap_orphaned_pool_entries(&mut self) -> bool {
+        let Some(pool) = &self.pool else {
+            return false;
+        };
+        let mut orphans = Vec::new();
+        for (name, host) in &pool.hosts {
+            let active = host.ledger.running().iter().chain(host.ledger.frozen());
+            for admission in active {
+                let key = admission.id.to_string();
+                if !self.pool_reservation_is_live(pool, &key, Some(name)) {
+                    let keep_pool_queue = self.pool_reservation_is_live(pool, &key, None)
+                        || self
+                            .jobs
+                            .get(&key)
+                            .is_some_and(|job| job.phase == Phase::Queued);
+                    orphans.push((name.clone(), admission.id.clone(), keep_pool_queue));
+                }
+            }
+        }
+        if orphans.is_empty() {
+            return false;
+        }
+        let pool = self.pool.as_mut().expect("pool checked above");
+        let mut reaped = false;
+        for (name, id, keep_pool_queue) in orphans {
+            eprintln!("wrq: host {name}: releasing orphaned running reservation {id}");
+            if let Some(host) = pool.hosts.get_mut(&name) {
+                reaped |= host.ledger.finish(&id);
+            }
+            if !keep_pool_queue {
+                pool.finish(&id);
+            }
+        }
+        reaped
+    }
+
     /// Drop the oldest ended container jobs beyond `keep`; how many went.
     pub(crate) fn forget_ended_beyond(
         &mut self,
         keep: usize,
         root: Option<&std::path::Path>,
     ) -> usize {
+        let active_ids: std::collections::HashSet<String> = self
+            .ledger
+            .running()
+            .iter()
+            .chain(self.ledger.frozen())
+            .map(|a| a.id.to_string())
+            .chain(self.pool.iter().flat_map(|pool| {
+                pool.hosts.values().flat_map(|host| {
+                    host.ledger
+                        .running()
+                        .iter()
+                        .chain(host.ledger.frozen())
+                        .map(|a| a.id.to_string())
+                })
+            }))
+            .collect();
         let mut ended: Vec<(u64, &str)> = self
             .jobs
             .values()
@@ -1645,6 +1752,7 @@ impl State {
                     && job.tla.is_none()
                     && !job.host_lost_cpu_hold
                     && !self.retains_lost_load_hold(job)
+                    && !active_ids.contains(&job.id)
             })
             .map(|job| (job.ended_ms.unwrap_or(0), job.id.as_str()))
             .collect();

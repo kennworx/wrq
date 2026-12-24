@@ -1,0 +1,10 @@
+[jobs.model-ledger-ownership]
+kind = "quint"
+model = "ledger-ownership.qnt"
+module = "ledger_ownership"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"

@@ -299,6 +299,81 @@ mod start_confirmation {
     }
 
     #[test]
+    fn confirmed_start_recovers_on_missing_attempt_after_runner_reconfigure() {
+        let root = tempfile::tempdir_in("../../tmp").unwrap();
+        let mut coordinator = grant(root.path(), true);
+        let missing = || {
+            Err(anyhow::Error::new(crate::runner_transport::RunnerFault {
+                message: "read attempt state: No such file or directory".into(),
+                safe_to_release: true,
+                start_refused: false,
+                host: Some("0".into()),
+                instance: Some("reconfigured-runner".into()),
+            }))
+        };
+        // While still awaiting start confirmation, an unrefused missing-attempt reply from a new
+        // instance must NOT release the fenced start.
+        settle_task(&mut coordinator, ID, missing(), DEADLINE - 1_000).unwrap();
+        assert_eq!(coordinator.state.jobs[ID].phase, Phase::Running);
+        assert_eq!(
+            coordinator.state.pool.as_ref().unwrap().hosts["0"]
+                .ledger
+                .running()
+                .len(),
+            1
+        );
+
+        // Once start is confirmed, the same missing-attempt proof from the host (even with a new
+        // runner instance after volume wipe/reconfigure) ends the job and releases its ledger.
+        let mut reply = response(ClosedStart::Running);
+        reply.closed_start = None;
+        settle_task(&mut coordinator, ID, Ok(reply), DEADLINE - 500).unwrap();
+        assert!(!coordinator.state.pool.as_ref().unwrap().hosts["0"]
+            .ledger
+            .awaits_start_confirmation(&JobId::new(ID)));
+
+        settle_task(&mut coordinator, ID, missing(), DEADLINE).unwrap();
+        assert_eq!(coordinator.state.jobs[ID].phase, Phase::Ended);
+        assert!(coordinator.state.pool.as_ref().unwrap().hosts["0"]
+            .ledger
+            .running()
+            .is_empty());
+    }
+
+    #[test]
+    fn confirmed_fenced_tools_job_recovers_on_missing_attempt_after_runner_reconfigure() {
+        let root = tempfile::tempdir_in("../../tmp").unwrap();
+        let mut coordinator = grant(root.path(), true);
+        {
+            let job = coordinator.state.jobs.get_mut(ID).unwrap();
+            job.direct_lent_launch_cpus = Some(vec![0, 1]);
+            assert!(job.checks_launch_settlement());
+        }
+        let mut reply = response(ClosedStart::Running);
+        reply.closed_start = None;
+        reply.lent_create_settled = true;
+        settle_task(&mut coordinator, ID, Ok(reply), DEADLINE - 500).unwrap();
+        assert!(coordinator.state.jobs[ID].attempt.is_some());
+        assert!(!coordinator.state.pool.as_ref().unwrap().hosts["0"]
+            .ledger
+            .awaits_start_confirmation(&JobId::new(ID)));
+
+        let missing = Err(anyhow::Error::new(crate::runner_transport::RunnerFault {
+            message: "read attempt state: No such file or directory".into(),
+            safe_to_release: true,
+            start_refused: false,
+            host: Some("0".into()),
+            instance: Some("reconfigured-runner".into()),
+        }));
+        settle_task(&mut coordinator, ID, missing, DEADLINE).unwrap();
+        assert_eq!(coordinator.state.jobs[ID].phase, Phase::Ended);
+        assert!(coordinator.state.pool.as_ref().unwrap().hosts["0"]
+            .ledger
+            .running()
+            .is_empty());
+    }
+
+    #[test]
     fn start_confirmation_deadline_restored_legacy_grant_accepts_ordinary_observation() {
         let root = tempfile::tempdir_in("../../tmp").unwrap();
         let mut coordinator = grant(root.path(), true);

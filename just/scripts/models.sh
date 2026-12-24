@@ -50,6 +50,7 @@ check_one() {
         placement-lease) traces=7 ;;
         forge-claim) traces=11 ;;
         lend-reclaim) traces=8 ;;
+        ledger-ownership) traces=6 ;;
         peer-steal) traces=9 ;;
         pool-load-freeze) traces=1 ;;
         switch-migration) traces=6 ;;

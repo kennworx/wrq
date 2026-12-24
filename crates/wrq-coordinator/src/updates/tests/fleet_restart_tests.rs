@@ -547,3 +547,360 @@ fn step_restart_recovers_from_activation_error_and_restart_runners_logs_errors()
     );
     restart_runners(&remotes);
 }
+
+#[test]
+fn open_pool_reaps_orphaned_running_ledger_entries_on_restart() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("state.sqlite");
+    let make_pool = || {
+        let cfg = HostConfig::parse(
+            r#"
+[cpus]
+tla = [0, 1]
+general = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+[memory]
+total = "16GiB"
+reserve = "1GiB"
+"#,
+        )
+        .unwrap();
+        let host = PoolHost {
+            name: "pve1".into(),
+            context: "pve1".into(),
+            container: "wrq-runner".into(),
+            platform: "linux/amd64".into(),
+            kinds: vec![JobKind::Container],
+            accept: None,
+            ledger: Ledger::new(cfg),
+            volumes: Default::default(),
+            available: true,
+        };
+        Pool::new(vec![host], 0).unwrap()
+    };
+    let mut first = Coordinator::open_pool(
+        SqliteStore::open(&db).unwrap(),
+        dir.path().into(),
+        make_pool(),
+        1000,
+    )
+    .unwrap();
+    let admit_on_pve1 = |coord: &mut Coordinator<SqliteStore>, id: &str| {
+        let host = coord
+            .state
+            .pool
+            .as_mut()
+            .unwrap()
+            .hosts
+            .get_mut("pve1")
+            .unwrap();
+        host.ledger
+            .submit(JobRequest {
+                id: JobId::new(id),
+                kind: JobKind::Container,
+                priority: Some(1),
+                size: None,
+                cpus: Some(1),
+                memory_mib: Some(256),
+            })
+            .unwrap();
+        host.ledger.admit_next().unwrap();
+    };
+    // 1. Orphan with no job in state.jobs.
+    admit_on_pve1(&mut first, "ghost-container-job");
+    // 2. Ended job still in state.jobs without any hold.
+    let make_job = |id: &str, phase: &str, host: &str, host_lost_cpu_hold: bool| {
+        let mut job: crate::Job = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "source": { "project": "p", "worktree": "/tmp/p" },
+            "name": "test",
+            "job_file": "",
+            "args": [],
+            "tree": "/tmp/p",
+            "phase": phase,
+            "outcome": if phase == "Ended" { serde_json::json!("Passed") } else { serde_json::Value::Null },
+            "submitted_ms": 1,
+            "ended_ms": if phase == "Ended" { serde_json::json!(10) } else { serde_json::Value::Null },
+            "cpu_ids": [],
+            "attempt": null,
+            "fault": null,
+            "host": host,
+            "lease_until": 0
+        }))
+        .unwrap();
+        job.host_lost_cpu_hold = host_lost_cpu_hold;
+        job
+    };
+    first.state.jobs.insert(
+        "ended-no-hold".into(),
+        make_job("ended-no-hold", "Ended", "pve1", false),
+    );
+    admit_on_pve1(&mut first, "ended-no-hold");
+    // 2b. Live Running job on pve1 and Ended job with host_lost_cpu_hold on pve1 (must be retained).
+    first.state.jobs.insert(
+        "live-running".into(),
+        make_job("live-running", "Running", "pve1", false),
+    );
+    admit_on_pve1(&mut first, "live-running");
+    first.state.jobs.insert(
+        "ended-with-hold".into(),
+        make_job("ended-with-hold", "Ended", "pve1", true),
+    );
+    admit_on_pve1(&mut first, "ended-with-hold");
+    // 2c. Running job whose host is pve2 (stale reservation on pve1 must be reaped without touching pool queue).
+    first.state.jobs.insert(
+        "running-on-pve2".into(),
+        make_job("running-on-pve2", "Running", "pve2", false),
+    );
+    admit_on_pve1(&mut first, "running-on-pve2");
+    // 3. Stale synthetic entries (no matching placeholder / retired placement, or wrong host).
+    admit_on_pve1(&mut first, "steal:stale-ph");
+    admit_on_pve1(&mut first, "!lost:stale-att");
+    admit_on_pve1(&mut first, "!lost:wrong-host");
+    first
+        .state
+        .pool
+        .as_mut()
+        .unwrap()
+        .retired_placements
+        .insert(
+            "wrong-host".into(),
+            wrq_core::RetiredPlacement {
+                host: "pve2".into(),
+                instance: "inst-2".into(),
+                deadline_ms: 99_999,
+            },
+        );
+    // 4. Live steal placeholder that must NOT be reaped on restart.
+    first
+        .state
+        .pool
+        .as_mut()
+        .unwrap()
+        .reserve_steal_placeholder("pve1", "ph-1", JobKind::Container, "linux/amd64", 1, 256)
+        .unwrap();
+    first.state.peer_executor.placeholders.insert(
+        "ph-1".into(),
+        crate::peer_executor::StealPlaceholder {
+            placeholder_id: "ph-1".into(),
+            peer_id: "peer-1".into(),
+            peer_name: "peer".into(),
+            entry_id: "entry-1".into(),
+            project: "proj".into(),
+            job_name: "test".into(),
+            branch: None,
+            kind: wrq_api::peer::types::Kind::Container,
+            platform: "linux/amd64".into(),
+            host: "pve1".into(),
+            cpus: 1,
+            memory_mib: 256,
+            timeout_secs: 60,
+            stage: crate::peer_executor::StealPlaceholderStage::Running,
+            claim_id: None,
+            attempt: None,
+            claimed_at_ms: None,
+            cpu_ids: vec![2],
+        },
+    );
+    // 5. Live retired placement (`!lost:att-1`) on pve1 that must NOT be reaped on restart.
+    admit_on_pve1(&mut first, "!lost:att-1");
+    first
+        .state
+        .pool
+        .as_mut()
+        .unwrap()
+        .retired_placements
+        .insert(
+            "att-1".into(),
+            wrq_core::RetiredPlacement {
+                host: "pve1".into(),
+                instance: "inst-1".into(),
+                deadline_ms: 99_999,
+            },
+        );
+    first.save_now(1000, "test").unwrap();
+    drop(first);
+
+    let reopened = Coordinator::open_pool(
+        SqliteStore::open(&db).unwrap(),
+        dir.path().into(),
+        make_pool(),
+        1000,
+    )
+    .unwrap();
+    assert!(!reopened.unsaved);
+    let mut remaining: Vec<String> = reopened.state.pool.as_ref().unwrap().hosts["pve1"]
+        .ledger
+        .running()
+        .iter()
+        .map(|a| a.id.to_string())
+        .collect();
+    remaining.sort();
+    assert_eq!(
+        remaining,
+        vec![
+            "!lost:att-1",
+            "ended-with-hold",
+            "live-running",
+            "steal:ph-1"
+        ]
+    );
+    drop(reopened);
+
+    // Reopening a third time confirms the reaped state was persisted to SQLite.
+    let persisted = Coordinator::open_pool(
+        SqliteStore::open(&db).unwrap(),
+        dir.path().into(),
+        make_pool(),
+        1000,
+    )
+    .unwrap();
+    let mut persisted_ids: Vec<String> = persisted.state.pool.as_ref().unwrap().hosts["pve1"]
+        .ledger
+        .running()
+        .iter()
+        .map(|a| a.id.to_string())
+        .collect();
+    persisted_ids.sort();
+    assert_eq!(
+        persisted_ids,
+        vec![
+            "!lost:att-1",
+            "ended-with-hold",
+            "live-running",
+            "steal:ph-1"
+        ]
+    );
+}
+
+#[test]
+fn open_single_host_reaps_orphaned_running_ledger_entries_on_restart() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("state.sqlite");
+    let cfg = HostConfig::parse(
+        r#"
+[cpus]
+tla = [0, 1]
+general = [2, 3]
+[memory]
+total = "8GiB"
+reserve = "1GiB"
+"#,
+    )
+    .unwrap();
+    let mut first = Coordinator::open(
+        SqliteStore::open(&db).unwrap(),
+        dir.path().into(),
+        cfg.clone(),
+        1000,
+    )
+    .unwrap();
+    let live_job: crate::Job = serde_json::from_value(serde_json::json!({
+        "id": "single-host-live",
+        "source": { "project": "p", "worktree": "/tmp/p" },
+        "name": "test",
+        "job_file": "",
+        "args": [],
+        "tree": "/tmp/p",
+        "phase": "Running",
+        "outcome": null,
+        "submitted_ms": 1,
+        "ended_ms": null,
+        "cpu_ids": [],
+        "attempt": null,
+        "fault": null,
+        "host": null,
+        "lease_until": 0
+    }))
+    .unwrap();
+    first.state.jobs.insert("single-host-live".into(), live_job);
+    for id in ["single-host-ghost", "single-host-live"] {
+        first
+            .state
+            .ledger
+            .submit(JobRequest {
+                id: JobId::new(id),
+                kind: JobKind::Container,
+                priority: Some(1),
+                size: None,
+                cpus: Some(1),
+                memory_mib: Some(256),
+            })
+            .unwrap();
+        first.state.ledger.admit_next().unwrap();
+    }
+    first.save_now(1000, "test").unwrap();
+    drop(first);
+
+    let reopened = Coordinator::open(
+        SqliteStore::open(&db).unwrap(),
+        dir.path().into(),
+        cfg,
+        1000,
+    )
+    .unwrap();
+    assert!(reopened.unsaved && reopened.urgent_unsaved);
+    let remaining: Vec<String> = reopened
+        .state
+        .ledger
+        .running()
+        .iter()
+        .map(|a| a.id.to_string())
+        .collect();
+    assert_eq!(remaining, vec!["single-host-live"]);
+}
+
+#[test]
+fn forget_ended_beyond_retains_ended_job_still_holding_running_ledger_entry() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut c = Coordinator::open_pool(store, dir.path().into(), test_pool(true), 1000).unwrap();
+    let id = "ended-still-running";
+    let mut job: crate::Job = serde_json::from_value(serde_json::json!({
+        "id": id,
+        "source": { "project": "p", "worktree": "/tmp/p" },
+        "name": "test",
+        "job_file": "",
+        "args": [],
+        "tree": "/tmp/p",
+        "phase": "Ended",
+        "outcome": "Passed",
+        "submitted_ms": 1,
+        "ended_ms": 10,
+        "cpu_ids": [],
+        "attempt": null,
+        "fault": null,
+        "host": "pve1",
+        "lease_until": 0
+    }))
+    .unwrap();
+    job.host_lost_cpu_hold = false;
+    c.state.jobs.insert(id.into(), job);
+    let host = c
+        .state
+        .pool
+        .as_mut()
+        .unwrap()
+        .hosts
+        .get_mut("pve1")
+        .unwrap();
+    host.ledger
+        .submit(JobRequest {
+            id: JobId::new(id),
+            kind: JobKind::Container,
+            priority: Some(1),
+            size: None,
+            cpus: Some(1),
+            memory_mib: Some(256),
+        })
+        .unwrap();
+    host.ledger.admit_next().unwrap();
+
+    // Must not forget the ended job while its reservation is still in host.ledger.running().
+    assert_eq!(c.state.forget_ended_beyond(0, None), 0);
+    assert!(c.state.jobs.contains_key(id));
+
+    // Once released from the ledger, forget_ended_beyond can prune it.
+    assert!(c.state.pool.as_mut().unwrap().finish(&JobId::new(id)));
+    assert_eq!(c.state.forget_ended_beyond(0, None), 1);
+    assert!(!c.state.jobs.contains_key(id));
+}

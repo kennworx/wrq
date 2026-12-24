@@ -524,6 +524,10 @@ impl<S: Store> Coordinator<S> {
                 service_waits: Default::default(),
             });
         state.assign_legacy_ci();
+        let mut forgot = false;
+        if state.pool.is_none() {
+            forgot |= state.reap_orphaned_ledger_entries();
+        }
         let config_changed = crate::reload::validate_launch_cpus(&state, &config).map_or_else(
             |error| {
                 eprintln!("wrq: startup config refused; keeping saved config: {error}");
@@ -557,7 +561,7 @@ impl<S: Store> Coordinator<S> {
                 job.size = Some(size);
             }
         }
-        let mut forgot = state.forget_ended_beyond(crate::model::ended_kept(), Some(&root)) > 0;
+        forgot |= state.forget_ended_beyond(crate::model::ended_kept(), Some(&root)) > 0;
         forgot |= state.restore_pool_allocations();
         forgot |= crate::level_facts::restore(&store, &mut state)?;
         // An attempt that ended before its lines were counted: count them once, here.

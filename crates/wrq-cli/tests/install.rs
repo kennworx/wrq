@@ -255,7 +255,7 @@ fn self_update_replaces_the_running_client_in_its_own_directory() {
     assert_eq!(fs::read(to.join("wrq.old")).unwrap(), was);
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(
-        said.contains("wrq 0.1.0 (protocol"),
+        said.contains(&format!("wrq {} (protocol", env!("CARGO_PKG_VERSION"))),
         "the old version: {said}"
     );
     assert!(said.contains(NEW_LINE), "the new version: {said}");

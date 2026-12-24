@@ -1949,19 +1949,33 @@ fn observe<S: Store>(
         );
     }
     let lease = job.placement_lease.as_ref();
+    let awaits_start = job.host.as_deref().is_some_and(|host| {
+        coordinator
+            .state
+            .pool
+            .as_ref()
+            .and_then(|pool| pool.hosts.get(host))
+            .is_some_and(|entry| {
+                entry
+                    .ledger
+                    .awaits_start_confirmation(&wrq_core::JobId::new(id))
+            })
+    });
+    let start_unsettled = awaits_start || job.attempt.is_none();
     let launch_owner = job
         .start_confirmation_instance
         .as_deref()
+        .filter(|_| awaits_start)
         .or(job.model_dispatch_instance.as_deref())
         .or_else(|| lease.map(|issued| issued.grant.instance.as_str()))
         .or_else(|| preparation.map(|pending| pending.instance.as_str()));
     let safe = result.as_ref().err().is_some_and(|error| {
-        // A bound start needs explicit refusal proof from its owning runner.
+        // A bound or unsettled start needs explicit refusal proof from its owning runner.
         proves_absence(
             job,
             error,
             launch_owner.or(owner),
-            fenced || launch_owner.is_some(),
+            (fenced && start_unsettled) || launch_owner.is_some(),
         )
     });
     let missing_after_cleanup =
@@ -1985,6 +1999,7 @@ fn observe<S: Store>(
         anyhow::ensure!(
             job.start_confirmation_instance
                 .as_ref()
+                .filter(|_| awaits_start)
                 .is_none_or(|owner| reply.instance.as_ref() == Some(owner))
                 && crate::pool_contact::model_owner_matches(job, &reply),
             "runner instance does not own the attempt"

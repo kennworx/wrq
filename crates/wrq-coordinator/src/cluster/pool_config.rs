@@ -814,6 +814,7 @@ impl<S: crate::Store> crate::Coordinator<S> {
         coordinator.pool_fence = crate::pool_image_fence::PoolFence::load(&coordinator.root)?;
         crate::split_state::bind_at_startup(&mut coordinator, &pool)?;
         let before = serde_json::to_vec(&coordinator.state.pool)?;
+        coordinator.unsaved |= coordinator.state.reap_orphaned_pool_entries();
         if let Some(saved) = &coordinator.state.pool {
             for (name, host) in &pool.hosts {
                 if let Some(previous) = saved.hosts.get(name) {
