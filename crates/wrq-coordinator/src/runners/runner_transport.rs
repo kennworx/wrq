@@ -109,6 +109,12 @@ pub(crate) struct RunnerRequest {
     pub claim_coverage: Option<wrq_runner::ClaimToken>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub retained_claims: std::collections::BTreeMap<String, wrq_runner::ClaimToken>,
+    /// Target version name for `runner-stage-update`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_version: Option<String>,
+    /// Base64-encoded verified `wrqd` release `.tar.gz` bundle for `runner-stage-update`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_bundle: Option<String>,
 }
 
 pub(crate) const FENCED_START: &str = "runner-fenced-start";
@@ -117,6 +123,8 @@ pub(crate) const MODEL_START: &str = "runner-model-start";
 pub(crate) const CLOSE_START: &str = "runner-close-start";
 pub(crate) const CLAIMED_START: &str = "runner-claimed-start";
 pub(crate) const FENCED_CLAIMED_START: &str = "runner-fenced-claimed-start";
+pub(crate) const STAGE_UPDATE: &str = "runner-stage-update";
+pub(crate) const RUNNER_RESTART: &str = "runner-restart";
 
 impl RunnerRequest {
     pub(crate) fn bind_image_reservation(&mut self, epoch: Option<String>) {
@@ -214,6 +222,8 @@ impl RunnerRequest {
             coverage: None,
             claim_coverage: None,
             retained_claims: Default::default(),
+            update_version: None,
+            update_bundle: None,
         }
     }
 }
@@ -293,6 +303,9 @@ pub(crate) struct RunnerReply {
     /// Volume inventory error when the container engine timed out or failed; `volumes` is then empty and the coordinator keeps its last inventory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes_error: Option<String>,
+    /// Running `wrq` version reported by this runner in `runner-info`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_version: Option<String>,
     /// A `runner-info` reply holds the free space of the filesystems the runner writes to; an
     /// older runner sends none, and the ledger then has no disk guard for its host.
     #[serde(default)]
@@ -485,6 +498,8 @@ impl Remote {
             if request.verb == CLEAR_INTAKE {
                 // Three Docker reads of at most 30 seconds, plus exec and reply overhead.
                 "120"
+            } else if request.verb == STAGE_UPDATE {
+                "60"
             } else if request.verb == crate::image_build_stop::RUNNER_STOP {
                 "30"
             } else if request.verb == CPU_LOAD {

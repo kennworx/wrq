@@ -852,12 +852,12 @@ pub(crate) fn serve_inner_with_peer(
     let cache_age_ms = crate::http_attempt_log::configured_max_age_ms();
     let mut forge = coordinator.forge.poller();
     let backfill = crate::ended_jobs::Backfill::start(root);
+    crate::Startup::report(root, "service up", None);
     while !shutdown.load(Ordering::Relaxed) {
         let mut timing = crate::service::PassTiming::new();
         forge.step(&mut coordinator, crate::service::now());
-        if let Some(http) = &mut http {
-            http.poll(&mut coordinator)?;
-            timing.add_requests(http.take_request_costs());
+        if poll_pool_http(&mut http, &mut coordinator, &remotes, shutdown, &mut timing)? {
+            break;
         }
         timing.mark("forgejo_and_http");
         let request = match acceptor.receive.try_recv() {
@@ -919,6 +919,22 @@ pub(crate) fn serve_inner_with_peer(
     }
     fs::remove_file(path)?;
     Ok(())
+}
+
+fn poll_pool_http<S: Store>(
+    http: &mut Option<crate::http::HttpServer>,
+    coordinator: &mut Coordinator<S>,
+    remotes: &Runners,
+    shutdown: &AtomicBool,
+    timing: &mut crate::service::PassTiming,
+) -> Result<bool> {
+    if let Some(http) = http {
+        http.sync_pool_remotes(remotes);
+        http.poll(coordinator)?;
+        http.poll_fleet_restart(coordinator, Some(remotes), shutdown);
+        timing.add_requests(http.take_request_costs());
+    }
+    Ok(shutdown.load(Ordering::Relaxed))
 }
 
 pub(crate) fn idle<S: Store>(
@@ -1881,6 +1897,15 @@ fn observe<S: Store>(
                 coordinator.unsaved |= topology_changed;
                 coordinator.urgent_unsaved |= topology_changed;
                 host.ledger.observe_topology(reply.topology);
+                if let (Some(version), Some(pool)) =
+                    (reply.runner_version, &mut coordinator.state.pool)
+                {
+                    if pool.runner_versions.get(name) != Some(&version) {
+                        pool.runner_versions.insert(name.to_owned(), version);
+                        coordinator.unsaved = true;
+                        coordinator.urgent_unsaved = true;
+                    }
+                }
             }
         }
         return Ok(());

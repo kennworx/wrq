@@ -460,13 +460,31 @@ fn unpack_release_bundle(tar_gz: &[u8], dest: &Path) -> Result<()> {
     Ok(())
 }
 
+fn run_version_check(binary: &Path) -> Result<std::process::Output> {
+    let mut child = Command::new(binary)
+        .args(["version", "--check"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .with_context(|| format!("spawn {} version --check", binary.display()))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(child.wait_with_output()?);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _killed = child.kill();
+            let _reaped = child.wait();
+            bail!("{} version --check timed out after 10s", binary.display());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn write_candidate_manifest(candidate_dir: &Path, version: &str) -> Result<()> {
     let binary = candidate_dir.join("wrq");
     ensure!(binary.is_file(), "release bundle missing `wrq` binary");
-    let output = Command::new(&binary)
-        .args(["version", "--check"])
-        .output()
-        .with_context(|| format!("run {} version --check", binary.display()))?;
+    let output = run_version_check(&binary)?;
     ensure!(
         output.status.success(),
         "release binary `wrq version --check` failed with {}",
@@ -539,6 +557,93 @@ fn synthetic_job(root: &Path, id: &str, build: &VersionBuild, repository: &str) 
         "lease_until": 0
     }))?;
     Ok(job)
+}
+
+/// Unpack a verified `wrqd` release `.tar.gz` bundle into `<root>/versions/<version>/`, write its
+/// verified `manifest.toml`, and atomically publish it for the launcher on restart.
+pub(crate) fn install_verified_bundle(root: &Path, version: &str, tar_gz: &[u8]) -> Result<()> {
+    install_verified_bundle_with_mode(root, version, tar_gz, None)
+}
+
+/// Unpack a verified `wrqd` release `.tar.gz` bundle into `<root>/versions/<version>/` with the
+/// staged marker and cached `bundle-<arch>.tar.gz` written atomically before the directory rename.
+pub(crate) fn install_staged_bundle(
+    root: &Path,
+    version: &str,
+    arch: &str,
+    tar_gz: &[u8],
+) -> Result<()> {
+    install_verified_bundle_with_mode(root, version, tar_gz, Some(arch))
+}
+
+fn install_verified_bundle_with_mode(
+    root: &Path,
+    version: &str,
+    tar_gz: &[u8],
+    staged_arch: Option<&str>,
+) -> Result<()> {
+    ensure!(
+        wrq_core::is_runner_version(version),
+        "invalid runner version: {version}"
+    );
+    let versions_dir = root.join("versions");
+    fs::create_dir_all(&versions_dir)?;
+    let target_dir = versions_dir.join(version);
+    if staged_arch.is_none()
+        && target_dir.is_dir()
+        && !target_dir.join(crate::switch::FAILED).exists()
+        && crate::handover::check_version_layout(root, version).is_ok()
+    {
+        return Ok(());
+    }
+    let temp = tempfile::Builder::new()
+        .prefix(".stage-update-")
+        .tempdir_in(&versions_dir)?;
+    unpack_release_bundle(tar_gz, temp.path())?;
+    write_candidate_manifest(temp.path(), version)?;
+    if let Some(arch) = staged_arch {
+        fs::write(temp.path().join(format!("bundle-{arch}.tar.gz")), tar_gz)?;
+        fs::write(
+            temp.path().join(crate::switch::FAILED),
+            "staged: not yet applied\n",
+        )?;
+    }
+    let backup_dir = target_dir
+        .exists()
+        .then(|| versions_dir.join(format!(".replace-{version}-{}", uuid::Uuid::new_v4())));
+    if let Some(backup) = &backup_dir {
+        fs::rename(&target_dir, backup)?;
+    }
+    let staged_path = temp.keep();
+    if let Err(error) = fs::rename(&staged_path, &target_dir) {
+        let _removed = fs::remove_dir_all(&staged_path);
+        if let Some(backup) = &backup_dir {
+            let _restored = fs::rename(backup, &target_dir);
+        }
+        return Err(error.into());
+    }
+    if let Some(backup) = &backup_dir {
+        let _removed = fs::remove_dir_all(backup);
+    }
+    crate::handover::check_version_layout(root, version)?;
+    Ok(())
+}
+
+/// Download and SHA-256-verify the release bundle bytes for `config` and `arch`, checking that the
+/// latest release commit matches `expected_commit`.
+pub(crate) fn fetch_verified_bundle_for_commit(
+    config: &UpdateConfig,
+    expected_commit: &str,
+    arch: &str,
+) -> Result<Vec<u8>> {
+    let release = latest_release(config)?;
+    ensure!(
+        release.commit == expected_commit,
+        "GitHub latest release commit {} does not match requested {}",
+        release.commit,
+        expected_commit
+    );
+    fetch_verified_bundle(&release, arch)
 }
 
 /// Download, verify, and unpack the GitHub Release server bundle into

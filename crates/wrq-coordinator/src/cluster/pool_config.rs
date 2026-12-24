@@ -79,6 +79,7 @@ struct Config {
     iroh: Option<IrohSection>,
     #[serde(default)]
     peers: Vec<Peer>,
+    update: Option<wrq_core::UpdateConfig>,
 }
 
 fn default_steal_max_cpus() -> u32 {
@@ -520,6 +521,8 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
         }
         pool.placement_lease = lease;
     }
+    wrq_core::validate_update(config.update.as_ref())?;
+    pool.update = config.update;
     if let Some(mgr) = config.mgr.filter(|_| initialize_mgr) {
         mgr.id(path, &source, true)?;
     }
@@ -882,6 +885,7 @@ impl<S: crate::Store> crate::Coordinator<S> {
             }
             saved.volume_margin = pool.volume_margin;
             saved.placement_lease = pool.placement_lease;
+            saved.update = pool.update;
             if !coordinator
                 .state
                 .peer_executor

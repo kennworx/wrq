@@ -357,8 +357,9 @@ pub(crate) fn serve_inner(
     let mut next_probe = maintained;
     let mut image_sweep = crate::image_sweep::ImageSweep::default();
     let mut image_recording = crate::update_startup::ImageRecording::default();
+    let restart = Arc::new(AtomicBool::new(false));
     crate::Startup::report(root, "service up", None);
-    while !shutdown.load(Ordering::Relaxed) {
+    while !shutdown.load(Ordering::Relaxed) && !restart.load(Ordering::Relaxed) {
         runner.poll_state_volume(root);
         image_recording.tick(root, runner.config(), true, false, Instant::now());
         image_sweep.tick_when_ready(
@@ -383,6 +384,7 @@ pub(crate) fn serve_inner(
                 &maintenance,
                 root,
                 limits,
+                &restart,
                 &mut tasks,
             )?;
         }
@@ -454,6 +456,7 @@ fn accept_connection(
     maintenance: &Arc<RwLock<()>>,
     root: &Path,
     limits: ArchiveLimits,
+    restart: &Arc<AtomicBool>,
     tasks: &mut Vec<thread::JoinHandle<()>>,
 ) -> Result<()> {
     match listener.accept() {
@@ -462,8 +465,17 @@ fn accept_connection(
             let locks = Arc::clone(locks);
             let maintenance = Arc::clone(maintenance);
             let root = root.to_path_buf();
+            let restart = Arc::clone(restart);
             tasks.push(wrq_runner::spawn_named("runner-request", move || {
-                respond(&root, &runner, &locks, &maintenance, socket, limits);
+                respond_with_restart(
+                    &root,
+                    &runner,
+                    &locks,
+                    &maintenance,
+                    socket,
+                    limits,
+                    Some(&restart),
+                );
             }));
             Ok(())
         }
@@ -766,26 +778,44 @@ pub(crate) fn attempt_lock(locks: &AttemptLocks, id: &str) -> Result<Arc<Mutex<(
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn respond(
+    root: &Path,
+    runner: &Runner,
+    locks: &AttemptLocks,
+    maintenance: &RwLock<()>,
+    socket: UnixStream,
+    limits: ArchiveLimits,
+) {
+    respond_with_restart(root, runner, locks, maintenance, socket, limits, None);
+}
+
+pub(crate) fn respond_with_restart(
     root: &Path,
     runner: &Runner,
     locks: &AttemptLocks,
     maintenance: &RwLock<()>,
     mut socket: UnixStream,
     limits: ArchiveLimits,
+    restart: Option<&AtomicBool>,
 ) {
     let received = Instant::now();
     let mut peer_version = wrq_core::PROTOCOL_VERSION;
     let mut report_id = None;
+    let mut restart_after_reply = false;
     let result = (|| -> Result<RunnerReply> {
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
         socket.set_write_timeout(Some(Duration::from_secs(10)))?;
         let mut input = BufReader::new(&socket);
         let verb = crate::service::read_line(&mut input, 128)?;
-        let request: RunnerRequest = serde_json::from_str(&crate::service::read_line(
-            input,
-            limits.compressed.saturating_mul(4).div_ceil(3) + 1024 * 1024,
-        )?)?;
+        let line_limit = if verb.trim_end() == crate::runner_transport::STAGE_UPDATE {
+            socket.set_read_timeout(Some(Duration::from_secs(60)))?;
+            96 * 1024 * 1024
+        } else {
+            limits.compressed.saturating_mul(4).div_ceil(3) + 1024 * 1024
+        };
+        let request: RunnerRequest =
+            serde_json::from_str(&crate::service::read_line(input, line_limit)?)?;
         ensure!(
             request.verb == verb.trim_end(),
             "vm verb does not match request"
@@ -892,8 +922,13 @@ pub(crate) fn respond(
                 | "runner-retain"
                 | "runner-images-plan"
                 | crate::runner_transport::CPU_LOAD
+                | crate::runner_transport::STAGE_UPDATE
+                | crate::runner_transport::RUNNER_RESTART
         ) {
             crate::coordinator::valid_id(&request.id)?;
+        }
+        if request.verb == crate::runner_transport::RUNNER_RESTART {
+            restart_after_reply = true;
         }
         if request.settled_history {
             return settled_history(root, runner, &request);
@@ -1173,6 +1208,9 @@ pub(crate) fn respond(
     let _sent = serde_json::to_writer(&socket, &reply);
     let _newline = socket.write_all(b"\n");
     let _closed = socket.shutdown(Shutdown::Both);
+    if let Some(flag) = restart.filter(|_| restart_after_reply && reply.error.is_none()) {
+        flag.store(true, Ordering::Relaxed);
+    }
 }
 
 fn placement_report(
@@ -1334,6 +1372,7 @@ pub(crate) fn answer_runner_info(
         reply.placement_prepare_launch = reply.placement_settlement;
         reply.placement_successors = reply.placement_prepare_launch;
         reply.host = Some(runner.config().host.clone());
+        reply.runner_version = Some(crate::switch::running_version());
     } else {
         let protected = protected_image_names(request.protected_images.clone());
         reply.image_plan = Some(wrq_runner::preview_images(
@@ -1466,6 +1505,28 @@ fn adopt_images(
     })
 }
 
+fn stage_update_reply(
+    root: &Path,
+    runner: &Runner,
+    request: &RunnerRequest,
+) -> Result<RunnerReply> {
+    let version = request
+        .update_version
+        .as_deref()
+        .context("runner-stage-update requires update_version")?;
+    let encoded = request
+        .update_bundle
+        .as_deref()
+        .context("runner-stage-update requires update_bundle")?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+        .context("invalid base64 in runner-stage-update")?;
+    crate::github_release::install_verified_bundle(root, version, &bytes)?;
+    Ok(RunnerReply {
+        host: Some(runner.config().host.clone()),
+        ..RunnerReply::default()
+    })
+}
+
 pub(crate) fn operation_other(
     root: &Path,
     runner: &Runner,
@@ -1492,6 +1553,10 @@ pub(crate) fn operation_other(
                 root.join("attempts/checkpoints").join(&request.id).is_dir(),
                 "kept checkpoint is missing on its host"
             );
+            reply.host = Some(runner.config().host.clone());
+        }
+        crate::runner_transport::STAGE_UPDATE => return stage_update_reply(root, runner, request),
+        crate::runner_transport::RUNNER_RESTART => {
             reply.host = Some(runner.config().host.clone());
         }
         "runner-info" | "runner-images-plan" => answer_runner_info(runner, request, &mut reply)?,

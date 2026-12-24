@@ -42,8 +42,10 @@ model ClientVersion {
 
 model UpdateProgress { version: string; job_id: string; state: string; detail: string | null; elapsed_ms?: uint64; schema_changing?: boolean; has_job?: boolean; }
 model UpdateRecord { version: string; commit: string | null; trigger: string | null; job_id: string | null; build_started_ms: uint64 | null; build_finished_ms: uint64 | null; build_outcome: RunOutcome | null; build_failure: string | null; binary_sha256: string | null; ledger_schema: uint32 | null; schema_changing: boolean | null; applied_ms: uint64 | null; replaces: string | null; applied_outcome: string | { rolled_back: string }; ended_ms: uint64 | null; apply_failure?: string; }
-model UpdateStatus { current: string; check: string | null; held: boolean; builds: UpdateProgress[]; history: UpdateRecord[]; configured?: boolean; running_ms?: uint64; current_built_ms?: uint64; autoupdate?: boolean; autoupdate_status?: string; latest_failed_build?: UpdateProgress; }
-model UpdateRequest { verb: "check" | "build" | "hold" | "unhold" | "apply" | "rollback"; commit?: string; allow_unverified?: boolean; version?: string; confirm_schema?: boolean; expected_commit?: string; }
+model FleetHostVersion { host: string; role: "coordinator" | "runner"; version: string | null; available: boolean; }
+model RestartStatus { state: "draining" | "restarting"; running_jobs: uint32; reason: string; target_version?: string; }
+model UpdateStatus { current: string; check: string | null; held: boolean; builds: UpdateProgress[]; history: UpdateRecord[]; configured?: boolean; running_ms?: uint64; current_built_ms?: uint64; autoupdate?: boolean; autoupdate_status?: string; latest_failed_build?: UpdateProgress; hosts?: FleetHostVersion[]; restart?: RestartStatus; }
+model UpdateRequest { verb: "check" | "build" | "hold" | "unhold" | "apply" | "rollback" | "restart" | "cancel-restart"; commit?: string; allow_unverified?: boolean; version?: string; confirm_schema?: boolean; expected_commit?: string; }
 model UpdateReply { message: string; version?: string; }
 
 model ClientCapabilities {

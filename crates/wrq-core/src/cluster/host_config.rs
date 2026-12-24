@@ -1866,7 +1866,8 @@ fn parse_raw_config(text: &str) -> Result<(RawConfig, BuildQuota), ConfigError> 
     Ok((raw, build))
 }
 
-fn validate_update(update: Option<&UpdateConfig>) -> Result<(), ConfigError> {
+/// Validate an optional `[update]` section from a host or pool configuration.
+pub fn validate_update(update: Option<&UpdateConfig>) -> Result<(), ConfigError> {
     if let Some(config) = update {
         if config.source == UpdateSource::Forgejo {
             if config.branch.trim().is_empty() {

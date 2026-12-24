@@ -1,4 +1,5 @@
 pub(crate) mod autoupdate;
+pub(crate) mod fleet_restart;
 pub(crate) mod github_release;
 #[cfg(test)]
 #[path = "tests/github_release_tests.rs"]

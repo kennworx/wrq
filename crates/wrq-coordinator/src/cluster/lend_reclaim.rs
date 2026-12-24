@@ -374,7 +374,9 @@ pub(crate) fn widen(ledger: &mut wrq_core::Ledger, jobs: &mut crate::jobs::Jobs)
         ledger.grow_lent_pool(|id| jobs.get(&id.to_string()).map(|job| job.name.as_str()));
     let widened = !changed.is_empty();
     for (id, ids) in changed {
-        let job = jobs.get_mut(&id.to_string()).expect("lent job exists");
+        let Some(job) = jobs.get_mut(&id.to_string()) else {
+            continue;
+        };
         if let Some(admitted) = &mut job.admitted {
             admitted.pool_size = u32::try_from(ids.len()).ok();
         }

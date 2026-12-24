@@ -1689,6 +1689,12 @@ pub struct UpdateStatus {
         skip_serializing_if = "Option::is_none"
     )]
     pub latest_failed_build: Option<UpdateProgress>,
+    #[schema(value_type = Vec<FleetHostVersion>, required = false)]
+    #[serde(rename = "hosts", default, skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<Vec<FleetHostVersion>>,
+    #[schema(value_type = RestartStatus, required = false)]
+    #[serde(rename = "restart", default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<RestartStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1911,6 +1917,48 @@ pub struct Anon2 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct FleetHostVersion {
+    #[serde(rename = "host")]
+    pub host: String,
+    #[serde(rename = "role", deserialize_with = "literal_fleethostversion_role")]
+    pub role: String,
+    #[schema(required = true)]
+    #[serde(rename = "version", deserialize_with = "required_option")]
+    pub version: Option<String>,
+    #[serde(rename = "available")]
+    pub available: bool,
+}
+
+fn literal_fleethostversion_role<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    one_of(deserializer, &["coordinator", "runner"])
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RestartStatus {
+    #[serde(rename = "state", deserialize_with = "literal_restartstatus_state")]
+    pub state: String,
+    #[serde(rename = "running_jobs")]
+    pub running_jobs: u32,
+    #[serde(rename = "reason")]
+    pub reason: String,
+    #[schema(value_type = String, required = false)]
+    #[serde(
+        rename = "target_version",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_version: Option<String>,
+}
+
+fn literal_restartstatus_state<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    one_of(deserializer, &["draining", "restarting"])
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct UpdateReply {
     #[serde(rename = "message")]
     pub message: String,
@@ -1957,7 +2005,16 @@ fn literal_updaterequest_verb<'de, D: serde::Deserializer<'de>>(
 ) -> Result<String, D::Error> {
     one_of(
         deserializer,
-        &["check", "build", "hold", "unhold", "apply", "rollback"],
+        &[
+            "check",
+            "build",
+            "hold",
+            "unhold",
+            "apply",
+            "rollback",
+            "restart",
+            "cancel-restart",
+        ],
     )
 }
 

@@ -41,7 +41,9 @@ pub(crate) fn refresh<S: Store>(
         };
         for borrower in host.ledger.running() {
             let id = borrower.id.to_string();
-            let job = &coordinator.state.jobs[&id];
+            let Some(job) = coordinator.state.jobs.get(&id) else {
+                continue;
+            };
             let Some(share) = borrower.tests_pool.as_ref().filter(|s| s.lent) else {
                 continue;
             };

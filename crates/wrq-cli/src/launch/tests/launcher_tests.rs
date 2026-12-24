@@ -131,3 +131,25 @@ fn an_unreadable_bad_marker_is_not_retried() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     assert!(bad_at(dir.path(), "2.0.0"));
 }
+
+#[test]
+fn has_volume_candidates_reports_presence_of_runnable_versions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    assert!(!super::has_volume_candidates(dir.path()));
+    let vdir = dir.path().join("versions/2.0.0");
+    fs::create_dir_all(&vdir).unwrap();
+    fs::write(vdir.join("wrq"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(vdir.join("wrq"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        vdir.join("manifest.toml"),
+        format!(
+            "version = \"2.0.0\"\nprotocol = {}\nledger_schema = {}\n",
+            wrq_core::PROTOCOL_VERSION,
+            wrq_coordinator::LEDGER_SCHEMA
+        ),
+    )
+    .unwrap();
+    assert!(super::has_volume_candidates(dir.path()));
+}

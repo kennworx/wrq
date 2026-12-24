@@ -3502,6 +3502,91 @@ pub mod runner {
         }
     }
 
+    pub mod restart {
+        use super::*;
+
+        /// What the operation is called with: its parameters, as text, and its body.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub struct Request {
+            pub body: crate::runner::types::RequestHeader,
+        }
+
+        pub type Answer = crate::runner::types::RunnerControlReply;
+
+        /// The refusals this operation lists, by status, with the body each carries.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub enum Refusal {}
+
+        pub type Error = super::super::Error<Refusal>;
+
+        /// The HTTP request for this operation, to send as it is or to change first (sign it, say).
+        pub fn request(base: &str, input: &Request) -> Result<http::Request<Bytes>, Error> {
+            if base.contains(['?', '#']) {
+                return Err(Error::Request(
+                    "the base address has a query or a fragment: give it as scheme://host[/prefix]"
+                        .to_owned(),
+                ));
+            }
+            let mut uri = String::from(base.trim_end_matches('/'));
+            uri.push_str("/api");
+            uri.push_str("/v1");
+            uri.push_str("/runner");
+            uri.push_str("/restart");
+            let mut query = String::new();
+
+            if !query.is_empty() {
+                uri.push('?');
+                uri.push_str(&query);
+            }
+            let mut builder = http::Request::builder()
+                .method(http::Method::POST)
+                .uri(uri)
+                .header(http::header::ACCEPT, "application/json");
+
+            let body = &input.body;
+            builder = builder.header(http::header::CONTENT_TYPE, "application/json");
+            let payload = Bytes::from(
+                serde_json::to_vec(body).map_err(|error| Error::Request(error.to_string()))?,
+            );
+            builder
+                .body(payload)
+                .map_err(|error| Error::Request(error.to_string()))
+        }
+
+        /// Reads the response to this operation into its answer, or the way it failed.
+        pub async fn response(response: http::Response<ByteStream>) -> Result<Answer, Error> {
+            let (parts, body) = response.into_parts();
+            match parts.status.as_u16() {
+                200 => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    let value =
+                        serde_json::from_slice::<crate::runner::types::RunnerControlReply>(&bytes)
+                            .map_err(|error| decode_error(parts.status, error, &bytes))?;
+                    Ok(value)
+                }
+
+                _ => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    Err(Error::Unlisted {
+                        status: parts.status,
+                        body: bytes,
+                    })
+                }
+            }
+        }
+
+        /// Sends the request through the transport and reads the response.
+        pub async fn send<T: Transport>(
+            transport: &T,
+            base: &str,
+            input: &Request,
+        ) -> Result<Answer, Error> {
+            let request = request(base, input)?;
+            let response = transport.send(request).await.map_err(Error::Transport)?;
+            self::response(response).await
+        }
+    }
+
     pub mod retain {
         use super::*;
 
@@ -3646,6 +3731,91 @@ pub mod runner {
                     let bytes = collect(body).await.map_err(Error::Transport)?;
                     let value =
                         serde_json::from_slice::<crate::runner::types::JobControlReply>(&bytes)
+                            .map_err(|error| decode_error(parts.status, error, &bytes))?;
+                    Ok(value)
+                }
+
+                _ => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    Err(Error::Unlisted {
+                        status: parts.status,
+                        body: bytes,
+                    })
+                }
+            }
+        }
+
+        /// Sends the request through the transport and reads the response.
+        pub async fn send<T: Transport>(
+            transport: &T,
+            base: &str,
+            input: &Request,
+        ) -> Result<Answer, Error> {
+            let request = request(base, input)?;
+            let response = transport.send(request).await.map_err(Error::Transport)?;
+            self::response(response).await
+        }
+    }
+
+    pub mod stage_update {
+        use super::*;
+
+        /// What the operation is called with: its parameters, as text, and its body.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub struct Request {
+            pub body: crate::runner::types::RunnerStageUpdateRequest,
+        }
+
+        pub type Answer = crate::runner::types::RunnerControlReply;
+
+        /// The refusals this operation lists, by status, with the body each carries.
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        pub enum Refusal {}
+
+        pub type Error = super::super::Error<Refusal>;
+
+        /// The HTTP request for this operation, to send as it is or to change first (sign it, say).
+        pub fn request(base: &str, input: &Request) -> Result<http::Request<Bytes>, Error> {
+            if base.contains(['?', '#']) {
+                return Err(Error::Request(
+                    "the base address has a query or a fragment: give it as scheme://host[/prefix]"
+                        .to_owned(),
+                ));
+            }
+            let mut uri = String::from(base.trim_end_matches('/'));
+            uri.push_str("/api");
+            uri.push_str("/v1");
+            uri.push_str("/runner");
+            uri.push_str("/stage-update");
+            let mut query = String::new();
+
+            if !query.is_empty() {
+                uri.push('?');
+                uri.push_str(&query);
+            }
+            let mut builder = http::Request::builder()
+                .method(http::Method::POST)
+                .uri(uri)
+                .header(http::header::ACCEPT, "application/json");
+
+            let body = &input.body;
+            builder = builder.header(http::header::CONTENT_TYPE, "application/json");
+            let payload = Bytes::from(
+                serde_json::to_vec(body).map_err(|error| Error::Request(error.to_string()))?,
+            );
+            builder
+                .body(payload)
+                .map_err(|error| Error::Request(error.to_string()))
+        }
+
+        /// Reads the response to this operation into its answer, or the way it failed.
+        pub async fn response(response: http::Response<ByteStream>) -> Result<Answer, Error> {
+            let (parts, body) = response.into_parts();
+            match parts.status.as_u16() {
+                200 => {
+                    let bytes = collect(body).await.map_err(Error::Transport)?;
+                    let value =
+                        serde_json::from_slice::<crate::runner::types::RunnerControlReply>(&bytes)
                             .map_err(|error| decode_error(parts.status, error, &bytes))?;
                     Ok(value)
                 }
@@ -3995,6 +4165,10 @@ pub mod runner {
             &self,
             request: recover::Request,
         ) -> impl Future<Output = Result<recover::Answer, recover::Error>> + Send;
+        fn restart(
+            &self,
+            request: restart::Request,
+        ) -> impl Future<Output = Result<restart::Answer, restart::Error>> + Send;
         fn retain(
             &self,
             request: retain::Request,
@@ -4003,6 +4177,10 @@ pub mod runner {
             &self,
             request: leased_start::Request,
         ) -> impl Future<Output = Result<leased_start::Answer, leased_start::Error>> + Send;
+        fn stage_update(
+            &self,
+            request: stage_update::Request,
+        ) -> impl Future<Output = Result<stage_update::Answer, stage_update::Error>> + Send;
         fn start(
             &self,
             request: start::Request,
@@ -4256,6 +4434,12 @@ pub mod runner {
         ) -> impl Future<Output = Result<recover::Answer, recover::Error>> + Send {
             async move { recover::send(&self.transport, &self.base, &request).await }
         }
+        fn restart(
+            &self,
+            request: restart::Request,
+        ) -> impl Future<Output = Result<restart::Answer, restart::Error>> + Send {
+            async move { restart::send(&self.transport, &self.base, &request).await }
+        }
         fn retain(
             &self,
             request: retain::Request,
@@ -4268,6 +4452,13 @@ pub mod runner {
         ) -> impl Future<Output = Result<leased_start::Answer, leased_start::Error>> + Send
         {
             async move { leased_start::send(&self.transport, &self.base, &request).await }
+        }
+        fn stage_update(
+            &self,
+            request: stage_update::Request,
+        ) -> impl Future<Output = Result<stage_update::Answer, stage_update::Error>> + Send
+        {
+            async move { stage_update::send(&self.transport, &self.base, &request).await }
         }
         fn start(
             &self,
@@ -4553,6 +4744,13 @@ pub mod runner {
             recover::send(&self.transport, &self.base, &request).await
         }
 
+        pub async fn restart(
+            &self,
+            request: restart::Request,
+        ) -> Result<restart::Answer, restart::Error> {
+            restart::send(&self.transport, &self.base, &request).await
+        }
+
         pub async fn retain(
             &self,
             request: retain::Request,
@@ -4565,6 +4763,13 @@ pub mod runner {
             request: leased_start::Request,
         ) -> Result<leased_start::Answer, leased_start::Error> {
             leased_start::send(&self.transport, &self.base, &request).await
+        }
+
+        pub async fn stage_update(
+            &self,
+            request: stage_update::Request,
+        ) -> Result<stage_update::Answer, stage_update::Error> {
+            stage_update::send(&self.transport, &self.base, &request).await
         }
 
         pub async fn start(&self, request: start::Request) -> Result<start::Answer, start::Error> {

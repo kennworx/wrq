@@ -272,6 +272,31 @@ function reasonText(reason: string | null, job: Job | undefined, host: Host): st
   return reason!.trim();
 }
 
+/** Problem badges shown in a host's card header; healthy hosts stay uncluttered. */
+function hostAlerts(host: Host, queueHeld?: boolean) {
+  const badges: React.ReactNode[] = [];
+  if (host.state === "down" || (host.available === false && host.state !== "silent")) {
+    badges.push(<Badge key="contact" tone="bad" dot>Down</Badge>);
+  } else if (host.state === "silent") {
+    badges.push(<Badge key="contact" tone="warn" dot>Silent</Badge>);
+  }
+  if (host.disk?.some((d) => d.short)) {
+    badges.push(<Badge key="disk" tone="bad" dot>Disk low</Badge>);
+  }
+  if (host.disk_writes?.level === "warn") {
+    badges.push(<Badge key="writes" tone="warn" dot>High disk writes</Badge>);
+  }
+  if (host.image_report?.sweep_error) {
+    badges.push(<Badge key="images" tone="bad" dot>Image sweep failed</Badge>);
+  } else if (host.image_report?.warn) {
+    badges.push(<Badge key="images" tone="warn" dot>High image count</Badge>);
+  }
+  if (queueHeld) {
+    badges.push(<Badge key="hold" tone="warn">queue held: no new jobs</Badge>);
+  }
+  return badges.length ? <div className="flex flex-wrap items-center gap-1.5">{badges}</div> : undefined;
+}
+
 /** The hosts' ledgers: each CPU run in id order with the job holding it, and the jobs waiting. */
 export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[]; jobs?: Job[] | undefined; queueHeld?: boolean; usage?: string | null | undefined; version?: string | undefined }) {
   const byId = new Map((jobs ?? []).map((job) => [job.id, job]));
@@ -283,7 +308,7 @@ export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[
         const held = holdings(host);
         const shown = new Set<string>();
         return (
-          <Card key={host.host} title={host.host} actions={queueHeld ? <Badge tone="warn">queue held: no new jobs</Badge> : undefined}>
+          <Card key={host.host} title={host.host} actions={hostAlerts(host, queueHeld)}>
             {Object.entries(host.forge_status ?? {}).map(([name, status]) => (
               <Muted key={name} className="break-words px-4 py-2">{name} — {status}</Muted>
             ))}

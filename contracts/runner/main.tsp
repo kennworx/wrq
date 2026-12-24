@@ -85,6 +85,7 @@ model RunnerInfoReply {
   ...ReplyHeader;
   volumes: string[];
   volumes_error?: string;
+  runner_version?: string;
   model_dispatch_fence?: boolean;
   start_confirmation_fence?: boolean;
   placement_lease?: boolean;
@@ -200,6 +201,19 @@ model RunnerImageReply {
   adopt_report?: unknown | null;
 }
 
+// --- Fleet updates & restart ---
+
+model RunnerStageUpdateRequest {
+  ...RequestHeader;
+  update_version: string;
+  @doc("Base64-encoded verified wrqd release .tar.gz bundle.")
+  update_bundle: string;
+}
+
+model RunnerControlReply {
+  ...ReplyHeader;
+}
+
 // --- Operations ---
 
 @route("/info") @post op info(@body body: RunnerInfoRequest): RunnerInfoReply;
@@ -250,3 +264,5 @@ model RunnerImageReply {
 @route("/images-bind") @post op imagesBind(@body body: RunnerImageRequest): RunnerImageReply;
 @route("/images-reserve-bound") @post op imagesReserveBound(@body body: RunnerImageRequest): RunnerImageReply;
 @route("/images-release-known") @post op imagesReleaseKnown(@body body: RunnerImageRequest): RunnerImageReply;
+@route("/stage-update") @post op stageUpdate(@body body: RunnerStageUpdateRequest): RunnerControlReply;
+@route("/restart") @post op restart(@body body: RequestHeader): RunnerControlReply;

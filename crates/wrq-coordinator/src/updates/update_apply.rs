@@ -592,7 +592,7 @@ fn close_apply(root: &Path) -> Result<()> {
     Ok(File::open(root)?.sync_all()?)
 }
 
-fn latest(root: &Path) -> Result<Option<String>> {
+pub(crate) fn latest(root: &Path) -> Result<Option<String>> {
     let entries = fs::read_dir(root.join("versions"))?.collect::<std::io::Result<Vec<_>>>()?;
     Ok(entries
         .into_iter()

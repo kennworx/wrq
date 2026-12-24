@@ -18,14 +18,17 @@ impl crate::http::ContextData {
         let snapshot = self
             .host_snapshot
             .load_full()
-            .filter(|state| state.pool.is_none())
-            .ok_or_else(|| anyhow::anyhow!("updates require the combined runner"))?;
+            .ok_or_else(|| anyhow::anyhow!("coordinator state not ready"))?;
         let mut value = read(&self.root, version, &snapshot.client_jobs)?;
         if version.is_none() {
             let current = crate::switch::running_version();
             value["current"] = json!(&current);
             value["held"] = json!(crate::update::held(&self.root)?);
-            let config = snapshot.ledger.config().update.as_ref();
+            let config = snapshot
+                .pool
+                .as_ref()
+                .and_then(|pool| pool.update.as_ref())
+                .or_else(|| snapshot.ledger.config().update.as_ref());
             value["configured"] = json!(config.is_some());
             value["running_ms"] = json!(crate::own_usage().map(|usage| usage.running_ms));
             value["autoupdate"] = json!(config.is_some_and(|config| config.autoupdate));
@@ -38,6 +41,36 @@ impl crate::http::ContextData {
             value["check"] = json!(config
                 .and_then(|config| self.update_checks.latest(config))
                 .map(|result| result.to_string()));
+            if let Some(pool) = &snapshot.pool {
+                let mut hosts = vec![json!({
+                    "host": self.host,
+                    "role": "coordinator",
+                    "version": current,
+                    "available": true,
+                })];
+                for (name, host) in &pool.hosts {
+                    hosts.push(json!({
+                        "host": name,
+                        "role": "runner",
+                        "version": pool.runner_versions.get(name),
+                        "available": host.available,
+                    }));
+                }
+                value["hosts"] = json!(hosts);
+            }
+            if let Some(pending) = self
+                .pending_restart
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone())
+            {
+                value["restart"] = json!({
+                    "state": if pending.restarting { "restarting" } else { "draining" },
+                    "running_jobs": crate::fleet_restart::snapshot_running_jobs(&snapshot),
+                    "reason": pending.reason,
+                    "target_version": pending.target_version,
+                });
+            }
         }
         Ok(serde_json::from_value(value)?)
     }
@@ -51,114 +84,231 @@ impl crate::http::ContextData {
         let snapshot = self
             .host_snapshot
             .load_full()
-            .filter(|state| state.pool.is_none())
-            .context("updates require the combined runner")?;
-        let config = || {
-            snapshot
-                .ledger
-                .config()
-                .update
-                .as_ref()
-                .context("runner [update] is not configured")
-        };
-        let run = || {
-            self.update_checks
-                .run(config()?, &crate::switch::running_version())
-        };
-        let _action = if matches!(
+            .context("coordinator state not ready")?;
+        let _action = matches!(
             input.verb.as_str(),
-            "hold" | "unhold" | "apply" | "rollback"
-        ) {
-            Some(
-                self.update_checks
-                    .action
-                    .lock()
-                    .ok()
-                    .context("update policy unavailable")?,
-            )
-        } else {
-            None
-        };
-        let reset = |forget_target| {
-            let store = crate::autoupdate::open(&self.root)?;
-            VersionBuildQueue::new(&store, &self.root).reset_automatic(forget_target)
-        };
-        let mut version = None;
-        let message = match input.verb.as_str() {
-            "check" => run()?.to_string(),
-            "hold" | "unhold" => {
-                let hold = input.verb == "hold";
-                if !hold {
-                    reset(false)?;
-                }
-                crate::update::set_hold(&self.root, hold)?;
-                if hold {
-                    "automatic updates held"
-                } else {
-                    "automatic updates released"
-                }
-                .into()
-            }
-            "build" => {
-                let _permit = self
+            "hold" | "unhold" | "apply" | "rollback" | "restart" | "cancel-restart"
+        )
+        .then(|| {
+            self.update_checks
+                .action
+                .lock()
+                .ok()
+                .context("update policy unavailable")
+        })
+        .transpose()?;
+        if matches!(input.verb.as_str(), "restart" | "cancel-restart") {
+            return self.handle_restart_command(&input.verb, sending);
+        }
+        let config = snapshot
+            .pool
+            .as_ref()
+            .and_then(|pool| pool.update.as_ref())
+            .or_else(|| snapshot.ledger.config().update.as_ref());
+        match input.verb.as_str() {
+            "check" => {
+                let cfg = config.context("runner [update] is not configured")?;
+                let message = self
                     .update_checks
-                    .build
-                    .try_lock()
-                    .ok()
-                    .context("update build lookup already in progress")?;
-                let checked = if input.commit.is_none() {
-                    run()?
-                } else {
-                    crate::update_check::Check::UpToDate
-                };
-                let commit = crate::update::select_commit(
-                    input.commit.as_deref(),
-                    &checked,
-                    input.allow_unverified.unwrap_or(false),
-                )?;
-                anyhow::ensure!(
-                    input
-                        .expected_commit
-                        .as_deref()
-                        .is_none_or(|expected| expected == commit),
-                    "the checked head changed; check again before updating"
-                );
-                let release =
-                    crate::update_check::candidate_release(config()?, commit).map_err(|error| {
-                        anyhow::anyhow!(
-                            "cannot read workspace package version for {commit}: {error}"
-                        )
-                    })?;
-                let name = crate::update::request_build(&self.root, config()?, commit, &release)?;
-                let message = format!("runner version build: {name}");
-                version = Some(name);
-                message
+                    .run(cfg, &crate::switch::running_version())?
+                    .to_string();
+                Ok(wrq_api::types::UpdateReply {
+                    message,
+                    version: None,
+                })
             }
-            "apply" | "rollback" => {
-                let prepared = if input.verb == "apply" {
-                    PreparedApply::prepare(
-                        &self.root,
-                        input.version.as_deref(),
-                        input.confirm_schema.unwrap_or(false),
-                    )?
-                } else {
-                    PreparedApply::rollback(&self.root)?
-                };
-                version = Some(prepared.target().to_owned());
-                self.schedule_update(prepared, sending)?;
-                if input.verb == "apply" {
-                    if let Err(error) = reset(true) {
-                        eprintln!("wrq: cannot reset automatic updates: {error:#}");
-                    }
-                }
-                format!(
-                    "{} scheduled; check `wrq update status` for the outcome",
-                    input.verb
-                )
-            }
+            "hold" | "unhold" => self.handle_hold_command(input.verb == "hold"),
+            "build" => self.handle_build_command(&input, &snapshot, config),
+            "apply" | "rollback" => self.handle_apply_command(&input, &snapshot, config, sending),
             _ => anyhow::bail!("unknown update verb"),
+        }
+    }
+
+    fn handle_restart_command(
+        &self,
+        verb: &str,
+        sending: Weak<()>,
+    ) -> Result<wrq_api::types::UpdateReply> {
+        let action = if verb == "restart" {
+            crate::fleet_restart::FleetAction::Restart {
+                reason: "graceful restart".into(),
+                target_version: None,
+                reply_guard: sending,
+            }
+        } else {
+            crate::fleet_restart::FleetAction::CancelRestart
         };
-        Ok(wrq_api::types::UpdateReply { message, version })
+        let message = self.send_fleet_action(action)?;
+        Ok(wrq_api::types::UpdateReply {
+            message,
+            version: None,
+        })
+    }
+
+    fn reset_automatic(&self, forget_target: bool) -> Result<()> {
+        let store = crate::autoupdate::open(&self.root)?;
+        VersionBuildQueue::new(&store, &self.root).reset_automatic(forget_target)
+    }
+
+    fn handle_hold_command(&self, hold: bool) -> Result<wrq_api::types::UpdateReply> {
+        if !hold {
+            self.reset_automatic(false)?;
+        }
+        crate::update::set_hold(&self.root, hold)?;
+        let message = if hold {
+            "automatic updates held"
+        } else {
+            "automatic updates released"
+        };
+        Ok(wrq_api::types::UpdateReply {
+            message: message.into(),
+            version: None,
+        })
+    }
+
+    fn handle_build_command(
+        &self,
+        input: &wrq_api::types::UpdateRequest,
+        snapshot: &crate::jobs::ListSnapshot,
+        config: Option<&wrq_core::UpdateConfig>,
+    ) -> Result<wrq_api::types::UpdateReply> {
+        use anyhow::Context;
+        let cfg = config.context("runner [update] is not configured")?;
+        let _permit = self
+            .update_checks
+            .build
+            .try_lock()
+            .ok()
+            .context("update build lookup already in progress")?;
+        let checked = if input.commit.is_none() {
+            self.update_checks
+                .run(cfg, &crate::switch::running_version())?
+        } else {
+            crate::update_check::Check::UpToDate
+        };
+        let commit = crate::update::select_commit(
+            input.commit.as_deref(),
+            &checked,
+            input.allow_unverified.unwrap_or(false),
+        )?;
+        anyhow::ensure!(
+            input
+                .expected_commit
+                .as_deref()
+                .is_none_or(|expected| expected == commit),
+            "the checked head changed; check again before updating"
+        );
+        let release = crate::update_check::candidate_release(cfg, commit).map_err(|error| {
+            anyhow::anyhow!("cannot read workspace package version for {commit}: {error}")
+        })?;
+        let (name, message) = if let Some(pool) = &snapshot.pool {
+            let name =
+                crate::fleet_restart::stage_pool_release(&self.root, cfg, commit, &release, pool)?;
+            let message = format!("staged release: {name}");
+            (name, message)
+        } else {
+            let name = crate::update::request_build(&self.root, cfg, commit, &release)?;
+            let message = format!("runner version build: {name}");
+            (name, message)
+        };
+        Ok(wrq_api::types::UpdateReply {
+            message,
+            version: Some(name),
+        })
+    }
+
+    fn handle_apply_command(
+        &self,
+        input: &wrq_api::types::UpdateRequest,
+        snapshot: &crate::jobs::ListSnapshot,
+        config: Option<&wrq_core::UpdateConfig>,
+        sending: Weak<()>,
+    ) -> Result<wrq_api::types::UpdateReply> {
+        if let Some(pool) = &snapshot.pool {
+            return self.handle_pool_apply(input, pool, config, sending);
+        }
+        let prepared = if input.verb == "apply" {
+            PreparedApply::prepare(
+                &self.root,
+                input.version.as_deref(),
+                input.confirm_schema.unwrap_or(false),
+            )?
+        } else {
+            PreparedApply::rollback(&self.root)?
+        };
+        let target = prepared.target().to_owned();
+        self.schedule_update(prepared, sending)?;
+        if input.verb == "apply" {
+            if let Err(error) = self.reset_automatic(true) {
+                eprintln!("wrq: cannot reset automatic updates: {error:#}");
+            }
+        }
+        Ok(wrq_api::types::UpdateReply {
+            message: format!(
+                "{} scheduled; check `wrq update status` for the outcome",
+                input.verb
+            ),
+            version: Some(target),
+        })
+    }
+
+    fn handle_pool_apply(
+        &self,
+        input: &wrq_api::types::UpdateRequest,
+        pool: &wrq_core::Pool,
+        config: Option<&wrq_core::UpdateConfig>,
+        sending: Weak<()>,
+    ) -> Result<wrq_api::types::UpdateReply> {
+        use anyhow::Context;
+        let cfg = config.context("runner [update] is not configured")?;
+        anyhow::ensure!(
+            input.verb == "apply",
+            "rollback in pool mode is not supported; re-stage the desired release or restart the container image"
+        );
+        let remotes = self
+            .pool_remotes
+            .lock()
+            .map_err(|_| anyhow::anyhow!("pool remotes lock poisoned"))?
+            .clone();
+        let (target, skipped) = crate::fleet_restart::prepare_pool_apply(
+            &self.root,
+            cfg,
+            input.version.as_deref(),
+            pool,
+            &remotes,
+            &self.pending_restart,
+        )?;
+        let mut message = self.send_fleet_action(crate::fleet_restart::FleetAction::Restart {
+            reason: format!("updating fleet to {target}"),
+            target_version: Some(target.clone()),
+            reply_guard: sending,
+        })?;
+        if !skipped.is_empty() {
+            message.push_str(&format!(" (skipped offline: {})", skipped.join(", ")));
+        }
+        if let Err(error) = self.reset_automatic(true) {
+            eprintln!("wrq: cannot reset automatic updates: {error:#}");
+        }
+        Ok(wrq_api::types::UpdateReply {
+            message,
+            version: Some(target),
+        })
+    }
+
+    fn send_fleet_action(&self, action: crate::fleet_restart::FleetAction) -> Result<String> {
+        let (reply, receive) = mpsc::sync_channel(1);
+        self.fleet_action
+            .try_send((action, reply))
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => {
+                    anyhow::anyhow!("a restart request is already queued")
+                }
+                mpsc::TrySendError::Disconnected(_) => anyhow::anyhow!("coordinator is stopping"),
+            })?;
+        let _sent = self.wake.send(());
+        receive
+            .recv()
+            .map_err(|_| anyhow::anyhow!("coordinator stopped before replying"))?
     }
 
     fn schedule_update(&self, prepared: PreparedApply, sending: Weak<()>) -> Result<()> {

@@ -323,6 +323,12 @@ pub struct Pool {
     /// Rotating cursor for breaking equal-score placement ties across hosts.
     #[serde(skip)]
     tie_break: usize,
+    /// Optional fleet update policy from `pool.toml`'s `[update]` section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<crate::UpdateConfig>,
+    /// Last reported running version per host from `runner-info`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub runner_versions: BTreeMap<String, String>,
 }
 
 /// A publication's ordered global queue and per-host ledger views.
@@ -493,6 +499,8 @@ impl Pool {
             contacts: BTreeMap::new(),
             draining: BTreeSet::new(),
             tie_break: 0,
+            update: None,
+            runner_versions: BTreeMap::new(),
         })
     }
 
@@ -515,7 +523,19 @@ impl Pool {
             contacts: BTreeMap::new(),
             draining: BTreeSet::new(),
             tie_break: 0,
+            update: None,
+            runner_versions: BTreeMap::new(),
         }
+    }
+
+    /// Number of jobs currently running or starting across all hosts in the pool.
+    #[must_use]
+    pub fn running_count(&self) -> usize {
+        self.hosts
+            .values()
+            .map(|host| host.ledger.running().len())
+            .sum::<usize>()
+            + self.pending_starts.len()
     }
 
     /// Mark `host` as draining: it stops receiving new placements even when answering, while

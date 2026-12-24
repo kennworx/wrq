@@ -124,6 +124,24 @@ impl Update<'_> {
         if let Some(reason) = status.autoupdate_status {
             writeln!(out, "autoupdate: {reason}")?;
         }
+        if let Some(restart) = status.restart {
+            writeln!(
+                out,
+                "restart: {} ({} running, {})",
+                restart.state, restart.running_jobs, restart.reason
+            )?;
+        }
+        if let Some(hosts) = status.hosts {
+            for host in hosts {
+                let ver = host.version.as_deref().unwrap_or("unknown");
+                let state = if host.available { "up" } else { "down" };
+                writeln!(
+                    out,
+                    "host: {} ({}) {} [{}]",
+                    host.host, host.role, ver, state
+                )?;
+            }
+        }
         for build in status.builds {
             writeln!(out, "{}: {}", build.version, progress_line(&build))?;
         }

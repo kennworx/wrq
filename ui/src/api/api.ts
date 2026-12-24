@@ -308,8 +308,10 @@ export type UpdateRecord = {
   schema_changing: boolean | null; applied_ms: number | null; ended_ms: number | null;
   replaces: string | null; applied_outcome: string | { rolled_back: string }; apply_failure?: string;
 };
-export type UpdateStatus = { current: string; check: string | null; held: boolean; configured?: boolean; running_ms?: number; current_built_ms?: number; builds: UpdateBuild[]; history: UpdateRecord[]; autoupdate?: boolean; autoupdate_status?: string; latest_failed_build?: UpdateBuild };
-export type UpdateCommand = { verb: "check" | "hold" | "unhold" } | { verb: "build"; expected_commit: string } | { verb: "apply"; version: string; confirm_schema?: boolean };
+export type FleetHostVersion = { host: string; role: "coordinator" | "runner"; version: string | null; available: boolean };
+export type RestartStatus = { state: "draining" | "restarting"; running_jobs: number; reason: string; target_version?: string };
+export type UpdateStatus = { current: string; check: string | null; held: boolean; configured?: boolean; running_ms?: number; current_built_ms?: number; builds: UpdateBuild[]; history: UpdateRecord[]; autoupdate?: boolean; autoupdate_status?: string; latest_failed_build?: UpdateBuild; hosts?: FleetHostVersion[]; restart?: RestartStatus };
+export type UpdateCommand = { verb: "check" | "hold" | "unhold" | "restart" | "cancel-restart" } | { verb: "build"; expected_commit: string } | { verb: "apply"; version: string; confirm_schema?: boolean };
 
 async function jobsPage(before?: string) {
   const r = await generatedApi.jobsRaw({ limit: 200, before });

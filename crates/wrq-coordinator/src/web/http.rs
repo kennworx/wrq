@@ -151,6 +151,7 @@ pub(crate) struct HttpServer {
     operations: Receiver<Operation>,
     pending_operation: Option<Operation>,
     update_switches: Receiver<crate::update_status::SwitchRequest>,
+    fleet_actions: Receiver<crate::fleet_restart::FleetActionRequest>,
     update_reply: std::sync::Weak<()>,
     wake: Option<Receiver<()>>,
     request_costs: Vec<String>,
@@ -162,6 +163,7 @@ pub(crate) struct HttpServer {
 struct HttpInbox {
     operations: Receiver<Operation>,
     update_switches: Receiver<crate::update_status::SwitchRequest>,
+    fleet_actions: Receiver<crate::fleet_restart::FleetActionRequest>,
     wake: Receiver<()>,
 }
 
@@ -171,11 +173,14 @@ pub(crate) struct ContextData {
     historical: Arc<dyn crate::http_attempt_log::HistoricalLogSource + Send + Sync>,
     figures_store: Option<Mutex<crate::sample_store::SqliteSampleStore>>,
     figures_error_logged: AtomicBool,
-    host: String,
+    pub(crate) host: String,
     pub(crate) host_snapshot: Arc<arc_swap::ArcSwapOption<crate::jobs::ListSnapshot>>,
     live_runner: std::sync::OnceLock<Arc<wrq_runner::Runner>>,
+    pub(crate) pool_remotes: Arc<Mutex<crate::runner_transport::Runners>>,
+    pub(crate) pending_restart: Arc<Mutex<Option<crate::fleet_restart::PendingRestart>>>,
     pub(crate) update_checks: Arc<crate::update::Checks>,
     pub(crate) update_switch: mpsc::SyncSender<crate::update_status::SwitchRequest>,
+    pub(crate) fleet_action: mpsc::SyncSender<crate::fleet_restart::FleetActionRequest>,
     loaded_ms: u64,
     send: mpsc::Sender<Operation>,
     pub(crate) wake: mpsc::Sender<()>,
@@ -215,6 +220,7 @@ impl ContextData {
     ) -> Result<(Arc<Self>, HttpInbox)> {
         let (send, operations) = mpsc::channel();
         let (update_switch, update_switches) = mpsc::sync_channel(1);
+        let (fleet_action, fleet_actions) = mpsc::sync_channel(4);
         let (wake_send, wake) = mpsc::channel();
         let (host_snapshot, wait_changes) = {
             let snapshots = list_snapshots
@@ -234,8 +240,11 @@ impl ContextData {
             host: host.into(),
             host_snapshot,
             live_runner: std::sync::OnceLock::new(),
+            pool_remotes: Arc::new(Mutex::new(crate::runner_transport::Runners::new())),
+            pending_restart: Arc::new(Mutex::new(None)),
             update_checks: Arc::default(),
             update_switch,
+            fleet_action,
             loaded_ms: crate::service::now(),
             send,
             wake: wake_send,
@@ -272,6 +281,7 @@ impl ContextData {
             HttpInbox {
                 operations,
                 update_switches,
+                fleet_actions,
                 wake,
             },
         ))
@@ -543,6 +553,36 @@ impl HttpServer {
         drop(self.context.live_runner.set(Arc::clone(runner)));
     }
 
+    pub(crate) fn sync_pool_remotes(&self, remotes: &crate::runner_transport::Runners) {
+        if let Ok(mut guard) = self.context.pool_remotes.lock() {
+            *guard = remotes.clone();
+        }
+    }
+
+    pub(crate) fn poll_fleet_restart<S: Store>(
+        &mut self,
+        c: &mut Coordinator<S>,
+        remotes: Option<&crate::runner_transport::Runners>,
+        shutdown: &AtomicBool,
+    ) {
+        let mut changed = false;
+        while let Ok((action, reply)) = self.fleet_actions.try_recv() {
+            let result = crate::fleet_restart::handle_action(
+                c,
+                &self.context.pending_restart,
+                action,
+                crate::service::now(),
+            );
+            changed |= result.is_ok();
+            let _sent = reply.send(result);
+        }
+        let step_changed =
+            crate::fleet_restart::step_restart(c, &self.context.pending_restart, remotes, shutdown);
+        if changed || step_changed {
+            self.publish_list_snapshot(c);
+        }
+    }
+
     pub(crate) fn poll_update<S: Store>(
         &mut self,
         c: &mut Coordinator<S>,
@@ -658,6 +698,7 @@ impl HttpServer {
             operations: inbox.operations,
             pending_operation: None,
             update_switches: inbox.update_switches,
+            fleet_actions: inbox.fleet_actions,
             update_reply: std::sync::Weak::new(),
             wake: Some(inbox.wake),
             request_costs: Vec::new(),

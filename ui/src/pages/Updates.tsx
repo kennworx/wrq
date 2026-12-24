@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { type UpdateBuild, type UpdateRecord } from "../api/api";
+import { type FleetHostVersion, type UpdateBuild, type UpdateRecord } from "../api/api";
 import { useUpdateCommandMutation, useUpdateProgressQuery, useUpdatesQuery } from "../api/queries";
 import { dur } from "../lib/format";
 import { Badge, Button, Card, Muted, Table, Td } from "../components/primitives";
@@ -61,8 +61,28 @@ export function Updates() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold">Runner updates</h1>
-        <Badge tone={data.autoupdate ? "good" : "neutral"} dot>Autoupdate {data.autoupdate ? "on" : "off"}</Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={data.autoupdate ? "good" : "neutral"} dot>Autoupdate {data.autoupdate ? "on" : "off"}</Badge>
+          {data.restart ? (
+            data.restart.state === "draining" && (
+              <Button disabled={busy} onClick={() => mutate({ verb: "cancel-restart" })}>Cancel restart</Button>
+            )
+          ) : (
+            <Button disabled={busy} onClick={() => mutate({ verb: "restart" })}>Restart</Button>
+          )}
+        </div>
       </div>
+      {data.restart && (
+        <Card title="Graceful restart" actions={<Badge tone="warn" dot>{data.restart.state === "restarting" ? "Restarting" : "Draining"}</Badge>}>
+          <div className={bodyClass} role="status">
+            <p>
+              {data.restart.state === "restarting"
+                ? `Restarting fleet (${data.restart.reason})…`
+                : `Queue held (${data.restart.reason}). Waiting for ${data.restart.running_jobs} running ${data.restart.running_jobs === 1 ? "job" : "jobs"} to finish before restarting.`}
+            </p>
+          </div>
+        </Card>
+      )}
       {data.autoupdate_status && <p className="text-sm">Autoupdate: {data.autoupdate_status}</p>}
       {status.isError && <p role="alert" className="text-sm">Could not refresh updates: {status.error.message}</p>}
       <div className="grid gap-4 lg:grid-cols-2">
@@ -102,6 +122,7 @@ export function Updates() {
           {tracked && ["unknown", "recorded", "superseded"].includes(tracked.state) && requested === tracked.version && <Muted>This build is no longer pending or staged. See History for its outcome.</Muted>}
         </div></Card>
       </div>
+      {!!data.hosts?.length && <Fleet hosts={data.hosts} current={data.current} />}
       {!!builds.length && <Card title="Build status">{builds.map((build) => <div className={bodyClass} key={build.version}>
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={build.state === "failed" ? "bad" : "info"}>{build.state === "passed" || build.state === "Ended" ? "Publishing result" : build.state === "failed" ? "Build failed" : build.state}</Badge>
@@ -114,6 +135,29 @@ export function Updates() {
       <History records={data.history} current={data.current} uptime={data.running_ms} />
     </div>
   );
+}
+
+const fleetHead = ["Host", "Role", "Version", "Status"];
+
+function Fleet({ hosts, current }: { hosts: FleetHostVersion[]; current: string }) {
+  return <Card title="Fleet" count={hosts.length}>
+    <Table head={fleetHead}>
+      {hosts.map((host) => {
+        const mismatch = Boolean(host.version && host.version !== current);
+        return <tr key={`${host.role}:${host.host}`}>
+          <Td className="font-mono text-xs">{host.host}</Td>
+          <Td>{host.role === "coordinator" ? "Coordinator" : "Runner"}</Td>
+          <Td>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={commitClass} title={host.version ?? undefined}>{host.version ? shortVersion(host.version) : "Unknown"}</span>
+              {mismatch && <Badge tone="warn">Mismatch</Badge>}
+            </div>
+          </Td>
+          <Td><Badge tone={host.available ? "good" : "bad"} dot>{host.available ? "Up" : "Down"}</Badge></Td>
+        </tr>;
+      })}
+    </Table>
+  </Card>;
 }
 
 const historyHead = ["Version / commit", "Triggered by", "Built / duration", "Applied / ran for", "Outcome", "Replaced"];

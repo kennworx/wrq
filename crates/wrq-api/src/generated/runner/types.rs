@@ -78,6 +78,12 @@ pub struct RunnerInfoReply {
     )]
     pub volumes_error: Option<String>,
     #[serde(
+        rename = "runner_version",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runner_version: Option<String>,
+    #[serde(
         rename = "model_dispatch_fence",
         default,
         skip_serializing_if = "Option::is_none"
@@ -705,6 +711,45 @@ pub struct RunnerImageRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub retained_claims: Option<std::collections::BTreeMap<String, Sequence>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunnerControlReply {
+    #[serde(rename = "host", deserialize_with = "required_option")]
+    pub host: Option<String>,
+    #[serde(rename = "instance", default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(rename = "version")]
+    pub version: u32,
+    #[serde(rename = "error", deserialize_with = "required_option")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunnerStageUpdateRequest {
+    #[serde(rename = "version")]
+    pub version: u32,
+    #[serde(rename = "verb")]
+    pub verb: String,
+    #[serde(rename = "id")]
+    pub id: String,
+    #[serde(
+        rename = "expected_host",
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_host: Option<Option<String>>,
+    #[serde(rename = "update_version")]
+    pub update_version: String,
+    /// Base64-encoded verified wrqd release .tar.gz bundle.
+    #[serde(rename = "update_bundle")]
+    pub update_bundle: String,
+}
+
+impl RunnerStageUpdateRequest {
+    pub const UPDATE_BUNDLE_DESCRIPTION: &'static str =
+        r#"Base64-encoded verified wrqd release .tar.gz bundle."#;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

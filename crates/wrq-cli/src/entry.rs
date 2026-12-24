@@ -8,7 +8,14 @@ pub fn run_main() -> ExitCode {
     http_transport::start_process_timing();
     match cli::parse(std::env::args_os()) {
         Ok((command, context)) => {
-            if matches!(command, cli::Command::Serve { .. }) {
+            let use_launcher = match &command {
+                cli::Command::Serve { .. } => true,
+                cli::Command::Coordinate { .. } | cli::Command::Runner { .. } => {
+                    launcher::has_volume_candidates(&transport::root())
+                }
+                _ => false,
+            };
+            if use_launcher {
                 if let Some(code) = launcher::launch(&transport::root(), std::env::args_os()) {
                     return ExitCode::from(code);
                 }

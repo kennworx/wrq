@@ -132,3 +132,31 @@ test("links a retained failed Job, then clears the panel after a newer successfu
   fireEvent.click(screen.getByRole("button", { name: "Check now" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Build status" })).toBeNull());
 });
+
+test("shows fleet hosts, version mismatch, and graceful restart controls", async () => {
+  page({
+    hosts: [
+      { host: "pve", role: "coordinator", version: current, available: true },
+      { host: "pve1", role: "runner", version: current, available: true },
+      { host: "pve2", role: "runner", version, available: false },
+    ],
+  });
+  const fleet = await screen.findByRole("region", { name: "Fleet" });
+  expect(fleet.textContent).toContain("pve1");
+  expect(fleet.textContent).toContain("pve2");
+  expect(fleet.textContent).toContain("Mismatch");
+  expect(fleet.textContent).toContain("Down");
+  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  await screen.findByText("accepted");
+  expect(requests).toEqual([{ verb: "restart" }]);
+});
+
+test("shows draining status and allows cancelling graceful restart", async () => {
+  page({
+    restart: { state: "draining", running_jobs: 2, reason: "graceful restart" },
+  });
+  expect(await screen.findByText(/Waiting for 2 running jobs to finish/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel restart" }));
+  await screen.findByText("accepted");
+  expect(requests).toEqual([{ verb: "cancel-restart" }]);
+});

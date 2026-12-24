@@ -361,9 +361,15 @@ pub mod runner {
         #[rpc(tx = oneshot::Sender<Reply<api::recover::Answer, api::recover::Refusal>>)]
         #[wrap(Recover)]
         Recover(Wire<api::recover::Request>, String),
+        #[rpc(tx = oneshot::Sender<Reply<api::restart::Answer, api::restart::Refusal>>)]
+        #[wrap(Restart)]
+        Restart(Wire<api::restart::Request>, String),
         #[rpc(tx = oneshot::Sender<Reply<api::retain::Answer, api::retain::Refusal>>)]
         #[wrap(Retain)]
         Retain(Wire<api::retain::Request>, String),
+        #[rpc(tx = oneshot::Sender<Reply<api::stage_update::Answer, api::stage_update::Refusal>>)]
+        #[wrap(StageUpdate)]
+        StageUpdate(Wire<api::stage_update::Request>, String),
         #[rpc(tx = oneshot::Sender<Reply<api::start::Answer, api::start::Refusal>>)]
         #[wrap(Start)]
         Start(Wire<api::start::Request>, String),
@@ -1000,6 +1006,21 @@ pub mod runner {
             }
         }
 
+        fn restart(
+            &self,
+            request: api::restart::Request,
+        ) -> impl Future<Output = Result<api::restart::Answer, api::restart::Error>> + Send
+        {
+            let client = self.0.clone();
+            async move {
+                let reply: Reply<_, _> = client
+                    .rpc(Restart(Wire(request), "restart".to_owned()))
+                    .await
+                    .map_err(|error| Error::Transport(TransportError::new(error)))?;
+                reply.into()
+            }
+        }
+
         fn retain(
             &self,
             request: api::retain::Request,
@@ -1008,6 +1029,21 @@ pub mod runner {
             async move {
                 let reply: Reply<_, _> = client
                     .rpc(Retain(Wire(request), "retain".to_owned()))
+                    .await
+                    .map_err(|error| Error::Transport(TransportError::new(error)))?;
+                reply.into()
+            }
+        }
+
+        fn stage_update(
+            &self,
+            request: api::stage_update::Request,
+        ) -> impl Future<Output = Result<api::stage_update::Answer, api::stage_update::Error>> + Send
+        {
+            let client = self.0.clone();
+            async move {
+                let reply: Reply<_, _> = client
+                    .rpc(StageUpdate(Wire(request), "stage_update".to_owned()))
                     .await
                     .map_err(|error| Error::Transport(TransportError::new(error)))?;
                 reply.into()
@@ -1675,6 +1711,20 @@ pub mod runner {
                         tx.send(Reply::from(api.recover(request).await)).await.ok();
                     });
                 }
+                Message::Restart(WithChannels { inner, tx, .. }) => {
+                    let Restart(Wire(request), operation) = inner;
+                    tokio::spawn(async move {
+                        if operation != "restart" {
+                            tx.send(Reply::Failed(Failure::Request(wrong_contract(
+                                &operation, "restart",
+                            ))))
+                            .await
+                            .ok();
+                            return;
+                        }
+                        tx.send(Reply::from(api.restart(request).await)).await.ok();
+                    });
+                }
                 Message::Retain(WithChannels { inner, tx, .. }) => {
                     let Retain(Wire(request), operation) = inner;
                     tokio::spawn(async move {
@@ -1687,6 +1737,23 @@ pub mod runner {
                             return;
                         }
                         tx.send(Reply::from(api.retain(request).await)).await.ok();
+                    });
+                }
+                Message::StageUpdate(WithChannels { inner, tx, .. }) => {
+                    let StageUpdate(Wire(request), operation) = inner;
+                    tokio::spawn(async move {
+                        if operation != "stage_update" {
+                            tx.send(Reply::Failed(Failure::Request(wrong_contract(
+                                &operation,
+                                "stage_update",
+                            ))))
+                            .await
+                            .ok();
+                            return;
+                        }
+                        tx.send(Reply::from(api.stage_update(request).await))
+                            .await
+                            .ok();
                     });
                 }
                 Message::Start(WithChannels { inner, tx, .. }) => {

@@ -1,0 +1,549 @@
+use super::*;
+use crate::{
+    runner_transport::{RunnerClient, RunnerReply, RunnerRequest, Runners},
+    Coordinator, SqliteStore,
+};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, Weak,
+};
+use tempfile::TempDir;
+use wrq_core::{HostConfig, JobId, JobKind, JobRequest, Ledger, Pool, PoolHost};
+
+struct MockRunner {
+    verbs: Arc<Mutex<Vec<String>>>,
+}
+
+impl RunnerClient for MockRunner {
+    fn call(&self, request: &RunnerRequest) -> anyhow::Result<RunnerReply> {
+        self.verbs.lock().unwrap().push(request.verb.clone());
+        Ok(RunnerReply {
+            host: Some("pve1".into()),
+            version: wrq_core::PROTOCOL_VERSION,
+            ..Default::default()
+        })
+    }
+}
+
+fn make_tar_gz(script: &str) -> Vec<u8> {
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    {
+        let mut tar = tar::Builder::new(&mut enc);
+        let bytes = script.as_bytes();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "wrq", bytes).unwrap();
+        let ui_bytes = b"<html>ok</html>";
+        let mut ui_header = tar::Header::new_gnu();
+        ui_header.set_size(ui_bytes.len() as u64);
+        ui_header.set_mode(0o644);
+        ui_header.set_cksum();
+        tar.append_data(&mut ui_header, "ui/index.html", &ui_bytes[..])
+            .unwrap();
+        tar.finish().unwrap();
+    }
+    enc.finish().unwrap()
+}
+
+fn fake_wrq_script(schema: u32) -> String {
+    format!(
+        "#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--check\" ]; then\n  printf '{{\"protocol\":{},\"ledger_schema\":{schema},\"handover\":true,\"working_ledger\":true,\"retention_pins\":true}}\\n'\n  exit 0\nfi\nexit 0\n",
+        wrq_core::PROTOCOL_VERSION
+    )
+}
+
+fn test_pool(available: bool) -> Pool {
+    let cfg = HostConfig::parse(
+        r#"
+[cpus]
+tla = [0, 1]
+general = [2, 3]
+[memory]
+total = "8GiB"
+reserve = "1GiB"
+"#,
+    )
+    .unwrap();
+    let host = PoolHost {
+        name: "pve1".into(),
+        context: "pve1".into(),
+        container: "wrq-runner".into(),
+        platform: "linux/amd64".into(),
+        kinds: vec![JobKind::Container],
+        accept: None,
+        ledger: Ledger::new(cfg),
+        volumes: Default::default(),
+        available,
+    };
+    Pool::new(vec![host], 0).unwrap()
+}
+
+#[test]
+fn platform_arch_maps_known_platforms_and_rejects_unknown() {
+    assert_eq!(platform_arch("linux/amd64").unwrap(), "x86_64");
+    assert_eq!(platform_arch("linux/arm64").unwrap(), "aarch64");
+    assert_eq!(platform_arch("linux/arm64/v8").unwrap(), "aarch64");
+    assert!(platform_arch("windows/amd64").is_err());
+}
+
+#[test]
+fn graceful_restart_holds_drains_waits_for_reply_and_clears_hold_on_shutdown() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let pool = test_pool(true);
+    let mut coordinator = Coordinator::open_pool(store, dir.path().into(), pool, 1000).unwrap();
+    let pending = Mutex::new(None);
+    let shutdown = AtomicBool::new(false);
+
+    // No active restart -> cancel fails.
+    assert!(handle_action(&mut coordinator, &pending, FleetAction::CancelRestart, 100).is_err());
+
+    // Add a running job to pve1 so restart stays in draining state.
+    let job_id = JobId::new("job-1");
+    let host = coordinator
+        .state
+        .pool
+        .as_mut()
+        .unwrap()
+        .hosts
+        .get_mut("pve1")
+        .unwrap();
+    let req = JobRequest {
+        id: job_id.clone(),
+        kind: JobKind::Container,
+        priority: Some(1),
+        size: None,
+        cpus: Some(2),
+        memory_mib: Some(1024),
+    };
+    host.ledger.submit(req).unwrap();
+    host.ledger.admit_next().unwrap();
+    assert_eq!(coordinator_running_jobs(&coordinator), 1);
+
+    let msg = handle_action(
+        &mut coordinator,
+        &pending,
+        FleetAction::Restart {
+            reason: "graceful restart".into(),
+            target_version: None,
+            reply_guard: Weak::new(),
+        },
+        100,
+    )
+    .unwrap();
+    assert!(msg.contains("waiting for 1 running job"));
+    assert!(coordinator.state.queue_hold().is_some());
+
+    // Duplicate restart is rejected.
+    assert!(handle_action(
+        &mut coordinator,
+        &pending,
+        FleetAction::Restart {
+            reason: "again".into(),
+            target_version: None,
+            reply_guard: Weak::new(),
+        },
+        101,
+    )
+    .is_err());
+
+    // Still running -> step_restart does not shut down.
+    step_restart(&mut coordinator, &pending, None, &shutdown);
+    assert!(!shutdown.load(Ordering::Relaxed));
+
+    // Cancel clears pending and releases queue hold.
+    let cancel_msg =
+        handle_action(&mut coordinator, &pending, FleetAction::CancelRestart, 102).unwrap();
+    assert!(cancel_msg.contains("cancelled"));
+    assert!(coordinator.state.queue_hold().is_none());
+    assert!(pending.lock().unwrap().is_none());
+
+    // Finish the job, then request restart with an active HTTP reply guard.
+    assert!(coordinator
+        .state
+        .pool
+        .as_mut()
+        .unwrap()
+        .hosts
+        .get_mut("pve1")
+        .unwrap()
+        .ledger
+        .finish(&job_id));
+    let reply_in_flight = Arc::new(());
+    let msg = handle_action(
+        &mut coordinator,
+        &pending,
+        FleetAction::Restart {
+            reason: "config reload".into(),
+            target_version: None,
+            reply_guard: Arc::downgrade(&reply_in_flight),
+        },
+        201,
+    )
+    .unwrap();
+    assert!(msg.contains("restarting now"));
+
+    // While HTTP reply is still flushing, step_restart waits.
+    step_restart(&mut coordinator, &pending, None, &shutdown);
+    assert!(!shutdown.load(Ordering::Relaxed));
+
+    // Once HTTP reply finishes, step_restart clears deploy_hold, persists, and sets shutdown.
+    drop(reply_in_flight);
+    step_restart(&mut coordinator, &pending, None, &shutdown);
+    assert!(shutdown.load(Ordering::Relaxed));
+    assert!(coordinator.state.queue_hold().is_none());
+    // Reopening state.sqlite confirms the queue hold is not persisted across restart.
+    let reopened = SqliteStore::open(&dir.path().join("state.sqlite"))
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    assert!(reopened.queue_hold().is_none());
+    // Once restarting, cancel is rejected.
+    assert!(handle_action(&mut coordinator, &pending, FleetAction::CancelRestart, 202).is_err());
+}
+
+#[test]
+fn stage_pool_bundle_and_apply_to_mock_runner_and_activate() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    drop(store);
+    let version = "0.2.0-abcdef0-20261224T120000Z";
+    let commit = "abcdef0123456789abcdef0123456789abcdef01";
+    let bundle = make_tar_gz(&fake_wrq_script(crate::LEDGER_SCHEMA));
+    stage_pool_bundle_bytes(dir.path(), version, commit, "x86_64", &bundle, 1000).unwrap();
+
+    let vdir = dir.path().join("versions").join(version);
+    assert!(crate::version_history::is_staged(&vdir));
+    assert!(vdir.join("ui/index.html").is_file());
+    assert!(vdir.join("bundle-x86_64.tar.gz").is_file());
+
+    let seen_verbs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut remotes = Runners::new();
+    remotes.insert(
+        "pve1".into(),
+        Arc::new(MockRunner {
+            verbs: Arc::clone(&seen_verbs),
+        }),
+    );
+    let pool = test_pool(true);
+    let cfg: UpdateConfig = toml::from_str(
+        r#"
+source = "github-release"
+repository = "https://github.com/kennworx/wrq"
+"#,
+    )
+    .unwrap();
+    let pending = Mutex::new(None);
+
+    let (target, skipped) =
+        prepare_pool_apply(dir.path(), &cfg, None, &pool, &remotes, &pending).unwrap();
+    assert_eq!(target, version);
+    assert!(skipped.is_empty());
+
+    // Offline-only pool fails cleanly.
+    let offline_pool = test_pool(false);
+    assert!(prepare_pool_apply(dir.path(), &cfg, None, &offline_pool, &remotes, &pending).is_err());
+
+    activate_staged_version(dir.path(), version).unwrap();
+    assert!(!vdir.join(crate::switch::FAILED).exists());
+
+    restart_runners(&remotes);
+    assert_eq!(
+        *seen_verbs.lock().unwrap(),
+        vec![STAGE_UPDATE.to_owned(), RUNNER_RESTART.to_owned()]
+    );
+}
+
+#[test]
+fn open_pool_syncs_update_config_into_persisted_pool() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("state.sqlite");
+    let first = Coordinator::open_pool(
+        SqliteStore::open(&db).unwrap(),
+        dir.path().into(),
+        test_pool(true),
+        1000,
+    )
+    .unwrap();
+    assert!(first.state.pool.as_ref().unwrap().update.is_none());
+    drop(first);
+
+    let mut updated_pool = test_pool(true);
+    let cfg: UpdateConfig = toml::from_str(
+        r#"
+source = "github-release"
+repository = "https://github.com/kennworx/wrq"
+"#,
+    )
+    .unwrap();
+    updated_pool.update = Some(cfg.clone());
+    let reopened = Coordinator::open_pool(
+        SqliteStore::open(&db).unwrap(),
+        dir.path().into(),
+        updated_pool,
+        1000,
+    )
+    .unwrap();
+    assert_eq!(
+        reopened.state.pool.as_ref().unwrap().update.as_ref(),
+        Some(&cfg)
+    );
+}
+
+#[test]
+fn stage_pool_release_downloads_verifies_and_caches_release_bundle() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = TempDir::new().unwrap();
+    drop(SqliteStore::open(&dir.path().join("state.sqlite")).unwrap());
+    let commit = "1234567890abcdef1234567890abcdef12345678";
+    let tag = "v0.3.0";
+    let arch = std::env::consts::ARCH;
+    let target = match arch {
+        "x86_64" => "x86_64-unknown-linux-gnu",
+        "aarch64" => "aarch64-unknown-linux-gnu",
+        other => panic!("unexpected test arch {other}"),
+    };
+    let asset = format!("wrqd-{tag}-{target}.tar.gz");
+    let bundle = make_tar_gz(&fake_wrq_script(crate::LEDGER_SCHEMA));
+    let digest = format!("{:x}", Sha256::digest(&bundle));
+    let sums = format!("{digest}  {asset}\n");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let release_json = serde_json::json!({
+        "tag_name": tag,
+        "target_commitish": commit,
+        "assets": [
+            { "name": asset, "browser_download_url": format!("{base}/dl/{asset}") },
+            { "name": "SHA256SUMS", "browser_download_url": format!("{base}/dl/SHA256SUMS") }
+        ]
+    })
+    .to_string();
+
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req.split_whitespace().nth(1).unwrap_or("/");
+            let (ctype, body): (&str, Vec<u8>) = if path.ends_with("/releases/latest") {
+                ("application/json", release_json.as_bytes().to_vec())
+            } else if path.ends_with("/SHA256SUMS") {
+                ("text/plain", sums.as_bytes().to_vec())
+            } else {
+                ("application/octet-stream", bundle.clone())
+            };
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+
+    let cfg: UpdateConfig = toml::from_str(&format!(
+        "source = \"github-release\"\nrepository = \"{base}/kennworx/wrq\"\n"
+    ))
+    .unwrap();
+    let mut pool = test_pool(true);
+    pool.hosts.get_mut("pve1").unwrap().platform = if arch == "aarch64" {
+        "linux/arm64".into()
+    } else {
+        "linux/amd64".into()
+    };
+    let version = stage_pool_release(dir.path(), &cfg, commit, "0.3.0", &pool).unwrap();
+    server.join().unwrap();
+    assert!(version.starts_with("0.3.0-1234567-"));
+    assert!(crate::version_history::is_staged(
+        &dir.path().join("versions").join(&version)
+    ));
+}
+
+#[test]
+fn runner_stage_update_and_restart_rpcs_install_idempotently_and_trigger_restart() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::RwLock;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let version = "0.4.0-abcdef0-20261224T120000Z";
+    let bundle = make_tar_gz(&fake_wrq_script(crate::LEDGER_SCHEMA));
+    let encoded = STANDARD.encode(&bundle);
+
+    // Also test replacing an existing failed version directory via install_verified_bundle.
+    let existing = root.join("versions").join(version);
+    fs::create_dir_all(&existing).unwrap();
+    fs::write(existing.join(crate::switch::FAILED), "old failure\n").unwrap();
+
+    let runner = wrq_runner::Runner::open(
+        root.join("attempts"),
+        wrq_runner::RunnerConfig {
+            host: "pve1".into(),
+            ..wrq_runner::RunnerConfig::default()
+        },
+    )
+    .unwrap();
+    let locks = crate::runner_service::AttemptLocks::default();
+    let maintenance = RwLock::new(());
+    let restart = AtomicBool::new(false);
+
+    let send_rpc = |req: &RunnerRequest| -> RunnerReply {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let line = format!("{}\n{}\n", req.verb, serde_json::to_string(req).unwrap());
+        client.write_all(line.as_bytes()).unwrap();
+        crate::runner_service::respond_with_restart(
+            root,
+            &runner,
+            &locks,
+            &maintenance,
+            server,
+            crate::ArchiveLimits::default(),
+            Some(&restart),
+        );
+        let mut resp = String::new();
+        BufReader::new(client).read_line(&mut resp).unwrap();
+        serde_json::from_str(&resp).unwrap()
+    };
+
+    // First STAGE_UPDATE replaces the existing failed directory.
+    let mut stage = RunnerRequest::new(STAGE_UPDATE, "");
+    stage.update_version = Some(version.into());
+    stage.update_bundle = Some(encoded);
+    let reply = send_rpc(&stage);
+    assert_eq!(reply.error, None);
+    assert!(crate::handover::check_version_layout(root, version).is_ok());
+    assert!(!restart.load(Ordering::Relaxed));
+
+    // Second STAGE_UPDATE hits the idempotent fast path.
+    let reply2 = send_rpc(&stage);
+    assert_eq!(reply2.error, None);
+
+    // RUNNER_RESTART replies cleanly and sets the restart flag.
+    let restart_reply = send_rpc(&RunnerRequest::new(RUNNER_RESTART, ""));
+    assert_eq!(restart_reply.error, None);
+    assert!(restart.load(Ordering::Relaxed));
+}
+
+#[test]
+fn pool_growth_refresh_skips_orphaned_running_ledger_entry_without_panicking() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut coordinator =
+        Coordinator::open_pool(store, dir.path().into(), test_pool(true), 1000).unwrap();
+    let orphan_id = JobId::new("orphaned-job");
+    let host = coordinator
+        .state
+        .pool
+        .as_mut()
+        .unwrap()
+        .hosts
+        .get_mut("pve1")
+        .unwrap();
+    host.ledger
+        .submit(JobRequest {
+            id: orphan_id,
+            kind: JobKind::Container,
+            priority: Some(1),
+            size: None,
+            cpus: Some(2),
+            memory_mib: Some(512),
+        })
+        .unwrap();
+    host.ledger.admit_next().unwrap();
+    assert!(!coordinator.state.jobs.contains_key("orphaned-job"));
+
+    let mut remotes = Runners::new();
+    remotes.insert(
+        "pve1".into(),
+        Arc::new(MockRunner {
+            verbs: Arc::new(Mutex::new(Vec::new())),
+        }),
+    );
+    coordinator.coverage.insert(
+        "pve1".into(),
+        wrq_runner::Coverage {
+            instance: "inst-1".into(),
+            number: 1,
+        },
+    );
+    let mut tasks = crate::pool_service::Tasks::new();
+    crate::pool_growth::refresh(&mut coordinator, &remotes, &mut tasks, 2000).unwrap();
+    assert!(tasks.is_empty());
+}
+
+struct FailingRunner {
+    transport_err: bool,
+}
+
+impl RunnerClient for FailingRunner {
+    fn call(&self, _request: &RunnerRequest) -> anyhow::Result<RunnerReply> {
+        if self.transport_err {
+            anyhow::bail!("connection reset");
+        }
+        Ok(RunnerReply {
+            host: Some("pve2".into()),
+            version: wrq_core::PROTOCOL_VERSION,
+            error: Some("busy".into()),
+            ..Default::default()
+        })
+    }
+}
+
+#[test]
+fn step_restart_recovers_from_activation_error_and_restart_runners_logs_errors() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut coordinator =
+        Coordinator::open_pool(store, dir.path().into(), test_pool(true), 1000).unwrap();
+    let version = "0.5.0-abcdef0-20261224T120000Z";
+    // Make `failed` a non-empty directory so `fs::remove_file` fails cleanly.
+    let bad_marker = dir
+        .path()
+        .join("versions")
+        .join(version)
+        .join(crate::switch::FAILED);
+    fs::create_dir_all(bad_marker.join("nested")).unwrap();
+
+    let pending = Mutex::new(None);
+    let shutdown = AtomicBool::new(false);
+    handle_action(
+        &mut coordinator,
+        &pending,
+        FleetAction::Restart {
+            reason: "updating".into(),
+            target_version: Some(version.into()),
+            reply_guard: Weak::new(),
+        },
+        100,
+    )
+    .unwrap();
+    assert!(step_restart(&mut coordinator, &pending, None, &shutdown));
+    assert!(!shutdown.load(Ordering::Relaxed));
+    assert!(pending.lock().unwrap().is_none());
+    assert!(coordinator.state.queue_hold().is_none());
+
+    // Exercise both runner error and transport failure paths in restart_runners.
+    let mut remotes = Runners::new();
+    remotes.insert(
+        "pve1".into(),
+        Arc::new(FailingRunner {
+            transport_err: true,
+        }),
+    );
+    remotes.insert(
+        "pve2".into(),
+        Arc::new(FailingRunner {
+            transport_err: false,
+        }),
+    );
+    restart_runners(&remotes);
+}

@@ -343,10 +343,11 @@ pub use disk_guard::{DiskPolicy, DiskSpace, DiskWriteReading, StateVolumeSize, S
 pub use history_policy::HistoryPolicy;
 pub use host_config::{default_image_count_warn, default_image_inspect_batch, BuildQuota};
 pub use host_config::{
-    AdmitByHistory, AdmitByLoad, ConfigError, CpuId, CpuPercentile, CpuPolicy, CriticalPolicy,
-    ForgeConfig, ForgejoConfig, ForgejoScope, GiteaConfig, GithubAuth, GithubConfig, GithubScope,
-    GitlabConfig, GitlabScope, HostConfig, LogPolicy, MemoryAging, OverloadThresholds,
-    RetentionPolicy, SizeSpec, ToolsPolicy, UpdateConfig, UpdateSource, ENGINE_LOG_CAP_MIB,
+    validate_update, AdmitByHistory, AdmitByLoad, ConfigError, CpuId, CpuPercentile, CpuPolicy,
+    CriticalPolicy, ForgeConfig, ForgejoConfig, ForgejoScope, GiteaConfig, GithubAuth,
+    GithubConfig, GithubScope, GitlabConfig, GitlabScope, HostConfig, LogPolicy, MemoryAging,
+    OverloadThresholds, RetentionPolicy, SizeSpec, ToolsPolicy, UpdateConfig, UpdateSource,
+    ENGINE_LOG_CAP_MIB,
 };
 pub use host_contact::{
     host_lost_message, job_contact, ContactPolicy, HostChange, HostContact, HostEvent, HostState,

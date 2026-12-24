@@ -88,3 +88,196 @@ fn update_switch_reports_shutdown_before_and_after_enqueue() {
     });
     assert_eq!(apply(&context), "runner is stopping");
 }
+
+struct PoolMockRunner;
+
+impl crate::runner_transport::RunnerClient for PoolMockRunner {
+    fn call(
+        &self,
+        _request: &crate::runner_transport::RunnerRequest,
+    ) -> anyhow::Result<crate::runner_transport::RunnerReply> {
+        Ok(crate::runner_transport::RunnerReply {
+            host: Some("pve1".into()),
+            version: wrq_core::PROTOCOL_VERSION,
+            ..Default::default()
+        })
+    }
+}
+
+#[test]
+fn pool_update_apply_and_restart_work_end_to_end() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let cfg = wrq_core::HostConfig::parse(
+        "[cpus]\ntla=[0]\ngeneral=[1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'",
+    )
+    .unwrap();
+    let mut pool = wrq_core::Pool::new(
+        vec![
+            wrq_core::PoolHost {
+                name: "pve1".into(),
+                context: "pve1".into(),
+                container: "wrq-runner".into(),
+                platform: "linux/amd64".into(),
+                kinds: vec![wrq_core::JobKind::Container],
+                accept: None,
+                ledger: wrq_core::Ledger::new(cfg.clone()),
+                volumes: Default::default(),
+                available: true,
+            },
+            wrq_core::PoolHost {
+                name: "pve2".into(),
+                context: "pve2".into(),
+                container: "wrq-runner".into(),
+                platform: "linux/amd64".into(),
+                kinds: vec![wrq_core::JobKind::Container],
+                accept: None,
+                ledger: wrq_core::Ledger::new(cfg),
+                volumes: Default::default(),
+                available: false,
+            },
+        ],
+        0,
+    )
+    .unwrap();
+    pool.update = Some(
+        toml::from_str(
+            "source = \"github-release\"\nrepository = \"https://github.com/kennworx/wrq\"\n",
+        )
+        .unwrap(),
+    );
+    let store = SqliteStore::open(&root.join("state.sqlite")).unwrap();
+    let mut coordinator = Coordinator::open_pool(store, root.clone(), pool, 0).unwrap();
+    let mut http = HttpServer::bind("127.0.0.1:0", &root, "pve").unwrap();
+    let mut remotes = crate::runner_transport::Runners::new();
+    remotes.insert("pve1".into(), Arc::new(PoolMockRunner));
+    http.sync_pool_remotes(&remotes);
+    http.publish_list_snapshot(&mut coordinator);
+
+    // Stage a valid version bundle on disk.
+    let version = "0.9.0-abcdef0-20261224T120000Z";
+    let commit = "abcdef0123456789abcdef0123456789abcdef01";
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--check\" ]; then\n  printf '{{\"protocol\":{},\"ledger_schema\":{},\"handover\":true,\"working_ledger\":true,\"retention_pins\":true}}\\n'\n  exit 0\nfi\nexit 0\n",
+        wrq_core::PROTOCOL_VERSION,
+        crate::LEDGER_SCHEMA
+    );
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    {
+        let mut tar = tar::Builder::new(&mut enc);
+        let bytes = script.as_bytes();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "wrq", bytes).unwrap();
+        tar.finish().unwrap();
+    }
+    let bundle = enc.finish().unwrap();
+    crate::fleet_restart::stage_pool_bundle_bytes(&root, version, commit, "x86_64", &bundle, 100)
+        .unwrap();
+
+    // Rollback in pool mode is refused cleanly.
+    let rollback_err = http
+        .context
+        .update_command(
+            serde_json::from_str(r#"{"verb":"rollback"}"#).unwrap(),
+            std::sync::Weak::new(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(rollback_err.contains("rollback in pool mode is not supported"));
+
+    // Apply stages to pve1, skips offline pve2, and schedules graceful restart.
+    let context = Arc::clone(&http.context);
+    let shutdown = AtomicBool::new(false);
+    let reply = thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            context
+                .update_command(
+                    serde_json::from_str(r#"{"verb":"apply"}"#).unwrap(),
+                    std::sync::Weak::new(),
+                )
+                .unwrap()
+        });
+        while !handle.is_finished() {
+            http.poll_fleet_restart(&mut coordinator, Some(&remotes), &shutdown);
+            wrq_runner::clock::sleep_blocking(Duration::from_millis(5));
+        }
+        handle.join().unwrap()
+    });
+    assert_eq!(reply.version.as_deref(), Some(version));
+    assert!(reply.message.contains("skipped offline: pve2"));
+    assert!(shutdown.load(Ordering::Relaxed));
+
+    let status = http
+        .context
+        .update_status::<wrq_api::types::UpdateStatus>(None)
+        .unwrap();
+    assert_eq!(status.hosts.as_ref().map(Vec::len), Some(3));
+    assert!(status.restart.is_some());
+}
+
+#[test]
+fn restart_and_cancel_restart_work_via_update_command() {
+    let (_dir, mut http, mut coordinator) = fixture();
+    // Submit and admit a job so restart stays in draining state long enough to cancel.
+    let job_id = wrq_core::JobId::new("job-drain");
+    coordinator
+        .state
+        .ledger
+        .submit(wrq_core::JobRequest {
+            id: job_id,
+            kind: wrq_core::JobKind::Container,
+            priority: Some(1),
+            size: None,
+            cpus: Some(1),
+            memory_mib: Some(256),
+        })
+        .unwrap();
+    coordinator.state.ledger.admit_next().unwrap();
+    http.publish_list_snapshot(&mut coordinator);
+
+    let context = Arc::clone(&http.context);
+    let shutdown = AtomicBool::new(false);
+    let reply = thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            context
+                .update_command(
+                    serde_json::from_str(r#"{"verb":"restart"}"#).unwrap(),
+                    std::sync::Weak::new(),
+                )
+                .unwrap()
+        });
+        while !handle.is_finished() {
+            http.poll_fleet_restart(&mut coordinator, None, &shutdown);
+            wrq_runner::clock::sleep_blocking(Duration::from_millis(5));
+        }
+        handle.join().unwrap()
+    });
+    assert!(reply.message.contains("waiting for 1 running job"));
+    assert!(!shutdown.load(Ordering::Relaxed));
+    let draining = http
+        .context
+        .update_status::<wrq_api::types::UpdateStatus>(None)
+        .unwrap();
+    assert_eq!(draining.restart.as_ref().map(|r| r.running_jobs), Some(1));
+
+    let cancel = thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            context
+                .update_command(
+                    serde_json::from_str(r#"{"verb":"cancel-restart"}"#).unwrap(),
+                    std::sync::Weak::new(),
+                )
+                .unwrap()
+        });
+        while !handle.is_finished() {
+            http.poll_fleet_restart(&mut coordinator, None, &shutdown);
+            wrq_runner::clock::sleep_blocking(Duration::from_millis(5));
+        }
+        handle.join().unwrap()
+    });
+    assert!(cancel.message.contains("cancelled"));
+    assert!(coordinator.state.queue_hold().is_none());
+}

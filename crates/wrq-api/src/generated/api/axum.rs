@@ -7897,6 +7897,8 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
             crate::types::RunError,
             crate::types::RunPaused,
             crate::types::StoredPause,
+            crate::types::FleetHostVersion,
+            crate::types::RestartStatus,
             crate::types::UpdateRequest,
             crate::types::UpdateReply,
             crate::types::ClientCapabilities,

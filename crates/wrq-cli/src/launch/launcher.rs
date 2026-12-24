@@ -124,6 +124,11 @@ fn candidates(root: &Path) -> Result<Vec<(String, PathBuf, u32)>> {
     Ok(found)
 }
 
+/// Whether the state directory currently contains at least one runnable volume version.
+pub(crate) fn has_volume_candidates(root: &Path) -> bool {
+    candidates(root).is_ok_and(|list| !list.is_empty())
+}
+
 /// Start and supervise a volume version or the image service.
 pub(crate) fn launch(root: &Path, args: impl IntoIterator<Item = OsString>) -> Option<u8> {
     // A live version switch has already selected the executable and handed over its socket.

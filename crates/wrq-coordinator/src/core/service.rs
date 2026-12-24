@@ -772,10 +772,8 @@ pub(crate) fn serve_inner_with_poll(
                 coordinator.reload_on_signal();
             }
         });
-        if let Some(http) = &mut http {
-            http.poll_bounded(&mut coordinator)?;
-            http.poll_update(&mut coordinator, &runner);
-            timing.add_requests(http.take_request_costs());
+        if poll_combined_http(&mut http, &mut coordinator, &runner, shutdown, &mut timing)? {
+            break;
         }
         timing.mark("reload_and_http");
         timing.mark_request(poll_socket(
@@ -1147,6 +1145,22 @@ pub(crate) fn sqlite_maintenance_tick(
         timing.finish(0);
     }));
     *at = Instant::now();
+}
+
+fn poll_combined_http<S: Store>(
+    http: &mut Option<crate::http::HttpServer>,
+    coordinator: &mut Coordinator<S>,
+    runner: &wrq_runner::Runner,
+    shutdown: &AtomicBool,
+    timing: &mut PassTiming,
+) -> Result<bool> {
+    if let Some(http) = http {
+        http.poll_bounded(coordinator)?;
+        http.poll_update(coordinator, runner);
+        http.poll_fleet_restart(coordinator, None, shutdown);
+        timing.add_requests(http.take_request_costs());
+    }
+    Ok(shutdown.load(Ordering::Relaxed))
 }
 
 #[expect(
