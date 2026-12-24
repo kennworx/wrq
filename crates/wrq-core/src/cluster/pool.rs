@@ -1189,6 +1189,79 @@ impl Pool {
         released
     }
 
+    /// Return direct container jobs whose image readiness is done on a pinned host back to
+    /// placement when their pinned host cannot admit them right now and another eligible up
+    /// host can. Active image builds (`!image_ready`), held jobs, model pins, and CI pins stay
+    /// pinned. Hosts are simulated in priority order so a free host with room for one job only
+    /// unpins one blocked job at a time.
+    pub fn clear_blocked_build_hosts(
+        &mut self,
+        image_ready: impl Fn(&JobId) -> bool,
+        eligible: impl Fn(&JobId, &str) -> bool,
+    ) -> Vec<JobId> {
+        if self.queue_hold().is_some() {
+            return Vec::new();
+        }
+        let mut simulated: BTreeMap<String, Ledger> = self
+            .hosts
+            .values()
+            .filter(|host| host.available && !self.draining.contains(&host.name))
+            .map(|host| (host.name.clone(), host.ledger.clone()))
+            .collect();
+        let order: Vec<JobId> = Self::ordered(&self.waiting, &self.first, &self.critical)
+            .into_iter()
+            .map(|job| job.request.id.clone())
+            .collect();
+        let mut released = Vec::new();
+        for id in order {
+            let Some(job) = self.waiting.iter_mut().find(|job| job.request.id == id) else {
+                continue;
+            };
+            if job.request.kind != JobKind::Container
+                || job.ci
+                || self.held.contains(&id)
+                || !image_ready(&id)
+            {
+                continue;
+            }
+            let Some(pinned) = job.pinned.as_deref() else {
+                continue;
+            };
+            let first = self.first.contains(&id);
+            let critical = self.critical.contains(&id);
+            if self.hosts.get(pinned).is_some_and(|host| {
+                host.eligible(job)
+                    && eligible(&id, pinned)
+                    && simulated.get(pinned).is_some_and(|ledger| {
+                        Self::try_admit(ledger, job, first, critical).is_some()
+                    })
+            }) {
+                continue;
+            }
+            let mut unpinned = job.clone();
+            unpinned.pinned = None;
+            let chosen = self.hosts.values().find_map(|host| {
+                if host.name == pinned || !host.eligible(&unpinned) || !eligible(&id, &host.name) {
+                    return None;
+                }
+                let next = Self::try_admit(simulated.get(&host.name)?, &unpinned, first, critical)?;
+                Some((host.name.clone(), next))
+            });
+            if let Some((target, next_ledger)) = chosen {
+                simulated.insert(target, next_ledger);
+                job.pinned = None;
+                released.push(id);
+            }
+        }
+        released
+    }
+
+    fn try_admit(ledger: &Ledger, job: &PoolJob, first: bool, critical: bool) -> Option<Ledger> {
+        let mut copy = ledger.clone();
+        let _fit = job.submit_to(&mut copy, first, critical);
+        copy.admit_next().map(|_| copy)
+    }
+
     fn select(
         &mut self,
         ready: impl Fn(&JobId) -> bool,

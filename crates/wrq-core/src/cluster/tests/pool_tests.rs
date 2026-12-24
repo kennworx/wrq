@@ -1921,3 +1921,94 @@ fn draining_host_receives_no_placements_even_when_answering_and_tracks_active_wo
     assert!(!pool.finish(&JobId::new("after-cancel")));
     assert!(!pool.host_has_active_work("a"));
 }
+
+#[test]
+fn clear_blocked_build_hosts_unpins_ready_container_when_another_host_can_admit() {
+    let mut pool = Pool::new(vec![host("a", "linux/amd64"), host("b", "linux/amd64")], 0).unwrap();
+    // An unpinned job and a pinned job whose own host CAN admit it are untouched.
+    pool.submit(job("unpinned", 2)).unwrap();
+    let mut fits_pinned = job("fits-a", 2);
+    fits_pinned.pinned = Some("a".into());
+    let fits_id = fits_pinned.request.id.clone();
+    pool.submit(fits_pinned).unwrap();
+    assert!(pool
+        .clear_blocked_build_hosts(|_| true, |_, _| true)
+        .is_empty());
+    assert_eq!(pool.pinned_host(&fits_id), Some("a"));
+    assert!(pool.withdraw(&JobId::new("unpinned")));
+    assert!(pool.withdraw(&fits_id));
+
+    // Fill host `a` with a running job so it cannot admit another 2-CPU job.
+    let mut blocker = job("blocker", 2);
+    blocker.pinned = Some("a".into());
+    pool.submit(blocker).unwrap();
+    assert_eq!(pool.admit_next(|_| true).unwrap().host, "a");
+
+    // Two direct container jobs pinned to full `a` (host `b` only has room for one 2-CPU job).
+    let mut stuck1 = job("stuck-1", 2);
+    stuck1.pinned = Some("a".into());
+    let stuck1_id = stuck1.request.id.clone();
+    pool.submit(stuck1).unwrap();
+    let mut stuck2 = job("stuck-2", 2);
+    stuck2.pinned = Some("a".into());
+    let stuck2_id = stuck2.request.id.clone();
+    pool.submit(stuck2).unwrap();
+
+    // Per-job hold stays pinned even when ready.
+    let mut held_job = job("held-job", 2);
+    held_job.pinned = Some("a".into());
+    let held_job_id = held_job.request.id.clone();
+    pool.submit(held_job).unwrap();
+    assert!(pool.hold(&held_job_id));
+
+    // While image is still building (`image_ready == false`), nothing unpins.
+    assert!(pool
+        .clear_blocked_build_hosts(|_| false, |_, _| true)
+        .is_empty());
+    assert_eq!(pool.pinned_host(&stuck1_id), Some("a"));
+
+    // Coordinator eligibility (`eligible == false` on `b`) prevents unpinning.
+    assert!(pool
+        .clear_blocked_build_hosts(|_| true, |_, h| h != "b")
+        .is_empty());
+    assert_eq!(pool.pinned_host(&stuck1_id), Some("a"));
+
+    // Model and CI pins never move even when `a` is full and `b` is free.
+    let mut ci = job("ci", 2);
+    ci.ci = true;
+    ci.pinned = Some("a".into());
+    let ci_id = ci.request.id.clone();
+    pool.submit(ci).unwrap();
+    let model = tla("model", Some("a"));
+    let model_id = model.request.id.clone();
+    pool.submit(model).unwrap();
+
+    // Once ready, only `stuck-1` unpins (host `b` only has room for one 2-CPU job, no stampede).
+    let released = pool.clear_blocked_build_hosts(|_| true, |_, _| true);
+    assert_eq!(released, vec![stuck1_id.clone()]);
+    assert_eq!(pool.pinned_host(&stuck1_id), None);
+    assert_eq!(pool.pinned_host(&stuck2_id), Some("a"));
+    assert_eq!(pool.pinned_host(&held_job_id), Some("a"));
+    assert_eq!(pool.pinned_host(&ci_id), Some("a"));
+    assert_eq!(pool.pinned_host(&model_id), Some("a"));
+    let admitted = pool.admit_next(|_| true).unwrap();
+    assert_eq!(admitted.host, "b");
+    assert_eq!(admitted.admission.id, stuck1_id);
+
+    // Now both `a` and `b` are full: `stuck-2` stays pinned (`other_can_admit == false`).
+    assert!(pool
+        .clear_blocked_build_hosts(|_| true, |_, _| true)
+        .is_empty());
+    assert_eq!(pool.pinned_host(&stuck2_id), Some("a"));
+
+    // When the queue is held, nothing is unpinned even if `b` frees up.
+    assert!(pool.finish(&stuck1_id));
+    pool.hold_queue(crate::QueueHold {
+        reason: "test".into(),
+        since_ms: 1,
+    });
+    assert!(pool
+        .clear_blocked_build_hosts(|_| true, |_, _| true)
+        .is_empty());
+    assert_eq!(pool.pinned_host(&stuck2_id), Some("a"));
+}

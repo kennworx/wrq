@@ -2137,8 +2137,31 @@ fn refresh_images<S: Store>(
         now,
     )?;
     coordinator.contact_tick(now)?;
+    let ready_images: std::collections::BTreeSet<wrq_core::JobId> = coordinator
+        .state
+        .jobs
+        .values()
+        .filter(|job| {
+            job.phase == wrq_runner::Phase::Queued
+                && coordinator.image_checks.has_prepared_images(&job.id)
+        })
+        .map(|job| wrq_core::JobId::new(&job.id))
+        .collect();
+    let jobs = &coordinator.state.jobs;
+    let fence = &coordinator.pool_fence;
     let pool = coordinator.state.pool.as_mut().context("missing pool")?;
-    let released = pool.clear_unavailable_build_hosts();
+    let mut released = pool.clear_unavailable_build_hosts();
+    released.extend(pool.clear_blocked_build_hosts(
+        |id| ready_images.contains(id),
+        |id, host| {
+            jobs.get(&id.to_string())
+                .is_some_and(|job| !job.placement_successor && fence.allows(job, host))
+        },
+    ));
+    if !released.is_empty() {
+        coordinator.unsaved = true;
+        coordinator.urgent_unsaved = true;
+    }
     for id in &released {
         let id = id.to_string();
         coordinator.image_checks.release_placement(&id);
