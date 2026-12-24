@@ -12,7 +12,7 @@ case "$*" in
     jq -n --arg root "$TEST_ROOT" '{"github:nextest-rs/nextest":[{"version":"1","active":true,"install_path":($root+"/mise/data/installs/github-nextest-rs-nextest/1")}],"github:taiki-e/cargo-llvm-cov":[{"version":"1","active":true,"install_path":($root+"/mise/data/installs/github-taiki-e-cargo-llvm-cov/1")}],"github:minikin/cargo-crap":[{"version":"1","active":true,"install_path":($root+"/mise/data/installs/github-minikin-cargo-crap/1")}],"github:mozilla/sccache":[{"version":"1","active":true,"install_path":($root+"/mise/data/installs/github-mozilla-sccache/1")}],"github:casey/just":[{"version":"1","active":true,"install_path":($root+"/mise/data/installs/github-casey-just/1")}]}';;
   'install --locked'|'install --locked github:casey/just@1'|'install --locked github:taiki-e/cargo-llvm-cov@1'|'install github:'*)
     if [[ $2 != --locked ]]; then set -- install --locked "$2"; fi
-    flock -n "$TEST_VOLUME/.install.lock" true && { echo 'install lock missing' >&2; exit 1; }
+    flock -n "$TEST_VOLUME/projects/${WRQ_TOOLS_PROJECT-default}/.install.lock" true && { echo 'install lock missing' >&2; exit 1; }
     printf '%s\n' "${3:-all}" >> "$TEST_PROJECT/installs"
     if [[ ${3:-} == '' && -f $TEST_PROJECT/installed ]]; then exit 0; fi
     if [[ ${3:-} != '' && -f $TEST_PROJECT/fail ]]; then exit 1; fi

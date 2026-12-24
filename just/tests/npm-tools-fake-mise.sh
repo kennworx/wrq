@@ -9,7 +9,7 @@ case "$*" in
   'ls --json') jq -n --arg r "$TEST_ROOT/mise/data/installs" '{node:[{"version":"22.23.5","active":true,"install_path":($r+"/node/22.23.5")}],"npm:@fission-ai/openspec":[{"version":"1.3.1","active":true,"install_path":($r+"/npm-fission-ai-openspec/1.3.1")}],"npm:@typespec/compiler":[{"version":"1.18.0","active":true,"install_path":($r+"/npm-typespec-compiler/1.18.0")}],"npm:@typespec/http":[{"version":"1.18.0","active":true,"install_path":($r+"/npm-typespec-http/1.18.0")}],"npm:@martynovs/typespec-rust-api":[{"version":"0.2.0","active":true,"install_path":($r+"/npm-martynovs-typespec-rust-api/0.2.0")}]}';;
   'install --locked'|'install --locked '*|'install '*)
     if [[ $2 != --locked ]]; then set -- install --locked "$2"; fi
-    flock -n "$TEST_VOLUME/.install.lock" true && { echo 'install lock missing' >&2; exit 1; }
+    flock -n "$TEST_VOLUME/projects/${WRQ_TOOLS_PROJECT-default}/.install.lock" true && { echo 'install lock missing' >&2; exit 1; }
     printf '%s\n' "${3:-all}" >> "$TEST_PROJECT/installs"
     if [[ ${3:-} == '' && -f $TEST_PROJECT/installed ]]; then exit 0; fi
     [[ ! -f $TEST_PROJECT/fail ]] || exit 1

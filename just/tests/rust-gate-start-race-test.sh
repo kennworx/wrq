@@ -76,7 +76,7 @@ cat > "$work/bin/just" <<'JUST'
 set -eu
 # The recipe itself must not keep the install lock.
 [[ ${ACTIVATED_FIXTURE:-} == $'path\nwith newline' ]]
-if [[ $RACE_MODE == probe ]]; then flock -n "$TEST_VOLUME/.install.lock" true; fi
+if [[ $RACE_MODE == probe ]]; then flock -n "$TEST_VOLUME/projects/${WRQ_TOOLS_PROJECT-default}/.install.lock" true; fi
 test -x "$TEST_ROOT/mise/data/installs/rust/1.99.1/bin/cargo"
 JUST
 chmod +x "$work/bin/"*

@@ -54,6 +54,7 @@ check_one() {
         peer-steal) traces=9 ;;
         pool-load-freeze) traces=1 ;;
         switch-migration) traces=6 ;;
+        tools-install-lock) traces=5 ;;
     esac
     if (( traces > 0 )); then
         printf 'Checking directed traces in %s\n' "$model"

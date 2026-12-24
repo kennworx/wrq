@@ -576,17 +576,28 @@ warm() {
 if [[ ${1:-} == --heal-only && ! -f $MISE_DATA_DIR/installs/rust/.wrq-manifest ]]; then
     exit 0
 fi
+lock_timeout=${WRQ_TOOLS_LOCK_TIMEOUT_SECS:-300}
+if [[ ! $lock_timeout =~ ^[1-9][0-9]*$ ]]; then
+    echo 'wrq-tools-install: invalid WRQ_TOOLS_LOCK_TIMEOUT_SECS' >&2; exit 64
+fi
+install_timeout=${WRQ_TOOLS_INSTALL_TIMEOUT_SECS:-300}
+if [[ ! $install_timeout =~ ^[1-9][0-9]*$ ]]; then
+    echo 'wrq-tools-install: invalid WRQ_TOOLS_INSTALL_TIMEOUT_SECS' >&2; exit 64
+fi
 mkdir -p "$namespace"
-exec 9>>"$root/.install.lock"
+exec 9>>"$namespace/.install.lock"
 if ! flock -n 9; then
     if [[ ${1:-} == --exec ]]; then
         echo 'wrq-tools-install: waiting for install lock before mise exec' >&2
     else
         echo 'wrq-tools-install: waiting for install lock'
     fi
-    flock 9
+    if ! flock -w "$lock_timeout" 9; then
+        printf 'wrq-tools-install: timed out after %ss waiting for install lock (%s)\n' "$lock_timeout" "$project" >&2
+        exit 75
+    fi
 fi
-# Never unlink the lock: legacy images and all namespaces share its inode.
+# Never unlink the lock: concurrent jobs in this namespace share its inode.
 rust_parent="$MISE_DATA_DIR/installs/rust"
 # A selected namespace is cold-installed, not seeded with another tree's links.
 check_rust_link() {
@@ -675,6 +686,13 @@ restore_rust_links() {
         exit 70
     fi
 }
+run_with_install_timeout() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout --signal=TERM --kill-after=15 "$install_timeout" "$@"
+    else
+        "$@"
+    fi
+}
 # Each invocation snapshots entries independently, including in command substitutions.
 guarded_mise() (
     local rust_parent="$MISE_DATA_DIR/installs/rust"
@@ -683,7 +701,11 @@ guarded_mise() (
     trap 'status=$?; trap - EXIT; restore_rust_entries || { (( status != 0 )) || status=70; }; exit "$status"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    command mise "$@"
+    if [[ ${1:-} == install ]]; then
+        run_with_install_timeout mise "$@"
+    else
+        command mise "$@"
+    fi
 )
 
 if [[ ${1:-} == --exec ]]; then
@@ -912,7 +934,7 @@ while IFS=$'\t' read -r tool version; do
     if (( ! present )); then
         install_locked cold "$tool@$version"
         if [[ $tool@$version == rust@nightly-2026-11-23 ]]; then
-            "$CARGO_HOME/bin/rustup" component add --toolchain "$version-$rust_host" rustfmt || {
+            run_with_install_timeout "$CARGO_HOME/bin/rustup" component add --toolchain "$version-$rust_host" rustfmt || {
                 rust_failure "$version" rustfmt 'could not add component after cold install'; exit 70;
             }
         fi

@@ -536,11 +536,11 @@ _Avoid_: CI image (the name of the retired `wrq-ci` image, which held wrq's tool
 The generic job image named by `localhost/wrq-job:selected`. Promotion and rollback set it before moving `current`; the runner uses it to restore a missing `current`.
 
 **Tools volume**:
-The Docker volume `wrq-tools` of a host, mounted at `/opt/wrq/tools` into CI job containers. It holds each project's installed tools and mise state in a **Tools namespace**, plus shared downloads, the install lock and any legacy data. The whole volume is shared read-write, created and labelled `wrq.persistent=true` by wrq and removed only by the owner. Defined once in `wrq-core`; a Forgejo one-job gets it through `container.options` and a `wrq run` job that declares `tools = true` through its compose override. Not the shared `cargo-registry` and `sccache` volumes, which are other tenants'.
+The Docker volume `wrq-tools` of a host, mounted at `/opt/wrq/tools` into CI job containers. It holds each project's installed tools, mise state and per-namespace install lock in a **Tools namespace**, plus shared downloads and any legacy data. The whole volume is shared read-write, created and labelled `wrq.persistent=true` by wrq and removed only by the owner. Defined once in `wrq-core`; a Forgejo one-job gets it through `container.options` and a `wrq run` job that declares `tools = true` through its compose override. Not the shared `cargo-registry` and `sccache` volumes, which are other tenants'.
 _Avoid_: Cache volume, tool cache
 
 **Install script**:
-`wrq-tools-install`, shipped in the generic job image and called inside `wrq-tools-exec` from the directory of the project's `mise.toml` and `mise.lock`. It validates the selected **Tools namespace**, verifies its completion records and installs into it under one `flock` shared by all projects. It counts a version installed only when mise finds it complete.
+`wrq-tools-install`, shipped in the generic job image and called inside `wrq-tools-exec` from the directory of the project's `mise.toml` and `mise.lock`. It validates the selected **Tools namespace**, verifies its completion records and installs into it under that namespace's `flock` with bounded lock-wait and install timeouts. It counts a version installed only when mise finds it complete.
 
 **Tools namespace**:
 One project's mise state, Rust homes and completion records under `/opt/wrq/tools/projects/<project>`, selected by `WRQ_TOOLS_PROJECT`. Unset selects `default`, a shared compatibility namespace. The older root layout and shared download directories stay in place. This is a convention for trusted jobs, not a security boundary.

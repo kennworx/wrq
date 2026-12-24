@@ -36,6 +36,10 @@ refuses env WRQ_TOOLS_PROJECT=wrq CARGO_HOME="$work/tools/cargo" wrq-tools-exec 
 refuses env WRQ_TOOLS_PROJECT=wrq PATH="$work/tools/projects/ruex/cargo/bin:$PATH" wrq-tools-exec true
 refuses env WRQ_TOOLS_PROJECT=wrq TEST_MISE_OVERRIDE=CARGO_HOME wrq-tools-install
 refuses env WRQ_TOOLS_PROJECT=wrq TEST_MISE_OVERRIDE=PATH wrq-tools-exec true
+for bad_timeout in 0 -1 abc 01; do
+    refuses env WRQ_TOOLS_PROJECT=wrq WRQ_TOOLS_LOCK_TIMEOUT_SECS="$bad_timeout" wrq-tools-install
+    refuses env WRQ_TOOLS_PROJECT=wrq WRQ_TOOLS_INSTALL_TIMEOUT_SECS="$bad_timeout" wrq-tools-install
+done
 ln -s "$work/tools/mise" "$work/tools/projects/default/mise"
 refuses wrq-tools-exec true
 rm "$work/tools/projects/default/mise"
@@ -60,7 +64,7 @@ touch "$wrq/mise/data/installs/rust/.staged-99999999-incomplete/"{.lock,.wrq-inc
 touch -t 200001010000 "$wrq/mise/data/installs/rust/.staged-99999999-incomplete"{,/.lock,/.wrq-incomplete}
 ln -s "$wrq/mise/data/installs/rust/.staged-99999999-incomplete" "$wrq/mise/data/installs/rust/referenced"
 printf untouched > "$wrq/sentinel"
-# Pause the ruex cold install inside fake mise, with the volume lock still held.
+# Pause the ruex cold install inside fake mise, with the ruex namespace lock still held.
 # The active wrq reader must exercise its public mise/Cargo path before release.
 pids=()
 mkfifo "$work/ready" "$work/wrq-go" "$work/ruex-go" "$work/install-go"
@@ -104,8 +108,19 @@ TEST_PAUSE_COMPONENT_INSTALL=1 run ruex wrq-tools-install &
 installer=$!
 pids+=("$installer")
 expect_ready installing
-if flock -n "$TEST_VOLUME/.install.lock" true; then
-    echo 'ruex install did not hold the volume lock' >&2
+if flock -n "$ruex/.install.lock" true; then
+    echo 'ruex install did not hold its namespace lock' >&2
+    exit 1
+fi
+if ! flock -n "$wrq/.install.lock" true; then
+    echo 'ruex install blocked unrelated wrq namespace lock' >&2
+    exit 1
+fi
+lock_timeout_status=0
+WRQ_TOOLS_LOCK_TIMEOUT_SECS=1 run ruex wrq-tools-install >"$work/lock-timeout.log" 2>&1 || lock_timeout_status=$?
+if [[ $lock_timeout_status != 75 ]] || ! grep -Fq 'timed out after 1s waiting for install lock (ruex)' "$work/lock-timeout.log"; then
+    echo "expected lock timeout exit 75, got $lock_timeout_status" >&2
+    cat "$work/lock-timeout.log" >&2
     exit 1
 fi
 printf 'probe\n' >&8
@@ -149,3 +164,13 @@ WRQ_TOOLS_MAX_BYTES=65536 run capped wrq-tools-install > "$work/cap.log" 2>&1 ||
 test "$status" = 75
 grep -F 'above cap' "$work/cap.log"
 test ! -e "$work/capped/installs"
+# A stalled mise install is terminated after WRQ_TOOLS_INSTALL_TIMEOUT_SECS and releases the lock.
+if command -v timeout >/dev/null 2>&1; then
+    mkdir "$work/stalled"
+    cp "$work/wrq/mise.lock" "$work/stalled/"
+    stall_status=0
+    WRQ_TOOLS_INSTALL_TIMEOUT_SECS=1 TEST_PAUSE_COMPONENT_INSTALL=1 run stalled wrq-tools-install > "$work/stalled.log" 2>&1 || stall_status=$?
+    test "$stall_status" = 70
+    grep -F 'exit 124' "$work/stalled.log" >/dev/null
+    flock -n "$TEST_VOLUME/projects/stalled/.install.lock" true
+fi

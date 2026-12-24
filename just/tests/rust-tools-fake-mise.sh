@@ -21,7 +21,7 @@ case "$*" in
     if [[ -f $TEST_PROJECT/cold-once ]]; then rm "$TEST_PROJECT/cold-once"; exit 1; fi
     test -f "$TEST_PROJECT/installed" && test ! -f "$TEST_PROJECT/force-cold" && { test ! -f "$TEST_PROJECT/with-node" || test -f "$TEST_PROJECT/node-installed"; } ;;
   'exec -- cargo --version')
-    if [[ ${REQUIRE_PROBE_LOCK:-0} == 1 ]] && flock -n "$TEST_VOLUME/.install.lock" true; then echo 'probe lock missing' >&2; exit 1; fi
+    if [[ ${REQUIRE_PROBE_LOCK:-0} == 1 ]] && flock -n "$TEST_VOLUME/projects/${WRQ_TOOLS_PROJECT-default}/.install.lock" true; then echo 'probe lock missing' >&2; exit 1; fi
     [[ ! -f $TEST_PROJECT/broken-exec ]] || { echo 'cargo execution diagnostic' >&2; exit 42; }
     test -x "$cargo_bin/cargo" || { echo 'cargo not found by mise' >&2; exit 127; }
     PATH="$cargo_bin:$PATH" TEST_MISE_EXEC=1 cargo --version ;;
@@ -80,7 +80,7 @@ case "$*" in
     chmod +x "$dir/bin/"*
     printf '%s\n' "$2" >> "$TEST_PROJECT/installs" ;;
   'install --locked'|'install --locked rust@1.99.1'|'install rust@1.99.1')
-    flock -n "$TEST_VOLUME/.install.lock" true && { echo 'install lock missing' >&2; exit 1; }
+    flock -n "$TEST_VOLUME/projects/${WRQ_TOOLS_PROJECT-default}/.install.lock" true && { echo 'install lock missing' >&2; exit 1; }
     if [[ -f $TEST_PROJECT/list-failures ]]; then cp "$TEST_PROJECT/list-failures" "$TEST_PROJECT/failures-at-install"; fi
     if [[ $* == 'install rust@1.99.1' ]]; then printf '%s\n' rust@1.99.1 >> "$TEST_PROJECT/installs"; else printf '%s\n' "${3:-all}" >> "$TEST_PROJECT/installs"; fi
     if [[ -f $TEST_PROJECT/with-node && ${3:-} == '' ]]; then touch "$TEST_PROJECT/rust-modified"; fi

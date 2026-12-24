@@ -52,7 +52,7 @@ awk -v entry="$entry" '
 if (( missing )); then echo 'locked Rust disappeared during reinstall' >&2; exit 1; fi
 printf 'a_job_starting_during_a_reinstall_never_sees_the_locked_tool_missing passed\n'
 # Change the entry while the second installer waits; its warm check must run after flock.
-exec 8>"$TEST_VOLUME/.install.lock"
+exec 8>"$TEST_VOLUME/projects/${WRQ_TOOLS_PROJECT-default}/.install.lock"
 flock 8
 bash "$work/installer" > "$work/waiter.log" 2>&1 & second=$!
 for ((i=0; i<200; i++)); do

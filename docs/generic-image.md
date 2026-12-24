@@ -21,8 +21,8 @@ alias, shared-volume, cold/warm and job-result checks.
 when the Forgejo smoke workflow uses the generic image; that workflow still needs
 the owner's runner registration and secrets (task 3.2).
 
-A single volume lock serialises installs and completion-record verification, including on a warm
-run. The fixed download allowlist covers `npm:playwright-core` Chromium and
+A per-namespace lock (`/opt/wrq/tools/projects/<project>/.install.lock`) serialises installs and completion-record verification within each project, including on a warm
+run, with bounded lock-wait and install timeouts so one stalled download cannot block unrelated projects or hang indefinitely. The fixed download allowlist covers `npm:playwright-core` Chromium and
 `npm:@informalsystems/quint`'s Rust evaluator, and wrq's prebuilt GitHub releases of
 cargo-nextest, cargo-llvm-cov, cargo-crap, sccache and just, plus every locked Rust toolchain.
 The `nightly-2026-11-23` pin also requires rustfmt for ruex's `contract-write`. The allowlist also covers the pinned

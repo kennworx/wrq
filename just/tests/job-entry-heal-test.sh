@@ -22,9 +22,9 @@ REMOVE_AFTER_MISE=1 cargo_job > "$work/missing.log" 2>&1
 grep -F 'healed Rust directory entry 1.99.1' "$work/missing.log" >/dev/null
 grep -F 'cargo ran: metadata --locked' "$work/missing.log" >/dev/null
 before=$(stat -c '%i %Y' "$parent/1.99.1")
-printf 'preserve lock contents' > "$work/tools/.install.lock"
+printf 'preserve lock contents' > "$work/tools/projects/default/.install.lock"
 cargo_job > "$work/healthy.log" 2>&1
-[[ $(stat -c '%i %Y' "$parent/1.99.1") == "$before" && $(<"$work/tools/.install.lock") == 'preserve lock contents' ]]
+[[ $(stat -c '%i %Y' "$parent/1.99.1") == "$before" && $(<"$work/tools/projects/default/.install.lock") == 'preserve lock contents' ]]
 ! grep -F 'healed Rust' "$work/healthy.log"
 rm "$parent/.wrq-manifest" "$parent/latest"
 wrq-tools-exec bash -c 'printf "job ran\n"' > "$work/no-manifest.log" 2>&1

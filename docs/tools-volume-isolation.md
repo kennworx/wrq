@@ -29,8 +29,7 @@ The wrapper prepends the selected cargo's `bin` to `PATH` unless it is already f
 The installer validates the selection again. Rust entries point to that namespace's
 cargo proxies; Rust staging stays in the namespace's mise data. Conflicting variables,
 mise `[env]` settings and paths that link out of the namespace are not supported.
-Browser, Quint, npm and bun download paths stay shared, as does the single
-`/opt/wrq/tools/.install.lock` used for installs and verification.
+Browser, Quint, npm and bun download paths stay shared; each namespace serialises its own installs and verification under `/opt/wrq/tools/projects/<project>/.install.lock` with bounded lock-wait (`WRQ_TOOLS_LOCK_TIMEOUT_SECS`) and install (`WRQ_TOOLS_INSTALL_TIMEOUT_SECS`) timeouts.
 
 Run the wrapper in **each independent tool-using shell**. For example, run the first
 line in one Forgejo step and the second in another, each from the directory containing

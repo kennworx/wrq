@@ -17,7 +17,7 @@ host=x86_64-unknown-linux-gnu
 base="$TEST_ROOT/rustup/toolchains/$nightly-$host"
 parent="$TEST_ROOT/mise/data/installs/rust"
 printf '[[tools.rust]]\nversion = "%s"\n[tools.rust.options]\ncomponents = "miri,rust-src"\nprofile = "minimal"\n' "$nightly" >> mise.lock
-printf '%s\n' '#!/usr/bin/env bash' 'set -eu' '[[ $* == "component add --toolchain nightly-2026-11-23-x86_64-unknown-linux-gnu rustfmt" ]]' 'if flock -n "$TEST_VOLUME/.install.lock" true; then exit 1; fi' 'bin="$TEST_ROOT/rustup/toolchains/$4/bin"' 'printf "#!/bin/sh\necho \"rustfmt 1.10.0-nightly (137d1d4945 2026-11-22)\"\n" > "$bin/rustfmt"' 'cp "$bin/rustfmt" "$bin/cargo-fmt"' 'chmod +x "$bin/rustfmt" "$bin/cargo-fmt"' > add-component
+printf '%s\n' '#!/usr/bin/env bash' 'set -eu' '[[ $* == "component add --toolchain nightly-2026-11-23-x86_64-unknown-linux-gnu rustfmt" ]]' 'if flock -n "$TEST_ROOT/.install.lock" true; then exit 1; fi' 'bin="$TEST_ROOT/rustup/toolchains/$4/bin"' 'printf "#!/bin/sh\necho \"rustfmt 1.10.0-nightly (137d1d4945 2026-11-22)\"\n" > "$bin/rustfmt"' 'cp "$bin/rustfmt" "$bin/cargo-fmt"' 'chmod +x "$bin/rustfmt" "$bin/cargo-fmt"' > add-component
 chmod +x add-component
 bash "$work/installer" || { echo 'cold nightly install failed' >&2; exit 1; }
 [[ -f $TEST_ROOT/.wrq-complete/rust-rustfmt-$nightly ]]
