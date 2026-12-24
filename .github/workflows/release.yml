@@ -44,16 +44,8 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-latest
-            include_server: true
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
-            include_server: true
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-            include_server: false
-          - target: x86_64-apple-darwin
-            runner: macos-latest
-            include_server: false
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -71,7 +63,6 @@ jobs:
             cargo build --release -p wrq-cli --bin wrq --target "${{ matrix.target }}" --locked
 
       - name: Build wrqd server (Linux)
-        if: matrix.include_server
         env:
           WRQ_BUILD_COMMIT: ${{ github.sha }}
         run: |
@@ -79,7 +70,6 @@ jobs:
             cargo build --release -p wrq-cli --bin wrqd --target "${{ matrix.target }}" --locked
 
       - name: Download web UI bundle (Linux)
-        if: matrix.include_server
         uses: actions/download-artifact@v4
         with:
           name: ui-dist
@@ -90,11 +80,9 @@ jobs:
           mkdir -p dist
           tag="${GITHUB_REF_NAME}"
           tar -C "target/${{ matrix.target }}/release" -czf "dist/wrq-${tag}-${{ matrix.target }}.tar.gz" wrq
-          if [ "${{ matrix.include_server }}" = "true" ]; then
-            cp "target/${{ matrix.target }}/release/wrq" stage-server/wrq
-            cp "target/${{ matrix.target }}/release/wrqd" stage-server/wrqd
-            tar -C stage-server -czf "dist/wrqd-${tag}-${{ matrix.target }}.tar.gz" wrq wrqd ui
-          fi
+          cp "target/${{ matrix.target }}/release/wrq" stage-server/wrq
+          cp "target/${{ matrix.target }}/release/wrqd" stage-server/wrqd
+          tar -C stage-server -czf "dist/wrqd-${tag}-${{ matrix.target }}.tar.gz" wrq wrqd ui
 
       - uses: actions/upload-artifact@v4
         with:
@@ -103,9 +91,39 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust targets
+        run: |
+          rustup show active-toolchain || true
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build wrq client (macOS arm64 + x86_64)
+        env:
+          WRQ_BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          suffix="-${WRQ_BUILD_COMMIT:0:7}"
+          mkdir -p dist
+          tag="${GITHUB_REF_NAME}"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            WRQ_BUILD_VERSION_SUFFIX="$suffix" \
+              cargo build --release -p wrq-cli --bin wrq --target "$target" --locked
+            tar -C "target/${target}/release" -czf "dist/wrq-${tag}-${target}.tar.gz" wrq
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
