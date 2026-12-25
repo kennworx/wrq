@@ -227,13 +227,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download and verify pinned TLA+ jars
-        run: |
-          mkdir -p jars
-          curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o jars/tla2tools.jar
-          curl -fsSL https://github.com/tlaplus/CommunityModules/releases/download/202612160103/CommunityModules-deps.jar -o jars/CommunityModules-deps.jar
-          (cd jars && sha256sum -c ../docker.compose/jars.sha256)
-
       - uses: docker/setup-buildx-action@v3
 
       - uses: docker/login-action@v3
@@ -241,6 +234,25 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download and verify pinned TLA+ jars
+        run: |
+          mkdir -p jars
+          curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o jars/tla2tools.jar || true
+          curl -fsSL https://github.com/tlaplus/CommunityModules/releases/download/202612160103/CommunityModules-deps.jar -o jars/CommunityModules-deps.jar || true
+          if ! (cd jars && sha256sum -c ../docker.compose/jars.sha256); then
+            # Upstream v1.8.0 is a rolling tag; fall back to the pinned jars already published in our image.
+            repo="${GITHUB_REPOSITORY,,}"
+            tag="$(tr -d '[:space:]' < docker.compose/model-check-image-tag)"
+            for jar in tla2tools.jar CommunityModules-deps.jar; do
+              expected="$(awk -v j="$jar" '$2 == j {print $1}' docker.compose/jars.sha256)"
+              actual="$(sha256sum "jars/$jar" 2>/dev/null | awk '{print $1}' || true)"
+              if [ "$actual" != "$expected" ]; then
+                docker run --rm --entrypoint cat "ghcr.io/${repo}-model-check:${tag}" "/opt/wrq/jars/$jar" > "jars/$jar"
+              fi
+            done
+            (cd jars && sha256sum -c ../docker.compose/jars.sha256)
+          fi
 
       - id: build
         uses: docker/build-push-action@v6
