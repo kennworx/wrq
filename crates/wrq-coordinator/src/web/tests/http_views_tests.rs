@@ -498,7 +498,7 @@ fn http_a_paused_job_carries_its_kind_and_text_and_a_cap_stop_its_facts() {
     assert!(job["next_steps"][2]
         .as_str()
         .unwrap()
-        .contains("--timeout 10m"));
+        .contains("--size medium"));
     let facts = &job["pause"]["tla"];
     assert_eq!(facts["cap_s"], job["cap_s"], "the cap the job stopped at");
     assert!(facts["running_s"].is_u64(), "the time it ran");

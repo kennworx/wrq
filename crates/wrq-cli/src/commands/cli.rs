@@ -527,21 +527,36 @@ pub struct ManagerArgs {
 /// Explicit TLA recovery; every recovery starts a new attempt on the checkpoint's host.
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum TlaCommand {
-    /// Put a paused TLA job first in the queue and recover its checkpoint.
+    /// Put a paused or OOM TLA/Quint job first in the queue and recover its checkpoint.
+    #[command(
+        after_help = "Run `wrq tla sizes` to see the server's configured small/medium/big limits.\n\n\
+                      Passing --size applies that size's CPUs, memory, and time cap unless\n\
+                      overridden by --timeout or --memory. A TLC checkpoint keeps its original\n\
+                      CPU count.\n\n\
+                      Only paused or OOM jobs with a kept checkpoint can be resumed; a running or\n\
+                      queued job cannot be resumed or have its cap changed in flight (pause or\n\
+                      cancel it first). Run from the owning worktree unless using --manager-credential."
+    )]
     Resume {
         /// Job content id.
         id: String,
-        /// New size, overriding the previous selection.
+        /// New size (small, medium, big); applies the server's CPUs, memory, and time cap.
         #[arg(long, value_parser = parse_size)]
         size: Option<wrq_core::Size>,
-        /// Running time cap, such as 30m or 2h.
+        /// Override the running time cap, such as 30m or 2h.
         #[arg(long)]
         timeout: Option<wrq_core::Timeout>,
-        /// Hard memory limit, such as 48g.
+        /// Override the hard memory limit, such as 48g.
         #[arg(long)]
         memory: Option<wrq_core::Memory>,
         #[command(flatten)]
         manager: ManagerArgs,
+    },
+    /// Show the server's configured TLA/Quint size limits (small, medium, big).
+    Sizes {
+        /// Output JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Stop a running TLA job at its next checkpoint; `resume` continues it.
     Pause {

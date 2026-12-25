@@ -33,7 +33,7 @@ const OLD = job({ id: "old", name: "old-model" }); // a coordinator from before 
 const CAP_GUIDANCE = [
   "Stopped at its 1800 s cap after 30m00s of running; the checkpoint is kept.",
   'Who: the job owner ("Alice"), from /w/one.',
-  "wrq tla resume capd --timeout 60m --size small",
+  "wrq tla resume capd --size medium",
   "If nobody acts: the job stays paused and keeps its checkpoint; logs may expire.",
 ];
 const FAILED_GUIDANCE = [
@@ -42,6 +42,11 @@ const FAILED_GUIDANCE = [
   "wrq cancel fail",
   CAP_GUIDANCE[3]!,
 ] as const;
+const controls = (j: Job) => (
+  <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <JobControls job={j} onChanged={() => {}} />
+  </QueryClientProvider>
+);
 const withGuidance = (base: Job, steps: readonly string[]): Job => ({ ...base, next_steps: [...steps] });
 
 const front = (jobs: Job[]) => (
@@ -83,7 +88,7 @@ test("a_failed_resume_shows_the_failure_owner_cancellation_and_smaller_run_but_n
   expect(shownGuidance(card)).toEqual(FAILED_GUIDANCE);
   expect(card.getByRole("button", { name: "Cancel" })).toBeTruthy();
   cleanup();
-  render(<JobControls job={failed} onChanged={() => {}} />);
+  render(controls(failed));
   expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
   expect(shownGuidance(screen)).toEqual(FAILED_GUIDANCE);
 });
@@ -97,6 +102,42 @@ test.each([
   expect(shownGuidance(card)).toEqual(lines);
   expect(card.getByLabelText("Timeout (minutes)")).toBeTruthy();
   expect(card.getByRole("button", { name: "Resume" })).toBeTruthy();
+});
+
+test("the displayed resume command stays in sync with the form inputs", async () => {
+  vi.spyOn(api, "config").mockResolvedValue({
+    hosts: [
+      {
+        host: "pve",
+        config: {
+          sizes: {
+            small: { cpus: 4, memory_mib: 15360, time_cap_secs: 300 },
+            medium: { cpus: 8, memory_mib: 30720, time_cap_secs: 1800 },
+            big: { cpus: 12, memory_mib: 71680, time_cap_secs: 10800 },
+          },
+        },
+      },
+    ],
+  } as never);
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <JobControls job={withGuidance(CAPPED, CAP_GUIDANCE)} onChanged={() => {}} />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByRole("option", { name: "medium (8 CPUs, 30 GiB, 30m00s)" })).toBeTruthy());
+  expect(screen.getByRole("option", { name: "big (12 CPUs, 70 GiB, 3h00m)" })).toBeTruthy();
+  expect(shownGuidance(screen)[2]).toBe("wrq tla resume capd --size medium");
+  fireEvent.change(screen.getByLabelText("Size"), { target: { value: "big" } });
+  expect(shownGuidance(screen)[2]).toBe("wrq tla resume capd --size big");
+  fireEvent.change(screen.getByLabelText("Timeout (minutes)"), { target: { value: "120" } });
+  fireEvent.change(screen.getByLabelText("Memory (GiB)"), { target: { value: "64" } });
+  expect(shownGuidance(screen)[2]).toBe("wrq tla resume capd --size big --timeout 120m --memory 64g");
+  fireEvent.change(screen.getByLabelText("Timeout (minutes)"), { target: { value: "1.5" } });
+  fireEvent.change(screen.getByLabelText("Memory (GiB)"), { target: { value: "1.5" } });
+  expect(shownGuidance(screen)[2]).toBe("wrq tla resume capd --size big --timeout 90s --memory 1536m");
+  fireEvent.change(screen.getByLabelText("Timeout (minutes)"), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText("Memory (GiB)"), { target: { value: "-5" } });
+  expect(shownGuidance(screen)[2]).toBe("wrq tla resume capd --size big");
 });
 
 test("a_cap_stop_shows_the_cap_the_time_it_ran_the_size_the_probe_and_the_estimate", () => {
@@ -114,7 +155,7 @@ test("a_custom_cap_stop_uses_the_enforced_cap_for_the_note_and_resume", () => {
   expect(within(screen.getByRole("region", { name: "At its cap" })).getByText("cap 1h00m · ran 1h00m · size big")).toBeTruthy();
   expect(resumeSuggestion(custom)).toEqual({ timeout: 120 });
   cleanup();
-  render(<JobControls job={custom} onChanged={() => {}} />);
+  render(controls(custom));
   expect((screen.getByLabelText("Timeout (minutes)") as HTMLInputElement).value).toBe("120");
 });
 
@@ -129,14 +170,14 @@ test("the_top_bar_counts_only_the_cap_stops_as_needing_a_decision", () => {
 
 test("a_cap_stops_resume_is_filled_in_with_the_next_size_and_a_pause_resumes_as_it_is", async () => {
   const control = vi.spyOn(api, "control").mockResolvedValue(undefined);
-  render(<JobControls job={CAPPED} onChanged={() => {}} />);
+  render(controls(CAPPED));
   expect((screen.getByLabelText("Size") as HTMLSelectElement).value).toBe("medium");
   expect((screen.getByLabelText("Timeout (minutes)") as HTMLInputElement).value).toBe("");
   fireEvent.click(screen.getByRole("button", { name: "Resume" }));
   await waitFor(() => expect(control).toHaveBeenCalledWith("capd", "resume", { size: "medium" }));
   cleanup();
   control.mockClear();
-  render(<JobControls job={REQUESTED} onChanged={() => {}} />);
+  render(controls(REQUESTED));
   expect((screen.getByLabelText("Size") as HTMLSelectElement).value).toBe("");
   fireEvent.click(screen.getByRole("button", { name: "Resume" }));
   await waitFor(() => expect(control).toHaveBeenCalledWith("asked", "resume", {}));
@@ -149,14 +190,20 @@ test("a_tlc_cap_stop_or_the_biggest_size_is_suggested_a_longer_cap_not_a_size", 
   expect(resumeSuggestion({ ...CAPPED, size: "medium" })).toEqual({ size: "big" });
   expect(resumeSuggestion({ ...CAPPED, pause: { kind: "cap", text: "t" } })).toEqual({ size: "medium" });
   expect(resumeSuggestion({ size: "big", checkpoint_workers: null, pause: { kind: "cap", text: "t" } })).toEqual({});
-  render(<JobControls job={tlc} onChanged={() => {}} />);
+  render(controls(tlc));
   expect(screen.queryByLabelText("Size")).toBeNull();
   expect((screen.getByLabelText("Timeout (minutes)") as HTMLInputElement).value).toBe("60");
   expect(screen.getByText(/lets it go on/).textContent).toContain("a longer cap lets it go on");
 });
 
 test("a_job_page_open_as_the_job_reaches_its_cap_gets_the_form_filled_in", () => {
-  const view = render(<JobControls job={{ ...CAPPED, state: "running", pause: null }} onChanged={() => {}} />);
-  view.rerender(<JobControls job={CAPPED} onChanged={() => {}} />);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrap = (j: Job) => (
+    <QueryClientProvider client={client}>
+      <JobControls job={j} onChanged={() => {}} />
+    </QueryClientProvider>
+  );
+  const view = render(wrap({ ...CAPPED, state: "running", pause: null }));
+  view.rerender(wrap(CAPPED));
   expect((screen.getByLabelText("Size") as HTMLSelectElement).value).toBe("medium");
 });

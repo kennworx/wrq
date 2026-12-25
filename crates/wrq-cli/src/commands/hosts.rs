@@ -220,6 +220,37 @@ fn state_volume(sizes: &Value) -> String {
     line
 }
 
+fn map_client_error<T, R>(
+    label: &str,
+    result: std::result::Result<T, wrq_api::client::Error<R>>,
+) -> Result<T>
+where
+    wrq_api::client::Error<R>: std::error::Error + Send + Sync + 'static,
+{
+    match result {
+        Ok(value) => Ok(value),
+        Err(wrq_api::client::Error::Transport(error)) => {
+            Err(crate::transport::HttpFault(format!("HTTP {label} request failed: {error}")).into())
+        }
+        Err(wrq_api::client::Error::Decode {
+            status, message, ..
+        }) => Err(crate::transport::decode_fault(
+            &format!("HTTP {label} response"),
+            status,
+            &message,
+        )),
+        Err(wrq_api::client::Error::Unlisted { status, .. })
+            if matches!(status.as_u16(), 502..=504) =>
+        {
+            Err(
+                crate::transport::HttpFault(format!("HTTP {label} request failed: {status}"))
+                    .into(),
+            )
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub(crate) fn fetch(base: &str) -> Result<Value> {
     anyhow::ensure!(
         !base.is_empty(),
@@ -229,38 +260,14 @@ pub(crate) fn fetch(base: &str) -> Result<Value> {
     let transport =
         crate::http_transport::UreqTransport::new(std::time::Duration::from_secs(timeout));
     crate::transport::retry(|_| {
-        let result = pollster::block_on(wrq_api::client::wrq::hosts::send(
-            &transport,
-            base,
-            &wrq_api::client::wrq::hosts::Request {},
-        ));
-        let hosts = match result {
-            Ok(hosts) => hosts,
-            Err(wrq_api::client::Error::Transport(error)) => {
-                return Err(crate::transport::HttpFault(format!(
-                    "HTTP hosts request failed: {error}"
-                ))
-                .into());
-            }
-            Err(wrq_api::client::Error::Decode {
-                status, message, ..
-            }) => {
-                return Err(crate::transport::decode_fault(
-                    "HTTP hosts response",
-                    status,
-                    &message,
-                ));
-            }
-            Err(wrq_api::client::Error::Unlisted { status, .. })
-                if matches!(status.as_u16(), 502..=504) =>
-            {
-                return Err(crate::transport::HttpFault(format!(
-                    "HTTP hosts request failed: {status}"
-                ))
-                .into());
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let hosts = map_client_error(
+            "hosts",
+            pollster::block_on(wrq_api::client::wrq::hosts::send(
+                &transport,
+                base,
+                &wrq_api::client::wrq::hosts::Request {},
+            )),
+        )?;
         Ok(serde_json::to_value(hosts)?)
     })
 }
@@ -365,5 +372,110 @@ pub(crate) fn run(json: bool, out: &mut impl std::io::Write) -> Result<u8> {
             write!(out, "{}", steal_placeholders_text(&placeholders))?;
         }
     }
+    Ok(0)
+}
+
+fn format_cap(secs: u64) -> String {
+    if secs.is_multiple_of(3600) && secs >= 3600 {
+        format!("{}h", secs / 3600)
+    } else if secs.is_multiple_of(60) && secs >= 60 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn format_gib(mib: u64) -> String {
+    if mib.is_multiple_of(1024) {
+        format!("{} GiB", mib / 1024)
+    } else {
+        let tenths = mib.saturating_mul(10).saturating_add(512) / 1024;
+        format!("{}.{} GiB", tenths / 10, tenths % 10)
+    }
+}
+
+fn format_sizes_block(sizes: &Value, indent: &str, out: &mut String) -> Result<()> {
+    for name in ["small", "medium", "big"] {
+        let Some(spec) = sizes.get(name) else {
+            continue;
+        };
+        let cpus = spec["cpus"].as_u64().unwrap_or(0);
+        let mem = format_gib(spec["memory_mib"].as_u64().unwrap_or(0));
+        let cap = format_cap(spec["time_cap_secs"].as_u64().unwrap_or(0));
+        let disk = spec["disk_cap_mib"]
+            .as_u64()
+            .map_or_else(String::new, |mib| format!(", disk cap {}", format_gib(mib)));
+        writeln!(
+            out,
+            "{indent}{name:<6}  {cpus:>2} CPUs  {mem:>8}  {cap} cap{disk}"
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sizes_output(config: &Value, json: bool) -> Result<String> {
+    if json {
+        if let Some(hosts) = config["hosts"].as_array() {
+            let map: BTreeMap<_, _> = hosts
+                .iter()
+                .filter_map(|h| Some((h["host"].as_str()?, h["config"]["sizes"].clone())))
+                .collect();
+            return Ok(format!("{}\n", serde_json::to_string_pretty(&map)?));
+        }
+        return Ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&config["config"]["sizes"])?
+        ));
+    }
+    let mut out = String::new();
+    if let Some(hosts) = config["hosts"].as_array() {
+        let first = hosts.first().map(|h| &h["config"]["sizes"]);
+        let all_same = first.is_some_and(|f| hosts.iter().all(|h| &h["config"]["sizes"] == f));
+        if all_same {
+            if let Some(sizes) = first {
+                format_sizes_block(sizes, "", &mut out)?;
+            }
+        } else {
+            for host in hosts {
+                let name = host["host"].as_str().unwrap_or("unknown");
+                writeln!(out, "{name}:")?;
+                format_sizes_block(&host["config"]["sizes"], "  ", &mut out)?;
+            }
+        }
+    } else if let Some(sizes) = config.get("config").and_then(|c| c.get("sizes")) {
+        format_sizes_block(sizes, "", &mut out)?;
+    }
+    Ok(out)
+}
+
+pub(crate) fn fetch_config(base: &str) -> Result<Value> {
+    anyhow::ensure!(
+        !base.is_empty(),
+        "wrq tla sizes requires a configured coordinator URL or WRQ_URL"
+    );
+    let timeout = crate::transport::call_seconds()?;
+    let transport =
+        crate::http_transport::UreqTransport::new(std::time::Duration::from_secs(timeout));
+    crate::transport::retry(|_| {
+        let config = map_client_error(
+            "config",
+            pollster::block_on(wrq_api::client::wrq::config::send(
+                &transport,
+                base,
+                &wrq_api::client::wrq::config::Request {},
+            )),
+        )?;
+        Ok(serde_json::to_value(config)?)
+    })
+}
+
+pub(crate) fn run_sizes(json: bool, out: &mut impl std::io::Write) -> Result<u8> {
+    let settings = crate::config::effective()?;
+    let base = std::env::var("WRQ_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(settings.url.value);
+    let config = fetch_config(&base)?;
+    write!(out, "{}", sizes_output(&config, json)?)?;
     Ok(0)
 }

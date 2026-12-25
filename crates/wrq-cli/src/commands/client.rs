@@ -1133,6 +1133,7 @@ fn tla(command: &TlaCommand, out: &mut impl Write, stop: &AtomicBool) -> Result<
         TlaCommand::Series { run } => return crate::history::series(run, out),
         TlaCommand::Trace { id, json } => return tla_trace_command(id, *json, out, stop),
         TlaCommand::Check(args) => return tla_check_command(args, out, stop),
+        TlaCommand::Sizes { json } => return crate::hosts::run_sizes(*json, out),
         TlaCommand::Resume { id, .. } => ("resume", id),
         TlaCommand::Pause { id, .. } => ("pause", id),
         TlaCommand::Freeze { id } => ("freeze", id),

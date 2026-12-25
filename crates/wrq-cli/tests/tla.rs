@@ -106,7 +106,7 @@ fn tla_wait_reports_pause_probe_and_oom_with_resume_instructions() {
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(stderr.lines().count(), 4);
         assert!(stderr.contains("Stopped at its 300 s cap after 5m00s of running"));
-        assert!(stderr.contains("wrq tla resume abc --timeout 10m --size small"));
+        assert!(stderr.contains("wrq tla resume abc --size medium"));
         if !probe.is_null() {
             assert!(stderr.contains(&format!("queue {}%", probe["queue_percent"])));
         }

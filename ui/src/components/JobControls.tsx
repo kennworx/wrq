@@ -2,6 +2,8 @@ import { Pause, Play, Snowflake, Sun, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api, type Job, type ResumeBody, type Verb } from "../api/api";
+import { useConfigQuery } from "../api/queries";
+import { dur } from "../lib/format";
 import { atCap, pauseKind, resumeSuggestion } from "./pause";
 import { Button, Muted, inputClass } from "./primitives";
 
@@ -42,6 +44,53 @@ const seconds = (minutes: number) => {
   if (s < 1) throw new Error("Timeout must be at least one second.");
   return s;
 };
+
+type SizeSpec = { cpus: number; memory_mib: number; time_cap_secs: number };
+type SizeMap = Partial<Record<"small" | "medium" | "big", SizeSpec>>;
+
+/** Extract the server's configured TLA/Quint sizes for this job's host (or the first host). */
+function hostSizes(config: unknown, host: string | null): SizeMap | undefined {
+  if (!config || typeof config !== "object") return undefined;
+  const record = config as { hosts?: Array<{ host: string; config?: { sizes?: SizeMap } }>; config?: { sizes?: SizeMap } };
+  if (Array.isArray(record.hosts)) {
+    const matched = (host ? record.hosts.find((h) => h.host === host) : undefined) ?? record.hosts[0];
+    return matched?.config?.sizes;
+  }
+  return record.config?.sizes;
+}
+
+/** Label a size option with the server's live CPUs, memory, and time cap when available. */
+function sizeOptionLabel(size: "small" | "medium" | "big", spec: SizeSpec | undefined): string {
+  if (!spec) return size;
+  const gib = spec.memory_mib % 1024 === 0 ? `${spec.memory_mib / 1024} GiB` : `${(spec.memory_mib / 1024).toFixed(1)} GiB`;
+  return `${size} (${spec.cpus} CPUs, ${gib}, ${dur(spec.time_cap_secs)})`;
+}
+
+/** Build the `wrq tla resume` CLI command matching the current form fields. */
+function formatResumeCommand(id: string, resume: { size: string; timeout: string; memory: string }, fixedCpus: boolean): string {
+  const parts = ["wrq tla resume", id];
+  if (!fixedCpus && resume.size) parts.push(`--size ${resume.size}`);
+  const timeoutRaw = resume.timeout.trim();
+  if (timeoutRaw) {
+    const minutes = Number(timeoutRaw);
+    if (Number.isFinite(minutes) && minutes > 0) {
+      if (Number.isInteger(minutes)) {
+        parts.push(`--timeout ${minutes}m`);
+      } else {
+        const secs = Math.round(minutes * 60);
+        if (secs >= 1) parts.push(`--timeout ${secs}s`);
+      }
+    }
+  }
+  const memoryRaw = resume.memory.trim();
+  if (memoryRaw) {
+    const gib = Number(memoryRaw);
+    if (Number.isFinite(gib) && gib > 0) {
+      parts.push(Number.isInteger(gib) ? `--memory ${gib}g` : `--memory ${Math.ceil(gib * 1024)}m`);
+    }
+  }
+  return parts.join(" ");
+}
 
 /**
  * What an operator may do to a job, from its kind and state. Every active job, and a paused one
@@ -90,6 +139,9 @@ export function JobControls({ job, onChanged, compact }: { job: Job; onChanged: 
   const active = job.state !== "ended" && job.state !== "paused";
   const waiting = job.state === "queued" || job.state === "held";
   const model = job.kind !== "container";
+  const kind = pauseKind(job);
+  const canResume = Boolean(!job.cleaning_up && model && kind && kind !== "resume_failed");
+  const config = useConfigQuery(canResume);
   if (job.cleaning_up || (!active && !(model && job.state === "paused"))) return null;
 
   /** Run one call, then re-read the job; a refusal is shown in the server's words. */
@@ -156,8 +208,14 @@ export function JobControls({ job, onChanged, compact }: { job: Job; onChanged: 
     </div>
   );
   const Wrapper = compact ? "div" : "section";
-  const kind = pauseKind(job);
-  const guidance = kind && job.next_steps;
+  const sizes = hostSizes(config.data, job.host);
+  const resumePrefix = `wrq tla resume ${job.id}`;
+  const liveResumeCommand = canResume ? formatResumeCommand(job.id, resume, job.checkpoint_workers != null) : null;
+  const guidance =
+    kind &&
+    job.next_steps?.map((line) =>
+      liveResumeCommand && (line === resumePrefix || line.startsWith(`${resumePrefix} `)) ? liveResumeCommand : line,
+    );
   return (
     <Wrapper aria-label="controls" className={compact ? "space-y-2" : "space-y-3 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900"}>
       {guidance && (
@@ -203,7 +261,9 @@ export function JobControls({ job, onChanged, compact }: { job: Job; onChanged: 
               <Field label="Size">
                 <select className={inputClass} value={resume.size} onChange={(e) => setResume({ ...resume, size: e.target.value })}>
                   <option value="">{job.size ? `keep ${job.size}` : "keep"}</option>
-                  {["small", "medium", "big"].map((size) => <option key={size}>{size}</option>)}
+                  {(["small", "medium", "big"] as const).map((size) => (
+                    <option key={size} value={size}>{sizeOptionLabel(size, sizes?.[size])}</option>
+                  ))}
                 </select>
               </Field>
             )}

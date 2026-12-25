@@ -3808,7 +3808,7 @@ fn a_tlc_checkpoint_is_resumed_with_more_time_or_memory_and_keeps_its_workers() 
             .nth(2)
             .unwrap()
             .trim(),
-        "wrq tla resume abc --timeout 10m --size small"
+        "wrq tla resume abc --size medium"
     );
 }
 
@@ -4137,8 +4137,8 @@ fn paused_report(kind: wrq_runner::PauseKind, reason: &str, happened: &str, opti
     if cancel {
         assert!(overrides.is_null());
     } else if kind == wrq_runner::PauseKind::Cap {
-        assert_eq!(overrides["size"], "Medium");
-        assert_eq!(overrides["timeout_secs"], 2400);
+        assert_eq!(overrides["size"], "Big");
+        assert!(overrides["timeout_secs"].is_null());
     } else {
         assert!(overrides["size"].is_null());
         assert!(overrides["timeout_secs"].is_null());
@@ -4151,7 +4151,7 @@ fn paused_report_at_cap() {
         wrq_runner::PauseKind::Cap,
         "at its 1200s cap",
         "Stopped at its 1200 s cap after 21m00s of running; the checkpoint is kept. It runs one worker per CPU of its size.",
-        " --timeout 40m --size medium",
+        " --size big",
     );
 }
 
@@ -4194,9 +4194,10 @@ fn failed_resume_without_a_known_smaller_size_only_offers_cancellation() {
 fn cap_resume_timeout_exceeds_the_time_already_run() {
     let pause = wrq_runner::Pause::new(wrq_runner::PauseKind::Cap, "at its 300s cap");
     let mut job = checkpointed("tlx");
+    job.size = Some(wrq_core::Size::Big);
     job.prior_running_ms = 700_500;
     let [_, _, command, _] = job.pause_next_steps(&pause);
-    assert_eq!(command, "wrq tla resume abc --timeout 701s --size small");
+    assert_eq!(command, "wrq tla resume abc --timeout 701s --size big");
 }
 
 #[test]

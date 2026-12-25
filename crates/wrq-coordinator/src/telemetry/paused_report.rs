@@ -163,12 +163,16 @@ fn next_command(
     }
     // TLC uses the CPUs that wrote the checkpoint, even if the host's size settings have changed.
     let size = job.size.filter(|_| fixed_cpus.is_none());
+    let next_size = match size {
+        Some(Size::Small) => Some(Size::Medium),
+        Some(Size::Medium) => Some(Size::Big),
+        _ => None,
+    };
+    if let Some(next) = next_size {
+        return (format!("{command} --size {}", next.name()), false);
+    }
     if pause.is_disk_cap() {
-        return match size {
-            Some(Size::Small) => (format!("{command} --size medium"), false),
-            Some(Size::Medium) => (format!("{command} --size big"), false),
-            _ => (command, true),
-        };
+        return (command, true);
     }
     let seconds = cap_s
         .map_or(2400, |cap| cap.saturating_mul(2))

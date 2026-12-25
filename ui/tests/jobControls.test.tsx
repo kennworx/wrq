@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { JobControls, promptPlace } from "../src/components/JobControls";
 import { api, type JobDetail } from "../src/api/api";
 
@@ -21,7 +22,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const show = (j: JobDetail) => render(<JobControls job={j} onChanged={refreshed} />);
+const wrap = (ui: React.ReactElement) => (
+  <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    {ui}
+  </QueryClientProvider>
+);
+const show = (j: JobDetail) => render(wrap(<JobControls job={j} onChanged={refreshed} />));
 /** The names of the buttons the controls offer, in the page's order. */
 const offered = () => screen.queryAllByRole("button").map((b) => b.textContent);
 
@@ -101,7 +107,7 @@ test("destructive_controls_ask_for_confirmation", async () => {
 
 test("a_row_prompt_leaves_the_card_so_its_overflow_cannot_clip_it", () => {
   const id = "a0c870853b39de0a8966520eec8ad71f14ee09ecd3aa";
-  const view = render(<JobControls compact job={job({ id })} onChanged={refreshed} />);
+  const view = render(wrap(<JobControls compact job={job({ id })} onChanged={refreshed} />));
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   const prompt = screen.getByRole("alertdialog");
   // It hangs from the body, not from the controls, with the whole id in its text and room to wrap it.
@@ -129,7 +135,7 @@ test("a_row_prompt_follows_its_buttons_when_the_layout_moves", async () => {
   const rect = { right: 860, bottom: 200 };
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => rect as DOMRect);
   vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(900);
-  render(<JobControls compact job={job()} onChanged={refreshed} />);
+  render(wrap(<JobControls compact job={job()} onChanged={refreshed} />));
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   const prompt = screen.getByRole("alertdialog");
   expect(prompt.style.left).toBe("572px");
@@ -209,7 +215,7 @@ test("a_timeout_under_a_second_is_refused", () => {
 
 test("the_priority_field_follows_a_change_made_elsewhere", () => {
   const view = show(job({ state: "queued", priority: 5 }));
-  view.rerender(<JobControls job={job({ state: "queued", priority: 9 })} onChanged={refreshed} />);
+  view.rerender(wrap(<JobControls job={job({ state: "queued", priority: 9 })} onChanged={refreshed} />));
   expect((screen.getByLabelText("Priority") as HTMLInputElement).value).toBe("9");
 });
 
