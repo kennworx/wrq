@@ -534,7 +534,7 @@ fn pool_keeps_model_and_ci_pins_when_host_accept_policy_changes() {
         kinds: Some(vec![]),
         ..Default::default()
     });
-    assert!(pool.clear_unavailable_build_hosts().is_empty());
+    assert!(pool.clear_direct_container_pins().is_empty());
     assert!(pool.admit_next(|_| true).is_none());
 }
 
@@ -1837,13 +1837,13 @@ fn draining_host_receives_no_placements_even_when_answering_and_tracks_active_wo
         matches!(outlook, Outlook::Waits(ref msg) if msg.contains("which is draining (a draining)")),
         "expected draining outlook, got {outlook:?}"
     );
-    // Clearing unavailable build hosts releases direct container image pins from draining hosts,
+    // Clearing direct container pins releases any legacy direct container host pins,
     // while preserving pinned CI/model jobs.
     let mut ci_pin = job("ci-pin", 1);
     ci_pin.ci = true;
     ci_pin.pinned = Some("a".into());
     pool.submit(ci_pin).unwrap();
-    let released = pool.clear_unavailable_build_hosts();
+    let released = pool.clear_direct_container_pins();
     assert_eq!(released, vec![JobId::new("img-pin")]);
     assert_eq!(pool.pinned_host(&JobId::new("ci-pin")), Some("a"));
     assert!(pool.withdraw(&JobId::new("ci-pin")));
@@ -1923,92 +1923,172 @@ fn draining_host_receives_no_placements_even_when_answering_and_tracks_active_wo
 }
 
 #[test]
-fn clear_blocked_build_hosts_unpins_ready_container_when_another_host_can_admit() {
+fn deferring_unready_container_job_never_pins_it_to_a_host() {
     let mut pool = Pool::new(vec![host("a", "linux/amd64"), host("b", "linux/amd64")], 0).unwrap();
-    // An unpinned job and a pinned job whose own host CAN admit it are untouched.
-    pool.submit(job("unpinned", 2)).unwrap();
-    let mut fits_pinned = job("fits-a", 2);
-    fits_pinned.pinned = Some("a".into());
-    let fits_id = fits_pinned.request.id.clone();
-    pool.submit(fits_pinned).unwrap();
-    assert!(pool
-        .clear_blocked_build_hosts(|_| true, |_, _| true)
-        .is_empty());
-    assert_eq!(pool.pinned_host(&fits_id), Some("a"));
-    assert!(pool.withdraw(&JobId::new("unpinned")));
-    assert!(pool.withdraw(&fits_id));
+    let id = JobId::new("direct-container");
+    pool.submit(job("direct-container", 2)).unwrap();
+    assert!(pool.admit_selected(|_, _| false).is_none());
+    assert_eq!(pool.pinned_host(&id), None);
+    assert_eq!(pool.waiting_reason("a", &id), None);
+    assert_eq!(pool.waiting_reason("b", &id), None);
 
-    // Fill host `a` with a running job so it cannot admit another 2-CPU job.
-    let mut blocker = job("blocker", 2);
-    blocker.pinned = Some("a".into());
-    pool.submit(blocker).unwrap();
-    assert_eq!(pool.admit_next(|_| true).unwrap().host, "a");
-
-    // Two direct container jobs pinned to full `a` (host `b` only has room for one 2-CPU job).
-    let mut stuck1 = job("stuck-1", 2);
-    stuck1.pinned = Some("a".into());
-    let stuck1_id = stuck1.request.id.clone();
-    pool.submit(stuck1).unwrap();
-    let mut stuck2 = job("stuck-2", 2);
-    stuck2.pinned = Some("a".into());
-    let stuck2_id = stuck2.request.id.clone();
-    pool.submit(stuck2).unwrap();
-
-    // Per-job hold stays pinned even when ready.
-    let mut held_job = job("held-job", 2);
-    held_job.pinned = Some("a".into());
-    let held_job_id = held_job.request.id.clone();
-    pool.submit(held_job).unwrap();
-    assert!(pool.hold(&held_job_id));
-
-    // While image is still building (`image_ready == false`), nothing unpins.
-    assert!(pool
-        .clear_blocked_build_hosts(|_| false, |_, _| true)
-        .is_empty());
-    assert_eq!(pool.pinned_host(&stuck1_id), Some("a"));
-
-    // Coordinator eligibility (`eligible == false` on `b`) prevents unpinning.
-    assert!(pool
-        .clear_blocked_build_hosts(|_| true, |_, h| h != "b")
-        .is_empty());
-    assert_eq!(pool.pinned_host(&stuck1_id), Some("a"));
-
-    // Model and CI pins never move even when `a` is full and `b` is free.
-    let mut ci = job("ci", 2);
+    // Legacy saved pins on direct container jobs are cleared while CI and model pins stay.
+    let mut legacy = job("legacy-pin", 1);
+    legacy.pinned = Some("a".into());
+    let legacy_id = legacy.request.id.clone();
+    pool.submit(legacy).unwrap();
+    let mut ci = job("ci-pin", 1);
     ci.ci = true;
     ci.pinned = Some("a".into());
     let ci_id = ci.request.id.clone();
     pool.submit(ci).unwrap();
-    let model = tla("model", Some("a"));
+    let model = tla("model-pin", Some("a"));
     let model_id = model.request.id.clone();
     pool.submit(model).unwrap();
 
-    // Once ready, only `stuck-1` unpins (host `b` only has room for one 2-CPU job, no stampede).
-    let released = pool.clear_blocked_build_hosts(|_| true, |_, _| true);
-    assert_eq!(released, vec![stuck1_id.clone()]);
-    assert_eq!(pool.pinned_host(&stuck1_id), None);
-    assert_eq!(pool.pinned_host(&stuck2_id), Some("a"));
-    assert_eq!(pool.pinned_host(&held_job_id), Some("a"));
+    assert_eq!(pool.clear_direct_container_pins(), vec![legacy_id.clone()]);
+    assert_eq!(pool.pinned_host(&legacy_id), None);
     assert_eq!(pool.pinned_host(&ci_id), Some("a"));
     assert_eq!(pool.pinned_host(&model_id), Some("a"));
-    let admitted = pool.admit_next(|_| true).unwrap();
-    assert_eq!(admitted.host, "b");
-    assert_eq!(admitted.admission.id, stuck1_id);
 
-    // Now both `a` and `b` are full: `stuck-2` stays pinned (`other_can_admit == false`).
-    assert!(pool
-        .clear_blocked_build_hosts(|_| true, |_, _| true)
-        .is_empty());
-    assert_eq!(pool.pinned_host(&stuck2_id), Some("a"));
-
-    // When the queue is held, nothing is unpinned even if `b` frees up.
-    assert!(pool.finish(&stuck1_id));
-    pool.hold_queue(crate::QueueHold {
-        reason: "test".into(),
-        since_ms: 1,
+    // host_accepts_waiting tracks up, draining, missing host, missing job, and accept policy.
+    assert!(pool.host_accepts_waiting("a", &id));
+    assert!(!pool.host_accepts_waiting("missing", &id));
+    assert!(!pool.host_accepts_waiting("a", &JobId::new("missing")));
+    assert!(pool.start_drain("a"));
+    assert!(!pool.host_accepts_waiting("a", &id));
+    assert!(pool.cancel_drain("a"));
+    pool.hosts.get_mut("a").unwrap().accept = Some(crate::PoolAccept {
+        kinds: Some(vec![]),
+        ..Default::default()
     });
-    assert!(pool
-        .clear_blocked_build_hosts(|_| true, |_, _| true)
-        .is_empty());
-    assert_eq!(pool.pinned_host(&stuck2_id), Some("a"));
+    assert!(!pool.host_accepts_waiting("a", &id));
+}
+
+#[test]
+fn register_or_update_host_keeps_manager_config_and_strips_runner_injections() {
+    let mut coordinator_cfg = HostConfig::parse(
+        r#"
+manager_credential_file = "/run/secrets/mgr-cred"
+[cpus]
+tla = [0, 1]
+general = [2, 3]
+[memory]
+total = "8GiB"
+reserve = "1GiB"
+[forges.forgejo]
+kind = "forgejo"
+api_url = "https://git.pve.local/api/v1"
+scope = "instance"
+token_file = "/run/secrets/wrq-forgejo-token"
+registration_file = "/run/secrets/wrq-forgejo-registration"
+[update]
+source = "github-release"
+repository = "https://github.com/kennworx/wrq"
+[critical]
+projects = ["ruex"]
+"#,
+    )
+    .unwrap();
+    coordinator_cfg.auth = Some(crate::AuthConfig {
+        allowed_domains: vec!["example.com".into()],
+        ..Default::default()
+    });
+    coordinator_cfg.placement.ci_priority_boost = 10;
+    let expected_forges = coordinator_cfg.forges.clone();
+    let expected_critical = coordinator_cfg.critical.clone();
+    let expected_auth = coordinator_cfg.auth.clone();
+    let expected_placement = coordinator_cfg.placement.clone();
+    let expected_cred = coordinator_cfg.manager_credential_file.clone();
+    let expected_update = coordinator_cfg.update.clone();
+
+    let mut runner_cfg = HostConfig::parse(
+        r#"
+manager_credential_file = "/run/secrets/rogue-cred"
+[cpus]
+tla = [0, 1]
+general = [2, 3]
+[memory]
+total = "16GiB"
+reserve = "1GiB"
+[forges.rogue]
+kind = "forgejo"
+api_url = "https://rogue.example/api/v1"
+scope = "instance"
+token_file = "/run/secrets/rogue"
+registration_file = "/run/secrets/rogue-reg"
+[update]
+source = "github-release"
+repository = "https://github.com/rogue/wrq"
+[critical]
+projects = ["rogue"]
+"#,
+    )
+    .unwrap();
+    runner_cfg.auth = Some(crate::AuthConfig {
+        allowed_domains: vec!["rogue.example".into()],
+        ..Default::default()
+    });
+    runner_cfg.placement.ci_priority_boost = 99;
+    let mut pool = Pool::new(
+        vec![PoolHost {
+            name: "pve1".into(),
+            context: "pve1".into(),
+            container: "wrq-runner".into(),
+            platform: "linux/amd64".into(),
+            kinds: vec![JobKind::Container],
+            accept: None,
+            ledger: Ledger::new(coordinator_cfg),
+            volumes: BTreeSet::new(),
+            available: false,
+        }],
+        0,
+    )
+    .unwrap();
+
+    // Updating an existing host applies runner-owned fields but preserves all 6 manager-owned fields.
+    pool.register_or_update_host(PoolHost {
+        name: "pve1".into(),
+        context: "pve1".into(),
+        container: "wrq-runner".into(),
+        platform: "linux/amd64".into(),
+        kinds: vec![JobKind::Container, JobKind::Tla],
+        accept: None,
+        ledger: Ledger::new(runner_cfg.clone()),
+        volumes: BTreeSet::new(),
+        available: true,
+    });
+    let updated = pool.hosts["pve1"].ledger.config();
+    assert_eq!(updated.forges, expected_forges);
+    assert_eq!(updated.critical, expected_critical);
+    assert_eq!(updated.auth, expected_auth);
+    assert_eq!(updated.placement, expected_placement);
+    assert_eq!(updated.manager_credential_file, expected_cred);
+    assert_eq!(updated.update, expected_update);
+    assert_eq!(updated.usable_memory_mib(), 15 * 1024);
+    assert_eq!(
+        pool.hosts["pve1"].kinds,
+        vec![JobKind::Container, JobKind::Tla]
+    );
+    assert!(pool.hosts["pve1"].available);
+
+    // Registering a brand-new runner strips all 6 manager-owned fields so it cannot inject them.
+    pool.register_or_update_host(PoolHost {
+        name: "pve2".into(),
+        context: "pve2".into(),
+        container: "wrq-runner".into(),
+        platform: "linux/amd64".into(),
+        kinds: vec![JobKind::Container],
+        accept: None,
+        ledger: Ledger::new(runner_cfg),
+        volumes: BTreeSet::new(),
+        available: true,
+    });
+    let added = pool.hosts["pve2"].ledger.config();
+    assert!(added.forges.is_empty());
+    assert_eq!(added.critical, crate::CriticalPolicy::default());
+    assert_eq!(added.auth, None);
+    assert_eq!(added.placement, crate::PlacementPolicy::default());
+    assert_eq!(added.manager_credential_file, None);
+    assert_eq!(added.update, None);
 }

@@ -130,8 +130,9 @@ fn readiness(runner: &Runner, job: &str, mut images: PreparedImages) -> Result<C
 #[derive(Default)]
 pub(crate) struct Checks {
     probes: BTreeMap<String, JoinHandle<Result<Probe>>>,
+    probe_hosts: BTreeMap<String, String>,
     publishing: BTreeMap<String, (Probe, usize)>,
-    ready: BTreeMap<String, PreparedImages>,
+    ready: BTreeMap<(String, Option<String>), PreparedImages>,
     inputs: BTreeMap<String, std::path::PathBuf>,
     waiting: BTreeMap<String, Vec<String>>,
     sweep_keys: Arc<wrq_runner::SweepBuildKeys>,
@@ -174,7 +175,15 @@ impl Checks {
 
     /// `None` means admission needs a new probe; `Some(false)` means one is already running.
     pub(crate) fn admission(&self, job: &Job) -> Option<bool> {
-        if self.ready.contains_key(&job.id) {
+        self.admission_on(job, None)
+    }
+
+    /// Like [`Self::admission`], scoped to `host` (`None` for the local single-host runner).
+    pub(crate) fn admission_on(&self, job: &Job, host: Option<&str>) -> Option<bool> {
+        if self
+            .ready
+            .contains_key(&(job.id.clone(), host.map(str::to_owned)))
+        {
             Some(true)
         } else if self.probes.contains_key(&job.id) || self.publishing.contains_key(&job.id) {
             Some(false)
@@ -203,7 +212,11 @@ impl Checks {
     }
 
     pub(crate) fn ready_queue_age_start(&self, job: &Job) -> Option<u64> {
-        (self.admission(job) == Some(true)).then(|| job.queued_since())
+        self.ready_queue_age_start_on(job, None)
+    }
+
+    pub(crate) fn ready_queue_age_start_on(&self, job: &Job, host: Option<&str>) -> Option<u64> {
+        (self.admission_on(job, host) == Some(true)).then(|| job.queued_since())
     }
 
     /// A CPU-blocked job might not have reached its first probe. Count its durable queue age,
@@ -213,8 +226,29 @@ impl Checks {
         (!self.waiting.contains_key(&job.id)).then(|| job.queued_since())
     }
 
+    #[cfg(test)]
     pub(crate) fn track(&mut self, job: &Job, launch: impl FnOnce() -> JoinHandle<Result<Probe>>) {
+        self.track_on(job, None, launch);
+    }
+
+    fn set_probe_host(&mut self, id: &str, host: Option<String>) {
+        if let Some(host) = host {
+            self.probe_hosts.insert(id.to_owned(), host);
+        } else {
+            self.probe_hosts.remove(id);
+        }
+    }
+
+    pub(crate) fn track_on(
+        &mut self,
+        job: &Job,
+        host: Option<&str>,
+        launch: impl FnOnce() -> JoinHandle<Result<Probe>>,
+    ) {
         self.track_if_ready(job, || Some(launch()));
+        if self.probes.contains_key(&job.id) {
+            self.set_probe_host(&job.id, host.map(str::to_owned));
+        }
     }
 
     fn track_if_ready(
@@ -244,14 +278,14 @@ impl Checks {
         Arc::clone(&self.sweep_keys)
     }
 
-    pub(crate) fn release_placement(&mut self, id: &str) {
+    fn clear_probe_state(&mut self, id: &str) {
         self.probes.remove(id);
+        self.probe_hosts.remove(id);
         if let Some(((check, _, age), _)) = self.publishing.get_mut(id) {
-            // Keep the records and their byte cap; clear the old pin's readiness and age.
+            // Keep the records and their byte cap; clear the old host's readiness and age.
             *check = Check::Absent;
             *age = None;
         }
-        self.ready.remove(id);
         self.inputs.remove(id);
         self.waiting.remove(id);
         self.needs_check_cache
@@ -260,20 +294,69 @@ impl Checks {
             .remove(id);
     }
 
+    pub(crate) fn release_placement(&mut self, id: &str) {
+        self.clear_probe_state(id);
+        self.ready.retain(|(job_id, _), _| job_id != id);
+    }
+
+    pub(crate) fn release_host(&mut self, host: &str) -> Vec<String> {
+        let affected: Vec<String> = self
+            .probe_hosts
+            .iter()
+            .filter(|(_, probe_host)| probe_host.as_str() == host)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &affected {
+            self.clear_probe_state(id);
+        }
+        self.ready
+            .retain(|(_, ready_host), _| ready_host.as_deref() != Some(host));
+        affected
+    }
+
+    pub(crate) fn release_ineligible_probes(
+        &mut self,
+        allow: impl Fn(&str, &str) -> bool,
+    ) -> Vec<String> {
+        let affected: Vec<String> = self
+            .probe_hosts
+            .iter()
+            .filter(|(id, host)| !allow(id, host))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &affected {
+            self.clear_probe_state(id);
+        }
+        affected
+    }
+
     pub(crate) fn discard_ready(&mut self) {
         self.ready.clear();
     }
 
+    #[cfg(test)]
     pub(crate) fn has_prepared_images(&self, id: &str) -> bool {
-        self.ready.contains_key(id)
+        self.ready.keys().any(|(job_id, _)| job_id == id)
+    }
+
+    pub(crate) fn has_prepared_images_on(&self, id: &str, host: &str) -> bool {
+        self.ready
+            .contains_key(&(id.to_owned(), Some(host.to_owned())))
     }
 
     pub(crate) fn take(&mut self, id: &str) -> Option<PreparedImages> {
+        self.take_on(id, None)
+    }
+
+    pub(crate) fn take_on(&mut self, id: &str, host: Option<&str>) -> Option<PreparedImages> {
         self.needs_check_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(id);
-        self.ready.remove(id)
+        self.probe_hosts.remove(id);
+        let prepared = self.ready.remove(&(id.to_owned(), host.map(str::to_owned)));
+        self.ready.retain(|(job_id, _), _| job_id != id);
+        prepared
     }
 
     pub(crate) fn inputs(&self) -> impl Iterator<Item = &std::path::PathBuf> {
@@ -284,7 +367,7 @@ impl Checks {
     pub(crate) fn projects(&self, jobs: &crate::jobs::Jobs) -> std::collections::BTreeSet<String> {
         self.probes
             .keys()
-            .chain(self.ready.keys())
+            .chain(self.ready.keys().map(|(id, _)| id))
             .chain(self.publishing.keys())
             .filter_map(|id| jobs.get(id).map(|job| job.launch_id()))
             .collect()
@@ -537,9 +620,10 @@ fn refresh_probes<S: Store>(
             .get(id)
             .is_some_and(|job| job.phase == wrq_runner::Phase::Queued)
     };
-    checks.ready.retain(|id, _| queued(id));
+    checks.ready.retain(|(id, _), _| queued(id));
     checks.waiting.retain(|id, _| queued(id));
     checks.publishing.retain(|id, _| queued(id));
+    checks.probe_hosts.retain(|id, _| queued(id));
     let finished: Vec<_> = checks
         .probes
         .iter()
@@ -566,12 +650,7 @@ fn refresh_probes<S: Store>(
                 None,
             )
         };
-        let host = coordinator
-            .state
-            .pool
-            .as_ref()
-            .and_then(|pool| pool.pinned_host(&JobId::new(&id)))
-            .map(str::to_owned);
+        let host = coordinator.image_checks.probe_hosts.remove(&id);
         if let Some(host) = host
             .as_deref()
             .filter(|host| fresh && probe_answered(host, &result))
@@ -618,6 +697,7 @@ fn refresh_probes<S: Store>(
                         .waiting
                         .insert(id.clone(), images.keys.values().cloned().collect());
                 }
+                coordinator.image_checks.set_probe_host(&id, host);
                 coordinator
                     .image_checks
                     .publishing
@@ -630,7 +710,7 @@ fn refresh_probes<S: Store>(
             Ok(Check::Ready(images)) => {
                 job.progress = None;
                 job.image_build_warning.clone_from(&images.warning);
-                coordinator.image_checks.ready.insert(id, images);
+                coordinator.image_checks.ready.insert((id, host), images);
             }
             Ok(Check::Building(images, progress)) => {
                 job.progress = Some(crate::Progress {
@@ -643,17 +723,19 @@ fn refresh_probes<S: Store>(
                     .insert(id.clone(), images.keys.values().cloned().collect());
                 *keys = coordinator.image_checks.protected();
                 let task = retry(host.as_deref(), job, images, feed.resume_cursors());
+                coordinator.image_checks.set_probe_host(&id, host);
                 coordinator.image_checks.probes.insert(id, task);
             }
             Ok(Check::Retry(images) | Check::Miss(Some(images))) => {
                 // A missed reply is not a new request. Keep this generation until the
-                // host replies or pool contact releases its pin.
+                // host replies or pool contact releases its check.
                 coordinator
                     .image_checks
                     .waiting
                     .insert(id.clone(), images.keys.values().cloned().collect());
                 *keys = coordinator.image_checks.protected();
                 let task = retry(host.as_deref(), job, images, feed.resume_cursors());
+                coordinator.image_checks.set_probe_host(&id, host);
                 coordinator.image_checks.probes.insert(id, task);
             }
             Ok(Check::Absent | Check::Miss(_)) => job.progress = None,

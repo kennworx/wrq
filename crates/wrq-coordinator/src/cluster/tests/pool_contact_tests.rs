@@ -998,7 +998,7 @@ fn restart_releases_image_pin_when_host_accept_policy_changes() {
     let id = JobId::new("job-1");
     let pool = rig.coordinator.state.pool.as_mut().unwrap();
     assert!(pool.admit_selected(|_, _| false).is_none());
-    assert_eq!(pool.pinned_host(&id), Some("0"));
+    assert_eq!(pool.pinned_host(&id), None);
     rig.coordinator.save_when_due(true, 1).unwrap();
 
     let mut pool = crate::pool_config_tests::pool(&platforms);

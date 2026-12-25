@@ -189,7 +189,7 @@ pub struct PoolForgeSource {
 }
 
 /// A waiting job: its ledger `request`, optional supported `platforms`, source/key `volumes`,
-/// and a `pinned` host for a previous model attempt or pending image readiness.
+/// and an optional `pinned` host for a previous model checkpoint or host-local forge job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PoolJob {
     pub request: JobRequest,
@@ -584,13 +584,33 @@ impl Pool {
     }
 
     /// Dynamically register a runner host, or update its config/availability on reconnect.
-    pub fn register_or_update_host(&mut self, host: PoolHost) {
+    pub fn register_or_update_host(&mut self, mut host: PoolHost) {
         if let Some(existing) = self.hosts.get_mut(&host.name) {
-            existing.ledger.reload(host.ledger.config().clone());
+            let mut config = host.ledger.config().clone();
+            // The manager owns forge configs, secrets, auth, and coordinator policies;
+            // a runner update cannot override them.
+            let existing_cfg = existing.ledger.config();
+            config.forges.clone_from(&existing_cfg.forges);
+            config.critical.clone_from(&existing_cfg.critical);
+            config.auth.clone_from(&existing_cfg.auth);
+            config.placement.clone_from(&existing_cfg.placement);
+            config
+                .manager_credential_file
+                .clone_from(&existing_cfg.manager_credential_file);
+            config.update.clone_from(&existing_cfg.update);
+            existing.ledger.reload(config);
             existing.platform = host.platform;
             existing.kinds = host.kinds;
             existing.available = true;
         } else {
+            let mut config = host.ledger.config().clone();
+            config.forges.clear();
+            config.critical = crate::CriticalPolicy::default();
+            config.auth = None;
+            config.placement = crate::PlacementPolicy::default();
+            config.manager_credential_file = None;
+            config.update = None;
+            host.ledger.reload(config);
             self.hosts.insert(host.name.clone(), host);
         }
     }
@@ -1160,13 +1180,6 @@ impl Pool {
                 }
                 return self.commit_admission(host, admission, ledger, true);
             }
-            if let Some(job) = self
-                .waiting
-                .iter_mut()
-                .find(|job| job.request.id == admission.id)
-            {
-                job.pinned = Some(host);
-            }
             deferred.insert(admission.id);
         }
     }
@@ -1180,106 +1193,28 @@ impl Pool {
             .as_deref()
     }
 
-    /// Return direct container jobs pinned for image readiness to placement when their host
-    /// leaves up or its accept list refuses the job. Model and forge pins are not image pins.
-    pub fn clear_unavailable_build_hosts(&mut self) -> Vec<JobId> {
-        let up: BTreeSet<_> = self
-            .hosts
-            .keys()
-            .filter(|name| self.host_state(name).is_some_and(HostState::is_up))
-            .cloned()
-            .collect();
+    /// Whether `host` is present, up, not draining, and still accepts waiting job `id`.
+    pub fn host_accepts_waiting(&self, host: &str, id: &JobId) -> bool {
+        self.host_state(host).is_some_and(HostState::is_up)
+            && !self.draining.contains(host)
+            && self.hosts.get(host).is_some_and(|entry| {
+                self.waiting
+                    .iter()
+                    .find(|job| &job.request.id == id)
+                    .is_some_and(|job| entry.accept_exclusion(job).is_none())
+            })
+    }
+
+    /// Clear any leftover host pin on direct non-CI container jobs. Model checkpoint and
+    /// host-local forge pins are preserved.
+    pub fn clear_direct_container_pins(&mut self) -> Vec<JobId> {
         let mut released = Vec::new();
         for job in &mut self.waiting {
-            if job.request.kind == JobKind::Container
-                && !job.ci
-                && job.pinned.as_ref().is_some_and(|name| {
-                    !up.contains(name)
-                        || self.draining.contains(name)
-                        || self
-                            .hosts
-                            .get(name)
-                            .is_some_and(|host| host.accept_exclusion(job).is_some())
-                })
-            {
-                job.pinned = None;
+            if job.request.kind == JobKind::Container && !job.ci && job.pinned.take().is_some() {
                 released.push(job.request.id.clone());
             }
         }
         released
-    }
-
-    /// Return direct container jobs whose image readiness is done on a pinned host back to
-    /// placement when their pinned host cannot admit them right now and another eligible up
-    /// host can. Active image builds (`!image_ready`), held jobs, model pins, and CI pins stay
-    /// pinned. Hosts are simulated in priority order so a free host with room for one job only
-    /// unpins one blocked job at a time.
-    pub fn clear_blocked_build_hosts(
-        &mut self,
-        image_ready: impl Fn(&JobId) -> bool,
-        eligible: impl Fn(&JobId, &str) -> bool,
-    ) -> Vec<JobId> {
-        if self.queue_hold().is_some() {
-            return Vec::new();
-        }
-        let mut simulated: BTreeMap<String, Ledger> = self
-            .hosts
-            .values()
-            .filter(|host| host.available && !self.draining.contains(&host.name))
-            .map(|host| (host.name.clone(), host.ledger.clone()))
-            .collect();
-        let order: Vec<JobId> = Self::ordered(&self.waiting, &self.first, &self.critical)
-            .into_iter()
-            .map(|job| job.request.id.clone())
-            .collect();
-        let mut released = Vec::new();
-        for id in order {
-            let Some(job) = self.waiting.iter_mut().find(|job| job.request.id == id) else {
-                continue;
-            };
-            if job.request.kind != JobKind::Container
-                || job.ci
-                || self.held.contains(&id)
-                || !image_ready(&id)
-            {
-                continue;
-            }
-            let Some(pinned) = job.pinned.as_deref() else {
-                continue;
-            };
-            let first = self.first.contains(&id);
-            let critical = self.critical.contains(&id);
-            if self.hosts.get(pinned).is_some_and(|host| {
-                host.eligible(job)
-                    && eligible(&id, pinned)
-                    && simulated.get(pinned).is_some_and(|ledger| {
-                        Self::try_admit(ledger, job, first, critical).is_some()
-                    })
-            }) {
-                continue;
-            }
-            let mut unpinned = job.clone();
-            unpinned.pinned = None;
-            let chosen = self.hosts.values().find_map(|host| {
-                if host.name == pinned || !host.eligible(&unpinned) || !eligible(&id, &host.name) {
-                    return None;
-                }
-                let next = Self::try_admit(simulated.get(&host.name)?, &unpinned, first, critical)?;
-                Some((host.name.clone(), next))
-            });
-            if let Some((target, next_ledger)) = chosen {
-                simulated.insert(target, next_ledger);
-                job.pinned = None;
-                released.push(id);
-            }
-        }
-        released
-    }
-
-    fn try_admit(ledger: &Ledger, job: &PoolJob, first: bool, critical: bool) -> Option<Ledger> {
-        let mut copy = ledger.clone();
-        let _fit = job.submit_to(&mut copy, first, critical);
-        copy.admit_next().map(|_| copy)
     }
 
     fn select(

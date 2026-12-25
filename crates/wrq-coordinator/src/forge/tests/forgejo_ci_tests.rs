@@ -1346,12 +1346,12 @@ fn a_ci_job_is_never_lent_tla_ids_even_after_a_restart() {
         memory_mib: Some(1024),
         size: None,
     };
-    coordinator
-        .state
-        .ledger
-        .submit(container("full", 4))
-        .unwrap();
-    assert!(coordinator.state.ledger.admit_next().is_some());
+    let mut full_submission = crate::fixtures::container_submission("full").unwrap();
+    full_submission.job_file = full_submission.job_file.replace("cpus = 1", "cpus = 4");
+    crate::fixtures::submit(&mut coordinator, full_submission, 0).unwrap();
+    let full_admission = coordinator.state.ledger.admit_next().unwrap();
+    assert_eq!(full_admission.id, JobId::new("full"));
+    coordinator.state.jobs.get_mut("full").unwrap().phase = wrq_runner::Phase::Running;
     coordinator
         .place_ci_jobs(&waiting(&["h-1"]), 5, FORGET_AFTER_MS)
         .unwrap();
@@ -2296,7 +2296,11 @@ fn pooled_ci_lending_requires_host_opt_in_after_restart() {
         lending.forges.clone_from(&host.ledger.config().forges);
         host.ledger.reload(lending);
         let mut coordinator = open_pool(dir.path(), config.clone());
+        let mut filler_submission = crate::fixtures::container_submission("filler").unwrap();
+        filler_submission.job_file = filler_submission.job_file.replace("cpus = 1", "cpus = 4");
+        crate::fixtures::submit(&mut coordinator, filler_submission, 0).unwrap();
         let pool = coordinator.state.pool.as_mut().unwrap();
+        assert!(pool.withdraw(&JobId::new("filler")));
         pool.submit(wrq_core::PoolJob {
             source: None,
             name: None,
@@ -2326,6 +2330,9 @@ fn pooled_ci_lending_requires_host_opt_in_after_restart() {
                 .unwrap()
                 .lent
         );
+        let filler_job = coordinator.state.jobs.get_mut("filler").unwrap();
+        filler_job.phase = wrq_runner::Phase::Running;
+        filler_job.host = Some("0".into());
         coordinator
             .place_ci_jobs(&waiting(&["lent"]), 1, FORGET_AFTER_MS)
             .unwrap();
@@ -2337,7 +2344,11 @@ fn pooled_ci_lending_requires_host_opt_in_after_restart() {
         // both a waiting record and one retained for retry of a refused start.
         if opt_in {
             assert_eq!(pool.admit_selected(|_, _| true).unwrap().admission.id, id);
+            let ci_job = coordinator.state.jobs.get_mut(&id.to_string()).unwrap();
+            ci_job.phase = wrq_runner::Phase::Running;
+            ci_job.host = Some("0".into());
         }
+        let pool = coordinator.state.pool.as_mut().unwrap();
         let mut saved = serde_json::to_value(pool).unwrap();
         let queued = if opt_in {
             &mut saved["pending_starts"][id.to_string()][0]

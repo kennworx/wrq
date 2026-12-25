@@ -444,7 +444,8 @@ impl<S: Store> Coordinator<S> {
             .as_mut()
             .context("cannot drain host without a pool")?;
         let _ = pool.start_drain(host);
-        let _ = pool.clear_unavailable_build_hosts();
+        let released = pool.clear_direct_container_pins();
+        clear_host_image_checks(self, host, &released);
         self.store.save_as(&self.state, "host_drain")?;
         self.unsaved = false;
         Ok(())
@@ -523,13 +524,15 @@ impl<S: Store> Coordinator<S> {
         if let Some(hub) = hub {
             hub.sync_enrolled_phase(host, crate::enrollment::ElasticHostPhase::Lost);
         }
+        let mut released = Vec::new();
         if let Some(pool) = self.state.pool.as_mut() {
             if let Some(entry) = pool.hosts.get_mut(host) {
                 entry.available = false;
             }
             let _ = pool.start_drain(host);
-            let _ = pool.clear_unavailable_build_hosts();
+            released = pool.clear_direct_container_pins();
         }
+        clear_host_image_checks(self, host, &released);
         self.store.save_as(&self.state, "host_lost")?;
         self.unsaved = false;
         Ok(())
@@ -2177,39 +2180,60 @@ fn refresh_images<S: Store>(
         now,
     )?;
     coordinator.contact_tick(now)?;
-    let ready_images: std::collections::BTreeSet<wrq_core::JobId> = coordinator
-        .state
-        .jobs
-        .values()
-        .filter(|job| {
-            job.phase == wrq_runner::Phase::Queued
-                && coordinator.image_checks.has_prepared_images(&job.id)
-        })
-        .map(|job| wrq_core::JobId::new(&job.id))
-        .collect();
-    let jobs = &coordinator.state.jobs;
-    let fence = &coordinator.pool_fence;
     let pool = coordinator.state.pool.as_mut().context("missing pool")?;
-    let mut released = pool.clear_unavailable_build_hosts();
-    released.extend(pool.clear_blocked_build_hosts(
-        |id| ready_images.contains(id),
-        |id, host| {
-            jobs.get(&id.to_string())
-                .is_some_and(|job| !job.placement_successor && fence.allows(job, host))
-        },
-    ));
+    let released = pool.clear_direct_container_pins();
+    let unavailable_hosts: Vec<String> = pool
+        .hosts
+        .keys()
+        .filter(|name| {
+            !pool
+                .host_state(name)
+                .is_some_and(wrq_core::HostState::is_up)
+                || pool.is_draining(name)
+        })
+        .cloned()
+        .collect();
     if !released.is_empty() {
         coordinator.unsaved = true;
         coordinator.urgent_unsaved = true;
     }
+    let mut cleared_ids: Vec<String> = released.iter().map(ToString::to_string).collect();
+    for host in &unavailable_hosts {
+        cleared_ids.extend(coordinator.image_checks.release_host(host));
+    }
+    cleared_ids.extend(
+        coordinator
+            .image_checks
+            .release_ineligible_probes(|id, host| {
+                pool.host_accepts_waiting(host, &wrq_core::JobId::new(id))
+            }),
+    );
     for id in &released {
-        let id = id.to_string();
-        coordinator.image_checks.release_placement(&id);
-        if let Some(job) = coordinator.state.jobs.get_mut(&id) {
+        coordinator.image_checks.release_placement(&id.to_string());
+    }
+    for id in &cleared_ids {
+        if let Some(job) = coordinator.state.jobs.get_mut(id) {
             job.progress = None;
         }
     }
     Ok(!released.is_empty())
+}
+
+fn clear_host_image_checks<S: Store>(
+    coordinator: &mut Coordinator<S>,
+    host: &str,
+    released: &[wrq_core::JobId],
+) {
+    let mut cleared: Vec<String> = released.iter().map(ToString::to_string).collect();
+    for id in released {
+        coordinator.image_checks.release_placement(&id.to_string());
+    }
+    cleared.extend(coordinator.image_checks.release_host(host));
+    for id in &cleared {
+        if let Some(job) = coordinator.state.jobs.get_mut(id) {
+            job.progress = None;
+        }
+    }
 }
 
 pub(crate) fn refresh_reservations(
@@ -2223,7 +2247,7 @@ pub(crate) fn refresh_reservations(
         now,
         eligible,
         |id, _| checks.cpu_queue_age_start(jobs.get(&id.to_string())?),
-        |id, _| checks.ready_queue_age_start(jobs.get(&id.to_string())?),
+        |id, host| checks.ready_queue_age_start_on(jobs.get(&id.to_string())?, Some(host)),
     )
 }
 
@@ -2249,7 +2273,7 @@ fn select_admissions(
         eligible,
         |id, host| {
             jobs.get(&id.to_string()).is_some_and(|job| {
-                let ready = checks.admission(job);
+                let ready = checks.admission_on(job, Some(host));
                 if ready != Some(true) {
                     probes
                         .entry(id.to_string())
@@ -2275,7 +2299,7 @@ fn dispatch_image_probes<S: Store>(
             .jobs
             .get(&id)
             .context("image probe without job")?;
-        coordinator.image_checks.track(job, || {
+        coordinator.image_checks.track_on(job, Some(&host), || {
             image_probe(
                 remotes,
                 Some(&host),
@@ -2466,7 +2490,9 @@ pub(crate) fn tick_at<S: Store>(
         })
         .collect();
     let successor_compatible = |job: &crate::Job, host: &str| {
-        !coordinator.image_checks.has_prepared_images(&job.id)
+        !coordinator
+            .image_checks
+            .has_prepared_images_on(&job.id, host)
             && coordinator
                 .pool_fence
                 .token(&job.attempt_id(), host)
@@ -2550,7 +2576,9 @@ pub(crate) fn tick_at<S: Store>(
             .and_then(|(instance, _)| instance.clone());
         job.phase = Phase::Running;
         let lease_runner = coordinator.lease_runners.get(&placed.host).filter(|_| {
-            !coordinator.image_checks.has_prepared_images(&job.id)
+            !coordinator
+                .image_checks
+                .has_prepared_images_on(&job.id, &placed.host)
                 && coordinator
                     .pool_fence
                     .token(&job.attempt_id(), &placed.host)
@@ -2605,7 +2633,7 @@ pub(crate) fn tick_at<S: Store>(
     // Drop unsent batches on a failed save; a later tick can select them again.
     dispatch.send(&mut coordinator.pool_reclaims);
     release_settled(coordinator, remotes, tasks, now);
-    // A first probe may start a build. Recovery must see its pin even if we die during upload.
+    // A first probe may start a build; persist queue/reservation state before dispatch.
     dispatch_image_probes(coordinator, remotes, probes)?;
     for placed in admissions {
         let id = placed.admission.id.to_string();
@@ -2647,7 +2675,7 @@ pub(crate) fn tick_at<S: Store>(
             .transpose()?;
         request.admission = Some(placed.admission);
         bind_expected_host(&mut request, job);
-        request.images = coordinator.image_checks.take(&id);
+        request.images = coordinator.image_checks.take_on(&id, Some(&placed.host));
         // Runners need the declaration but not the foreground lease or the origin journal.
         let mut execution = job.clone();
         execution.lease = None;

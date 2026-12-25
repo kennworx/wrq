@@ -551,7 +551,6 @@ impl ListViewCache {
         let mut service_waits = state.service_waits.clone();
         if let Some(pool) = &state.pool {
             service_waits.extend(pool.waiting_ids().into_iter().filter_map(|id| {
-                pool.pinned_host(&id)?;
                 let reason = crate::image_admission::waiting(state.jobs.get(&id.to_string())?)?;
                 Some((id, reason))
             }));

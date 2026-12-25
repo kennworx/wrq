@@ -1409,7 +1409,8 @@ pub(crate) fn service_waiting_reason<'a>(
             } else {
                 match pool_host {
                     Some((pool, host)) => {
-                        pool.pinned_host(id) == Some(host) && ledger_reason.is_none_or(is_admission)
+                        pool.pinned_host(id).is_none_or(|pinned| pinned == host)
+                            && ledger_reason.is_none_or(is_admission)
                     }
                     None => ledger_reason.is_some_and(is_admission),
                 }

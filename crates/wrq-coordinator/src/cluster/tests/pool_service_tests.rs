@@ -1496,7 +1496,7 @@ fn pool_image_probe_waits_for_a_committed_host_pin() {
             .pool
             .unwrap()
             .pinned_host(&id),
-        Some("0")
+        None
     );
     let saved = coordinator.saved_ms;
     crate::pool_service::tick(&mut coordinator, &remotes, &mut tasks, now + 2).unwrap();
@@ -1525,7 +1525,7 @@ fn pool_image_probe_waits_for_a_committed_host_pin() {
         reason.contains("waiting for first image check on 0"),
         "{reason}"
     );
-    assert!(reason.contains("pinned to 0 on 1"), "{reason}");
+    assert!(!reason.contains("pinned to 0"), "{reason}");
     assert_eq!(
         coordinator.saved_ms, saved,
         "the in-flight probe is not another urgent save"

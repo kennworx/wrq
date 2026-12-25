@@ -4731,7 +4731,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wrq-api"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "axum",
  "bytes",
@@ -4749,7 +4749,7 @@ dependencies = [
 
 [[package]]
 name = "wrq-cli"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4782,7 +4782,7 @@ dependencies = [
 
 [[package]]
 name = "wrq-coordinator"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -4828,7 +4828,7 @@ dependencies = [
 
 [[package]]
 name = "wrq-core"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "proptest",
@@ -4846,7 +4846,7 @@ dependencies = [
 
 [[package]]
 name = "wrq-runner"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "arc-swap",
  "chrono",

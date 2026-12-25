@@ -10,6 +10,7 @@ const CONFIG: &str = "lend_tla_as_pool=true\n[cpus]\ntla=[8,9,10,11]\ngeneral=[0
 
 fn started(coordinator: &mut Coordinator<SqliteStore>, id: &str, admission: &Admission) {
     let job = coordinator.state.jobs.get_mut(id).unwrap();
+    job.phase = wrq_runner::Phase::Running;
     job.record_admission(admission, None, None);
     job.attempt = Some(
         serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap(),
@@ -30,7 +31,11 @@ pub(crate) fn lent(dir: &std::path::Path, tla_first: bool) -> (Coordinator<Sqlit
     let model_id = JobId::new(&model.id);
     if tla_first {
         submit(&mut coordinator, model.clone());
-        assert_eq!(coordinator.state.ledger.admit_all().len(), 2);
+        let initial = coordinator.state.ledger.admit_all();
+        assert_eq!(initial.len(), 2);
+        for admission in &initial {
+            started(&mut coordinator, &admission.id.to_string(), admission);
+        }
     }
     for id in ["job-2", "job-3"] {
         submit(
@@ -41,7 +46,9 @@ pub(crate) fn lent(dir: &std::path::Path, tla_first: bool) -> (Coordinator<Sqlit
     let admitted = coordinator.state.ledger.admit_all();
     let borrower = admitted.last().unwrap().clone();
     assert!(borrower.tests_pool.as_ref().unwrap().lent);
-    started(&mut coordinator, &borrower.id.to_string(), &borrower);
+    for admission in &admitted {
+        started(&mut coordinator, &admission.id.to_string(), admission);
+    }
     if !tla_first {
         submit(&mut coordinator, model);
     }
@@ -258,6 +265,7 @@ fn check_pre_upgrade_reclaim(staged: bool) {
     })
     .unwrap();
     assert_eq!(grant.id, model);
+    started(&mut c, &grant.id.to_string(), &grant);
     let mut saved = serde_json::to_value(&c.state.ledger).unwrap();
     let fields = saved.as_object_mut().unwrap();
     fields.remove("load_freeze_order");
