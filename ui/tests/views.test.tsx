@@ -22,9 +22,9 @@ const cpus = (ids: number[], j: string | null, borrowed = false) => ids.map((id)
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const host = (over: Partial<Host>): Host => ({ host: "pve", tla_cpus: [], general_cpus: [0], free_memory_mib: 1024, cpus: cpus([0], null), waiting: [], ...over });
 
-test("Hosts reports a configured GitHub forge by name without implying it polls", () => {
-  render(hosts(host({ forge_status: { cloud: "github: configured, polling not built" } })));
-  expect(screen.getByText("cloud — github: configured, polling not built")).toBeTruthy();
+test("Hosts does not display forge status on runner host cards", () => {
+  render(hosts(host({ forge_status: { cloud: "github: active" } })));
+  expect(screen.queryByText(/github: active/)).toBeNull();
 });
 
 test("Hosts marks only freeze-ready jobs", () => {
@@ -75,17 +75,16 @@ afterEach(() => {
 /** The text of the cells of one row, in order. */
 const cells = (tr: Element) => [...tr.children].map((td) => td.textContent);
 
-test("hosts group lent CPUs and identify borrowers", () => {
+test("hosts summarize lent and tests pools without per-job rows", () => {
   const h = host({ tla_cpus: [4, 5], cpus: cpus([4, 5], null), tests_pool: { cpus: [16], size: 1, used: 0, jobs: [], load: null }, lent_pool: { cpus: [4, 5], size: 2, used: 1, jobs: [{ id: "b".repeat(64), cpus: 1 }], load: { avg10: 40, avg60: 20, max_cpu_avg10: 60 } } });
   const ci = job("b".repeat(64), "check", "container", { forgejo: { forge: "forgejo", project: "sergey/wrq", workflow_id: "verify.yml", commit: null, run: null, ref: null, run_url: null } });
   render(hosts(h, [ci]));
-  const row = within(screen.getByText("check").closest("tr")!);
-  expect(row.getByText("Workflow: verify.yml")).toBeTruthy();
-  expect(row.getByLabelText("lent pool")).toBeTruthy();
-  expect(screen.getByText(/lent pool 4–5/)).toBeTruthy();
+  expect(screen.getByText(/lent pool 4–5: 1 of 2 CPUs declared/)).toBeTruthy();
   expect(screen.getByText("load unknown")).toBeTruthy();
   expect(screen.getByText("load 40% (10 s) · 20% (60 s) · busiest 60% (10 s)")).toBeTruthy();
+  expect(document.querySelectorAll("tr.pool-job")).toHaveLength(0);
   expect(document.querySelectorAll("tr.cpu-run")).toHaveLength(0);
+  expect(screen.queryByText("check")).toBeNull();
 });
 
 test("hosts show server disk write text and warn styling", () => {
@@ -175,14 +174,11 @@ test("hosts show the sampled container count beside a job's resources", () => {
   expect(screen.queryByText(/Usage:.*container/)).toBeNull();
 });
 
-test("the sampled count appears once for split jobs and in the tests pool", () => {
+test("the sampled count appears once for split jobs", () => {
   const id = "ci-count";
   const ci = job(id, "ci", "container", { container_count: 3 });
   render(hosts(host({ general_cpus: [0, 1, 2], cpus: [...cpus([0, 2], id), ...cpus([1], null)] }), [ci]));
   expect(screen.getAllByText("Usage: 3 containers")).toHaveLength(1);
-  cleanup();
-  render(hosts(host({ general_cpus: [0], cpus: cpus([0], null), tests_pool: { cpus: [0], size: 1, used: 1, jobs: [{ id, cpus: 1 }], load: null } }), [ci]));
-  expect(screen.getByText("Usage: 3 containers")).toBeTruthy();
 });
 
 test("red marks only a cap about to be reached", async () => {
@@ -222,13 +218,13 @@ test("a job's Hosts rows and its Running row share the job identity, for a spec'
   }), [container, tla]));
   const region = screen.getByRole("region", { name: "pve" });
   const running = [...region.querySelectorAll("tr.cpu-run")].map((tr) => tr.children[2]!.textContent);
-  const waiting = [...region.querySelectorAll("table")[1]!.querySelectorAll("tbody tr")].map((tr) => tr.children[0]!.textContent);
-  expect(running).toEqual(waiting);
   expect(running[0]).toBe("wrq / lease : wrq/w1321-270");
+  expect(running[1]).toContain("big-check");
+  expect(screen.queryByText("Waiting")).toBeNull();
   expect(screen.queryByText("no size")).toBeNull();
 });
 
-test("Queue and Hosts name a remote build but keep the local resource blocker", () => {
+test("Queue names a remote build and keeps the local resource blocker", () => {
   const build = "building image (1 m)";
   const remote = job("remote", "remote-job", "container", { state: "queued", position: 1, build_waiting: build });
   const local = job("local", "local-job", "container", { state: "queued", position: 1, build_waiting: build });
@@ -238,54 +234,15 @@ test("Queue and Hosts name a remote build but keep the local resource blocker", 
     const cause = within(queue.container).getByText(summary);
     if (summary !== reason) expect(cause.title).toBe(reason);
     queue.unmount();
-    const ledger = render(hosts(record, [queued]));
-    expect(within(ledger.container).getByText(reason)).toBeTruthy();
-    ledger.unmount();
   }
 });
 
-test("hosts_waiting_sentence_uses_server_text_with_the_full_title", () => {
-  const short = "needs 8 CPUs; 0 free of 16 general; expected start in about 6m20s";
-  const why = `#1 of 1; ${short}; assumes interchangeable CPUs; ignores lending, shares and holds`;
-  render(hosts(host({ waiting: [{ id: "d".repeat(64), waiting_for: "CPUs", short, why }] } as Host)));
-  const sentence = screen.getByText(short);
-  expect(sentence.getAttribute("title")).toBe(why);
-  expect(sentence.className).toContain("truncate");
-  expect(screen.getByText("waited 3m05s")).toBeTruthy();
-});
-
-test("hosts_retain_non_resource_causes_with_the_real_waiting_sentence", () => {
-  const short = "#2 of 2, behind 0 jobs of higher priority";
-  const wait = (id: string, waiting_for: string) => ({ id: id.repeat(64), waiting_for, short, why: short });
-  render(hosts(host({ waiting: [wait("d", "admission"), wait("e", "disk space"), wait("f", "hold"), wait("g", "earlier queued job")] })));
-  for (const cause of ["next in line, being admitted", "disk space", "held by the owner", "earlier queued job"]) {
-    const sentence = screen.getByText(`${cause}; ${short}`);
-    expect(sentence.getAttribute("title")).toBe(`${cause}; ${short}`);
-  }
-});
-
-test("a waiting job shows its size, kind, source, how long it waited and what it waits for in words", () => {
-  const queued = (letter: string, name: string, over: Partial<Job> = {}) => job(letter.repeat(64), name, "tla", { state: "queued", size: "small", queued_s_ago: 9, ...over });
-  const more = [queued("f", "needs-disk"), queued("g", "held-one"), queued("h", "next-up", { kind: "quint", size: "medium", queued_s_ago: 185 }), queued("i", "no-reason", { size: undefined })];
-  const wait = (id: string, waiting_for: string | null) => ({ id: id.repeat(64), waiting_for });
+test("a job whose CPU ids are not consecutive gets a row per run, and waiting jobs are omitted from Hosts", () => {
   render(hosts(host({
-    tla_cpus: range(0, 15), general_cpus: [], free_memory_mib: 12 * 1024, cpus: cpus(range(0, 15), "b".repeat(64)),
-    waiting: [wait("d", "CPUs"), wait("e", "memory"), wait("f", "disk space"), wait("g", "hold"), wait("h", "earlier queued job"), wait("i", null), wait("x", "CPUs")],
-  }), more));
-  const waiting = [...screen.getByRole("region", { name: "pve" }).querySelectorAll("table")[1]!.querySelectorAll("tbody tr")];
-  expect(waiting.map(cells)).toEqual([
-    ["wrq / queued-one : w/one", "8 CPUs of tla (16 of 16 held)waited 3m05s"],
-    ["wrq / sizeless : w/one", "8.0 GiB of memory (12.0 GiB free)waited 9s"],
-    ["wrq / needs-disk : w/one", "disk spacewaited 9s"],
-    ["wrq / held-one : w/one", "held by the ownerwaited 9s"],
-    ["wrq / next-up : w/one", "earlier queued jobwaited 3m05s"],
-    ["wrq / no-reason : w/one", "no reason reportedwaited 9s"],
-    ["x".repeat(12), "not enough free CPUs"],
-  ]);
-});
-
-test("a job whose CPU ids are not consecutive gets a row per run, and an empty waiting list is omitted", () => {
-  render(hosts(host({ general_cpus: [0, 1, 2], cpus: [{ id: 0, job: "x", borrowed: false }, { id: 1, job: null, borrowed: false }, { id: 2, job: "x", borrowed: false }] })));
+    general_cpus: [0, 1, 2],
+    cpus: [{ id: 0, job: "x", borrowed: false }, { id: 1, job: null, borrowed: false }, { id: 2, job: "x", borrowed: false }],
+    waiting: [{ id: "d".repeat(64), waiting_for: "CPUs" }],
+  })));
   expect([...document.querySelectorAll("tr.cpu-run")].map((tr) => cells(tr).join("|"))).toEqual(["0|general|x|||", "1|general|free · 1 CPU of general · 1.0 GiB memory|||", "2|general|x|||"]);
   expect(screen.queryByText("Waiting")).toBeNull();
   expect(screen.queryByText("No queued jobs.")).toBeNull();
@@ -381,38 +338,32 @@ test("a borrower whose ids run on from its home into the other set takes two row
   expect(rows.some((tr) => tr.querySelector('[aria-label^="split over "]'))).toBe(false);
 });
 
-test("a tests pool is one block with declared CPUs and its jobs, not a row per CPU", () => {
+test("a tests pool is one summary row without per-job or waiting rows", () => {
   const B = "b".repeat(64);
+  const D = "d".repeat(64);
   const h = host({
     tla_cpus: range(4, 7), general_cpus: range(16, 31), cpus: [...cpus(range(4, 7), null), ...cpus(range(16, 31), null)],
+    waiting: [{ id: D, waiting_for: "the tests pool (12 of 16 CPUs admitted)" }],
     tests_pool: { cpus: range(16, 31), size: 16, used: 4, jobs: [{ id: B, cpus: 4 }], load: null },
   });
-  render(hosts(h));
-  // The TLA CPUs keep their rows; the pool's 16 CPUs make none.
+  render(hosts(h, [job(D, "wide", "container", { state: "queued", cpus: 8 })]));
+  // The TLA CPUs keep their rows; the pool's 16 CPUs make one summary row and no per-job or waiting rows.
   expect([...document.querySelectorAll("tr.cpu-run")].map((tr) => tr.children[0]!.textContent)).toEqual(["4-7"]);
   const blocks = [...document.querySelectorAll("tr.pool-block")];
   expect(blocks).toHaveLength(1);
   expect(blocks[0]!.textContent).toContain("tests pool 16–31: 4 of 16 CPUs declared · 0 overbooked");
-  const jobs = [...document.querySelectorAll("tr.pool-job")];
-  expect(jobs.map((tr) => tr.children[3]!.textContent)).toEqual(["limit 4 CPUs1.5 GiB"]);
-  expect(jobs[0]!.textContent).toContain("other");
-});
+  expect([...document.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual(["CPUs", "Set", "Allocation"]);
+  expect(blocks[0]!.children).toHaveLength(3);
+  expect(document.querySelectorAll("tr.pool-job")).toHaveLength(0);
+  expect(screen.queryByText("Waiting")).toBeNull();
 
-test("a container waiting for general CPUs says so on the Hosts page", () => {
-  const D = "d".repeat(64);
-  const h = host({ waiting: [{ id: D, waiting_for: "general CPUs" }] });
-  render(hosts(h, [job(D, "gate", "container", { state: "queued", cpus: 1 })]));
-  expect(screen.getByText("waiting for general CPUs")).toBeTruthy();
-});
-
-test("a limited tests pool says each job's quota, and a job waiting for it shows the ledger's words on how much of it is admitted", () => {
-  const B = "b".repeat(64);
-  const D = "d".repeat(64);
-  const h = host({
-    general_cpus: range(16, 31), cpus: cpus(range(16, 31), null), waiting: [{ id: D, waiting_for: "the tests pool (12 of 16 CPUs admitted)" }],
-    tests_pool: { cpus: range(16, 31), size: 16, used: 12, jobs: [{ id: B, cpus: 12 }], load: null },
-  });
-  render(hosts(h, [job(D, "wide", "container", { state: "queued", cpus: 8 })]));
-  expect(document.querySelector("tr.pool-job")!.children[3]!.textContent).toContain("limit 12 CPUs");
-  expect(screen.getByText("the tests pool (12 of 16 CPUs admitted)")).toBeTruthy();
+  // When a dedicated running job shares the host with a pool, all 6 job columns stay aligned.
+  cleanup();
+  render(hosts(host({
+    tla_cpus: range(4, 7), general_cpus: range(16, 31), cpus: [...cpus(range(4, 7), LONG), ...cpus(range(16, 31), null)],
+    tests_pool: { cpus: range(16, 31), size: 16, used: 4, jobs: [{ id: B, cpus: 4 }], load: null },
+  })));
+  expect([...document.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual(["CPUs", "Set", "Job", "Holds", "Phase", "Time"]);
+  expect(document.querySelector("tr.pool-block")!.children).toHaveLength(6);
+  expect(document.querySelectorAll("tr.pool-job")).toHaveLength(0);
 });

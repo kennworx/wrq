@@ -5,8 +5,6 @@ import { shortVersion } from "../lib/version";
 import { JobCell } from "../components/JobCell";
 import { JobBadge } from "../components/jobIcons";
 import { navigate } from "../lib/router";
-import { currentHostWait } from "../lib/queueWait";
-import { waitingCause } from "../lib/waiting";
 import { useModelDetail } from "../components/Running";
 import { Badge, Card, Muted, stateTone, stateWord, Table, Td } from "../components/primitives";
 
@@ -127,15 +125,13 @@ function DiskFree({ disk }: { disk: Disk }) {
 }
 
 type CpuSet = "tla" | "general";
-/** The affinity set a job is at home in (`JobKind::side`): container jobs in the general one, every model-checking kind in the TLA one. */
-const homeSet = (job: Job): CpuSet => (job.kind === "container" ? "general" : "tla");
 const cpuWord = (n: number) => (n === 1 ? "CPU" : "CPUs");
 const setCpus = (host: Host, set: CpuSet) => (set === "tla" ? host.tla_cpus : host.general_cpus);
-/** How many of a set's CPUs are free (`free`) or held by a job. */
-const countIn = (host: Host, set: CpuSet, free: boolean) => host.cpus.filter((cpu) => setCpus(host, set).includes(cpu.id) && (cpu.job === null && !host.lent_pool?.cpus.includes(cpu.id)) === free).length;
+/** How many of a set's CPUs are free. */
+const freeIn = (host: Host, set: CpuSet) => host.cpus.filter((cpu) => setCpus(host, set).includes(cpu.id) && cpu.job === null && !host.lent_pool?.cpus.includes(cpu.id)).length;
 /** A free row's text: the free CPUs of its set and the host's free memory, nothing else. */
 const free = (host: Host, set: CpuSet | null) => {
-  const cpus = set ? countIn(host, set, true) : host.cpus.filter((cpu) => cpu.job === null).length;
+  const cpus = set ? freeIn(host, set) : host.cpus.filter((cpu) => cpu.job === null).length;
   return ` · ${cpus} ${cpuWord(cpus)}${set ? ` of ${set}` : ""} · ${(host.free_memory_mib / 1024).toFixed(1)} GiB memory`;
 };
 const NEUTRAL = "text-xs text-zinc-600 dark:text-zinc-300";
@@ -181,55 +177,29 @@ function Holds({ job, here, held, first }: { job: Job; here: number; held: Held;
   );
 }
 
-/** A pool job's CPU quota and memory. */
-function PoolHolds({ job, cpus }: { job: Job; cpus: number }) {
-  return (
-    <div className={`${NEUTRAL} whitespace-nowrap tabular-nums`}>
-      <div>limit {cpus} {cpuWord(cpus)}</div>
-      <div>{job.mem_gib.toFixed(1)} GiB</div>
-      {usageContainers(job.container_count) && <div>{usageContainers(job.container_count)}</div>}
-    </div>
-  );
-}
-
-/** One block per pool with declared CPUs, followed by a row for each job in it. */
-function PoolRows({ pool, byId, lent = false }: { pool: TestsPool; byId: Map<string, Job>; lent?: boolean }) {
+/** One summary row per pool with declared CPUs and live load. */
+function PoolRow({ pool, lent = false, showJobCols }: { pool: TestsPool; lent?: boolean; showJobCols: boolean }) {
   const span = ranges(pool.cpus).replaceAll("-", "–");
   return (
-    <>
-      <tr className="pool-block">
-        <Td className="font-mono tabular-nums">{ranges(pool.cpus)}</Td>
-        <Td>
-          <Badge>{lent ? "tla" : "general"}</Badge>
-        </Td>
-        <Td>
-          <span className={NEUTRAL}>{lent ? "lent pool" : "tests pool"} {span}: {pool.used} of {pool.size} CPUs declared{!lent && ` · ${Math.max(0, pool.used - pool.size)} overbooked`}</span>
-          <span className={`block ${NEUTRAL}`} title="When load-aware admission is on, overbooking uses measured pool load and the incoming job’s expected CPU use, with reservations for startup. Settled jobs do not reserve past peaks.">{pool.load
-            ? `load ${pool.load.avg10.toFixed(0)}% (10 s) · ${pool.load.avg60.toFixed(0)}% (60 s) · busiest ${pool.load.max_cpu_avg10.toFixed(0)}% (10 s)`
-            : "load unknown"}</span>
-        </Td>
-        <Td />
-        <Td />
-        <Td />
-      </tr>
-      {pool.jobs.map(({ id, cpus }) => {
-        const job = byId.get(id);
-        return (
-          <tr key={id} className={`pool-job ${CLICKABLE}`} onClick={() => navigate(`/jobs/${id}`)}>
-            <Td />
-            <Td />
-            <Td>
-              <Who id={id} job={job} borrowed={lent ? "lent pool" : undefined} />
-              {lent && <span className={NEUTRAL}>lent pool</span>}
-              {lent && job?.forgejo?.workflow_id && <div className={`${NEUTRAL} max-w-72 break-all`}>Workflow: {job.forgejo.workflow_id}</div>}
-            </Td>
-            <Td>{job && <PoolHolds job={job} cpus={cpus} />}</Td>
-            <Td>{job && <Phase job={job} />}</Td>
-            <Td className="whitespace-nowrap tabular-nums">{job && <Time job={job} />}</Td>
-          </tr>
-        );
-      })}
-    </>
+    <tr className="pool-block">
+      <Td className="font-mono tabular-nums">{ranges(pool.cpus)}</Td>
+      <Td>
+        <Badge>{lent ? "tla" : "general"}</Badge>
+      </Td>
+      <Td>
+        <span className={NEUTRAL}>{lent ? "lent pool" : "tests pool"} {span}: {pool.used} of {pool.size} CPUs declared{!lent && ` · ${Math.max(0, pool.used - pool.size)} overbooked`}</span>
+        <span className={`block ${NEUTRAL}`} title="When load-aware admission is on, overbooking uses measured pool load and the incoming job’s expected CPU use, with reservations for startup. Settled jobs do not reserve past peaks.">{pool.load
+          ? `load ${pool.load.avg10.toFixed(0)}% (10 s) · ${pool.load.avg60.toFixed(0)}% (60 s) · busiest ${pool.load.max_cpu_avg10.toFixed(0)}% (10 s)`
+          : "load unknown"}</span>
+      </Td>
+      {showJobCols && (
+        <>
+          <Td />
+          <Td />
+          <Td />
+        </>
+      )}
+    </tr>
   );
 }
 
@@ -254,22 +224,6 @@ function Phase({ job }: { job: Job }) {
       {stopping != null && <span className={stopping >= 60 ? "text-amber-700 dark:text-amber-400" : "text-zinc-500 dark:text-zinc-400"}>{dur(stopping)}</span>}
     </div>
   );
-}
-
-/** What a waiting job lacks, in words: the ledger's keyword with the job's ask and the host's state beside it. */
-function reasonText(reason: string | null, job: Job | undefined, host: Host): string {
-  const kind = reason?.trim().toLowerCase();
-  if (!kind) return "no reason reported";
-  if (kind === "hold") return "held by the owner";
-  if (kind === "admission") return "next in line, being admitted";
-  if (kind === "memory") return job ? `${job.mem_gib.toFixed(1)} GiB of memory (${(host.free_memory_mib / 1024).toFixed(1)} GiB free)` : "not enough free memory";
-  if (kind === "general cpus") return `waiting for ${reason!.trim()}`;
-  if (kind === "cpus") {
-    if (!job) return "not enough free CPUs";
-    const set = homeSet(job);
-    return `${job.cpus} CPUs of ${set} (${countIn(host, set, false)} of ${setCpus(host, set).length} held)`;
-  }
-  return reason!.trim();
 }
 
 /** Problem badges shown in a host's card header; healthy hosts stay uncluttered. */
@@ -297,7 +251,7 @@ function hostAlerts(host: Host, queueHeld?: boolean) {
   return badges.length ? <div className="flex flex-wrap items-center gap-1.5">{badges}</div> : undefined;
 }
 
-/** The hosts' ledgers: each CPU run in id order with the job holding it, and the jobs waiting. */
+/** The hosts' ledgers: each CPU set/pool summary, dedicated CPU runs, and host resource metrics. */
 export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[]; jobs?: Job[] | undefined; queueHeld?: boolean; usage?: string | null | undefined; version?: string | undefined }) {
   const byId = new Map((jobs ?? []).map((job) => [job.id, job]));
   return (
@@ -307,27 +261,31 @@ export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[
         const size = host.state_volume;
         const held = holdings(host);
         const shown = new Set<string>();
+        const entries = cpuEntries(host);
+        const showJobCols = entries.some((entry) => entry.kind === "run" && entry.run.job !== null);
+        const head = showJobCols ? ["CPUs", "Set", "Job", "Holds", "Phase", "Time"] : ["CPUs", "Set", "Allocation"];
         return (
           <Card key={host.host} title={host.host} actions={hostAlerts(host, queueHeld)}>
-            {Object.entries(host.forge_status ?? {}).map(([name, status]) => (
-              <Muted key={name} className="break-words px-4 py-2">{name} — {status}</Muted>
-            ))}
-            <Table className="phone-table host-cpus-phone" head={["CPUs", "Set", "Job", "Holds", "Phase", "Time"]}>
-              {cpuEntries(host).map((entry) => {
+            <Table className="phone-table host-cpus-phone" head={head}>
+              {entries.map((entry) => {
                 if (entry.kind === "untouchable") {
                   return (
                     <tr key={`untouchable-${entry.first}`} className="cpu-reserve">
                       <Td className="font-mono tabular-nums">{range(entry.first, entry.last)}</Td>
                       <Td><Badge>reserve</Badge></Td>
                       <Td><span className={NEUTRAL}>untouchable</span></Td>
-                      <Td />
-                      <Td />
-                      <Td />
+                      {showJobCols && (
+                        <>
+                          <Td />
+                          <Td />
+                          <Td />
+                        </>
+                      )}
                     </tr>
                   );
                 }
                 if (entry.kind === "pool") {
-                  return <PoolRows key={entry.lent ? "lent-pool" : "tests-pool"} pool={entry.pool} byId={byId} lent={entry.lent} />;
+                  return <PoolRow key={entry.lent ? "lent-pool" : "tests-pool"} pool={entry.pool} lent={entry.lent} showJobCols={showJobCols} />;
                 }
                 const { run } = entry;
                 const job = run.job ? byId.get(run.job) : undefined;
@@ -349,9 +307,13 @@ export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[
                         <span className={NEUTRAL}>free{free(host, run.set)}</span>
                       )}
                     </Td>
-                    <Td>{job && mine && <Holds job={job} here={run.last - run.first + 1} held={mine} first={first} />}</Td>
-                    <Td>{job && <Phase job={job} />}</Td>
-                    <Td className="whitespace-nowrap tabular-nums">{job && <Time job={job} />}</Td>
+                    {showJobCols && (
+                      <>
+                        <Td>{job && mine && <Holds job={job} here={run.last - run.first + 1} held={mine} first={first} />}</Td>
+                        <Td>{job && <Phase job={job} />}</Td>
+                        <Td className="whitespace-nowrap tabular-nums">{job && <Time job={job} />}</Td>
+                      </>
+                    )}
                   </tr>
                 );
               })}
@@ -406,32 +368,6 @@ export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[
               </div>
               {host.image_report && <HostImages report={host.image_report} />}
             </div>
-            {host.waiting.length > 0 && (
-              <>
-                <h3 className="border-t border-zinc-200 px-4 py-2 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:border-zinc-800 dark:text-zinc-400">Waiting</h3>
-                <Table className="phone-table" head={["Job", "Waiting for"]}>
-                  {host.waiting.map((record) => {
-                    const wait = currentHostWait(record, host.snapshot, byId);
-                    const queued = byId.get(wait.id);
-                    const fallback = reasonText(wait.waiting_for, queued, host);
-                    const short = wait.short || wait.why;
-                    const label = short ? waitingCause(wait.waiting_for, short, fallback) : fallback;
-                    const title = short ? waitingCause(wait.waiting_for, wait.why || short, fallback) : undefined;
-                    return (
-                      <tr key={wait.id} className={CLICKABLE} onClick={() => navigate(`/jobs/${wait.id}`)}>
-                        <Td>
-                          <Who id={wait.id} job={queued} />
-                        </Td>
-                        <Td>
-                          <div className="max-w-96 truncate" title={title}>{label}</div>
-                          {queued && <Muted>waited {dur(queued.queued_s_ago)}</Muted>}
-                        </Td>
-                      </tr>
-                    );
-                  })}
-                </Table>
-              </>
-            )}
           </Card>
         );
       })}

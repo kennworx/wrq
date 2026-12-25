@@ -107,7 +107,7 @@ test("queue disk reason repeats its host's figures", () => {
   expect(screen.getByText("Disk: 12 GiB free").title).toContain("12.0 GiB free of 590 GiB · floor 59 GiB");
 });
 
-test("a newer job list invalidates an older CPU reservation on the Queue and Hosts", () => {
+test("a newer job list invalidates an older CPU reservation on the Queue", () => {
   const holder = "40b617a2559345a8ad4cee63b2514700";
   const reason = `held for ${holder} (waiting 30m8s); tests pool: actual room 5.6 of 16`;
   const order = (seq: number) => ({ epoch: "runner-a", seq });
@@ -118,11 +118,11 @@ test("a newer job list invalidates an older CPU reservation on the Queue and Hos
   }];
   const page = (state: Job["state"], snapshot?: Job["snapshot"]) => {
     const jobs = [...JOBS, job({ id: holder, state, snapshot })];
-    return <><Queue jobs={jobs} hosts={hosts} pending={false} /><Hosts jobs={jobs} hosts={hosts} /></>;
+    return <Queue jobs={jobs} hosts={hosts} pending={false} />;
   };
   const heldFor = /held for .*waiting 30m8s/i;
   const view = render(page("queued", order(2)));
-  expect(screen.getAllByText(heldFor).length).toBeGreaterThanOrEqual(2);
+  expect(screen.getAllByText(heldFor).length).toBeGreaterThanOrEqual(1);
   for (const state of ["running", "ended", "held"] as const) {
     view.rerender(page(state, order(3)));
     expect(screen.queryByText(heldFor)).toBeNull();
@@ -131,7 +131,7 @@ test("a newer job list invalidates an older CPU reservation on the Queue and Hos
   // An older snapshot may still show an attempt running before it was requeued.
   for (const snapshot of [order(1), order(2), { epoch: "runner-b", seq: 3 }, undefined]) {
     view.rerender(page("running", snapshot));
-    expect(screen.getAllByText(heldFor).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(heldFor).length).toBeGreaterThanOrEqual(1);
   }
 });
 
