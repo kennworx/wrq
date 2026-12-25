@@ -598,6 +598,7 @@ impl Pool {
                 .manager_credential_file
                 .clone_from(&existing_cfg.manager_credential_file);
             config.update.clone_from(&existing_cfg.update);
+            config.admit_by_load.warmup_secs = existing_cfg.admit_by_load.warmup_secs;
             existing.ledger.reload(config);
             existing.platform = host.platform;
             existing.kinds = host.kinds;

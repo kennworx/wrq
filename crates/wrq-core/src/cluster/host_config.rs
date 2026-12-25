@@ -370,6 +370,10 @@ pub struct AdmitByLoad {
     // Operator input; the ledger writes it separately. The config response stays unchanged.
     #[serde(skip_serializing)]
     pub reserve_after_secs: u32,
+    /// Seconds after a pool job starts during which it counts at declared CPUs instead of actual CPU use; zero disables it.
+    // Operator input; the ledger writes it separately. The config response stays unchanged.
+    #[serde(skip_serializing)]
+    pub warmup_secs: u32,
 }
 
 // Old ledgers include the retired key even if it was never configured.
@@ -471,6 +475,7 @@ pub(crate) fn write_ledger_config<S: serde::Serializer>(
     }
     // The fallback's nested policy is strict; it ignores new top-level keys.
     fields["saved_reserve_after_secs"] = config.admit_by_load.reserve_after_secs.into();
+    fields["saved_warmup_secs"] = config.admit_by_load.warmup_secs.into();
     fields.serialize(serializer)
 }
 
@@ -514,6 +519,12 @@ pub(crate) fn read_ledger_config<'de, D: serde::Deserializer<'de>>(
     ) {
         load.insert("reserve_after_secs".into(), reserve);
     }
+    if let (Some(warmup), Some(serde_json::Value::Object(load))) = (
+        fields.remove("saved_warmup_secs"),
+        fields.get_mut("admit_by_load"),
+    ) {
+        load.insert("warmup_secs".into(), warmup);
+    }
     // An omitted saved value encoded zero before the operator default changed.
     let confirm = fields
         .remove("saved_start_confirm_secs")
@@ -546,6 +557,7 @@ impl Default for AdmitByLoad {
             ramp_max_secs: 300,
             start_confirm_secs: 120,
             reserve_after_secs: 600,
+            warmup_secs: 60,
         }
     }
 }

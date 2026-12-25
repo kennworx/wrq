@@ -313,6 +313,7 @@ fn check_mixed_tests_entry_order(move_at: u64, expected: &str) {
     let mut config = c.state.ledger.config().clone();
     config.admit_by_load.enabled = true;
     config.admit_by_load.ramp_max_secs = 1;
+    config.admit_by_load.warmup_secs = 0;
     c.state.ledger.reload(config.clone());
     c.state.jobs.get_mut("job-3").unwrap().phase = wrq_runner::Phase::Running;
     assert!(lend_reclaim::reclaim(&mut c, &mut |_, _| Ok(())).is_some());

@@ -902,7 +902,7 @@ The time after which an unconfirmed shared CPU grant needs proof from its owning
 The owning runner's durable closure of one attempt's permission to launch. The runner can close and report a specific attempt without stopping it if it is already running. Closure survives runner restart and does not apply to a new attempt number.
 
 **Ramp**:
-A tests-pool or lent-pool job's startup demand under load-aware admission. The ramp check looks
+A tests-pool or lent-pool job's startup demand under load-aware admission. For the first `warmup_secs` (default 60; 0 disables it) after start, the job counts at its declared CPUs rather than actual CPU use so concurrent starts do not overbook a pool before jobs ramp up. The ramp check looks
 at the peak of the remaining clean **Usage profile**, indexed by attempt age when known. The
 ledger's grant is a fallback origin and sets the hard cap at grant time plus `ramp_max_secs`
 (default 300). A missing or late receipt cannot extend that cap. The peak is capped at the

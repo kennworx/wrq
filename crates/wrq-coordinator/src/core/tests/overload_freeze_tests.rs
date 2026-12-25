@@ -640,7 +640,7 @@ fn make_pool(
 ) -> crate::Coordinator<crate::store::SqliteStore> {
     let mut c = fixtures::basic(path).unwrap();
     let ids: Vec<_> = (0..size).collect();
-    let config = HostConfig::parse(&format!("[cpus]\ntla=[]\ngeneral={ids:?}\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_load]\nenabled=true\nsettle_secs=0\nramp_max_secs=1\n")).unwrap();
+    let config = HostConfig::parse(&format!("[cpus]\ntla=[]\ngeneral={ids:?}\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_load]\nenabled=true\nsettle_secs=0\nramp_max_secs=1\nwarmup_secs=0\n")).unwrap();
     // Seed the incident's existing declarations, without fabricating measured CPU
     // outside the fixture's zero-busy admission samples.
     let mut intake = config.clone();
@@ -872,7 +872,7 @@ fn idle_trap_thaws_without_burst_headroom_and_admits_to_lent_pool() {
     c.observed("dtest", Ok(obs.clone()), false).unwrap();
     assert!(refresh(&mut c, 10_001));
 
-    let config = HostConfig::parse("lend_tla_as_pool=true\n[cpus]\ntla=[16,17,18,19,20,21,22,23,24,25,26,27]\ngeneral=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_load]\nenabled=true\n").unwrap();
+    let config = HostConfig::parse("lend_tla_as_pool=true\n[cpus]\ntla=[16,17,18,19,20,21,22,23,24,25,26,27]\ngeneral=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_load]\nenabled=true\nwarmup_secs=0\n").unwrap();
     c.state.ledger.reload(config);
     let mut submission = fixtures::container_submission("waiting").unwrap();
     submission.job_file = submission.job_file.replace("cpus=1", "cpus=8");

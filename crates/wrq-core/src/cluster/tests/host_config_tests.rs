@@ -1423,6 +1423,35 @@ fn start_confirmation_defaults_to_120_seconds_and_zero_disables_it() {
 }
 
 #[test]
+fn warmup_secs_defaults_to_60_seconds_and_round_trips_in_ledger() {
+    let implicit = HostConfig::parse(PVE).unwrap();
+    let custom = HostConfig::parse(&format!("[admit_by_load]\nwarmup_secs=90\n{PVE}")).unwrap();
+    let disabled = HostConfig::parse(&format!("[admit_by_load]\nwarmup_secs=0\n{PVE}")).unwrap();
+    assert_eq!(implicit.admit_by_load.warmup_secs, 60);
+    assert_eq!(custom.admit_by_load.warmup_secs, 90);
+    assert_eq!(disabled.admit_by_load.warmup_secs, 0);
+    for config in [implicit, custom, disabled] {
+        let expected = config.admit_by_load.warmup_secs;
+        let saved = serde_json::to_value(crate::Ledger::new(config)).unwrap();
+        assert!(saved["config"]["admit_by_load"]
+            .as_object()
+            .unwrap()
+            .get("warmup_secs")
+            .is_none());
+        let reopened: crate::Ledger = serde_json::from_value(saved).unwrap();
+        assert_eq!(reopened.config().admit_by_load.warmup_secs, expected);
+    }
+    let mut legacy =
+        serde_json::to_value(crate::Ledger::new(HostConfig::parse(PVE).unwrap())).unwrap();
+    legacy["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("saved_warmup_secs");
+    let reopened: crate::Ledger = serde_json::from_value(legacy).unwrap();
+    assert_eq!(reopened.config().admit_by_load.warmup_secs, 60);
+}
+
+#[test]
 fn load_brake_thresholds_are_ordered_percentages() {
     let default = HostConfig::parse(PVE).unwrap().admit_by_load;
     assert!(!default.enabled);

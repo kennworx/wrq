@@ -2636,7 +2636,7 @@ fn load_freeze_saved_order_preserves_fallback_eligibility() {
         "[0,1,2,3,4,5,6,7]",
         "[]",
         100,
-        "[admit_by_load]\nenabled=true\n",
+        "[admit_by_load]\nenabled=true\nwarmup_secs=0\n",
     ));
     start(&mut ledger, container("first", 8, 1));
     ledger.observe_cpu_loads(loads(1.0, 1.0), 40_000);
@@ -2670,7 +2670,7 @@ fn load_overbooking_settling_does_not_hide_a_smaller_memory_wait() {
         "[0,1,2,3,4,5,6,7]",
         "[]",
         10,
-        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\n",
+        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup_secs=0\n",
     ));
     start(&mut ledger, container("first", 8, 4));
     flat_load_profile(&mut ledger, "first", 1000);
@@ -3008,7 +3008,7 @@ fn load_overbooking_counts_short_intervals_between_readings() {
         "[0,1]",
         "[]",
         100,
-        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\n",
+        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup_secs=0\n",
     ));
     start(&mut ledger, container("first", 2, 1));
     flat_load_profile(&mut ledger, "first", 500);
@@ -3031,7 +3031,7 @@ fn load_overbooking_settling_uses_the_clock_after_candidate_checks() {
         "[0,1,2,3]",
         "[]",
         100,
-        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\n",
+        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup_secs=0\n",
     ));
     start(&mut ledger, container("first", 4, 1));
     flat_load_profile(&mut ledger, "first", 1000);
@@ -3081,7 +3081,7 @@ fn load_brake_holds_admissions_and_releases_with_hysteresis() {
         cpus,
         "[]",
         100,
-        "[admit_by_history]\ncpu=true\n[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\n",
+        "[admit_by_history]\ncpu=true\n[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup_secs=0\n",
     ));
     state.observe_cpu_loads(loads(0.0, 0.0), 0);
     submit(&mut state, container("running", 6, 1));
@@ -3147,7 +3147,7 @@ fn load_brake_checks_host_declarations_for_lent_and_exclusive_ids() {
             "[0,1,2,3]",
             "[4,5,6,7]",
             100,
-            "[admit_by_history]\ncpu=true\n[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\ntarget_load_pct=100\n",
+            "[admit_by_history]\ncpu=true\n[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\ntarget_load_pct=100\nwarmup_secs=0\n",
         );
         config.lend_tla_as_pool = lent;
         let mut state = Ledger::new(config);
@@ -3207,6 +3207,7 @@ fn load_brake_does_not_mask_a_blocked_skip_ahead() {
     config.admit_by_load.enabled = true;
     config.admit_by_load.hold_pressure_pct = 10;
     config.admit_by_load.resume_pressure_pct = 5;
+    config.admit_by_load.warmup_secs = 0;
     state.reload(config);
     start(&mut state, container("running", 8, 99));
     flat_load_profile(&mut state, "running", 1000);
@@ -3419,7 +3420,7 @@ fn load_aware_lending() -> Ledger {
         "[0,1,2,3]",
         "[4,5,6,7,8,9,10,11]",
         100,
-        "[admit_by_load]\nenabled=true\n",
+        "[admit_by_load]\nenabled=true\nwarmup_secs=0\n",
     );
     config.lend_tla_as_pool = true;
     let mut ledger = Ledger::new(config);
@@ -3467,9 +3468,9 @@ fn lent_load_admission_uses_its_own_load() {
 #[test]
 fn ci_lending_uses_the_tests_pool_first_and_obeys_lent_load() {
     let mut state = load_aware_lending();
-    let mut saved = serde_json::to_value(state.config()).unwrap();
-    saved["lend_ci_as_pool"] = true.into();
-    state.reload(serde_json::from_value(saved).unwrap());
+    let mut config = state.config().clone();
+    config.lend_ci_as_pool = true;
+    state.reload(config);
     state
         .submit_ci(container("ci-tests", 4, 1), Some("ci"))
         .unwrap();
@@ -4213,6 +4214,7 @@ target_load_pct = 85
 hold_pressure_pct = 98
 resume_pressure_pct = 75
 settle_secs = 30
+warmup_secs = 0
 ",
     )
     .unwrap();
@@ -4281,6 +4283,205 @@ settle_secs = 30
     );
     assert!(ledger.note_borrower_may_be_on_tests(&id("unknown")));
     assert!(!ledger.note_borrower_may_be_on_tests(&id("unknown")));
+}
+
+#[test]
+fn warmup_secs_counts_warming_jobs_at_declared_cpus_until_elapsed() {
+    let config = HostConfig::parse(
+        "
+[cpus]
+general = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+tla = []
+[memory]
+total = \"128GiB\"
+reserve = \"4GiB\"
+[admit_by_load]
+enabled = true
+target_load_pct = 95
+hold_pressure_pct = 98
+resume_pressure_pct = 75
+settle_secs = 30
+",
+    )
+    .unwrap();
+    assert_eq!(config.admit_by_load.warmup_secs, 60);
+    let mut ledger = Ledger::new(config);
+    let pool = |pct: f64| -> crate::CpuLoads { (0..16).map(|cpu| (cpu, [pct, pct])).collect() };
+
+    // Two 8-CPU jobs start on a 16-CPU pool at t=0 and t=1s (fit by declaration).
+    ledger.observe_cpu_loads(pool(0.0), 0);
+    ledger.submit(container("dtest", 8, 4)).unwrap();
+    assert_eq!(ledger.admit_next().unwrap().id, id("dtest"));
+    ledger.confirm_pool_start(&id("dtest"), 0);
+
+    ledger.observe_cpu_loads(pool(5.0), 1_000);
+    ledger.submit(container("quint", 8, 4)).unwrap();
+    assert_eq!(ledger.admit_next().unwrap().id, id("quint"));
+    ledger.confirm_pool_start(&id("quint"), 1_000);
+
+    // At t=18s, 40s, and 59.999s, pool load is still low (10% = 1.6 CPUs), even past settle_secs (31s),
+    // but both jobs are still in their 60s warm-up window so they count at 8 + 8 = 16 declared CPUs.
+    ledger.submit(container("soundness", 4, 4)).unwrap();
+    for t in [18_000, 40_000, 59_999] {
+        ledger.observe_cpu_loads(pool(10.0), t);
+        assert!(
+            ledger.admit_next().is_none(),
+            "must not overbook during warmup at t={t}ms"
+        );
+    }
+    let reason = ledger.waiting_reason(&id("soundness")).unwrap();
+    assert!(reason.contains("ramp"), "expected ramp in reason: {reason}");
+
+    // At t=60.999s, dtest (started 0s) is settled (1.6 CPUs actual) while quint (started 1s) is still
+    // warming up (8 CPUs declared): 1.6 + 8 = 9.6 CPUs used -> an 8-CPU job still waits (9.6 + 8 > 16).
+    assert!(ledger.withdraw(&id("soundness")));
+    ledger.submit(container("gate", 8, 4)).unwrap();
+    ledger.observe_cpu_loads(pool(10.0), 60_999);
+    assert!(
+        ledger.admit_next().is_none(),
+        "must still count quint at declared 8 CPUs at t=60999ms"
+    );
+
+    // At t=61s, both dtest (0s) and quint (1s) have passed warmup_secs=60.
+    // Now actual load (25% = 4.0 CPUs) governs: 4.0 + 8 = 12.0 <= 16 -> admitted.
+    ledger.observe_cpu_loads(pool(25.0), 61_000);
+    assert_eq!(ledger.admit_next().unwrap().id, id("gate"));
+}
+
+#[test]
+fn warmup_secs_mixes_settled_actual_use_with_warming_declared_cpus_and_is_configurable() {
+    let config = HostConfig::parse(
+        "
+[cpus]
+general = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+tla = []
+[memory]
+total = \"128GiB\"
+reserve = \"4GiB\"
+[admit_by_load]
+enabled = true
+target_load_pct = 95
+hold_pressure_pct = 98
+resume_pressure_pct = 75
+settle_secs = 10
+warmup_secs = 120
+",
+    )
+    .unwrap();
+    let mut ledger = Ledger::new(config);
+    let pool = |pct: f64| -> crate::CpuLoads { (0..16).map(|cpu| (cpu, [pct, pct])).collect() };
+
+    // Settled 8-CPU job started at t=0.
+    ledger.observe_cpu_loads(pool(0.0), 0);
+    ledger.submit(container("settled", 8, 4)).unwrap();
+    assert_eq!(ledger.admit_next().unwrap().id, id("settled"));
+    ledger.confirm_pool_start(&id("settled"), 0);
+
+    // Warming 4-CPU job started at t=150s (fits by declaration: 8 + 4 = 12 <= 16).
+    ledger.observe_cpu_loads(pool(25.0), 150_000);
+    ledger.submit(container("warming", 4, 4)).unwrap();
+    assert_eq!(ledger.admit_next().unwrap().id, id("warming"));
+    ledger.confirm_pool_start(&id("warming"), 150_000);
+
+    // At t=170s (past settle_secs=10, inside warmup_secs=120 for `warming`):
+    // Pool actual busy is 4.5 CPUs (4.0 settled + 0.5 warming). `warming` has measured 0.5 CPUs,
+    // so ramp adds (4.0 - 0.5) = 3.5 CPUs -> effective busy = 8.0 CPUs, leaving 8.0 CPUs room.
+    ledger.observe_load_profile(
+        id("warming"),
+        "warming".into(),
+        Some(150_000),
+        None,
+        Some(500),
+    );
+    ledger.observe_cpu_loads(pool(4.5 / 16.0 * 100.0), 170_000);
+
+    // 10-CPU job needs 10 > 8.0 room -> blocked.
+    ledger.submit(container("too-big", 10, 4)).unwrap();
+    assert!(ledger.admit_next().is_none());
+    assert!(ledger.withdraw(&id("too-big")));
+
+    // 8-CPU job needs 8 <= 8.0 room -> admitted.
+    ledger.submit(container("fits-room", 8, 4)).unwrap();
+    assert_eq!(ledger.admit_next().unwrap().id, id("fits-room"));
+    ledger.confirm_pool_start(&id("fits-room"), 170_000);
+
+    // Custom warmup_secs=120 still protects `warming` at t=269s (119s elapsed) and `fits-room` at t=289s.
+    ledger.submit(container("later", 8, 4)).unwrap();
+    ledger.observe_cpu_loads(pool(10.0), 269_000);
+    assert!(ledger.admit_next().is_none());
+
+    // After both `warming` (270s) and `fits-room` (290s) finish their 120s warm-up, low load admits `later`.
+    ledger.observe_cpu_loads(pool(10.0), 290_000);
+    assert_eq!(ledger.admit_next().unwrap().id, id("later"));
+}
+
+#[test]
+fn warmup_secs_handles_unconfirmed_starts_declared_floor_and_reclaim_age() {
+    let config = HostConfig::parse(
+        "
+lend_tla_as_pool = true
+[cpus]
+general = [0, 1, 2, 3, 4, 5, 6, 7]
+tla = [8, 9, 10, 11]
+[memory]
+total = \"128GiB\"
+reserve = \"4GiB\"
+[admit_by_load]
+enabled = true
+target_load_pct = 95
+hold_pressure_pct = 98
+resume_pressure_pct = 75
+settle_secs = 0
+warmup_secs = 60
+",
+    )
+    .unwrap();
+    let mut ledger = Ledger::new(config);
+    let pool = |pct: f64| -> crate::CpuLoads { (0..12).map(|cpu| (cpu, [pct, pct])).collect() };
+
+    // 1. Unconfirmed start counts as warming up even if actual_busy < measured.
+    ledger.observe_cpu_loads(pool(0.0), 0);
+    ledger.submit(container("j1", 8, 4)).unwrap();
+    assert_eq!(ledger.admit_next().unwrap().id, id("j1"));
+    // Fill lent pool with j2 (4 CPUs) so tests pool overbooking must be checked for j3.
+    ledger.submit(container("j2", 4, 4)).unwrap();
+    let j2 = ledger.admit_next().unwrap();
+    assert_eq!(j2.id, id("j2"));
+    assert!(j2.tests_pool.as_ref().unwrap().lent);
+    ledger.confirm_pool_start(&id("j2"), 100_000);
+
+    // While j1 is still unconfirmed (pool_starts[j1] == (None, false)), even with
+    // measured=6.0 > actual_busy=0.8 (10% of 8), j1 counts at its declared 8 CPUs and blocks j3.
+    ledger.observe_load_profile(id("j1"), "j1".into(), Some(0), None, Some(6_000));
+    ledger.observe_cpu_loads(pool(10.0), 100_000);
+    ledger.submit(container("j3", 4, 4)).unwrap();
+    assert!(
+        ledger.admit_next().is_none(),
+        "unconfirmed j1 must block j3 during warmup"
+    );
+
+    // 2. Confirm j1 at t=100s; with measured=6.0 > actual_busy=0.8 (10% of 8), declared floor (8.0) still holds.
+    ledger.confirm_pool_start(&id("j1"), 100_000);
+    ledger.observe_cpu_loads(pool(10.0), 120_000);
+    assert!(
+        ledger.admit_next().is_none(),
+        "declared floor must hold when actual_busy < measured during warmup"
+    );
+
+    // 3. Reclaim j2 onto the tests pool at t=200s after both j1 and j2 passed warmup (started 100s).
+    // apply_reclaim records j2's original start (100s) in ramp_starts_before_reclaim
+    // so confirming j2 on tests at t=200s does NOT restart a 60s warmup.
+    assert!(ledger.withdraw(&id("j3")));
+    ledger.observe_cpu_loads(pool(10.0), 200_000);
+    ledger.submit(tla("model", Size::Small)).unwrap();
+    let plan = ledger.next_reclaim().unwrap();
+    assert!(ledger.apply_reclaim(&plan));
+    assert_eq!(ledger.admit_next().unwrap().id, id("model"));
+    assert!(ledger.confirm_pool_start(&id("j2"), 200_000));
+    // Now j1 (8 CPUs, started 100s) and j2 (4 CPUs, original start 100s) are both on tests pool
+    // and past warmup_secs=60; at 10% load (0.8 busy), j3 (4 CPUs) fits (0.8 + 4.0 <= 8.0).
+    ledger.submit(container("j3", 4, 4)).unwrap();
+    assert_eq!(ledger.admit_next().unwrap().id, id("j3"));
 }
 
 #[test]
