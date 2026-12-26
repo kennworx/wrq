@@ -179,21 +179,22 @@ pub(crate) fn release_lost_cpu_hold<S: Store>(coordinator: &mut Coordinator<S>, 
     coordinator.urgent_unsaved = true;
 }
 
-/// Whether `result` shows that the runner of `host` itself replied. The reply, or the error reply
-/// of a runner, must name `host`: a context that reaches another host's runner is a miss. A failed
-/// or timed-out transport is a miss too.
+/// Whether `result` shows that the runner of `host` itself replied with a responsive container
+/// engine. The reply, or the error reply of a runner, must name `host` and report no engine
+/// polling stall: a context that reaches another host's runner, a stalled engine, or a failed or
+/// timed-out transport is a miss.
 pub(crate) fn replied(host: &str, result: &Result<RunnerReply>) -> bool {
     match result {
-        Ok(reply) => reply.named_host() == Some(host),
+        Ok(reply) => reply.engine_stalled_secs.is_none() && reply.named_host() == Some(host),
         Err(error) => fault_replied(host, error),
     }
 }
 
-/// Whether `error` is the error reply of `host`'s own runner.
+/// Whether `error` is the error reply of `host`'s own runner while its container engine is responsive.
 pub(crate) fn fault_replied(host: &str, error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<RunnerFault>()
-        .is_some_and(|fault| fault.host.as_deref() == Some(host))
+    error.downcast_ref::<RunnerFault>().is_some_and(|fault| {
+        fault.engine_stalled_secs.is_none() && fault.host.as_deref() == Some(host)
+    })
 }
 
 /// The host a finished task called and whether its runner replied. `None` for a task of no known

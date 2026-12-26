@@ -1148,14 +1148,18 @@ pub(crate) fn settle_retired_placement<S: Store>(
     let Some(retired) = pool.retired_placements.get(attempt) else {
         return Ok(());
     };
-    if result.is_ok_and(|reply| {
-        reply.placement_cleaned
-            && reply.host.as_ref() == Some(&retired.host)
-            && reply.instance.as_ref() == Some(&retired.instance)
-    }) {
+    let Ok(reply) = result else {
+        return Ok(());
+    };
+    if reply.placement_cleaned
+        && reply.host.as_ref() == Some(&retired.host)
+        && reply.instance.as_ref() == Some(&retired.instance)
+    {
         let host = retired.host.clone();
         pool.release_retired_placement(attempt);
-        coordinator.host_answered(&host, now);
+        if reply.engine_stalled_secs.is_none() {
+            coordinator.host_answered(&host, now);
+        }
         coordinator.urgent_unsaved = true;
     }
     Ok(())
@@ -1402,9 +1406,9 @@ pub(crate) fn fetch_logs(
     after: u64,
     replied: &std::cell::RefCell<Vec<String>>,
 ) -> Result<wrq_runner::LogPage> {
-    let result = remote_for(remotes, job)?.logs(job, after);
+    let result = remote_for(remotes, job)?.logs_checked(job, after);
     let host = job.host.as_deref().unwrap_or_default();
-    if result.is_ok()
+    if result.as_ref().is_ok_and(|(_, engine_ok)| *engine_ok)
         || result
             .as_ref()
             .err()
@@ -1412,7 +1416,7 @@ pub(crate) fn fetch_logs(
     {
         replied.borrow_mut().push(host.to_owned());
     }
-    result
+    result.map(|(page, _)| page)
 }
 
 pub(crate) fn join(task: JoinHandle<Result<RunnerReply>>) -> Result<RunnerReply> {

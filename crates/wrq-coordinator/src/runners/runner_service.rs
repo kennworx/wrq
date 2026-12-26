@@ -803,6 +803,7 @@ pub(crate) fn respond_with_restart(
     let mut peer_version = wrq_core::PROTOCOL_VERSION;
     let mut report_id = None;
     let mut restart_after_reply = false;
+    let mut fail_if_engine_stalled = false;
     let result = (|| -> Result<RunnerReply> {
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
         socket.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -833,6 +834,10 @@ pub(crate) fn respond_with_restart(
             request.version.max(wrq_core::PROTOCOL_VERSION)
         );
         peer_version = request.version;
+        fail_if_engine_stalled = matches!(
+            request.verb.as_str(),
+            "runner-info" | "runner-image-check" | crate::runner_transport::FENCED_CHECK
+        );
         if matches!(
             request.verb.as_str(),
             "runner-adopt-unlabelled" | "runner-adopt-unlabelled-host"
@@ -1205,11 +1210,22 @@ pub(crate) fn respond_with_restart(
     // Every reply, an error reply too, names the runner that wrote it.
     reply.host = Some(runner.config().host.clone());
     reply.instance = Some(runner.instance().to_owned());
+    note_engine_stall(runner, fail_if_engine_stalled, &mut reply);
     let _sent = serde_json::to_writer(&socket, &reply);
     let _newline = socket.write_all(b"\n");
     let _closed = socket.shutdown(Shutdown::Both);
     if let Some(flag) = restart.filter(|_| restart_after_reply && reply.error.is_none()) {
         flag.store(true, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn note_engine_stall(runner: &Runner, fail_if_stalled: bool, reply: &mut RunnerReply) {
+    if let Some(stalled) = runner.engine_poll_stalled(runner.config().engine_stall_after) {
+        let secs = stalled.as_secs();
+        reply.engine_stalled_secs = Some(secs);
+        if fail_if_stalled && reply.error.is_none() {
+            reply.error = Some(format!("container engine polling stalled for {secs} s"));
+        }
     }
 }
 

@@ -502,6 +502,7 @@ fn check_lost_load_hold(snapshotless: bool) {
                 instance: instance.map(str::to_owned),
                 safe_to_release,
                 start_refused: false,
+                engine_stalled_secs: None,
             };
             settle_task(&mut c, key, Err(fault.into()), 632_002).unwrap();
             assert_eq!(

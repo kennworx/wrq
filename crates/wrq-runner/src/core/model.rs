@@ -88,6 +88,9 @@ pub struct RunnerConfig {
     /// The `wrq` binary copied over the engine image's own as every TLA and Quint job's
     /// supervisor, so that a job runs the runner's code; `None` keeps the image's binary.
     pub supervisor: Option<PathBuf>,
+    /// How long container-engine polling may go without a fresh listing before the runner
+    /// reports the engine as stalled; zero disables the check.
+    pub engine_stall_after: Duration,
 }
 
 impl RunnerConfig {
@@ -165,6 +168,9 @@ impl Default for RunnerConfig {
             shared_volumes: Vec::new(),
             log_dir: wrq_core::LogPolicy::default().dir,
             supervisor: None,
+            engine_stall_after: Duration::from_secs(
+                wrq_core::ContactPolicy::default().silent_after_secs,
+            ),
         }
     }
 }

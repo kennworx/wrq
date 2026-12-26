@@ -309,6 +309,7 @@ mod start_confirmation {
                 start_refused: false,
                 host: Some("0".into()),
                 instance: Some("reconfigured-runner".into()),
+                engine_stalled_secs: None,
             }))
         };
         // While still awaiting start confirmation, an unrefused missing-attempt reply from a new
@@ -364,6 +365,7 @@ mod start_confirmation {
             start_refused: false,
             host: Some("0".into()),
             instance: Some("reconfigured-runner".into()),
+            engine_stalled_secs: None,
         }));
         settle_task(&mut coordinator, ID, missing, DEADLINE).unwrap();
         assert_eq!(coordinator.state.jobs[ID].phase, Phase::Ended);

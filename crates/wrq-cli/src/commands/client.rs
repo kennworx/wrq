@@ -1073,6 +1073,7 @@ pub(crate) fn runner_config_for_host(
         shared_volumes: parsed.storage.shared_volumes.clone(),
         log_dir: parsed.logs.dir.clone(),
         supervisor: supervisor(),
+        engine_stall_after: Duration::from_secs(parsed.contact.silent_after_secs),
         ..Default::default()
     };
     if let Some(cap) = timeout_cap {

@@ -1101,6 +1101,7 @@ fn only_a_named_image_probe_fault_counts_as_contact() {
             start_refused: false,
             host: host.map(str::to_owned),
             instance: None,
+            engine_stalled_secs: None,
         }
         .into());
         assert_eq!(probe_answered("a", &result), answered);

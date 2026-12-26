@@ -81,6 +81,7 @@ impl RunnerClient for Peer {
                         start_refused: false,
                         host: reply.host,
                         instance: reply.instance,
+                        engine_stalled_secs: None,
                     }
                     .into());
                 }
@@ -792,7 +793,7 @@ fn settled_placement_relays_logs_and_refreshes_retention_after_grant_expiry() {
     peer.0.lock().unwrap().ended = true;
     rig.step(1);
     assert_eq!(rig.job("job").outcome, Some(Outcome::Passed));
-    peer.logs(rig.job("job"), 0).unwrap();
+    peer.logs_checked(rig.job("job"), 0).unwrap();
     peer.0.lock().unwrap().history_expired = true;
     rig.step(60_001);
     assert!(rig.root.path().join("attempts/expired/job").is_file());

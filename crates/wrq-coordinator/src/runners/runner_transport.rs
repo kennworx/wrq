@@ -241,6 +241,9 @@ pub(crate) struct RunnerReply {
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
+    /// Set when the runner's container-engine polling has stalled past its threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_stalled_secs: Option<u64>,
     pub version: u32,
     pub attempt: Option<Attempt>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -374,6 +377,8 @@ pub(crate) struct RunnerFault {
     /// The host the replying runner named, when a runner replied at all.
     pub host: Option<String>,
     pub instance: Option<String>,
+    /// Set when the replying runner's container-engine polling has stalled.
+    pub engine_stalled_secs: Option<u64>,
 }
 
 /// The existing Docker-context exec transport for the generated runner client.
@@ -399,7 +404,8 @@ pub(crate) trait RunnerClient: Send + Sync {
     /// Send one request and read the reply; a reply that carries an error is a [`RunnerFault`].
     fn call(&self, request: &RunnerRequest) -> Result<RunnerReply>;
 
-    fn logs(&self, job: &crate::Job, after: u64) -> Result<wrq_runner::LogPage> {
+    /// Read job logs along with whether the replying runner reported responsive engine polling.
+    fn logs_checked(&self, job: &crate::Job, after: u64) -> Result<(wrq_runner::LogPage, bool)> {
         let mut request = RunnerRequest::new("runner-logs", &job.attempt_id());
         request.after = after;
         request.settled_history = job.settled_lease_history();
@@ -412,6 +418,7 @@ pub(crate) trait RunnerClient: Send + Sync {
                     start_refused: false,
                     host: None,
                     instance: None,
+                    engine_stalled_secs: None,
                 })
         })?;
         // An older runner names no host on a log page; a runner that names another is refused.
@@ -422,13 +429,17 @@ pub(crate) trait RunnerClient: Send + Sync {
                 start_refused: false,
                 host: reply.host,
                 instance: reply.instance,
+                engine_stalled_secs: reply.engine_stalled_secs,
             }
             .into());
         }
-        Ok(wrq_runner::LogPage {
-            lines: reply.logs,
-            cursor: reply.cursor,
-        })
+        Ok((
+            wrq_runner::LogPage {
+                lines: reply.logs,
+                cursor: reply.cursor,
+            },
+            reply.engine_stalled_secs.is_none(),
+        ))
     }
 }
 
@@ -690,6 +701,7 @@ pub(crate) fn runner_result(verb: &str, mut reply: RunnerReply) -> Result<Runner
             start_refused: reply.lent_create_settled,
             host: reply.host,
             instance: reply.instance,
+            engine_stalled_secs: reply.engine_stalled_secs,
         }
         .into());
     }

@@ -1496,7 +1496,7 @@ fn docker_missing_runner_reports_a_host_fault() {
             root.path().file_name().unwrap().to_string_lossy()
         ),
     };
-    let error = crate::runner_transport::RunnerClient::logs(&remote, &job, 0).unwrap_err();
+    let error = crate::runner_transport::RunnerClient::logs_checked(&remote, &job, 0).unwrap_err();
     let fault = error
         .downcast_ref::<crate::runner_transport::RunnerFault>()
         .unwrap();

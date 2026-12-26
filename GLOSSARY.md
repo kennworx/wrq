@@ -801,9 +801,10 @@ keeps the queue, ledger and history; the runner keeps its instance identity and 
 +different cpuset for the same generation is refused; a repeat of an applied move needs no Docker call.
 +
 **Host state**:
-Whether a host's runner answers: up, silent (no answer for the host config's silent time) or down
-(silent for its down time). A returning answer makes the host up again. Pure code over a state
-value and the time passed in, with no Docker.
+Whether a host's runner answers with a responsive container engine: up, silent (once its runner
+stops answering, or reports container-engine polling stalled, for the host config's silent time)
+or down (silent for its down time). A returning responsive answer makes the host up again. Pure
+code over a state value and the time passed in, with no Docker.
 _Avoid_: Health, liveness
 
 **Lost contact**:

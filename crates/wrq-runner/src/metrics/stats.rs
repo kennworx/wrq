@@ -329,6 +329,8 @@ pub(crate) struct Sampled {
     pub(crate) sample_pools: Arc<crate::sample_pool::SamplePools>,
     pub(crate) pool_epoch: std::sync::atomic::AtomicU64,
     pub(crate) poll_inventory: Mutex<BTreeMap<String, crate::runner::PollInventory>>,
+    engine_poll_started_ms: std::sync::atomic::AtomicU64,
+    engine_poll_ok_ms: std::sync::atomic::AtomicU64,
     sampler: Arc<dyn Sampler>,
 }
 
@@ -435,6 +437,8 @@ impl Sampled {
             sample_pools: Arc::default(),
             pool_epoch: std::sync::atomic::AtomicU64::default(),
             poll_inventory: Mutex::default(),
+            engine_poll_started_ms: std::sync::atomic::AtomicU64::default(),
+            engine_poll_ok_ms: std::sync::atomic::AtomicU64::default(),
             sampler: sampler.into(),
         }
     }
@@ -592,9 +596,44 @@ impl Runner {
             .unwrap_or_else(PoisonError::into_inner) = reading;
     }
 
+    /// How long container-engine polling has gone without a fresh listing once sampling
+    /// has started. Returns `None` while polling is fresh, when `limit` is zero, or before
+    /// the first sample pass.
+    #[must_use]
+    pub fn engine_poll_stalled(&self, limit: Duration) -> Option<Duration> {
+        self.engine_poll_stalled_at(limit, crate::runner::now())
+    }
+
+    pub(crate) fn engine_poll_stalled_at(&self, limit: Duration, now_ms: u64) -> Option<Duration> {
+        let limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+        if limit_ms == 0 {
+            return None;
+        }
+        let started = self
+            .sampled
+            .engine_poll_started_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if started == 0 {
+            return None;
+        }
+        let last_ok = self
+            .sampled
+            .engine_poll_ok_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let anchor = if last_ok != 0 { last_ok } else { started };
+        let elapsed_ms = now_ms.saturating_sub(anchor);
+        (elapsed_ms >= limit_ms).then(|| Duration::from_millis(elapsed_ms))
+    }
+
     /// Take the usage of this runner's running containers. A slow job cannot delay
     /// publication of another job's readings.
     pub fn sample_stats(&self) {
+        let _ = self.sampled.engine_poll_started_ms.compare_exchange(
+            0,
+            crate::runner::now(),
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let trace = PassTrace::start();
         let started = Instant::now();
         let mut pass = self
@@ -639,6 +678,9 @@ impl Runner {
         self.sampled.begin_sample();
         let host = match state {
             InventoryState::Fresh(host) => {
+                self.sampled
+                    .engine_poll_ok_ms
+                    .store(crate::runner::now(), std::sync::atomic::Ordering::Relaxed);
                 self.keep_listing(&jobs);
                 self.sampled.samples.finish_missing(listed);
                 host

@@ -1435,3 +1435,44 @@ fn a_reading_without_cpu_keeps_the_last_successful_cpu_for_the_final_sample() {
         (2, 1, Some(30), true)
     );
 }
+
+#[test]
+fn engine_poll_stalled_tracks_fresh_listings_and_failures() {
+    let fake = crate::MockEngine::install();
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner =
+        crate::Runner::open(root.path().to_owned(), crate::RunnerConfig::default()).unwrap();
+    let limit = Duration::from_secs(30);
+
+    // Before the first sample pass, or with zero limit, never reports stalled.
+    assert!(runner.engine_poll_stalled(limit).is_none());
+    assert!(runner.engine_poll_stalled(Duration::ZERO).is_none());
+
+    // First sample fails to list containers: anchor falls back to started timestamp.
+    fake.on_call(|_, op| {
+        op.starts_with("list_containers")
+            .then(|| Err(std::io::Error::other("frozen")))
+    });
+    let t0_before = crate::runner::now();
+    runner.sample_stats();
+    let t0_after = crate::runner::now();
+    assert!(runner
+        .engine_poll_stalled_at(limit, t0_before + 29_999)
+        .is_none());
+    let stalled = runner
+        .engine_poll_stalled_at(limit, t0_after + 30_000)
+        .unwrap();
+    assert!(stalled >= limit);
+
+    // Once container listing succeeds, engine_poll_ok_ms advances and clears the stall.
+    fake.on_call(|_, _| None);
+    let t1_before = crate::runner::now();
+    runner.sample_stats();
+    let t1_after = crate::runner::now();
+    assert!(runner
+        .engine_poll_stalled_at(limit, t1_before + 10_000)
+        .is_none());
+    assert!(runner
+        .engine_poll_stalled_at(limit, t1_after + 30_000)
+        .is_some());
+}
