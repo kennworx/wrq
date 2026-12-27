@@ -467,7 +467,7 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
   for launch.
 
 **Reserve**
-: CPUs and memory held back on a host for wrq, the container daemon, the Forgejo runner and the kernel; no job is pinned to them.
+: CPUs and memory held back on a host for wrq, the container daemon, and the kernel; no job is pinned to them.
 
   _Avoid_: Headroom, overhead
 

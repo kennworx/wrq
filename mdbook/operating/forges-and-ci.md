@@ -25,7 +25,7 @@ Forge pollers claim waiting CI jobs idempotently, releasing reservations on comp
 
 ## Pool-wide CI placement
 
-To allow CI jobs to schedule onto **any** eligible runner in the pool (`pve1`, `pve2`, `pve3`, or elastic hosts) without requiring host-local secret or certificate files on every runner:
+To allow CI jobs to schedule onto **any** eligible runner in the pool (static hosts or elastic hosts) without requiring host-local secret or certificate files on every runner:
 - the manager snapshots the forge registration bytes and optional CA certificate PEM into the job request (`SecretBytes`, redacted in `Debug` output);
 - the selected runner materializes scoped temporary registration/config files for the one-job launch, writes a world-readable `ca.crt` into the attempt's placement directory for both the runner and child workflow containers, and cleans all of them up on exit or failure.
 

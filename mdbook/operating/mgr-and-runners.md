@@ -67,7 +67,7 @@ In `~/.config/containers/systemd/wrq-runner.container`:
 ContainerName=wrq-runner
 Image=ghcr.io/martynovs/wrq:latest
 Entrypoint=wrqd
-Exec=runner --config /etc/wrq/host.toml --host pve3 --manager 192.168.0.200:9443 --auth-token-file /run/secrets/wrq-runner-token
+Exec=runner --config /etc/wrq/host.toml --host job-host --manager 192.0.2.10:9443 --auth-token-file /run/secrets/wrq-runner-token
 Environment=DOCKER_HOST=unix:///var/run/docker.sock
 Environment=WRQ_ROOT=/var/lib/wrq
 Environment=WRQ_CGROUP_ROOT=/host-cgroup

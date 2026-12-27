@@ -577,7 +577,7 @@ A TLA job's slot count, with CPUs, memory and a time cap from host config: by de
 _Avoid_: Weight, budget, slot demand
 
 **Reserve**:
-CPUs and memory held back on a host for wrq, the container daemon, the Forgejo runner and the kernel; no job is pinned to them.
+CPUs and memory held back on a host for wrq, the container daemon, and the kernel; no job is pinned to them.
 _Avoid_: Headroom, overhead
 
 **Container memory cap**:
