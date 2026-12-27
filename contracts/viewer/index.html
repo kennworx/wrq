@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>wrq API Reference</title>
+    <style>
+      body {
+        margin: 0;
+        background: #0f141e;
+      }
+      .wrq-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 18px;
+        background: #0b1019;
+        border-bottom: 1px solid #1e293b;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+        font-size: 14px;
+        color: #cbd5e1;
+      }
+      .wrq-topbar a {
+        color: #60a5fa;
+        text-decoration: none;
+        font-weight: 500;
+      }
+      .wrq-topbar a:hover {
+        text-decoration: underline;
+      }
+      .wrq-topbar-links {
+        display: flex;
+        gap: 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <nav class="wrq-topbar">
+      <span><strong>wrq</strong> API Reference (TypeSpec → OpenAPI 3)</span>
+      <span class="wrq-topbar-links">
+        <a href="../">← Handbook</a>
+        <a href="../c4/">C4 Architecture</a>
+        <a href="https://github.com/martynovs/wrq/tree/main/contracts">Source (.tsp)</a>
+      </span>
+    </nav>
+    <div id="app"></div>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+    <script>
+      Scalar.createApiReference('#app', {
+        darkMode: true,
+        theme: 'deepSpace',
+        layout: 'modern',
+        defaultHttpClient: { targetKey: 'shell', clientKey: 'curl' },
+        sources: [
+          { title: 'Client API (/api/v1)', slug: 'client', url: './client.yaml', default: true },
+          { title: 'Runner API (mgr ↔ runner)', slug: 'runner', url: './runner.yaml' },
+          { title: 'Peer API (mgr ↔ mgr)', slug: 'peer', url: './peer.yaml' },
+        ],
+      })
+    </script>
+  </body>
+</html>

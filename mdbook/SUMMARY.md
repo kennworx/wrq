@@ -17,4 +17,5 @@
 # Reference
 
 - [Architecture](reference/architecture.md)
+- [API Contracts](reference/api.md)
 - [Glossary](reference/glossary.md)

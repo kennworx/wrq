@@ -106,6 +106,22 @@ jobs:
             --title "wrq Architecture" \
             -o "$PWD/tmp/mdbook/c4" \
             architecture
+      - name: Build Scalar OpenAPI viewer
+        run: |
+          mkdir -p tmp/openapi-tools tmp/mdbook/api
+          (cd tmp/openapi-tools && npm init -y >/dev/null && npm install --no-save \
+            @typespec/compiler@1.18.0 \
+            @typespec/http@1.18.0 \
+            @typespec/openapi@1.18.0 \
+            @typespec/openapi3@1.18.0)
+          for name in client runner peer; do
+            ./tmp/openapi-tools/node_modules/.bin/tsp compile "contracts/${name}/main.tsp" \
+              --no-emit=false \
+              --emit "$PWD/tmp/openapi-tools/node_modules/@typespec/openapi3" \
+              --option "@typespec/openapi3.emitter-output-dir=$PWD/tmp/mdbook/api" \
+              --option "@typespec/openapi3.output-file=${name}.yaml"
+          done
+          cp contracts/viewer/index.html tmp/mdbook/api/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
