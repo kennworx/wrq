@@ -333,6 +333,128 @@ large-files:
             | awk '{printf "  %6s lines  %7.1f KB  %s\n",$1,$2/1024,$3}'
     fi
 
+# Validate architecture/*.c4 with LikeC4 and update Mermaid blocks in mdbook/reference/architecture.md.
+# Modes: `just architecture` (update), `check` (verify freshness), `ui` (live viewer), `build` (static UI).
+architecture mode="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -z "{{ mode }}" ] || [ "{{ mode }}" = check ] || [ "{{ mode }}" = ui ] || [ "{{ mode }}" = build ] \
+        || { echo "use: just architecture [check|ui|build]" >&2; exit 1; }
+    if likec4 --version >/dev/null 2>&1; then
+        likec4_cmd=(likec4)
+    else
+        likec4_cmd=(mise x npm:likec4@1.62.0 -- likec4)
+    fi
+    if [ "{{ mode }}" = "ui" ]; then
+        exec "${likec4_cmd[@]}" start --no-use-dot architecture
+    fi
+    if [ "{{ mode }}" = "build" ]; then
+        rm -rf tmp/architecture-ui
+        exec "${likec4_cmd[@]}" build --no-use-dot --no-build-webcomponent architecture -o tmp/architecture-ui
+    fi
+    "${likec4_cmd[@]}" validate architecture
+    rm -rf tmp/architecture && mkdir -p tmp/architecture
+    "${likec4_cmd[@]}" gen mermaid --no-use-dot architecture -o tmp/architecture
+    page="mdbook/reference/architecture.md"
+    for view in index containers networking coordinator runner; do
+        mmd="tmp/architecture/${view}.mmd"
+        if [ ! -f "$mmd" ]; then
+            echo "architecture: missing generated $mmd" >&2
+            exit 1
+        fi
+        begin="<!-- generated:begin architecture-${view} -->"
+        end="<!-- generated:end architecture-${view} -->"
+        out="tmp/architecture/${view}.page.md"
+        awk -v begin="$begin" -v end="$end" -v mmd="$mmd" '
+            $0 == begin {
+                print
+                print "```mermaid"
+                while ((getline line < mmd) > 0) print line
+                close(mmd)
+                print "```"
+                skip = 1
+                next
+            }
+            $0 == end { skip = 0; print; next }
+            !skip { print }
+        ' "$page" > "$out"
+        if [ "{{ mode }}" = "check" ]; then
+            if ! diff -u "$page" "$out" >/dev/null; then
+                echo "architecture: $page block architecture-${view} is stale; run just architecture" >&2
+                exit 1
+            fi
+        else
+            mv "$out" "$page"
+        fi
+    done
+
+# Download the JUnit XML artifacts from the latest completed GitHub Docs & Architecture run.
+ci-junit dest="tmp/ci-junit" branch="main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rm -rf "{{ dest }}" && mkdir -p "{{ dest }}"
+    run_id=$(gh run list --workflow pages.yml --branch "{{ branch }}" --status completed --limit 1 --json databaseId --jq '.[0].databaseId')
+    if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
+        echo "error: no completed pages.yml run found on branch '{{ branch }}'" >&2
+        exit 1
+    fi
+    gh run download "$run_id" --name junit --dir "{{ dest }}"
+
+# Check requirement markers, verify links, and C4 ownership with anchr.
+anchr-check *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if anchr --version >/dev/null 2>&1; then
+        exec anchr check {{ args }}
+    else
+        exec mise x github:martynovs/anchr@0.3.0 -- anchr check {{ args }}
+    fi
+
+# Build the mdBook into tmp/mdbook (optionally passing junit=<path> for test outcomes).
+mdbook dest="tmp/mdbook" junit="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    anchr_cmd="anchr mdbook"
+    if [ -n "{{ junit }}" ]; then
+        anchr_cmd="anchr mdbook --junit {{ junit }}"
+    fi
+    run_build() {
+        [ -f mdbook/pele.global.js ] || mdbook-pele install mdbook
+        MDBOOK_PREPROCESSOR__ANCHR__COMMAND="$anchr_cmd" \
+            mdbook build mdbook --dest-dir "$(pwd)/{{ dest }}"
+    }
+    if anchr --version >/dev/null 2>&1 && mdbook-pele --version >/dev/null 2>&1 && mdbook-termlink --version >/dev/null 2>&1; then
+        run_build
+    else
+        mise x github:martynovs/anchr@0.3.0 github:ld3z/mdbook-pele@0.1.2 "cargo:https://github.com/martynovs/mdbook-termlink@rev:5f789905e739c3321a42b08c469e5eb01d67caef" -- bash -c '
+            set -euo pipefail
+            [ -f mdbook/pele.global.js ] || mdbook-pele install mdbook
+            MDBOOK_PREPROCESSOR__ANCHR__COMMAND="'"$anchr_cmd"'" \
+                mdbook build mdbook --dest-dir "'"$(pwd)/{{ dest }}"'"
+        '
+    fi
+
+# Serve the mdBook locally.
+mdbook-serve junit="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    anchr_cmd="anchr mdbook"
+    if [ -n "{{ junit }}" ]; then
+        anchr_cmd="anchr mdbook --junit {{ junit }}"
+    fi
+    if anchr --version >/dev/null 2>&1 && mdbook-pele --version >/dev/null 2>&1 && mdbook-termlink --version >/dev/null 2>&1; then
+        [ -f mdbook/pele.global.js ] || mdbook-pele install mdbook
+        MDBOOK_PREPROCESSOR__ANCHR__COMMAND="$anchr_cmd" \
+            mdbook serve mdbook --open
+    else
+        mise x github:martynovs/anchr@0.3.0 github:ld3z/mdbook-pele@0.1.2 "cargo:https://github.com/martynovs/mdbook-termlink@rev:5f789905e739c3321a42b08c469e5eb01d67caef" -- bash -c '
+            set -euo pipefail
+            [ -f mdbook/pele.global.js ] || mdbook-pele install mdbook
+            MDBOOK_PREPROCESSOR__ANCHR__COMMAND="'"$anchr_cmd"'" \
+                mdbook serve mdbook --open
+        '
+    fi
+
 # Clear files from./tmp. Careful:./tmp also holds scratch that is worth keeping while a task is open.
 tmp:
     @mkdir -p tmp

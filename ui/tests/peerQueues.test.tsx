@@ -13,6 +13,7 @@ test("renders nothing when no peer queues are present", () => {
   expect(empty.firstChild).toBeNull();
 });
 
+// r[verify ui.peer-views]
 test("displays fresh and stale peer queues with project, job, and branch names", () => {
   const peers: PeerQueueView[] = [
     {

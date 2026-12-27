@@ -294,6 +294,7 @@ module admission {
   val inv_host_memory = heldMemory <= s.memory.usable
   val inv_pool_cap = pools.forall(p => members(p).forall(j => job(j).memory <= s.memory.poolCap))
   val inv_exclusive_cap = members(exclusiveRoute).forall(j => job(j).memory <= s.memory.exclusiveCap)
+  // r[verify sched.admission]
   val inv_safety = inv_eligible and inv_declarations and s.grantFits and
     inv_host_memory and inv_pool_cap and inv_exclusive_cap
   val inv_no_silent_wait = s.silent == Set()

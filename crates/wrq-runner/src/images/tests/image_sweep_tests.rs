@@ -778,6 +778,7 @@ fn image_sweep_keeps_a_foreign_tagged_derivative_with_inherited_job_labels() {
     }
 }
 
+// r[verify cluster.image-sweep]
 #[test]
 fn image_sweep_preserves_recent_used_claimed_and_protected_images() {
     let f = Fixture::new();
@@ -1355,6 +1356,7 @@ fn image_sweep_lost_removal_reply_blocks_claim_after_runner_reopen() {
     f.docker(&["image", "rm", &other]);
 }
 
+// r[verify cluster.image-sweep]
 #[test]
 fn remote_sweep_keys_fail_closed_when_absent_unresolved_or_stale() {
     use std::{

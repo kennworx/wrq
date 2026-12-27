@@ -1,0 +1,140 @@
+name: Docs & Architecture
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    env:
+      DOCKER_HOST: tcp://127.0.0.1:1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+      - name: Run Rust tests (JUnit)
+        run: cargo nextest run --workspace --locked --profile ci
+      - name: Setup Node & UI tests (JUnit)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run UI tests (JUnit)
+        run: |
+          corepack enable
+          pnpm --dir ui install --frozen-lockfile
+          mkdir -p tmp/junit
+          pnpm --dir ui test -- --reporter=junit --outputFile=../tmp/junit/ui.xml
+      - name: Collect JUnit reports
+        if: always()
+        run: |
+          mkdir -p tmp/junit
+          if [ -f target/nextest/ci/junit.xml ]; then
+            cp target/nextest/ci/junit.xml tmp/junit/rust.xml
+          fi
+      - name: Upload JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit
+          path: tmp/junit/*.xml
+          if-no-files-found: error
+      - name: Install anchr
+        run: |
+          curl -fsSL https://github.com/martynovs/anchr/releases/download/v0.3.0/anchr-v0.3.0-x86_64-unknown-linux-musl.tar.gz \
+            | sudo tar -xz -C /usr/local/bin anchr
+      - name: Check requirements and test evidence
+        run: |
+          anchr check
+          anchr evidence --junit tmp/junit
+      - name: Validate LikeC4 architecture and generated Mermaid blocks
+        run: |
+          npx --yes likec4@1.62.0 validate architecture
+          mkdir -p tmp/architecture
+          npx --yes likec4@1.62.0 gen mermaid --no-use-dot architecture -o tmp/architecture
+          page="mdbook/reference/architecture.md"
+          for view in index containers networking coordinator runner; do
+            mmd="tmp/architecture/${view}.mmd"
+            test -f "$mmd"
+            begin="<!-- generated:begin architecture-${view} -->"
+            end="<!-- generated:end architecture-${view} -->"
+            out="tmp/architecture/${view}.page.md"
+            awk -v begin="$begin" -v end="$end" -v mmd="$mmd" '
+              $0 == begin {
+                print
+                print "```mermaid"
+                while ((getline line < mmd) > 0) print line
+                close(mmd)
+                print "```"
+                skip = 1
+                next
+              }
+              $0 == end { skip = 0; print; next }
+              !skip { print }
+            ' "$page" > "$out"
+            diff -u "$page" "$out"
+          done
+
+  pages:
+    needs: check
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download JUnit
+        uses: actions/download-artifact@v4
+        with:
+          name: junit
+          path: tmp/ci-junit
+      - name: Install mdBook
+        uses: taiki-e/install-action@mdbook
+      - name: Install mdbook-pele
+        run: |
+          curl -fsSL https://github.com/ld3z/mdbook-pele/releases/download/v0.1.2/mdbook-pele-v0.1.2-x86_64-unknown-linux-musl.tar.gz \
+            | sudo tar -xz -C /usr/local/bin mdbook-pele
+      - name: Install mdbook-termlink
+        run: cargo install --git https://github.com/martynovs/mdbook-termlink --rev 5f789905e739c3321a42b08c469e5eb01d67caef --locked
+      - name: Install anchr
+        run: |
+          curl -fsSL https://github.com/martynovs/anchr/releases/download/v0.3.0/anchr-v0.3.0-x86_64-unknown-linux-musl.tar.gz \
+            | sudo tar -xz -C /usr/local/bin anchr
+      - name: Build mdBook
+        run: |
+          mdbook-pele install mdbook
+          MDBOOK_PREPROCESSOR__ANCHR__COMMAND="anchr mdbook --junit $PWD/tmp/ci-junit" \
+            mdbook build mdbook --dest-dir "$PWD/tmp/mdbook"
+      - name: Build LikeC4 viewer
+        run: |
+          npx --yes likec4@1.62.0 build \
+            --no-use-dot \
+            --no-build-webcomponent \
+            --use-hash-history \
+            --base /wrq/c4/ \
+            --theme dark \
+            --title "wrq Architecture" \
+            -o "$PWD/tmp/mdbook/c4" \
+            architecture
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: tmp/mdbook
+      - id: deployment
+        uses: actions/deploy-pages@v4

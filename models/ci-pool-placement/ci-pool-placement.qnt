@@ -169,6 +169,7 @@ module ci_pool_placement {
   val inv_bounded_capacity =
     HOSTS.forall(h => 0 <= used.get(h) and used.get(h) <= CAP.get(h))
 
+  // r[verify ci.pool-placement]
   val inv_safety = all {
     inv_ci_unpinned,
     inv_no_missing_host_files,

@@ -136,6 +136,7 @@ module runner_accept {
     (drained implies (stopping and not(listenerOpen) and inFlight == 0))
     and (socketRemoved implies (drained and not(listenerOpen) and inFlight == 0))
 
+  // r[verify cluster.runner-accept]
   val inv_safety = all {
     inv_bounded_concurrency,
     inv_listener_closed_on_stop,

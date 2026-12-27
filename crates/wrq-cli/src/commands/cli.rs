@@ -132,6 +132,8 @@ pub enum Command {
         command: MgrCommand,
     },
     /// Serve the global queue using runners in a pool configuration.
+    /// Run the manager (global queue, placement, forge pollers, and HTTP/UI server).
+    #[command(name = "manager", alias = "coordinate")]
     Coordinate {
         /// Optional mgr/pool TOML for static hosts/elastic/peers (omit for dynamic QUIC runner self-registration).
         #[arg(long, alias = "config")]
@@ -208,6 +210,7 @@ pub enum Command {
         manager_cert_sha256: Option<String>,
     },
     /// Enforce placement expiry independently of the pool runner.
+    #[command(name = "watchdog", alias = "placement-expiry")]
     PlacementExpiry {
         /// Private local placement expiry directory shared with the runner.
         #[arg(long)]

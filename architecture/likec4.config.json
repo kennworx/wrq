@@ -1,0 +1,6 @@
+{
+  "name": "wrq",
+  "styles": {
+    "customCss": "./viewer.css"
+  }
+}

@@ -242,6 +242,7 @@ module tools_install_lock {
       st.ns.get(p).lockOwner != 0 or st.ns.get(p).rustEntriesIntact
     )
 
+  // r[verify jobs.tools-lock]
   val inv_safety =
     inv_mutual_exclusion and
     inv_namespace_isolation and

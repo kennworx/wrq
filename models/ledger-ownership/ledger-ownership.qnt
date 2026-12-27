@@ -389,6 +389,7 @@ module ledger_ownership {
     st.reconciled implies
       HOSTS.forall(h => activeOn(st, h).forall(id => isLiveOn(st, id, h)))
 
+  // r[verify jobs.ledger-ownership]
   val inv_safety =
     inv_forget_never_orphans and
     inv_live_owners_preserved and

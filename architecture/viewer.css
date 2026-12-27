@@ -1,0 +1,12 @@
+/* Plain background for LikeC4 architecture views in light and dark themes. */
+:root,
+:host,
+[data-mantine-color-scheme="light"],
+[data-mantine-color-scheme="dark"] {
+  --colors-diagram-background-pattern: transparent !important;
+  --xy-background-pattern-color: transparent !important;
+}
+
+.react-flow__background-pattern.dots {
+  display: none !important;
+}

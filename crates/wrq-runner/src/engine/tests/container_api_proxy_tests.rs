@@ -942,6 +942,7 @@ fn enforce_github_policy_rejects_case_folded_binds_and_mounts() {
     assert!(enforce_github_policy(dir.path(), &serde_json::json!({"mounts": null})).is_ok());
 }
 
+// r[verify ci.container-proxy]
 #[test]
 fn write_ci_ca_cert_writes_readable_pem_and_rejects_invalid_id() {
     use std::os::unix::fs::PermissionsExt as _;

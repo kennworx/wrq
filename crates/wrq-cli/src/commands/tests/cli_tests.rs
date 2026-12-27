@@ -35,6 +35,26 @@ fn version_does_not_load_the_system_trust_store() {
 }
 
 #[test]
+fn manager_and_watchdog_subcommands_and_aliases_parse() {
+    assert!(matches!(
+        parse(["wrqd", "manager"]).unwrap(),
+        Command::Coordinate { .. }
+    ));
+    assert!(matches!(
+        parse(["wrqd", "coordinate"]).unwrap(),
+        Command::Coordinate { .. }
+    ));
+    assert!(matches!(
+        parse(["wrqd", "watchdog", "--state-dir", "/tmp/w"]).unwrap(),
+        Command::PlacementExpiry { .. }
+    ));
+    assert!(matches!(
+        parse(["wrqd", "placement-expiry", "--state-dir", "/tmp/w"]).unwrap(),
+        Command::PlacementExpiry { .. }
+    ));
+}
+
+#[test]
 fn status_accepts_a_job_id() {
     assert!(parse(["wrq", "status", "job-1"]).is_ok());
 }

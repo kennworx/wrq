@@ -545,6 +545,7 @@ module placement {
   val inv_owner_cpu_cap: bool =
     owner_running_cpus("other", running, jobs) <= OTHER_MAX_CPUS
 
+  // r[verify sched.placement]
   val inv_safety: bool = all {
     inv_tla_capacity,
     inv_general_capacity,

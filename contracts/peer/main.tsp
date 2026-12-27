@@ -45,6 +45,7 @@ enum QueueSyncKind {
   Heartbeat: "heartbeat",
 }
 
+// r[verify client.api-contracts]
 model QueueSyncEntry {
   @doc("Opaque per-peer entry identity; never a local path or internal host label.")
   entry_id: string;

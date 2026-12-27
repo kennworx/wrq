@@ -12,6 +12,12 @@ test-group = 'process-heavy'
 [profile.limits]
 slow-timeout = { period = "5s", terminate-after = 2 }
 
+[profile.ci]
+slow-timeout = { period = "5s", terminate-after = 2 }
+
+[profile.ci.junit]
+path = "junit.xml"
+
 # Real-engine tests live in `e2e` modules and are excluded from default/gate runs; `just e2e` runs them.
 [profile.default]
 default-filter = "not test(/(^|::)e2e/)"

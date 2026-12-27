@@ -235,6 +235,7 @@ fn setup_spot_rig(
     (rig, runner, cloud, reconciler)
 }
 
+// r[verify cluster.placement-lease]
 #[test]
 fn spot_preemption_fenced_opted_in_creates_successor_and_runs_on_replacement_host() {
     let (mut rig, runner, cloud, mut reconciler) = setup_spot_rig(true, true);

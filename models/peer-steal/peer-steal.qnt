@@ -681,6 +681,7 @@ module peer_steal {
       (not(isLivePlaceholder(r.phStage)) implies r.phCpus == 0)
     })
 
+  // r[verify cluster.peer-steal]
   val inv_safety: bool =
     inv_one_outcome and
     inv_stale_view_excluded and

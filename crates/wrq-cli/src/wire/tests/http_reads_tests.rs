@@ -641,6 +641,7 @@ fn generated_controls_send_complete_request_and_preserve_refusal() {
     }
 }
 
+// r[verify client.api-contracts]
 #[test]
 fn generated_cancel_sends_scope_and_preserves_refusal() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();

@@ -12,6 +12,7 @@ test("renders nothing when absent or empty", () => {
   expect(empty.firstChild).toBeNull();
 });
 
+// r[verify ui.peer-views]
 test("renders project, job, branch, capacity, host, and stage for active placeholders", () => {
   render(
     <StealPlaceholders

@@ -271,6 +271,7 @@ module lend_reclaim {
       (if (s.control == idle) s.thawAge == 0
        else s.control.phase == "thaw" and s.control.job == s.thawDue and
             s.thawAge == 1 + s.control.delay and s.thawAge <= 2)
+  // r[verify sched.lend-reclaim]
   val inv_safety = all { inv_exclusive, inv_reclaim_bound, inv_admission_cap, inv_thaw_bound }
 
   run gateTest = init

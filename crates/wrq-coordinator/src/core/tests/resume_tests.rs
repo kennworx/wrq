@@ -81,6 +81,7 @@ fn resume_request_keeps_model_kind() {
     crate::resume::resume_request(&job, &Resume::default()).unwrap_err();
 }
 
+// r[verify jobs.tla-resume]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -297,6 +298,7 @@ fn resume_refuses_unknown_container_live_and_missing_checkpoints() {
     coordinator.handle(&request, 0).unwrap_err();
 }
 
+// r[verify jobs.tla-resume]
 #[test]
 fn a_tlc_resume_holds_its_checkpoint_cpus_and_refuses_a_size_with_other_cpus() {
     // TLC recovers only with the threads that wrote its checkpoint; tlx takes any count.

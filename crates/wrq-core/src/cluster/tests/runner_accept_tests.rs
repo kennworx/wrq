@@ -1,5 +1,6 @@
 use crate::{AcceptAction, AcceptEvent, RunnerAcceptState};
 
+// r[verify cluster.runner-accept]
 #[test]
 fn burst_arrivals_dispatch_immediately_up_to_limit_then_defer() {
     let mut state = RunnerAcceptState::new(3);
@@ -58,6 +59,7 @@ fn stop_while_idle_drains_immediately_and_rejects_further_arrivals() {
     );
 }
 
+// r[verify cluster.runner-accept]
 #[test]
 fn stop_with_in_flight_closes_listener_and_drains_on_last_finish() {
     let mut state = RunnerAcceptState::new(4);

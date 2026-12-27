@@ -1,0 +1,33 @@
+[book]
+title = "wrq"
+src = "."
+
+[build]
+create-missing = false
+
+[preprocessor.termlink]
+before = ["pele"]
+glossary-path = "reference/glossary.md"
+case-sensitive = false
+link-first-only = true
+split-pattern = "Avoid:"
+process-glossary = true
+
+[preprocessor.termlink.aliases]
+"Manager" = ["mgr"]
+"Watchdog" = ["wrq-watchdog", "placement-expiry"]
+"Iroh" = ["iroh"]
+
+[preprocessor.anchr]
+command = "anchr mdbook"
+config = "../anchr.toml"
+
+[preprocessor.pele]
+command = "mdbook-pele"
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/martynovs/wrq"
+additional-js = ["pele.global.js", "pele-init.js"]
+additional-css = ["pele.css", "theme/custom.css"]

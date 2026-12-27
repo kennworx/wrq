@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 use wrq_core::{ForgejoConfig, HostConfig, JobId, JobKind, JobRequest, Ledger};
 
+// r[verify ci.sizing-labels]
 #[test]
 fn sizing_labels_select_a_profile() {
     let config = forgejo("");
@@ -38,6 +39,7 @@ fn sizing_labels_select_a_profile() {
     }
 }
 
+// r[verify ci.sizing-labels]
 #[test]
 fn malformed_and_duplicate_freeze_ready_labels_are_refused() {
     let config = forgejo("");

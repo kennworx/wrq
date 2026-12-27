@@ -263,6 +263,7 @@ fn refused_lease_preserves_exec_error_message() {
     }
 }
 
+// r[verify client.foreground-lease]
 #[test]
 fn renews_foreground_lease_with_generated_client() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();

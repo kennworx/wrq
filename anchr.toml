@@ -1,0 +1,12 @@
+pages = ["mdbook/**/*.md"]
+sources = [
+  "architecture/**/*.c4",
+  "models/**/*.qnt",
+  "contracts/**/*.tsp",
+  "crates/**/tests/**/*.rs",
+  "ui/tests/**/*.test.{ts,tsx}",
+]
+
+[forge]
+url = "https://github.com/martynovs/wrq"
+branch = "main"

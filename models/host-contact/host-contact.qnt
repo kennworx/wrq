@@ -123,6 +123,7 @@ module host_contact {
   val inv_no_occupied_reuse = not(s.occupied) or (s.reserved and not(s.replacement))
   val inv_reply_retains_reservation = s.event != "answer" or not(s.beforeJob.running)
     or s.job == { ...s.beforeJob, lostSince: -1 }
+  // r[verify cluster.host-contact]
   val inv_safety = and {
     inv_end_once, inv_running_not_ended, inv_placement, inv_settlement, inv_required_end,
     inv_restart, inv_no_false_return, inv_reply_retains_reservation, inv_no_occupied_reuse,

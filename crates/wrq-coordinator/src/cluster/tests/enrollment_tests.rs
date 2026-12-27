@@ -779,6 +779,7 @@ async fn runtime_iroh_enrollment_survives_restart_and_refuses_mismatch_and_depar
     assert!(!eo_hosts.contains_key("vm-gone"));
 }
 
+// r[verify cluster.elastic-scale]
 #[tokio::test]
 async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_remains() {
     use crate::enrollment::{ElasticHostPhase, EnrolledHost};

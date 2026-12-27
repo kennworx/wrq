@@ -245,6 +245,7 @@ module placement_lease {
     (r.phase == "prepared" implies (not(r.removed) and (r.prep > 0 or r.grant > r.skew))) and
     (executing(r) implies (r.prep == 0 and r.grant >= r.held))
   })
+  // r[verify cluster.placement-lease]
   val inv_safety = inv_exclusive and inv_no_execution_after_take_back and inv_expire and
                    inv_fresh_report and inv_retention and inv_recoverable and inv_policy and
                    inv_local_retry_after_peer and inv_preparation

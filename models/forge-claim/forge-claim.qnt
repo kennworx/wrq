@@ -154,6 +154,7 @@ module forge_claim {
   })
   val inv_reports = Tasks.forall(t => not(task(t).late) and task(t).reports <= 1
     and (task(t).phase == "lost" implies task(t).reports == 0))
+  // r[verify ci.forge-claim]
   val inv_safety = inv_once and inv_actor and inv_resources and inv_reports
 
   // Native table projection: all four modes, but no second handle arrival.

@@ -9,6 +9,11 @@
 # Raw coverage profiles an instrumented binary writes where LLVM_PROFILE_FILE is unset
 *.profraw
 
+# Generated mdbook-pele assets
+/mdbook/pele.global.js
+/mdbook/pele-init.js
+/mdbook/pele.css
+
 # Editor / OS cruft
 *.rs.bk
 .DS_Store

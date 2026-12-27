@@ -2481,6 +2481,7 @@ fn interrupted_foreground_http_wait_cancels_the_job() {
     thread.join().unwrap();
 }
 
+// r[verify client.foreground-lease]
 #[test]
 fn an_interrupted_run_cancels_its_own_job_over_http() {
     use std::sync::{

@@ -104,6 +104,7 @@ module pool_load_freeze {
     val h = hosts.get(owner)
     not(h.admitted) or (h.pending == 0 and h.actual == Set() and h.held == Set() and not(h.brake))
   })
+  // r[verify sched.load-freeze]
   val inv_safety = inv_idle_peer and inv_confirmation and inv_brake
 
   run delayedLowReplyTest = init

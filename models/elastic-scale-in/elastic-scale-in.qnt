@@ -224,6 +224,7 @@ module elastic_scale_in {
   val inv_deleted_is_empty: bool =
     st.hostState == "deleted" implies totalWork(st) == 0
 
+  // r[verify cluster.elastic-scale]
   val inv_safety: bool =
     inv_no_placement_while_draining and
     inv_removable_only_when_empty and

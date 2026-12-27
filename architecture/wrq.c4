@@ -1,0 +1,317 @@
+specification {
+  element actor
+  element system
+  element container
+  element component
+  element datastore {
+    style {
+      shape cylinder
+    }
+  }
+  relationship calls {
+    line solid
+  }
+  relationship async {
+    line dashed
+  }
+}
+
+model {
+  developer = actor 'Developer / Agent' {
+    description 'Submits TLA+, Quint, and container jobs via wrq CLI or inspects queue state via wrq mcp and the Web UI.'
+  }
+
+  operator = actor 'Operator' {
+    description 'Configures host pools, CPU layouts, iroh relays, and forge credentials; monitors hosts and manages runner switches.'
+  }
+
+  forges = system 'Git Forges' {
+    description 'GitHub Actions, GitLab CI, Forgejo, and Gitea instances polled for waiting CI jobs and conclusion reporting.'
+  }
+
+  engine = system 'Container Engine' {
+    description 'Host-local Podman or Docker daemon executing sibling job containers, Compose builds, and cgroup telemetry.'
+  }
+
+  iroh_relay = system 'Iroh Relay' {
+    description 'Public default or self-hosted https:// iroh relay assisting NAT traversal and hole-punching for remote runners and peer sites.'
+  }
+
+  peer_site = system 'Peer Site (Remote Manager)' {
+    description 'Allowlisted friend wrq manager authenticated by Ed25519 manager identity over iroh (wrq/peer/1 and wrq/peer-blob/1).'
+  }
+
+  wrq = system 'wrq' {
+    description 'One queue for every TLA+, Quint, and container/CI job across a host or pool of hosts.'
+
+    cli = container 'wrq-cli' {
+      description 'CLI binary (run, submit, wait, status, ls, cancel, tla resume) and read-only MCP stdio server.'
+      metadata {
+        requirements ['client.foreground-lease']
+      }
+    }
+
+    web_ui = container 'Web UI' {
+      description 'React dashboard embedded in the manager for queue, job logs, TLA progress, hosts, and stats.'
+      metadata {
+        requirements ['ui.peer-views']
+      }
+    }
+
+    api = container 'wrq-api' {
+      description 'TypeSpec-generated Axum routes, HTTP client, and irpc wire models for client, runner, and peer contracts.'
+      metadata {
+        requirements ['client.api-contracts']
+      }
+    }
+
+    core = container 'wrq-core' {
+      description 'Pure job model, ledger, CPU/memory admission policies, lent pool reclaim, overload freeze, and sans-IO state machines.'
+      metadata {
+        requirements [
+          'sched.admission',
+          'sched.lend-reclaim',
+          'sched.load-freeze'
+        ]
+      }
+    }
+
+    coordinator = container 'Manager (wrq-coordinator)' {
+      description 'Global queue, multi-host placement, durable store, forge pollers, peer-site stealing, and Axum HTTP server.'
+
+      queue_placement = component 'Queue & Placement' {
+        description 'Schedules waiting jobs onto eligible hosts, manages ledger ownership, and drains elastic hosts.'
+        metadata {
+          requirements [
+            'sched.placement',
+            'jobs.ledger-ownership',
+            'cluster.elastic-scale'
+          ]
+        }
+      }
+
+      forges_adapter = component 'Forge Adapters' {
+        description 'Polls GitHub, GitLab, Forgejo, and Gitea; claims CI jobs; snapshots inline credentials and sizing profiles.'
+        metadata {
+          requirements [
+            'ci.forge-claim',
+            'ci.pool-placement',
+            'ci.sizing-labels'
+          ]
+        }
+      }
+
+      runner_gateway = component 'Runner Gateway' {
+        description 'Accepts LAN QUIC (noq :9443), iroh QUIC (wrq/runner/1), and local Unix socket (runner.sock) runners; manages placement leases and host-loss recovery.'
+        metadata {
+          requirements [
+            'cluster.runner-accept',
+            'cluster.placement-lease',
+            'cluster.host-contact'
+          ]
+        }
+      }
+
+      peer_link = component 'Peer Link (iroh)' {
+        description 'Authenticated manager-to-manager iroh link pushing queue_sync snapshots/deltas/heartbeats (wrq/peer/1) and SHA-256 archives/logs (wrq/peer-blob/1).'
+        metadata {
+          requirements ['cluster.peer-steal']
+        }
+      }
+
+      http_api = component 'HTTP & UI Server' {
+        description 'Serves generated /api/v1 endpoints, windowed logs, and the embedded React Web UI.'
+      }
+    }
+
+    runner = container 'wrq-runner' {
+      description 'Host-local job executor connecting outbound over LAN QUIC or iroh (wrq/runner/1): Compose lifecycle, supervisor, cgroup sampling, image upkeep, and CI proxy.'
+
+      execution = component 'Container Execution' {
+        description 'Unpacks job trees, applies Compose overrides, enforces quotas, writes lease deadlines, and manages the shared tools volume.'
+        metadata {
+          requirements ['jobs.tools-lock']
+        }
+      }
+
+      model_checking = component 'TLA & Quint Supervisor' {
+        description 'Expands TLA+ and Quint jobs, runs tlx/TLC, tracks level curves, and preserves checkpoints for resume.'
+        metadata {
+          requirements ['jobs.tla-resume']
+        }
+      }
+
+      ci_proxy = component 'Container API Proxy' {
+        description 'Filtering Docker/Podman socket proxy enforcing cpusets and delivering scoped CA certs to CI workflow containers.'
+        metadata {
+          requirements ['ci.container-proxy']
+        }
+      }
+
+      image_upkeep = component 'Image Builds & Sweeps' {
+        description 'Builds declared base images, tracks prepared claims, and sweeps obsolete images fail-closed using synced build keys.'
+        metadata {
+          requirements ['cluster.image-sweep']
+        }
+      }
+
+      sampling = component 'Cgroup Sampler' {
+        description 'Reads container CPU, memory, and disk telemetry and pushes RunnerTelemetryBatchV1 streams to the manager.'
+      }
+    }
+
+    watchdog = container 'wrq-watchdog' {
+      description 'Independent host-local placement expiry enforcer (wrqd watchdog) that stops expired leased containers even if wrq-runner crashes.'
+    }
+
+    store = datastore 'Durable Store' {
+      description 'SQLite (or Postgres) store holding queue state, ledger, ended-job projections, and run history.'
+    }
+
+    metrics = datastore 'Metric Store' {
+      description 'Separate SQLite file storing 10-second cgroup samples, 1-minute rollups, and usage profiles.'
+    }
+  }
+
+  developer -[calls]-> wrq.cli 'runs jobs / queries status'
+  developer -[calls]-> wrq.web_ui 'monitors queue & logs'
+  operator -[calls]-> wrq.web_ui 'manages hosts & controls'
+  operator -[calls]-> wrq.cli 'deploys & inspects pool'
+
+  wrq.cli -[calls]-> wrq.coordinator.http_api 'HTTP /api/v1'
+  wrq.web_ui -[calls]-> wrq.coordinator.http_api 'HTTP /api/v1'
+  wrq.cli -[calls]-> wrq.api 'uses generated client'
+  wrq.coordinator.http_api -[calls]-> wrq.api 'serves generated routes'
+
+  wrq.coordinator.http_api -[calls]-> wrq.coordinator.queue_placement 'submits & mutates jobs'
+  wrq.coordinator.forges_adapter -[calls]-> forges 'polls waiting CI jobs'
+  wrq.coordinator.forges_adapter -[calls]-> wrq.coordinator.queue_placement 'enqueues CI jobs'
+
+  wrq.coordinator.peer_link -[calls]-> peer_site 'queue_sync, claim, offer, renew, complete (iroh wrq/peer/1)'
+  wrq.coordinator.peer_link -[async]-> peer_site 'SHA-256 archives & final logs (iroh wrq/peer-blob/1)'
+  wrq.coordinator.peer_link -[async]-> iroh_relay 'NAT traversal & hole-punching'
+  wrq.coordinator.peer_link -[calls]-> wrq.coordinator.queue_placement 'reserves steal placeholders'
+
+  wrq.coordinator.queue_placement -[calls]-> wrq.core 'evaluates ledger & policies'
+  wrq.coordinator.queue_placement -[calls]-> wrq.store 'persists queue & ledger'
+  wrq.coordinator.queue_placement -[calls]-> wrq.metrics 'reads profiles & writes samples'
+  wrq.coordinator.queue_placement -[calls]-> wrq.coordinator.runner_gateway 'dispatches attempts'
+
+  wrq.runner -[async]-> wrq.coordinator.runner_gateway 'Hello/Welcome outbound (noq :9443 or iroh wrq/runner/1)'
+  wrq.runner -[async]-> iroh_relay 'NAT traversal (remote/cloud runners)'
+  wrq.coordinator.runner_gateway -[async]-> iroh_relay 'NAT traversal (manager iroh endpoint)'
+  wrq.coordinator.runner_gateway -[calls]-> wrq.runner.execution 'starts, leases, reclaims & cancels attempts'
+  wrq.coordinator.runner_gateway -[calls]-> wrq.runner.image_upkeep 'syncs protected sweep keys (runner-info)'
+
+  wrq.runner.execution -[calls]-> wrq.runner.model_checking 'expands & supervises models'
+  wrq.runner.execution -[calls]-> wrq.runner.ci_proxy 'mounts filtered engine socket'
+  wrq.runner.execution -[calls]-> wrq.watchdog 'writes placement lease deadlines'
+  wrq.runner.execution -[calls]-> engine 'runs sibling containers'
+  wrq.runner.ci_proxy -[calls]-> engine 'forwards filtered API calls'
+  wrq.runner.image_upkeep -[calls]-> engine 'builds & removes images'
+  wrq.runner.sampling -[calls]-> engine 'reads cgroup & load stats'
+  wrq.runner.sampling -[async]-> wrq.coordinator.runner_gateway 'pushes RunnerTelemetryBatchV1'
+  wrq.watchdog -[calls]-> engine 'stops expired containers & records stop proof'
+}
+
+views {
+  view index {
+    title 'System Context'
+    description 'How developers, operators, git forges, container engines, iroh relays, and peer sites interact with wrq.'
+    autoLayout LeftRight
+    include developer, operator, wrq, forges, engine, iroh_relay, peer_site
+    include
+      developer -> wrq with {
+        title 'submits jobs & monitors queue'
+      },
+      operator -> wrq with {
+        title 'manages pool, hosts & controls'
+      },
+      wrq -> engine with {
+        title 'runs containers, images, leases & telemetry'
+      },
+      wrq -> iroh_relay with {
+        title 'NAT traversal & hole-punching (iroh)'
+      },
+      wrq -> peer_site with {
+        title 'work stealing & SHA-256 blobs (iroh wrq/peer/1 & peer-blob/1)'
+      }
+  }
+
+  view containers of wrq {
+    title 'wrq Containers'
+    description 'Workspace crates, Web UI, watchdog, and durable stores inside wrq.'
+    autoLayout LeftRight
+    include *
+    include developer, operator, forges, engine, iroh_relay, peer_site
+    include
+      wrq.coordinator -> wrq.runner with {
+        title 'dispatches attempts, leases & sweep keys'
+      },
+      wrq.runner -> wrq.coordinator with {
+        title 'outbound QUIC/iroh (wrq/runner/1) & telemetry'
+      },
+      wrq.runner -> engine with {
+        title 'runs containers, images & telemetry'
+      },
+      wrq.coordinator -> peer_site with {
+        title 'work stealing & blobs (wrq/peer/1 & peer-blob/1)'
+      },
+      wrq.coordinator -> iroh_relay with {
+        title 'NAT traversal (manager iroh endpoint)'
+      }
+  }
+
+  view networking {
+    title 'Manager, Runner & Peer Networking'
+    description 'Wire protocols, ALPNs, iroh relays, and watchdog lease enforcement between manager, runners, and peer sites.'
+    autoLayout LeftRight
+    include
+      wrq.coordinator.runner_gateway,
+      wrq.coordinator.peer_link,
+      wrq.runner,
+      wrq.watchdog,
+      iroh_relay,
+      peer_site,
+      engine
+    include
+      wrq.coordinator.runner_gateway -> wrq.runner with {
+        title 'dispatches attempts, leases & sweep keys (noq / iroh / runner.sock)'
+      },
+      wrq.runner -> wrq.coordinator.runner_gateway with {
+        title 'Hello/Welcome & RunnerTelemetryBatchV1 (wrq/runner/1)'
+      },
+      wrq.runner -> engine with {
+        title 'runs sibling containers, builds & cgroup stats'
+      },
+      wrq.coordinator.peer_link -> peer_site with {
+        title 'RPC (wrq/peer/1) & SHA-256 blobs (wrq/peer-blob/1)'
+      }
+  }
+
+  view coordinator of wrq.coordinator {
+    title 'Manager Components'
+    description 'Internal components of the wrq manager (wrq-coordinator).'
+    autoLayout LeftRight
+    include *
+    include wrq.core, wrq.api, wrq.store, wrq.metrics, wrq.runner, forges, peer_site, iroh_relay, wrq.cli, wrq.web_ui
+    include
+      wrq.coordinator.runner_gateway -> wrq.runner with {
+        title 'dispatches attempts, leases & sweep keys'
+      },
+      wrq.runner -> wrq.coordinator.runner_gateway with {
+        title 'Hello/Welcome & RunnerTelemetryBatchV1 (wrq/runner/1)'
+      },
+      wrq.coordinator.peer_link -> peer_site with {
+        title 'RPC (wrq/peer/1) & SHA-256 blobs (wrq/peer-blob/1)'
+      }
+  }
+
+  view runner of wrq.runner {
+    title 'Runner Components'
+    description 'Internal components of wrq-runner.'
+    autoLayout LeftRight
+    include *
+    include wrq.coordinator.runner_gateway, wrq.watchdog, engine
+  }
+}

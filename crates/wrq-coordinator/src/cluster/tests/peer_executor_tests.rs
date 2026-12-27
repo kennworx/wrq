@@ -892,6 +892,7 @@ impl PeerHandler for LiveExecutorPeerHandler {
     }
 }
 
+// r[verify cluster.peer-steal]
 #[tokio::test]
 async fn peer_link_round_trips_self_sufficient_archive_status_endpoint_and_sanitized_failures() {
     let dir = TempDir::new().unwrap();
