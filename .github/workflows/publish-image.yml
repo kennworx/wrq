@@ -1,8 +1,16 @@
-name: Publish images
+name: Publish runner image
 
 on:
   push:
     branches: [main]
+    paths:
+      - "crates/**"
+      - "ui/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "docker/runner.Dockerfile"
+      - "just/deps/runner-*"
+      - ".github/workflows/publish-image.yml"
     tags: ["v*"]
   workflow_dispatch:
 
@@ -11,11 +19,11 @@ permissions:
   packages: write
 
 concurrency:
-  group: wrq-publish-image-${{ github.ref }}
+  group: wrq-publish-runner-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-runner:
+  build:
     strategy:
       fail-fast: false
       matrix:
@@ -53,12 +61,13 @@ jobs:
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
-            WRQ_BUILD_COMMIT=${{ github.sha }}
             RUST_IMAGE=${{ steps.pins.outputs.rust_image }}
             DOCKER_IMAGE=${{ steps.pins.outputs.docker_image }}
             RUNTIME_IMAGE=${{ steps.pins.outputs.runtime_image }}
-          cache-from: type=gha,scope=wrq-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=wrq-${{ matrix.arch }}
+            WRQ_REVISION=${{ github.sha }}
+            WRQ_VERSION=${{ github.ref_type == 'tag' && github.ref_name || format('0.1.0-{0}', github.sha) }}
+          cache-from: type=gha,scope=runner-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=runner-${{ matrix.arch }}
 
       - name: Export digest
         run: |
@@ -73,8 +82,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  merge-runner:
-    needs: build-runner
+  merge:
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -107,214 +116,3 @@ jobs:
           docker buildx imagetools create \
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf 'ghcr.io/${{ github.repository }}@sha256:%s ' *)
-
-  build-job:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-            arch: amd64
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Read job image pins
-        id: pins
-        run: |
-          echo "mise_version=$(cat just/deps/mise.version)" >> "$GITHUB_OUTPUT"
-          echo "mise_sha256=$(cat just/deps/mise.sha256)" >> "$GITHUB_OUTPUT"
-          echo "mise_sha256_arm64=$(cat just/deps/mise-arm64.sha256)" >> "$GITHUB_OUTPUT"
-          echo "node_version=$(cat just/deps/node.version)" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/job.Dockerfile
-          platforms: ${{ matrix.platform }}
-          outputs: type=image,name=ghcr.io/${{ github.repository }}-job,push-by-digest=true,name-canonical=true,push=true
-          build-args: |
-            MISE_VERSION=${{ steps.pins.outputs.mise_version }}
-            MISE_SHA256=${{ steps.pins.outputs.mise_sha256 }}
-            MISE_SHA256_ARM64=${{ steps.pins.outputs.mise_sha256_arm64 }}
-            NODE_VERSION=${{ steps.pins.outputs.node_version }}
-          cache-from: type=gha,scope=job-image-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=job-image-${{ matrix.arch }}
-
-      - name: Export digest
-        run: |
-          mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: digests-job-${{ matrix.arch }}
-          path: /tmp/digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  merge-job:
-    needs: build-job
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Read job image tag
-        id: tag
-        run: |
-          source just/deps/job-image
-          echo "content_tag=$tag" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: /tmp/digests
-          pattern: digests-job-*
-          merge-multiple: true
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/setup-buildx-action@v3
-
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}-job
-          tags: |
-            type=raw,value=current,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=${{ steps.tag.outputs.content_tag }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=sha-
-
-      - name: Create and push multi-arch manifest
-        working-directory: /tmp/digests
-        run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'ghcr.io/${{ github.repository }}-job@sha256:%s ' *)
-
-  build-model-check:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-            arch: amd64
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Download and verify pinned TLA+ jars
-        run: |
-          mkdir -p jars
-          curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o jars/tla2tools.jar || true
-          curl -fsSL https://github.com/tlaplus/CommunityModules/releases/download/202612160103/CommunityModules-deps.jar -o jars/CommunityModules-deps.jar || true
-          if ! (cd jars && sha256sum -c ../docker.compose/jars.sha256); then
-            # Upstream v1.8.0 is a rolling tag; fall back to the pinned jars already published in our image.
-            repo="${GITHUB_REPOSITORY,,}"
-            tag="$(tr -d '[:space:]' < docker.compose/model-check-image-tag)"
-            for jar in tla2tools.jar CommunityModules-deps.jar; do
-              expected="$(awk -v j="$jar" '$2 == j {print $1}' docker.compose/jars.sha256)"
-              actual="$(sha256sum "jars/$jar" 2>/dev/null | awk '{print $1}' || true)"
-              if [ "$actual" != "$expected" ]; then
-                docker run --rm --entrypoint cat "ghcr.io/${repo}-model-check:${tag}" "/opt/wrq/jars/$jar" > "jars/$jar"
-              fi
-            done
-            (cd jars && sha256sum -c ../docker.compose/jars.sha256)
-          fi
-
-      - id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker.compose/model-check.Dockerfile
-          platforms: ${{ matrix.platform }}
-          outputs: type=image,name=ghcr.io/${{ github.repository }}-model-check,push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=model-check-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=model-check-${{ matrix.arch }}
-
-      - name: Export digest
-        run: |
-          mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: digests-model-check-${{ matrix.arch }}
-          path: /tmp/digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  merge-model-check:
-    needs: build-model-check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Read model-check image tag
-        id: tag
-        run: echo "model_check_tag=$(tr -d '[:space:]' < docker.compose/model-check-image-tag)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: /tmp/digests
-          pattern: digests-model-check-*
-          merge-multiple: true
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/setup-buildx-action@v3
-
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}-model-check
-          tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=${{ steps.tag.outputs.model_check_tag }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=sha-
-
-      - name: Create and push multi-arch manifest
-        working-directory: /tmp/digests
-        run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'ghcr.io/${{ github.repository }}-model-check@sha256:%s ' *)

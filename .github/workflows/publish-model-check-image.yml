@@ -1,0 +1,127 @@
+name: Publish model-check image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docker.compose/**"
+      - "just/deps/tlx.*"
+      - "just/deps/quint.*"
+      - "just/deps/apalache.*"
+      - "just/scripts/quint-dist-check.sh"
+      - ".github/workflows/publish-model-check-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: wrq-publish-model-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download and verify pinned TLA+ jars
+        run: |
+          mkdir -p jars
+          curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o jars/tla2tools.jar || true
+          curl -fsSL https://github.com/tlaplus/CommunityModules/releases/download/202612160103/CommunityModules-deps.jar -o jars/CommunityModules-deps.jar || true
+          if ! (cd jars && sha256sum -c ../docker.compose/jars.sha256); then
+            # Upstream v1.8.0 is a rolling tag; fall back to the pinned jars already published in our image.
+            repo="${GITHUB_REPOSITORY,,}"
+            tag="$(tr -d '[:space:]' < docker.compose/model-check-image-tag)"
+            for jar in tla2tools.jar CommunityModules-deps.jar; do
+              expected="$(awk -v j="$jar" '$2 == j {print $1}' docker.compose/jars.sha256)"
+              actual="$(sha256sum "jars/$jar" 2>/dev/null | awk '{print $1}' || true)"
+              if [ "$actual" != "$expected" ]; then
+                docker run --rm --entrypoint cat "ghcr.io/${repo}-model-check:${tag}" "/opt/wrq/jars/$jar" > "jars/$jar"
+              fi
+            done
+            (cd jars && sha256sum -c ../docker.compose/jars.sha256)
+          fi
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker.compose/model-check.Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }}-model-check,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=model-check-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=model-check-${{ matrix.arch }}
+
+      - name: Export digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-model-check-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read model-check image tag
+        id: tag
+        run: echo "model_check_tag=$(tr -d '[:space:]' < docker.compose/model-check-image-tag)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-model-check-*
+          merge-multiple: true
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}-model-check
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=${{ steps.tag.outputs.model_check_tag }}
+            type=sha,prefix=sha-
+
+      - name: Create and push multi-arch manifest
+        working-directory: /tmp/digests
+        run: |
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf 'ghcr.io/${{ github.repository }}-model-check@sha256:%s ' *)

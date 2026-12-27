@@ -3,7 +3,25 @@ name: Docs & Architecture
 on:
   push:
     branches: ["main"]
+    paths:
+      - "mdbook/**"
+      - "architecture/**"
+      - "anchr.toml"
+      - "models/**"
+      - "contracts/**"
+      - "crates/**/tests/**"
+      - "ui/tests/**"
+      - ".github/workflows/pages.yml"
   pull_request:
+    paths:
+      - "mdbook/**"
+      - "architecture/**"
+      - "anchr.toml"
+      - "models/**"
+      - "contracts/**"
+      - "crates/**/tests/**"
+      - "ui/tests/**"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
