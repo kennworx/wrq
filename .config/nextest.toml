@@ -13,7 +13,8 @@ test-group = 'process-heavy'
 slow-timeout = { period = "5s", terminate-after = 2 }
 
 [profile.ci]
-slow-timeout = { period = "5s", terminate-after = 2 }
+# Hosted GitHub runners have 4 vCPUs; allow 15 s soft / 30 s hard while `limits` keeps 5 s / 10 s.
+slow-timeout = { period = "15s", terminate-after = 2 }
 
 [profile.ci.junit]
 path = "junit.xml"
