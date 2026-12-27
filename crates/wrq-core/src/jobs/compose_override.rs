@@ -27,7 +27,7 @@ pub const LABEL_JOB: &str = "wrq.job";
 pub const LABEL_HOST: &str = "wrq.host";
 /// The label every image, volume, network and container wrq creates carries, with the value `true`.
 pub const LABEL_MANAGED: &str = "wrq.managed";
-/// The label that names what created the object (`GLOSSARY.md`, "wrq labels"); a job's resources have
+/// The label that names what created the object (`mdbook/reference/glossary.md`, "wrq labels"); a job's resources have
 /// the value [`COMPONENT_JOB`].
 pub const LABEL_COMPONENT: &str = "wrq.component";
 /// The value of [`LABEL_COMPONENT`] for the resources of a job.

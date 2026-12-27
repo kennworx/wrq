@@ -12,7 +12,7 @@
 - **GitHub Actions, GitLab CI, Forgejo & Gitea:** runs self-hosted `wrq-ci` workflows through the same queue so CI and interactive agent/developer runs never fight over the same cores.
 - **Built-in MCP & OIDC auth:** `/mcp` endpoint for AI agents and OIDC login (Google, GitHub, GitLab, or any OIDC provider) for the web UI, CLI, and MCP.
 
-See [`DESIGN.md`](./DESIGN.md) for the full system design and [`GLOSSARY.md`](./GLOSSARY.md) for the project vocabulary.
+See [`DESIGN.md`](./DESIGN.md) for the full system design and [`mdbook/reference/glossary.md`](./mdbook/reference/glossary.md) for the project vocabulary.
 
 ## Quick Start
 

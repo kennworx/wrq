@@ -21,18 +21,18 @@ placement with no proof either way is unknown, not zero.
 
 | Field | Meaning |
 | --- | --- |
-| Owner | The [job owner label](../GLOSSARY.md#language) from, as recorded by the origin, or absent. It is unverified display metadata, not a peer identity or a balance key. |
+| Owner | The [job owner label](../mdbook/reference/glossary.md#jobs-inputs--lifecycle) from, as recorded by the origin, or absent. It is unverified display metadata, not a peer identity or a balance key. |
 | Origin and executing mgr | Stable mgr identities; for peers, the authenticated keys from the offer. In the first version each key represents one participating owner's site; a friendly name is display only. |
 | Job and attempt | Origin-scoped job id in the origin ledger, plus an opaque attempt id and the accepted placement lease identity for matching across mgrs. |
 | Host | The actual executing host, identified by an opaque stable id scoped to the executing mgr. Do not group by hostname or address. The origin records the host binding from the accepted placement before execution. |
 | Kind and outcome | Job kind and how the attempt ended. Record loss at the origin separately from an eventual execution report. |
 | CPU-seconds | Actual CPU time of the attempt's containers, sidecars included: one CPU busy for one second contributes one CPU-second. Prefer cumulative CPU counter deltas from a verified whole-job cgroup, otherwise sum container deltas. Never add both. Not the CPU declaration times elapsed time. |
 | Memory-seconds | Integral of memory charged to the job's cgroups, including page cache, in byte-seconds; display in GiB-seconds. Use interval mean bytes times covered seconds, counting the whole job once. Include memory still charged during a freeze. |
-| Memory peak | The attempt's [run figures](../GLOSSARY.md#language) memory peak, in bytes, with its measurement method. Useful for inspecting a job, not additive and not a substitute for memory-seconds. |
+| Memory peak | The attempt's [run figures](../mdbook/reference/glossary.md#client-logs-telemetry--testing) memory peak, in bytes, with its measurement method. Useful for inspecting a job, not additive and not a substitute for memory-seconds. |
 | Wall time | Elapsed time on the executing host from first job container start to last job container exit, including freezes but excluding queue time and time between attempts. Use a duration measured on that host; also keep the execution end time in UTC for grouping. |
 | Measurement coverage | For each resource, whether known, partial or unknown, and the covered versus expected intervals or counter spans. Keep known partial use for inspection; do not fill gaps with zeros, quotas, or peak memory times wall time. |
 
-Reuse runner observations and the measurements behind the [job meter](../GLOSSARY.md#language)
+Reuse runner observations and the measurements behind the [job meter](../mdbook/reference/glossary.md#jobs-inputs--lifecycle)
 where their coverage is known, but settle a separate per-attempt record before samples or
 containers disappear. Do not derive a host breakdown from a job meter already summed across
 attempts. Version the measurement rules. Shared image builds, pre-start pulls, and overhead

@@ -236,7 +236,7 @@ acceptance check 4 remain separate, manual work.
 
 ## Labels
 
-Everything wrq creates on the Docker host carries the wrq labels (`GLOSSARY.md`, "wrq labels"), so it can be told from another tenant's:
+Everything wrq creates on the Docker host carries the wrq labels (`mdbook/reference/glossary.md`, "wrq labels"), so it can be told from another tenant's:
 
 | Label | Value |
 | --- | --- |

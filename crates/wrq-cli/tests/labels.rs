@@ -1,4 +1,4 @@
-//! Script-level checks of the Docker label scheme (`GLOSSARY.md`, "wrq labels"): they read the
+//! Script-level checks of the Docker label scheme (`mdbook/reference/glossary.md`, "wrq labels"): they read the
 //! scripts of `just/` and `docker/` and need no Docker.
 #![expect(
     clippy::unwrap_used,

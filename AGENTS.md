@@ -1,7 +1,7 @@
 # Working in this repo
 
 wrq is one queue for every job developers, agents, and CI need to run on a host: TLA+ checks (with tlx), Quint checks and container jobs such as test runs.
-**Read first:** [`DESIGN.md`](./DESIGN.md) is the design and [`GLOSSARY.md`](./GLOSSARY.md) is the vocabulary.
+**Read first:** [`DESIGN.md`](./DESIGN.md) is the design and [`mdbook/reference/glossary.md`](./mdbook/reference/glossary.md) is the vocabulary.
 
 ## 1. Think before coding
 
@@ -47,7 +47,7 @@ The test: every changed line should trace directly to the request.
 
 ## 5. Use the project's words
 
-**The vocabulary is [`GLOSSARY.md`](./GLOSSARY.md). Read it before naming anything.**
+**The vocabulary is [`mdbook/reference/glossary.md`](./mdbook/reference/glossary.md). Read it before naming anything.**
 
 - Use its terms in code, comments, docs, tickets and commit messages. The `_Avoid_` words are banned: they are the ones that would cause a misreading here (`lane`, `worker`, `weight`, `budget`).
 - A new concept gets a term there **in the same change** that introduces it; a renamed one is renamed there too.

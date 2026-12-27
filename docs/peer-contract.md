@@ -51,7 +51,7 @@ client and irpc protocol in `crates/wrq-api/src/generated/peer`. It generates no
 ## What a peer learns
 
 Only configured trusted peers may make these calls. Identify the origin and executor by their authenticated
-[mgr identities](../GLOSSARY.md#language), not by a supplied label, address or key in the body. Check the receiver's
+[mgr identities](../mdbook/reference/glossary.md#peer-sites--work-stealing), not by a supplied label, address or key in the body. Check the receiver's
 own allowlist, accept policy and capacity limits for every offer; local jobs come first. A policy summary and
 pushed peer queue entries are hints, not authorization, a reservation or a promise to accept.
 

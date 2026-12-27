@@ -1,4 +1,5 @@
 mod ci 'just/ci.justfile'
+import 'just/tla.justfile'
 import 'just/web.justfile'
 
 # Build the page and serve the fixture API using local Docker.
