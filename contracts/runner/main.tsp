@@ -2,7 +2,8 @@ import "@typespec/http";
 
 using TypeSpec.Http;
 
-@service
+@service(#{ title: "wrq Runner API" })
+@doc("Manager-to-runner contract over LAN QUIC (noq), iroh QUIC (ALPN wrq/runner/1), and local Unix socket (runner.sock).")
 @route("/api/v1/runner")
 namespace Runner;
 

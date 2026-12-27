@@ -2,7 +2,8 @@ import "@typespec/http";
 
 using TypeSpec.Http;
 
-@service
+@service(#{ title: "wrq Peer API" })
+@doc("Authenticated manager-to-manager peer-site work-stealing contract over iroh (ALPN wrq/peer/1).")
 @route("/peer/v1")
 namespace Peer;
 

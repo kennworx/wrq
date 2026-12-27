@@ -7767,7 +7767,11 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
 
     #[derive(utoipa::OpenApi)]
     #[openapi(
-        info(title = "wrq", version = "0.0.0"),
+        info(
+            title = "wrq Client API",
+            version = "0.0.0",
+            description = "HTTP /api/v1 contract served by the wrq manager for the wrq CLI, wrq mcp, and the embedded React Web UI."
+        ),
         paths(
             client_cancel::run,
             client_cancel_all::run,

@@ -7,7 +7,8 @@ import "./models/logs.tsp";
 
 using TypeSpec.Http;
 
-@service
+@service(#{ title: "wrq Client API" })
+@doc("HTTP /api/v1 contract served by the wrq manager for the wrq CLI, wrq mcp, and the embedded React Web UI.")
 @route("/api/v1")
 namespace Wrq;
 
