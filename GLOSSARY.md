@@ -926,7 +926,7 @@ A container job's supported `platforms` list. The submitter promises compatibili
 of its source builds, base images and sidecars; placement does not inspect registries.
 
 **Model**:
-A TLA+ or Quint specification, checked as a job.
+A [TLA+](https://lamport.azurewebsites.net/tla/tla.html) or [Quint](https://quint-lang.org/) specification, checked as a job.
 _Avoid_: Spec (when it means the job's input rather than the design document)
 
 **Content id**:

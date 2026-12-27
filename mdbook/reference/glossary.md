@@ -561,7 +561,7 @@ Model-checking sizes, checkpoints, progress curves, and run history.
   Each record carries its resolution: how often the engine prints progress (tlx every 10 s, TLC once a minute, flagged coarse).
 
 **Model**
-: A TLA+ or Quint specification, checked as a job.
+: A [TLA+](https://lamport.azurewebsites.net/tla/tla.html) or [Quint](https://quint-lang.org/) specification, checked as a job.
 
   _Avoid_: Spec (when it means the job's input rather than the design document)
 
