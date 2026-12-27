@@ -3858,9 +3858,9 @@ fn a_version_without_launcher_identity_does_not_prune_old_builds() {
         &[("WRQ_READY_SECS", "2"), ("WRQ_LAUNCHER_PROTOCOL", "5")],
     );
     for n in 1..=5 {
-        fixture.place_version(&format!("0.1.0-{n}"));
+        fixture.place_version(&format!("999.0.{n}"));
     }
-    let newest = fixture.root().join("state/versions/0.1.0-5/wrq");
+    let newest = fixture.root().join("state/versions/999.0.5/wrq");
     let reloaded = fixture.cmd(&["reload"]).output().unwrap();
     assert!(reloaded.status.success());
     fixture.wait_running_binary(&newest);
@@ -3868,7 +3868,7 @@ fn a_version_without_launcher_identity_does_not_prune_old_builds() {
     wrq_runner::clock::sleep_blocking(Duration::from_millis(2200));
     for n in 1..=5 {
         assert!(
-            versions.join(format!("0.1.0-{n}")).exists(),
+            versions.join(format!("999.0.{n}")).exists(),
             "{}",
             fixture.log()
         );
