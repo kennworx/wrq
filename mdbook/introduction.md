@@ -4,7 +4,7 @@ Imagine you have a fast Linux server—or a small fleet of them—shared by deve
 
 - **Test suites and builds** launched by developers or agents from local worktrees.
 - **CI jobs** triggered by pushes and pull requests on GitHub, GitLab, Forgejo, or Gitea.
-- **Formal model checks** ([TLA+](https://lamport.azurewebsites.net/tla/tla.html) with [tlx](https://github.com/tlaplus/tlx) or TLC, and [Quint](https://quint-lang.org/)) that want 8–16 dedicated cores and 45–90 GiB of memory for anywhere from a few minutes to several hours.
+- **Formal model checks** ([TLA+](https://lamport.azurewebsites.net/tla/tla.html) with [tlx](https://github.com/tlaplus-x/tlx) or [TLC](https://github.com/tlaplus/tlaplus), and [Quint](https://quint-lang.org/)) that want 8–16 dedicated cores and 45–90 GiB of memory for anywhere from a few minutes to several hours.
 
 If you run all of those directly on Docker or Podman, they fight blindly over the same CPUs and RAM. A burst of CI jobs starves a deployment test into timing out; a heavy model check pushes the host into swap or gets OOM-killed hours into a search; and nobody can tell what is running or why everything is slow.
 
