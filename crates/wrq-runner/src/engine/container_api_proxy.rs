@@ -85,6 +85,21 @@ impl Drop for Socket {
 }
 
 impl Runner {
+    /// Write an inline CA certificate into the job's placement directory with mode `0644`
+    /// and return the daemon-visible path so both the CI container and its child containers
+    /// can bind-mount it.
+    pub fn write_ci_ca_cert(&self, id: &str, pem: &[u8]) -> RunnerResult<PathBuf> {
+        use std::os::unix::fs::PermissionsExt as _;
+        crate::runner::valid_id(id)?;
+        let dir = self.root.join(PLACEMENTS).join(id);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("ca.crt");
+        fs::write(&path, pem)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        let mounts = runner_mounts()?;
+        Ok(translate(&mounts, &path, "Destination", "Source"))
+    }
+
     /// Publish this job's ledger placement and bind its filtering socket. Returns the
     /// daemon-visible directory to mount, not the runner's state directory.
     pub fn start_container_api_proxy(

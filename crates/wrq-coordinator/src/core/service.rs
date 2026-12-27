@@ -2485,6 +2485,14 @@ impl ForgeLifecycle for Forgejo {
         admission: &wrq_core::Admission,
         fence: StartFence<'_, '_>,
     ) -> Result<Attempt> {
+        struct TempFileGuard(Option<std::path::PathBuf>);
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                if let Some(path) = self.0.take() {
+                    let _gone = std::fs::remove_file(path);
+                }
+            }
+        }
         if job.github_ci.is_some() {
             return crate::github_launch::start(runner, job, request, admission, fence);
         }
@@ -2496,26 +2504,37 @@ impl ForgeLifecycle for Forgejo {
         }
         let mut ci = job.ci.clone().context("missing CI launch request")?;
         let registration = crate::forgejo_ci::resolve_registration(&mut ci)?;
-        let network = runner.default_network(&job.id)?;
-        // The workflow's containers stay inside the CPUs the one-job's own container runs on.
-        let cpuset = match &admission.tests_pool {
-            Some(share) => &share.ids,
-            None => &job.cpu_ids,
-        };
-        ci.set_admitted_memory(admission.memory_mib);
-        ci.reach.tools_max_bytes = Some(admission.tools_max_bytes);
-        let prepared = crate::forgejo_ci::prepare_with_source(
-            &ci,
-            &registration,
-            &[],
-            &network,
-            (&job.id, runner.instance(), &runner.config().host),
-            job.forgejo
-                .as_ref()
-                .map(|source| (source, job.name.as_str())),
-            admission.tests_pool.as_ref().map(|share| share.cpus),
-        )?;
+        let _inline_runner_cleanup = TempFileGuard(
+            (ci.registration_bytes.is_some()
+                && registration.format != crate::forgejo_registration::Format::Connections)
+                .then(|| ci.registration_file.clone()),
+        );
         let started = (|| -> Result<Attempt> {
+            if let Some(pem) = &ci.ca_cert_pem {
+                let host_ca = runner.write_ci_ca_cert(&job.id, pem)?;
+                ci.set_ca_file_path(&host_ca);
+            }
+            let network = runner.default_network(&job.id)?;
+            // The workflow's containers stay inside the CPUs the one-job's own container runs on.
+            let cpuset = match &admission.tests_pool {
+                Some(share) => &share.ids,
+                None => &job.cpu_ids,
+            };
+            ci.set_admitted_memory(admission.memory_mib);
+            ci.reach.tools_max_bytes = Some(admission.tools_max_bytes);
+            let prepared = crate::forgejo_ci::prepare_with_source(
+                &ci,
+                &registration,
+                &[],
+                &network,
+                (&job.id, runner.instance(), &runner.config().host),
+                job.forgejo
+                    .as_ref()
+                    .map(|source| (source, job.name.as_str())),
+                admission.tests_pool.as_ref().map(|share| share.cpus),
+            )?;
+            let _config_cleanup =
+                TempFileGuard(prepared.config_has_token.then(|| ci.config_file.clone()));
             let filter = runner.start_container_api_proxy(&job.id, ci.docker_socket()?, cpuset)?;
             std::fs::write(
                 job.tree.join(&request.job.compose),
@@ -2530,10 +2549,6 @@ impl ForgeLifecycle for Forgejo {
         })();
         if started.is_err() {
             runner.stop_container_api_proxy(&job.id);
-        }
-        if prepared.config_has_token {
-            // The container has its copy now (or the start failed and will prepare it again).
-            let _gone = std::fs::remove_file(&ci.config_file);
         }
         started
     }

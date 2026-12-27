@@ -941,3 +941,19 @@ fn enforce_github_policy_rejects_case_folded_binds_and_mounts() {
     .is_ok());
     assert!(enforce_github_policy(dir.path(), &serde_json::json!({"mounts": null})).is_ok());
 }
+
+#[test]
+fn write_ci_ca_cert_writes_readable_pem_and_rejects_invalid_id() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _fake = crate::MockEngine::install();
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner = crate::Runner::open(dir.path().join("attempts"), Default::default()).unwrap();
+    let pem = b"-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n";
+    let path = runner.write_ci_ca_cert("ci-1234", pem).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), pem);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert!(runner.write_ci_ca_cert("../bad", pem).is_err());
+}

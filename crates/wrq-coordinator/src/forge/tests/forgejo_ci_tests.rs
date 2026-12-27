@@ -2556,6 +2556,7 @@ fn a_connections_registration_goes_into_the_private_config_and_is_not_copied_as_
     assert_eq!(mode(&request.config_file), 0o600);
     // The `.runner` format keeps its file and puts no token in the config.
     private_file(&registration, 0o600, &runner_json());
+    let request = ci_job_request("h", "owner/repo", CiProfile::DEFAULT, &forgejo).unwrap();
     let prepared = prepare(&request, &[0], "network", ("ci-j", "r1", "host")).unwrap();
     assert!(!prepared.config_has_token);
     assert_eq!(prepared.files.len(), 2);

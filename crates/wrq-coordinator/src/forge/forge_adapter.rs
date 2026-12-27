@@ -403,7 +403,7 @@ impl Forgejo {
     pub(crate) fn uses_registration_secret(job: &Job) -> bool {
         job.ci
             .as_ref()
-            .is_some_and(|ci| ci.registration_secret.is_some())
+            .is_some_and(|ci| ci.registration_secret.is_some() || ci.registration_bytes.is_some())
     }
 
     pub(crate) fn job_config<'a>(state: &'a State, job: &Job) -> Option<&'a ForgejoConfig> {

@@ -885,3 +885,78 @@ fn a_config_without_the_reach_keys_changes_nothing() {
     .unwrap();
     assert_eq!(generated, plain);
 }
+
+#[test]
+fn inline_registration_and_ca_with_podman_socket_are_unpinned_for_pool_spread() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let reg_path = dir.path().join("registration.json");
+    let reg_json = crate::forgejo_registration_tests::runner_json();
+    std::fs::write(&reg_path, &reg_json).unwrap();
+    std::fs::set_permissions(&reg_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let ca_path = dir.path().join("ca.crt");
+    let ca_pem = b"-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n";
+    std::fs::write(&ca_path, ca_pem).unwrap();
+
+    let mut config = forgejo(&format!(
+        "docker_socket = \"/run/user/1000/podman/podman.sock\"\nca_file = \"{}\"\n",
+        ca_path.display()
+    ));
+    config.registration_file = reg_path.display().to_string();
+
+    let mut request = ci_job_request("h", "o/r", CiProfile::DEFAULT, &config).unwrap();
+    assert!(request.registration_bytes.is_some());
+    assert!(format!("{request:?}").contains("<redacted>"));
+    assert!(!format!("{request:?}").contains(&reg_json));
+    assert_eq!(request.ca_cert_pem.as_deref(), Some(ca_pem.as_slice()));
+    assert!(!request.requires_settings_host());
+
+    // Directory path as ca_file is ignored (non-regular file fails closed to None).
+    let dir_ca = forgejo(&format!("ca_file = \"{}\"\n", dir.path().display()));
+    assert_eq!(
+        ci_job_request("h", "o/r", CiProfile::DEFAULT, &dir_ca)
+            .unwrap()
+            .ca_cert_pem,
+        None
+    );
+
+    let host_ca = dir.path().join("placements/ci-1/ca.crt");
+    request.set_ca_file_path(&host_ca);
+    assert_eq!(
+        request.reach.ca_file.as_deref(),
+        Some(host_ca.to_str().unwrap())
+    );
+    assert!(request.mounts.iter().any(|m| {
+        m.source == host_ca && m.target == std::path::Path::new("/etc/home-lan-ca/ca.crt")
+    }));
+
+    // Runner resolves inline registration bytes without needing the manager's path on disk.
+    request.config_file = dir.path().join("out/job.yaml");
+    request.registration_file = std::path::PathBuf::from("/nonexistent/on/runner");
+    let registration = crate::forgejo_ci::resolve_registration(&mut request).unwrap();
+    assert_eq!(registration.instance, "https://git.pve.local/");
+    assert!(request.registration_file.exists());
+
+    // Invalid UTF-8 and malformed inline registration errors are scrubbed of secret content.
+    let mut bad_utf8 = request.clone();
+    bad_utf8.registration_bytes = Some(crate::forgejo_job::SecretBytes(vec![0xff, 0xfe]));
+    let utf8_err = crate::forgejo_ci::resolve_registration(&mut bad_utf8)
+        .unwrap_err()
+        .to_string();
+    assert!(utf8_err.contains("not valid UTF-8"), "{utf8_err}");
+
+    let mut bad_parse = request;
+    bad_parse.registration_bytes = Some(crate::forgejo_job::SecretBytes(
+        b"super-secret-token-value-123".to_vec(),
+    ));
+    let parse_err = crate::forgejo_ci::resolve_registration(&mut bad_parse)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        parse_err.contains("cannot parse inline Forgejo registration"),
+        "{parse_err}"
+    );
+    assert!(!parse_err.contains("super-secret-token-value-123"));
+}

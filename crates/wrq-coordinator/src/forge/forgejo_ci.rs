@@ -115,6 +115,31 @@ pub(crate) fn prepare(
 
 /// Read the registration before making any Docker resources. Only this local request gets the path.
 pub(crate) fn resolve_registration(request: &mut CiJobRequest) -> Result<Registration> {
+    if let Some(secret) = &request.registration_bytes {
+        let text = std::str::from_utf8(&secret.0)
+            .map_err(|_error| anyhow::anyhow!("inline Forgejo registration is not valid UTF-8"))?;
+        let registration = Registration::parse(text)
+            .map_err(|_error| anyhow::anyhow!("cannot parse inline Forgejo registration"))?;
+        if registration.format != Format::Connections {
+            if let Some(dir) = request.config_file.parent() {
+                std::fs::create_dir_all(dir)
+                    .context("cannot create the Forgejo config directory")?;
+            }
+            let path = request.config_file.with_extension("runner");
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .context("cannot write inline Forgejo registration")?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .and_then(|()| file.write_all(&secret.0))
+                .context("cannot write inline Forgejo registration")?;
+            request.registration_file = path;
+        }
+        return Ok(registration);
+    }
     if let Some(name) = &request.registration_secret {
         let (path, registration) = Registration::read_named(name)?;
         request.registration_file = path;

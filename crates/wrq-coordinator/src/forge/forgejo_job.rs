@@ -1,10 +1,9 @@
 //! Turn a waiting Forgejo CI job into the one-job container job request that runs it.
 //!
-//! The request is a plain value: it starts nothing, reads no file and holds no secret. The
-//! registration is named by its path only, and the generated config is rendered by
-//! [`CiJobRequest::config`] once admission has given the job its CPU ids. Both files are copied
-//! into the created container ([`CiJobRequest::files`]), so they need only exist where wrq runs.
-//! The filtering socket's mount is added at start, once the socket exists.
+//! When the manager has local access to `registration_file` and `ca_file`, it snapshots their
+//! bytes into the request so any runner in the pool can execute the job without local forge
+//! secrets or CA files. The generated config is rendered by [`CiJobRequest::config`] once
+//! admission has given the job its CPU ids, and the filtering socket mount is added at start.
 use crate::forgejo::{one_job_config, Reach};
 use crate::forgejo_registration::Registration;
 use anyhow::{Context, Result};
@@ -189,6 +188,17 @@ pub struct Mount {
     pub read_only: bool,
 }
 
+/// Redacted byte wrapper for inline registration payloads so `{:?}` never leaks secrets.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct SecretBytes(pub(crate) Vec<u8>);
+
+impl std::fmt::Debug for SecretBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// A container job that runs `forgejo-runner one-job` for one waiting CI job. Its job tree holds
 /// only its compose file, and no mount is a bind of the tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +219,12 @@ pub struct CiJobRequest {
     /// Name in the executing runner's local secret store; never the credential itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) registration_secret: Option<String>,
+    /// Inline registration payload read by the manager so any pool runner can execute the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) registration_bytes: Option<SecretBytes>,
+    /// Inline CA certificate PEM read by the manager from `ca_file` for pool-wide delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ca_cert_pem: Option<Vec<u8>>,
     /// The host paths mounted into the container: the Docker daemon's socket.
     pub mounts: Vec<Mount>,
     /// Workflow identity frozen when admission starts the job.
@@ -293,6 +309,17 @@ pub fn ci_job_request(
         target: PathBuf::from(CA_FILE),
         read_only: true,
     }));
+    let registration_bytes =
+        if config.registration_secret.is_none() && !config.registration_file.is_empty() {
+            crate::forgejo_registration::Registration::read_text(std::path::Path::new(
+                &config.registration_file,
+            ))
+            .ok()
+            .map(|text| SecretBytes(text.into_bytes()))
+        } else {
+            None
+        };
+    let ca_cert_pem = config.ca_file.as_deref().and_then(read_regular_file_bytes);
     Ok(CiJobRequest {
         repository: repository.to_owned(),
         image: config.image.clone(),
@@ -310,6 +337,8 @@ pub fn ci_job_request(
             PathBuf::from(&config.registration_file)
         },
         registration_secret: config.registration_secret.clone(),
+        registration_bytes,
+        ca_cert_pem,
         workflow_id: None,
         cpus: profile.cpus,
         memory_mib: profile.memory_mib,
@@ -439,13 +468,31 @@ impl CiJobRequest {
         self.compose_with_filter(None, None)
     }
 
-    /// Only a named registration and the conventional socket, with no other binds, can move.
+    /// Whether this request still depends on files that only exist on the settings host.
+    /// Requests with a named or inline registration, an inline (or absent) CA cert, and a
+    /// portable Docker/Podman socket can run on any host in the pool.
     pub(crate) fn requires_settings_host(&self) -> bool {
-        self.registration_secret.is_none()
-            || self.mounts.len() != 1
-            || !self.docker_socket().is_ok_and(|socket| {
-                socket == std::path::Path::new(ForgejoConfig::DEFAULT_DOCKER_SOCKET)
-            })
+        let has_registration =
+            self.registration_secret.is_some() || self.registration_bytes.is_some();
+        let has_unportable_ca = self.reach.ca_file.is_some() && self.ca_cert_pem.is_none();
+        let has_unportable_socket = !self.docker_socket().is_ok_and(|socket| {
+            socket == std::path::Path::new(ForgejoConfig::DEFAULT_DOCKER_SOCKET)
+                || socket.file_name().is_some_and(|name| name == "podman.sock")
+        });
+        !has_registration || has_unportable_ca || has_unportable_socket
+    }
+
+    /// Rewrite the CA certificate source path after the executing runner materializes
+    /// `ca_cert_pem` into its own daemon-visible placement directory.
+    pub(crate) fn set_ca_file_path(&mut self, host_path: &std::path::Path) {
+        self.reach.ca_file = Some(host_path.display().to_string());
+        if let Some(mount) = self
+            .mounts
+            .iter_mut()
+            .find(|mount| mount.target == std::path::Path::new(CA_FILE))
+        {
+            mount.source = host_path.to_path_buf();
+        }
     }
 
     pub(crate) fn docker_socket(&self) -> Result<&std::path::Path> {
@@ -591,4 +638,19 @@ trap ':' TERM INT
             self.timeout.as_secs()
         )
     }
+}
+
+fn read_regular_file_bytes(path: &str) -> Option<Vec<u8>> {
+    use std::{io::Read as _, os::unix::fs::OpenOptionsExt as _};
+    let mut file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }

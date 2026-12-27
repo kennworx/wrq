@@ -1,0 +1,10 @@
+[jobs.model-ci-pool-placement]
+kind = "quint"
+model = "ci-pool-placement.qnt"
+module = "ci_pool_placement"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"

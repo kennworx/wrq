@@ -69,6 +69,12 @@ impl Registration {
 
     /// Read a registration from a host file with mode 600.
     pub fn read(path: &Path) -> Result<Self> {
+        let text = Self::read_text(path)?;
+        Self::parse(&text)
+    }
+
+    /// Read the raw UTF-8 text of a Forgejo registration file (regular file, mode 600, non-blocking).
+    pub(crate) fn read_text(path: &Path) -> Result<String> {
         // Opening a FIFO for reading can block before its descriptor can be checked.
         let mut file = File::options()
             .read(true)
@@ -85,7 +91,7 @@ impl Registration {
         let mut text = String::new();
         file.read_to_string(&mut text)
             .context("cannot read the Forgejo registration file")?;
-        Self::parse(&text)
+        Ok(text)
     }
 
     /// Resolve the wire reference on this runner. Never expose file contents in a start error.
