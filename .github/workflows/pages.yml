@@ -22,7 +22,9 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
       - name: Run Rust tests (JUnit)
-        run: cargo nextest run --workspace --locked --profile ci
+        run: |
+          mkdir -p tmp
+          cargo nextest run --workspace --locked --profile ci
       - name: Setup Node & UI tests (JUnit)
         uses: actions/setup-node@v4
         with:
