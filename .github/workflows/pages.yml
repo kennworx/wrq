@@ -114,13 +114,15 @@ jobs:
             @typespec/http@1.18.0 \
             @typespec/openapi@1.18.0 \
             @typespec/openapi3@1.18.0)
+          ln -s "$PWD/tmp/openapi-tools/node_modules" contracts/node_modules
           for name in client runner peer; do
             ./tmp/openapi-tools/node_modules/.bin/tsp compile "contracts/${name}/main.tsp" \
               --no-emit=false \
-              --emit "$PWD/tmp/openapi-tools/node_modules/@typespec/openapi3" \
+              --emit "@typespec/openapi3" \
               --option "@typespec/openapi3.emitter-output-dir=$PWD/tmp/mdbook/api" \
               --option "@typespec/openapi3.output-file=${name}.yaml"
           done
+          rm -f contracts/node_modules
           cp contracts/viewer/index.html tmp/mdbook/api/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
