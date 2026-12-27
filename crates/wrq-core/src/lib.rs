@@ -329,6 +329,7 @@ pub use cluster::elastic_sizing::{
     size_elastic_group, ElasticDemandJob, ElasticGroupPolicy, ElasticGroupSnapshot,
     ElasticSizingDecision, ElasticSizingReason,
 };
+pub use cluster::runner_accept::{AcceptAction, AcceptEvent, RunnerAcceptState};
 pub use compose::{AnonymousMount, Compose, ComposeError, MountProblem};
 pub use compose_override::{
     compose_override, ComposeOverride, OverrideError, OverrideRequest, COMPONENT_CI_TASK,

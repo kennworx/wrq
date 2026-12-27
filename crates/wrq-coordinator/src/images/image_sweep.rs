@@ -33,6 +33,20 @@ impl ImageSweep {
         }
     }
 
+    pub(crate) fn tick_when_ready_with_keys(
+        &mut self,
+        runner: &Arc<Runner>,
+        root: &Path,
+        elapsed: Duration,
+        fallback_window: Duration,
+        host: Option<&HostConfig>,
+        keys: impl FnOnce() -> Option<Arc<wrq_runner::SweepBuildKeys>>,
+    ) {
+        if elapsed >= fallback_window {
+            self.tick_with_keys(runner, root, crate::service::now(), host, keys);
+        }
+    }
+
     fn tick_with_root(
         &mut self,
         runner: &Arc<Runner>,
@@ -40,6 +54,19 @@ impl ImageSweep {
         now: u64,
         host: Option<&HostConfig>,
         images: Option<&crate::image_admission::Checks>,
+    ) {
+        self.tick_with_keys(runner, root, now, host, || {
+            images.map(crate::image_admission::Checks::sweep_keys)
+        });
+    }
+
+    fn tick_with_keys(
+        &mut self,
+        runner: &Arc<Runner>,
+        root: &Path,
+        now: u64,
+        host: Option<&HostConfig>,
+        keys: impl FnOnce() -> Option<Arc<wrq_runner::SweepBuildKeys>>,
     ) {
         if let Some(task) = self.task.take_if(|task| task.is_finished()) {
             join(task);
@@ -61,11 +88,7 @@ impl ImageSweep {
             self.last_ms = Some(now);
         }
         let ages = host.map(ImageSweepAges::from);
-        let keys = if sweep_due {
-            images.map(crate::image_admission::Checks::sweep_keys)
-        } else {
-            None
-        };
+        let keys = if sweep_due { keys() } else { None };
         let runner = Arc::clone(runner);
         let stop = Arc::clone(&self.stop);
         let root = root.to_owned();

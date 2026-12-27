@@ -1092,9 +1092,11 @@ pub(crate) fn refresh<S: Store>(
         let key = format!("@{host}");
         if let std::collections::btree_map::Entry::Vacant(entry) = tasks.entry(key) {
             coordinator.model_info_contact.remove(host);
+            let mut request = RunnerRequest::new("runner-info", "");
+            request.sweep_build_keys = coordinator.image_checks.protected();
             let remote = remote.clone();
             entry.insert(wrq_runner::spawn_named("runner-info", move || {
-                remote.call(&RunnerRequest::new("runner-info", ""))
+                remote.call(&request)
             }));
         }
         let key = format!("${host}");

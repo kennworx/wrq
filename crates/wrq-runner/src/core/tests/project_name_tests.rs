@@ -210,6 +210,8 @@ fn runner_in(root: &tempfile::TempDir) -> crate::Runner {
         configured_images: Default::default(),
         image_report: Default::default(),
         image_sweep_after: Default::default(),
+        remote_sweep_keys: Default::default(),
+        remote_sweep_keys_at: Default::default(),
         image_use_coverage: None,
         state_volume: std::sync::Mutex::default(),
         symlink_faults: Default::default(),

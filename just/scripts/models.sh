@@ -53,6 +53,7 @@ check_one() {
         ledger-ownership) traces=6 ;;
         peer-steal) traces=9 ;;
         pool-load-freeze) traces=1 ;;
+        runner-accept) traces=4 ;;
         switch-migration) traces=6 ;;
         tools-install-lock) traces=5 ;;
     esac

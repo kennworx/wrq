@@ -25,8 +25,54 @@ fn label<'a>(image: &'a ImageInfo, name: &str) -> &'a str {
     image.labels.get(name).map_or("", String::as_str)
 }
 
-/// Live queued build keys; `None` means a probe has not resolved its keys yet.
+/// Live queued build keys; `None` means a probe has not resolved its keys yet (fail closed).
 pub type SweepBuildKeys = Mutex<Option<BTreeSet<String>>>;
+
+impl Runner {
+    /// Record the coordinator's latest queued build-key snapshot for standalone-runner image sweep.
+    pub fn note_remote_sweep_keys(&self, keys: Option<BTreeSet<String>>) {
+        self.note_remote_sweep_keys_at(keys, Instant::now());
+    }
+
+    pub(crate) fn note_remote_sweep_keys_at(&self, keys: Option<BTreeSet<String>>, now: Instant) {
+        let mut stored = self
+            .remote_sweep_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *stored = keys;
+        *self
+            .remote_sweep_keys_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
+    }
+
+    /// Return the coordinator-supplied queued build keys, clearing them to `None` if stale.
+    #[must_use]
+    pub fn remote_sweep_keys(&self, max_age: Duration) -> Arc<SweepBuildKeys> {
+        self.remote_sweep_keys_at(Instant::now(), max_age)
+    }
+
+    pub(crate) fn remote_sweep_keys_at(
+        &self,
+        now: Instant,
+        max_age: Duration,
+    ) -> Arc<SweepBuildKeys> {
+        let mut stored = self
+            .remote_sweep_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stale = self
+            .remote_sweep_keys_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none_or(|at| now.saturating_duration_since(at) > max_age);
+        if stale {
+            *stored = None;
+        }
+        drop(stored);
+        Arc::clone(&self.remote_sweep_keys)
+    }
+}
 
 fn owned_build_key<'a>(image: &'a ImageInfo, prefix: &str) -> Option<&'a str> {
     image.repo_tags.iter().find_map(|tag| {

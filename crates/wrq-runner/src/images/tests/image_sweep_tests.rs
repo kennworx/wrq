@@ -1354,3 +1354,46 @@ fn image_sweep_lost_removal_reply_blocks_claim_after_runner_reopen() {
     f.docker(&["image", "rm", &id]);
     f.docker(&["image", "rm", &other]);
 }
+
+#[test]
+fn remote_sweep_keys_fail_closed_when_absent_unresolved_or_stale() {
+    use std::{
+        collections::BTreeSet,
+        time::{Duration, Instant},
+    };
+    let f = Fixture::new();
+    let max_age = Duration::from_secs(60);
+    let now = Instant::now();
+    // Before the coordinator sends runner-info, keys are None (fail closed).
+    assert_eq!(
+        *f.runner.remote_sweep_keys_at(now, max_age).lock().unwrap(),
+        None
+    );
+
+    let keys: BTreeSet<String> = ["key-a".into()].into();
+    f.runner.note_remote_sweep_keys_at(Some(keys.clone()), now);
+    assert_eq!(
+        *f.runner
+            .remote_sweep_keys_at(now + max_age, max_age)
+            .lock()
+            .unwrap(),
+        Some(keys)
+    );
+    // Past max_age, keys clear back to None (fail closed).
+    assert_eq!(
+        *f.runner
+            .remote_sweep_keys_at(now + max_age + Duration::from_millis(1), max_age)
+            .lock()
+            .unwrap(),
+        None
+    );
+
+    // Unresolved coordinator snapshot (None) also fails closed immediately.
+    f.runner
+        .note_remote_sweep_keys_at(Some(["key-b".into()].into()), now);
+    f.runner.note_remote_sweep_keys_at(None, now);
+    assert_eq!(
+        *f.runner.remote_sweep_keys_at(now, max_age).lock().unwrap(),
+        None
+    );
+}

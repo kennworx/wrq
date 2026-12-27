@@ -2898,11 +2898,13 @@ fn docker_a_pool_runner_samples_its_containers_and_hands_the_last_reading_to_the
         )
         .unwrap();
     });
-    wait_for("the runner socket", || {
-        if runner_root.join("runner.sock").exists() {
+    wait_for("the runner service up", || {
+        let ready =
+            crate::Startup::read(&runner_root).is_some_and(|status| status.step == "service up");
+        if ready && runner_root.join("runner.sock").exists() {
             Ok(())
         } else {
-            Err("no runner.sock".to_owned())
+            Err("runner not ready".to_owned())
         }
     });
     let call = |request: &RunnerRequest| {
@@ -3319,7 +3321,7 @@ fn stopping_the_service_waits_for_its_threads_and_only_logs_a_docker_fault() {
     let docker_fault = || -> anyhow::Result<bool> {
         Err(wrq_runner::Error::Docker("daemon unavailable".into()).into())
     };
-    let join = |upkeep| crate::runner_service::join_service(Vec::new(), Default::default(), upkeep);
+    let join = |upkeep| crate::runner_service::join_service(Default::default(), upkeep);
     join(None).unwrap();
     join(Some(thread::spawn(|| Ok(true)))).unwrap();
     join(Some(thread::spawn(docker_fault))).unwrap();
@@ -3359,4 +3361,104 @@ fn runner_info_keeps_host_telemetry_when_volume_inventory_fails() {
     assert!(reply.disk.iter().any(|space| space.total_bytes > 0));
     assert!(reply.retention_policy.is_some());
     assert!(reply.model_dispatch_fence);
+}
+
+#[test]
+fn runner_socket_accepts_concurrent_burst_without_tick_delay() {
+    let _fake = wrq_runner::MockEngine::install();
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner_root = root.path().to_path_buf();
+    let config = wrq_runner::RunnerConfig {
+        host: "pve1".into(),
+        ..Default::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread_root = runner_root.clone();
+    let task = std::thread::spawn(move || {
+        crate::runner_service::serve_inner(
+            &thread_root,
+            config,
+            ArchiveLimits::default(),
+            &thread_stop,
+            Duration::from_secs(3600),
+        )
+        .unwrap();
+    });
+    wait_for("the runner service up", || {
+        let ready =
+            crate::Startup::read(&runner_root).is_some_and(|status| status.step == "service up");
+        if ready && runner_root.join("runner.sock").exists() {
+            Ok(())
+        } else {
+            Err("runner not ready".to_owned())
+        }
+    });
+    let burst = 20_usize;
+    let barrier = Arc::new(std::sync::Barrier::new(burst));
+    let started = std::time::Instant::now();
+    let handles: Vec<_> = (0..burst)
+        .map(|_| {
+            let root = runner_root.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let request = RunnerRequest::new(crate::runner_transport::CPU_LOAD, "");
+                let body = serde_json::to_vec(&request).unwrap();
+                barrier.wait();
+                let mut out = Vec::new();
+                crate::proxy(&root, &request.verb, Cursor::new(body), &mut out).unwrap();
+                let reply =
+                    serde_json::from_slice::<crate::runner_transport::RunnerReply>(&out).unwrap();
+                assert_eq!(reply.host.as_deref(), Some("pve1"));
+                assert!(reply.error.is_none(), "{:?}", reply.error);
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let elapsed = started.elapsed();
+    // 20 concurrent requests would take >= 2 s at 1 accept per 100 ms tick.
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "burst of {burst} requests took {elapsed:?}"
+    );
+    stop.store(true, Ordering::Relaxed);
+    task.join().unwrap();
+}
+
+#[test]
+fn runner_info_records_coordinator_sweep_build_keys() {
+    let _fake = wrq_runner::MockEngine::install();
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let config = wrq_runner::RunnerConfig {
+        host: "pve2".into(),
+        ..Default::default()
+    };
+    let runner = wrq_runner::Runner::open(root.path().join("attempts"), config).unwrap();
+    let mut request = RunnerRequest::new("runner-info", "");
+    request.sweep_build_keys = Some(["build-key-1".into()].into());
+    let mut reply = crate::runner_transport::RunnerReply::default();
+    crate::runner_service::answer_runner_info(&runner, &request, &mut reply).unwrap();
+    let recorded = runner
+        .remote_sweep_keys(Duration::from_secs(60))
+        .lock()
+        .unwrap()
+        .clone();
+    assert_eq!(recorded, Some(["build-key-1".into()].into()));
+
+    // Legacy wire payload omitting `sweep_build_keys` deserializes to None and clears keys.
+    let wire = serde_json::to_value(RunnerRequest::new("runner-info", "")).unwrap();
+    assert!(!wire.as_object().unwrap().contains_key("sweep_build_keys"));
+    let legacy: RunnerRequest = serde_json::from_value(wire).unwrap();
+    assert_eq!(legacy.sweep_build_keys, None);
+    let mut legacy_reply = crate::runner_transport::RunnerReply::default();
+    crate::runner_service::answer_runner_info(&runner, &legacy, &mut legacy_reply).unwrap();
+    assert_eq!(
+        *runner
+            .remote_sweep_keys(Duration::from_secs(60))
+            .lock()
+            .unwrap(),
+        None
+    );
 }

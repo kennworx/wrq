@@ -1,0 +1,10 @@
+[jobs.model-runner-accept]
+kind = "quint"
+model = "runner-accept.qnt"
+module = "runner_accept"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"

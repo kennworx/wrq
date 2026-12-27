@@ -115,6 +115,10 @@ pub(crate) struct RunnerRequest {
     /// Base64-encoded verified `wrqd` release `.tar.gz` bundle for `runner-stage-update`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_bundle: Option<String>,
+    /// Resolved queued build keys from the coordinator for standalone-runner image sweep.
+    /// `None` means unresolved or omitted (runner fails closed and keeps `wrq-build` images).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_build_keys: Option<BTreeSet<String>>,
 }
 
 pub(crate) const FENCED_START: &str = "runner-fenced-start";
@@ -224,6 +228,7 @@ impl RunnerRequest {
             retained_claims: Default::default(),
             update_version: None,
             update_bundle: None,
+            sweep_build_keys: None,
         }
     }
 }
