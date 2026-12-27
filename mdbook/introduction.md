@@ -54,7 +54,7 @@ You can start on a single host, then add more machines without changing how deve
 - **Operating wrq** — start here if you run a host or pool:
   - [Scheduling & Pools](operating/scheduling.md) — how CPU sets, priorities, warmup, history/load admission, lent-pool reclaim, and overload freeze work.
   - [Manager ↔ Runner & Iroh](operating/mgr-and-runners.md) — LAN QUIC, `iroh` setup for remote/cloud hosts, fenced placement leases, watchdogs, and image sweeps.
-  - [Manager ↔ Manager (Peer Sites)](operating/peer-sites.md) — connecting two coordinators over `iroh` for cross-site work stealing.
+  - [Manager ↔ Manager (Peer Sites)](operating/peer-sites.md) — connecting two managers over `iroh` for cross-site work stealing.
   - [Forges & CI](operating/forges-and-ci.md) — polling GitHub, GitLab, Forgejo, and Gitea, sizing labels, and the filtering container API proxy.
 - **Reference**
   - [Architecture](reference/architecture.md) — C4 system context, container, networking, and component diagrams generated from [`architecture/wrq.c4`](https://github.com/martynovs/wrq/blob/main/architecture/wrq.c4), plus the [interactive LikeC4 viewer](c4/).

@@ -3462,3 +3462,139 @@ fn runner_info_records_coordinator_sweep_build_keys() {
         None
     );
 }
+
+#[test]
+fn runner_cancel_with_missing_record_cleans_up_orphaned_containers_and_proves_safe_to_release() {
+    let fake = wrq_runner::MockEngine::install();
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner =
+        wrq_runner::Runner::open(root.path().join("attempts"), Default::default()).unwrap();
+    let id = "orphaned-cancel-job";
+    assert_eq!(
+        fake.docker(&[
+            "create",
+            "--name",
+            "orphaned-sidecar",
+            "--label",
+            "wrq.managed=true",
+            "--label",
+            &format!("wrq.runner={}", runner.instance()),
+            "--label",
+            &format!("wrq.host={}", runner.config().host),
+            "--label",
+            &format!("wrq.job={id}"),
+            "alpine:3.20",
+        ])
+        .code,
+        0
+    );
+
+    // Read-only poll must NOT remove the container and must NOT report safe_to_release.
+    let poll = respond_to(root.path(), &runner, &RunnerRequest::new("runner-poll", id));
+    assert!(poll.error.is_some());
+    assert!(!poll.safe_to_release);
+    assert_eq!(fake.docker(&["inspect", "orphaned-sidecar"]).code, 0);
+
+    // runner-cancel with missing attempt record tears down the orphaned container and sets
+    // safe_to_release = true so the manager can settle the job instead of livelocking.
+    let cancel = respond_to(
+        root.path(),
+        &runner,
+        &RunnerRequest::new("runner-cancel", id),
+    );
+    assert!(cancel.error.is_some());
+    assert!(cancel.safe_to_release);
+    assert_ne!(fake.docker(&["inspect", "orphaned-sidecar"]).code, 0);
+
+    // Corrupt attempt record (non-NotFound) fails closed and never triggers recordless teardown.
+    let corrupt_id = "corrupt-cancel-job";
+    let corrupt_dir = root.path().join("attempts").join(corrupt_id);
+    fs::create_dir_all(&corrupt_dir).unwrap();
+    fs::write(corrupt_dir.join("state.json"), "{not-json").unwrap();
+    assert_eq!(
+        fake.docker(&[
+            "create",
+            "--name",
+            "corrupt-sidecar",
+            "--label",
+            "wrq.managed=true",
+            "--label",
+            &format!("wrq.runner={}", runner.instance()),
+            "--label",
+            &format!("wrq.host={}", runner.config().host),
+            "--label",
+            &format!("wrq.job={corrupt_id}"),
+            "alpine:3.20",
+        ])
+        .code,
+        0
+    );
+    let corrupt_cancel = respond_to(
+        root.path(),
+        &runner,
+        &RunnerRequest::new("runner-cancel", corrupt_id),
+    );
+    assert!(corrupt_cancel.error.is_some());
+    assert!(!corrupt_cancel.safe_to_release);
+    assert_eq!(fake.docker(&["inspect", "corrupt-sidecar"]).code, 0);
+
+    // Corrupt state.json directory with zero containers still fails closed on runner-cancel.
+    let dir_corrupt_id = "dir-corrupt-cancel-job";
+    fs::create_dir_all(
+        root.path()
+            .join("attempts")
+            .join(dir_corrupt_id)
+            .join("state.json"),
+    )
+    .unwrap();
+    let dir_corrupt = respond_to(
+        root.path(),
+        &runner,
+        &RunnerRequest::new("runner-cancel", dir_corrupt_id),
+    );
+    assert!(dir_corrupt.error.is_some());
+    assert!(!dir_corrupt.safe_to_release);
+
+    // Transient teardown error on missing-record cancel keeps safe_to_release = false until retry.
+    let retry_id = "retry-cancel-job";
+    assert_eq!(
+        fake.docker(&[
+            "volume",
+            "create",
+            "--label",
+            "wrq.managed=true",
+            "--label",
+            &format!("wrq.runner={}", runner.instance()),
+            "--label",
+            &format!("wrq.host={}", runner.config().host),
+            "--label",
+            &format!("wrq.job={retry_id}"),
+            "retry-busy-vol",
+        ])
+        .code,
+        0
+    );
+    fake.on_call(|_engine, op| {
+        if op.starts_with("remove_volume retry-busy-vol") {
+            return Some(Err(std::io::Error::other(
+                "Error response from daemon: remove retry-busy-vol: volume is in use - [c1]",
+            )));
+        }
+        None
+    });
+    let deferred = respond_to(
+        root.path(),
+        &runner,
+        &RunnerRequest::new("runner-cancel", retry_id),
+    );
+    assert!(deferred.error.is_some());
+    assert!(!deferred.safe_to_release);
+    fake.clear_hook();
+    let settled = respond_to(
+        root.path(),
+        &runner,
+        &RunnerRequest::new("runner-cancel", retry_id),
+    );
+    assert!(settled.error.is_some());
+    assert!(settled.safe_to_release);
+}

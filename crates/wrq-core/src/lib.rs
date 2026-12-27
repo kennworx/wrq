@@ -329,6 +329,10 @@ pub use cluster::elastic_sizing::{
     size_elastic_group, ElasticDemandJob, ElasticGroupPolicy, ElasticGroupSnapshot,
     ElasticSizingDecision, ElasticSizingReason,
 };
+pub use cluster::recordless_cancel::{
+    decide_recordless_cancel, recordless_safe_to_release, AttemptRecordPresence,
+    RecordlessCancelAction,
+};
 pub use cluster::runner_accept::{AcceptAction, AcceptEvent, RunnerAcceptState};
 pub use compose::{AnonymousMount, Compose, ComposeError, MountProblem};
 pub use compose_override::{

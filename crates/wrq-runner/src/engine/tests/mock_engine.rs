@@ -2851,6 +2851,7 @@ impl ContainerEngine for MockEngine {
     }
 
     fn remove_volume(&self, name: &str, force: bool, _bound: Duration) -> io::Result<bool> {
+        self.run_hook(&format!("remove_volume {name}"))?;
         let mut state = self.lock();
         state
             .calls

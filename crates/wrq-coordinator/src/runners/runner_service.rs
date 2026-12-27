@@ -1254,17 +1254,7 @@ pub(crate) fn respond_with_restart(
                         return Ok(reply);
                     }
                 }
-                let no_record = if claimed_start(&request) {
-                    recorded_attempt(&root.join("attempts"), &request.id).is_ok_and(|found| !found)
-                } else {
-                    !runner.has_attempt(&request.id).unwrap_or(true)
-                };
-                let safe_to_release = !error.is::<ForeignClaim>()
-                    && !error.is::<UncertainAttemptRecord>()
-                    && no_record
-                    && runner
-                        .resources(&request.id)
-                        .is_ok_and(|ids| ids.is_empty());
+                let safe_to_release = attempt_error_safe_to_release(root, runner, &request, &error);
                 let reason = if safe_to_release
                     && matches!(request.verb.as_str(), "runner-recover" | "runner-poll")
                 {
@@ -2345,6 +2335,49 @@ fn replay_recorded_start(
     }
     Ok(runner.has_attempt(&request.id).unwrap_or(false)
         || runner.recover_attempt(&request.id).is_ok())
+}
+
+fn attempt_error_safe_to_release(
+    root: &Path,
+    runner: &Runner,
+    request: &RunnerRequest,
+    error: &anyhow::Error,
+) -> bool {
+    if error.is::<ForeignClaim>() || error.is::<UncertainAttemptRecord>() {
+        return false;
+    }
+    let is_cancel = request.verb == "runner-cancel";
+    let no_record = if claimed_start(request) || is_cancel {
+        recorded_attempt(&root.join("attempts"), &request.id).is_ok_and(|found| !found)
+    } else {
+        !runner.has_attempt(&request.id).unwrap_or(true)
+    };
+    let is_not_found = error.downcast_ref::<wrq_runner::Error>().is_some_and(
+        |err| matches!(err, wrq_runner::Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound),
+    );
+    let record = if !no_record {
+        wrq_core::AttemptRecordPresence::Present
+    } else if is_not_found {
+        wrq_core::AttemptRecordPresence::Missing
+    } else {
+        wrq_core::AttemptRecordPresence::Corrupt
+    };
+    if is_cancel {
+        if wrq_core::decide_recordless_cancel(true, record, false)
+            != wrq_core::RecordlessCancelAction::TeardownRecordless
+        {
+            return false;
+        }
+        let teardown_complete = runner.cleanup_recordless(&request.id).unwrap_or(false);
+        let resources_empty = runner
+            .resources(&request.id)
+            .is_ok_and(|ids| ids.is_empty());
+        return wrq_core::recordless_safe_to_release(record, resources_empty, teardown_complete);
+    }
+    no_record
+        && runner
+            .resources(&request.id)
+            .is_ok_and(|ids| ids.is_empty())
 }
 
 pub(crate) fn recorded_attempt(attempts: &Path, id: &str) -> Result<bool> {

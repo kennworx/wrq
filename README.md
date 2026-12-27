@@ -53,7 +53,7 @@ timeout = "10m"
 wrq run test                 # container jobs: submit and stream logs until exit
 wrq submit test --json       # submit asynchronously
 wrq ls                       # list running and queued jobs
-wrq status                   # coordinator and host summary
+wrq status                   # manager and host summary
 wrq wait <id>                # attach to a running job
 wrq cancel <id>              # cancel a queued or running job
 ```
@@ -107,11 +107,11 @@ See [`examples/mgr-host/host.toml`](./examples/mgr-host/host.toml) for host conf
 
 - **Manager / single-host (`examples/mgr-host/`):**
   - [`host.toml`](./examples/mgr-host/host.toml) — host topology, memory/disk limits, GitHub/GitLab/Forgejo/Gitea CI configs, and OIDC auth using Podman secrets
-  - [`wrq-serve.container`](./examples/mgr-host/wrq-serve.container) — Podman Quadlet for single-host coordinator + runner (`wrq serve`)
-  - [`wrq-coordinate.container`](./examples/mgr-host/wrq-coordinate.container) — Podman Quadlet for a multi-host pool coordinator (`wrq coordinate`)
+  - [`wrq-serve.container`](./examples/mgr-host/wrq-serve.container) — Podman Quadlet for single-host manager + runner (`wrqd serve`)
+  - [`wrq-coordinate.container`](./examples/mgr-host/wrq-coordinate.container) — Podman Quadlet for a multi-host pool manager (`wrqd manager`)
 - **Pool job-host (`examples/job-host/`):**
   - [`host.toml`](./examples/job-host/host.toml) — execution host config
-  - [`wrq-runner.container`](./examples/job-host/wrq-runner.container) — Podman Quadlet for a pool runner (`wrq runner`)
+  - [`wrq-runner.container`](./examples/job-host/wrq-runner.container) — Podman Quadlet for a pool runner (`wrqd runner`)
   - [`wrq-watchdog.container`](./examples/job-host/wrq-watchdog.container) — optional job-host watchdog that kills orphaned job containers if `wrq-runner` crashes or loses contact with `mgr`
 - **Project jobs (`examples/ruex-shaped/`):**
   - [`.wrq.toml`](./examples/ruex-shaped/.wrq.toml) — sample container + sidecar Compose job definitions

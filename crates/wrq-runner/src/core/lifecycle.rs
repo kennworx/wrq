@@ -1432,6 +1432,48 @@ impl Runner {
         Ok(())
     }
 
+    /// Tear down owned containers, networks, and non-persistent volumes for a missing attempt
+    /// record (`runner-cancel` when `attempts.sqlite` / `state.json` is absent). Never removes
+    /// persistent volumes (`wrq.persistent=true`) or images. Returns `Ok(false)` when a volume
+    /// removal is deferred and must be retried.
+    pub fn cleanup_recordless(&self, id: &str) -> Result<bool> {
+        self.cleanup_recordless_with(&docker::Local, id)
+    }
+
+    pub(crate) fn cleanup_recordless_with(&self, daemon: &dyn Docker, id: &str) -> Result<bool> {
+        crate::runner::valid_id(id)?;
+        self.waiters.finish(id);
+        self.stop_container_api_proxy(id);
+        self.oom.forget(&self.directory(id));
+        let (instance, host, job) = (&self.instance, &self.config.host, Some(id));
+        for kind in ["container", "network", "volume"] {
+            for (object_id, labels) in docker::owned_objects(daemon, kind, instance, host, job)? {
+                if kind == "volume"
+                    && labels
+                        .get("wrq.persistent")
+                        .is_some_and(|value| value == "true")
+                {
+                    continue;
+                }
+                if kind == "volume" {
+                    if self.remove_named_volume(daemon, &object_id, |current| {
+                        Ok(docker::labels_of("volume", current) == labels)
+                    })? == VolumeRemoval::Deferred
+                    {
+                        return Ok(false);
+                    }
+                } else {
+                    daemon.remove(kind, &object_id)?;
+                }
+            }
+        }
+        if !self.remove_job_made_objects(daemon, id)? {
+            return Ok(false);
+        }
+        self.job_logs.release(id)?;
+        Ok(true)
+    }
+
     // False means a volume is still present and must not lose its backing directory.
     fn remove_attempt_objects(&self, daemon: &dyn Docker, attempt: &mut Attempt) -> Result<bool> {
         let (instance, host, job) = (&self.instance, &attempt.host, Some(attempt.id.as_str()));
@@ -1461,21 +1503,22 @@ impl Runner {
                 }
             }
         }
-        // What the job's own processes made (a CI job's tests) is not this runner's: containers first.
+        self.remove_job_made_objects(daemon, &attempt.id)
+    }
+
+    // What the job's own processes made (a CI job's tests) is not this runner's: containers first.
+    fn remove_job_made_objects(&self, daemon: &dyn Docker, id: &str) -> Result<bool> {
         for kind in ["container", "network", "volume"] {
-            for id in docker::made_by_job(daemon, kind, &attempt.id)? {
+            for object_id in docker::made_by_job(daemon, kind, id)? {
                 if kind == "volume" {
-                    if self.remove_named_volume(daemon, &id, |current| {
-                        Ok(docker::job_made(
-                            &docker::labels_of("volume", current),
-                            &attempt.id,
-                        ))
+                    if self.remove_named_volume(daemon, &object_id, |current| {
+                        Ok(docker::job_made(&docker::labels_of("volume", current), id))
                     })? == VolumeRemoval::Deferred
                     {
                         return Ok(false);
                     }
                 } else {
-                    daemon.remove(kind, &id)?;
+                    daemon.remove(kind, &object_id)?;
                 }
             }
         }

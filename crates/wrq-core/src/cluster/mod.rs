@@ -26,6 +26,10 @@ pub(crate) mod pool_load;
 #[cfg(test)]
 #[path = "tests/pool_tests.rs"]
 pub(crate) mod pool_tests;
+pub(crate) mod recordless_cancel;
+#[cfg(test)]
+#[path = "tests/recordless_cancel_tests.rs"]
+pub(crate) mod recordless_cancel_tests;
 pub(crate) mod runner_accept;
 #[cfg(test)]
 #[path = "tests/runner_accept_tests.rs"]
