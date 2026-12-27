@@ -308,7 +308,7 @@ fn quint_submission() -> Result<Submission> {
         }],
         wrq_core::TlaLimits::default(),
     )?;
-    let identity = "tlx abc; quint 8f5ca049111972f3cb64e7b4e5c18e71275b4dd3; apalache 0.62.4";
+    let identity = "tlx abc; quint c61f2fe6b42eec930d917571e38c8efed1e55250; apalache 0.62.4";
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(&contents.tarball()?)?;
     let mut submission = tla_submission()?;

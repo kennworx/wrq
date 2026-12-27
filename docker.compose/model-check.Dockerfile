@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-cer
  && rm -rf /var/lib/apt/lists/*
 COPY just/deps/quint.rev just/deps/apalache.version just/deps/apalache.sha256 docker.compose/quint-emit-dir.patch /pins/
 RUN git init --quiet /src \
- && git -C /src remote add origin https://github.com/informalsystems/quint.git \
+ && git -C /src remote add origin https://github.com/quint-co/quint.git \
  && for attempt in 1 2 3 4 5; do git -C /src fetch --quiet --depth 1 origin "$(cat /pins/quint.rev)" && break; [ "$attempt" -lt 5 ] || exit 1; sleep 5; done \
  && git -C /src checkout --quiet FETCH_HEAD \
  && git -C /src apply /pins/quint-emit-dir.patch

@@ -8,7 +8,7 @@ use std::{
 };
 use wrq_core::{Admission, JobFile, JobId, SizeSpec, TlaInput};
 
-const QUINT_REV: &str = "8f5ca049111972f3cb64e7b4e5c18e71275b4dd3";
+const QUINT_REV: &str = "c61f2fe6b42eec930d917571e38c8efed1e55250";
 const LEVELS: &str = "echo 'Progress(1) at now: 10 states generated, 5 distinct states found, 3 states left on queue.'\nsleep 0.2\necho 'Progress(3) at now: 30 states generated, 15 distinct states found, 7 states left on queue.'\necho '  accounted at search end  1.5 MiB'\nsleep 0.2";
 const CHECKPOINTS: &str = "mkdir -p state/scratch/checkpoint\ntouch state/scratch/checkpoint/MANIFEST\necho 'Checkpointing completed.'\nexec sleep 5";
 

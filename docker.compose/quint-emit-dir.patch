@@ -1,8 +1,8 @@
 diff --git a/quint/src/cli.ts b/quint/src/cli.ts
-index 35e7c49..428eb26 100755
+index 1446690..eac7af0 100755
 --- a/quint/src/cli.ts
 +++ b/quint/src/cli.ts
-@@ -429,39 +429,50 @@ const verifyCmd = {
+@@ -434,39 +434,50 @@ const verifyCmd = {
        .option('server-endpoint', {
          desc: 'Apalache server endpoint hostname:port',
          type: 'string',
@@ -55,10 +55,10 @@ index 35e7c49..428eb26 100755
        args.verbosity = args.backend === 'tlc' ? 3 : verbosity.defaultLevel
      }
 diff --git a/quint/src/cliCommands.ts b/quint/src/cliCommands.ts
-index 5b9120b..425e5a8 100644
+index 377e0b4..04af8a1 100644
 --- a/quint/src/cliCommands.ts
 +++ b/quint/src/cliCommands.ts
-@@ -838,6 +838,10 @@ export async function verifySpec(prev: CompiledStage): Promise<CLIProcedure<Trac
+@@ -847,6 +847,10 @@ export async function verifySpec(prev: CompiledStage): Promise<CLIProcedure<Trac
    const verifying: TracingStage = { ...prev, stage: 'verifying' as stage }
    const verbosityLevel = deriveVerbosity(prev.args)
  
@@ -69,7 +69,7 @@ index 5b9120b..425e5a8 100644
    const veilOnly = prev.args.trustSmt
      ? '--trust-smt'
      : prev.args.synthesizeInvariant !== undefined
-@@ -855,7 +859,7 @@ export async function verifySpec(prev: CompiledStage): Promise<CLIProcedure<Trac
+@@ -866,7 +870,7 @@ export async function verifySpec(prev: CompiledStage): Promise<CLIProcedure<Trac
    }
  
    // Warn when using temporal properties with Apalache, which has only experimental support
@@ -78,7 +78,7 @@ index 5b9120b..425e5a8 100644
      console.warn(
        chalk.yellow(
          '\n  WARNING: Apalache has experimental support for temporal properties and might give incorrect results.\n' +
-@@ -873,7 +877,7 @@ export async function verifySpec(prev: CompiledStage): Promise<CLIProcedure<Trac
+@@ -884,7 +888,7 @@ export async function verifySpec(prev: CompiledStage): Promise<CLIProcedure<Trac
      }
    }
  
@@ -88,17 +88,21 @@ index 5b9120b..425e5a8 100644
    }
    if (prev.args.backend === 'veil') {
 diff --git a/quint/src/compileToTlaplus.ts b/quint/src/compileToTlaplus.ts
-index 41bd6bf..6742d28 100644
+index c49881d..203627a 100644
 --- a/quint/src/compileToTlaplus.ts
 +++ b/quint/src/compileToTlaplus.ts
-@@ -13,36 +13,52 @@
+@@ -13,6 +13,7 @@
   * @module
   */
  
 +import net from 'net'
- import { ApalacheResult, ServerEndpoint, connect } from './apalache'
- import { postprocessTlaplus } from './tlaplusPostprocessing'
- 
+ import { ApalacheResult, ServerEndpoint, connect, stringForApalache } from './apalache'
+ import { ProcedureStage, stage } from './cliCommands'
+ import { jsonStringOfOutputStage } from './cliReporting'
+@@ -150,24 +151,39 @@ export function apalacheSpecJson(stage: ProcedureStage): ApalacheResult<string>
+  *
+  * @returns right(tlaString) if parsing succeeds, or left(err) explaining the failure
+  */
 +export function freeServerEndpoint(): Promise<ServerEndpoint> {
 +  return new Promise((resolve, reject) => {
 +    const server = net.createServer()
@@ -110,31 +114,22 @@ index 41bd6bf..6742d28 100644
 +  })
 +}
 +
- /**
-  * Get apalache to convert quint parse data into TLA+
-  *
-  * @param serverEndpoint
-  *   a server endpoint
-  *
-  * @param apalacheVersion
-  *  the version of Apalache to use if there is no active server connection
-  *
-  * @param parseDataJson the flattened, analyzed, parse data, in as a json string
-  *
-  * @returns right(tlaString) if parsing succeeds, or left(err) explaining the failure
-  */
  export async function compileToTlaplus(
 -  serverEndpoint: ServerEndpoint,
 +  serverEndpoint: ServerEndpoint | undefined,
    apalacheVersion: string,
-   parseDataJson: string,
+   stage: ProcedureStage,
    verbosityLevel: number
  ): Promise<ApalacheResult<string>> {
+   const spec = apalacheSpecJson(stage)
+   if (spec.isLeft()) {
+     return spec
+   }
    const config = {
      source: {
        kind: 'string',
        format: 'qnt',
-       content: parseDataJson,
+       content: spec.value,
      },
    }
 -  const connectionResult = await connect(serverEndpoint, apalacheVersion, verbosityLevel)
@@ -147,7 +142,7 @@ index 41bd6bf..6742d28 100644
    return tlaResult.map(postprocessTlaplus)
  }
 diff --git a/quint/src/tlc.ts b/quint/src/tlc.ts
-index 364e580..eefb082 100644
+index 1480358..f343459 100644
 --- a/quint/src/tlc.ts
 +++ b/quint/src/tlc.ts
 @@ -17,6 +17,7 @@ import { spawn } from 'child_process'
@@ -157,8 +152,8 @@ index 364e580..eefb082 100644
 +import AdmZip from 'adm-zip'
  import { apalacheDistDir } from './config'
  import { ErrorMessage } from './ErrorMessage'
- 
-@@ -61,7 +62,9 @@ export interface TlcConfig {
+ import { tlaplusName } from './tlaplusNames'
+@@ -62,31 +63,70 @@ export interface TlcConfig {
    moduleName: string
    /** Quint names of the invariants to check, e.g. `q::inv` */
    invariants: string[]
@@ -168,12 +163,20 @@ index 364e580..eefb082 100644
  }
  
  export type TlcError = {
-@@ -82,15 +85,52 @@ function tlaName(quintName: string): string {
+   explanation: string
+   errors: ErrorMessage[]
+   isViolation: boolean
+   /** Quint name of the violated invariant, when TLC reported one */
+   violatedInvariant?: string
+ }
+ 
+ export type TlcResult<T> = Either<TlcError, T>
+ 
  export function generateCfg(config: TlcConfig): string {
    let cfg = `INIT q_init\nNEXT q_step\n`
  
 -  for (const invariant of config.invariants) {
--    cfg += `INVARIANT ${tlaName(invariant)}\n`
+-    cfg += `INVARIANT ${tlaplusName(invariant)}\n`
 +  const names = config.invariantNames ?? []
 +  if (names.length > 0) {
 +    // TLC reports the first violated invariant in the list, so with named invariants the combined `q_inv` (their
@@ -183,7 +186,7 @@ index 364e580..eefb082 100644
 +    }
 +  } else {
 +    for (const invariant of config.invariants) {
-+      cfg += `INVARIANT ${tlaName(invariant)}\n`
++      cfg += `INVARIANT ${tlaplusName(invariant)}\n`
 +    }
    }
    if (config.hasTemporal) {
@@ -223,7 +226,7 @@ index 364e580..eefb082 100644
  function findApalacheJar(apalacheVersion: string): Either<string, string> {
    const jarPath = path.join(apalacheDistDir(apalacheVersion), 'apalache', 'lib', 'apalache.jar')
    if (fs.existsSync(jarPath)) {
-@@ -116,14 +156,24 @@ export async function verify(
+@@ -112,14 +152,24 @@ export async function verify(
    config: TlcConfig,
    apalacheVersion: string,
    runtimeConfig: TlcRuntimeConfig = {},
@@ -250,10 +253,10 @@ index 364e580..eefb082 100644
    const stackSize = runtimeConfig.stackSize ?? JVM_STACK_SIZE
    const workers = runtimeConfig.workers ?? DEFAULT_WORKERS
 diff --git a/quint/src/verify.ts b/quint/src/verify.ts
-index ba013d6..e2c138c 100644
+index adbfb78..30e1e13 100644
 --- a/quint/src/verify.ts
 +++ b/quint/src/verify.ts
-@@ -89,23 +89,30 @@ export async function verifyWithTlcBackend(
+@@ -106,23 +106,30 @@ export async function verifyWithTlcBackend(
      return cliErr('error', { ...verifying, errors: distResult.value.errors })
    }
  

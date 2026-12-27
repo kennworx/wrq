@@ -109,7 +109,7 @@ version = "1.3.1"
 backend = "npm:@fission-ai/openspec"
 
 [[tools."npm:@informalsystems/quint"]]
-version = "0.33.1"
+version = "0.35.1"
 backend = "npm:@informalsystems/quint"
 
 [[tools."npm:@martynovs/typespec-rust-api"]]

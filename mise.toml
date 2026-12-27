@@ -13,7 +13,7 @@ rust = { version = "1.99.1", profile = "minimal", components = "clippy,rustfmt,l
 
 # The shared tools installer verifies the bundled tool's evaluator is prefetched.
 [tools."npm:@informalsystems/quint"]
-version = "0.33.1"
+version = "0.35.1"
 postinstall = '''
 set -e
 mkdir -p tmp

@@ -25,7 +25,7 @@ fn quint_expansion_uses_emitted_wrapper_and_prepare_inputs() {
         &wrq_core::TlaInput {
             configuration: "holder.qnt".into(),
             size: None,
-            identity: "tlx abc; quint 8f5ca049111972f3cb64e7b4e5c18e71275b4dd3; apalache 0.62.4"
+            identity: "tlx abc; quint c61f2fe6b42eec930d917571e38c8efed1e55250; apalache 0.62.4"
                 .into(),
         },
         &wrq_core::Admission {
@@ -208,7 +208,7 @@ fn quint_preparation_inside_its_cap_is_not_stopped() {
     fs::write(engines.join("tlx.rev"), "abc").unwrap();
     fs::write(
         engines.join("quint.rev"),
-        "8f5ca049111972f3cb64e7b4e5c18e71275b4dd3",
+        "c61f2fe6b42eec930d917571e38c8efed1e55250",
     )
     .unwrap();
     fs::write(engines.join("apalache.version"), "0.62.4").unwrap();
@@ -223,7 +223,7 @@ fn quint_preparation_inside_its_cap_is_not_stopped() {
     }
     let mut request = request();
     request.identity =
-        "tlx abc; quint 8f5ca049111972f3cb64e7b4e5c18e71275b4dd3; apalache 0.62.4".into();
+        "tlx abc; quint c61f2fe6b42eec930d917571e38c8efed1e55250; apalache 0.62.4".into();
     request.spec = "holder_Quint".into();
     request.cap_secs = 30;
     request.quint = Some(crate::QuintPrepare {
@@ -1227,7 +1227,7 @@ fn fake_quint_run(extra: &str, tlx_body: &str) -> (crate::Outcome, crate::ExecFa
     let job = file.quint("q").unwrap().unwrap();
     let mut expansion = deadlock_expansion(extra);
     expansion.exec.identity =
-        "tlx abc; quint 8f5ca049111972f3cb64e7b4e5c18e71275b4dd3; apalache 0.62.4".into();
+        "tlx abc; quint c61f2fe6b42eec930d917571e38c8efed1e55250; apalache 0.62.4".into();
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let engines = root.path().join("engines");
     let dir = root.path().join("job");
@@ -1236,7 +1236,7 @@ fn fake_quint_run(extra: &str, tlx_body: &str) -> (crate::Outcome, crate::ExecFa
     fs::write(engines.join("tlx.rev"), "abc").unwrap();
     fs::write(
         engines.join("quint.rev"),
-        "8f5ca049111972f3cb64e7b4e5c18e71275b4dd3",
+        "c61f2fe6b42eec930d917571e38c8efed1e55250",
     )
     .unwrap();
     fs::write(engines.join("apalache.version"), "0.62.4").unwrap();

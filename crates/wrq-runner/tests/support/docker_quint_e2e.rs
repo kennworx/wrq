@@ -36,7 +36,7 @@ fn check(
         configuration: "holder.qnt".into(),
         size: None,
         identity: format!(
-            "{checker}; quint 8f5ca049111972f3cb64e7b4e5c18e71275b4dd3; apalache 0.62.4"
+            "{checker}; quint c61f2fe6b42eec930d917571e38c8efed1e55250; apalache 0.62.4"
         ),
     };
     // The real Apalache JVM can exhaust the old 384 MiB fixture quota during compilation.
