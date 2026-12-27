@@ -16,8 +16,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install anchr
         run: |
-          curl -fsSL https://github.com/martynovs/anchr/releases/download/v0.3.0/anchr-v0.3.0-x86_64-unknown-linux-musl.tar.gz \
-            | sudo tar -xz -C /usr/local/bin anchr
+          curl -fsSL https://github.com/martynovs/anchr/releases/download/v0.3.0/anchr-0.3.0-x86_64-unknown-linux-musl.tar.gz \
+            | sudo tar -xz --strip-components=1 -C /usr/local/bin anchr-0.3.0-x86_64-unknown-linux-musl/anchr
       - name: Check requirements
         run: anchr check
       - name: Validate LikeC4 architecture and generated Mermaid blocks
