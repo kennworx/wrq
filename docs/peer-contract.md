@@ -71,7 +71,7 @@ repository, forge-authenticated actor, branch, event and ref. These are assertio
 origin; labels are not proof. Refuse an offer that cannot supply the required facts.
 
 For `queue_sync` entries, disclose only the opaque per-peer `entry_id`, display metadata (`project` as canonical
-forge URL + full project path, e.g. `https://github.com/kennworx/wrq`, falling back to bare project name when no
+forge URL + full project path, e.g. `https://github.com/martynovs/wrq`, falling back to bare project name when no
 remote exists; `job_name`; optional `branch`), `kind`, `platform`, `cpus`, `memory_mib`, `timeout_secs`, and
 coarse `wait_secs`. Never disclose local worktree paths, owner labels, private keys, tokens, raw logs, hostnames,
 host breakdowns, accept lists, or details of other peers through this contract. Keep refusal and outcome fields to defined values; never copy local diagnostics into them.

@@ -232,7 +232,7 @@ fn stage_pool_bundle_and_apply_to_mock_runner_and_activate() {
     let cfg: UpdateConfig = toml::from_str(
         r#"
 source = "github-release"
-repository = "https://github.com/kennworx/wrq"
+repository = "https://github.com/martynovs/wrq"
 "#,
     )
     .unwrap();
@@ -275,7 +275,7 @@ fn open_pool_syncs_update_config_into_persisted_pool() {
     let cfg: UpdateConfig = toml::from_str(
         r#"
 source = "github-release"
-repository = "https://github.com/kennworx/wrq"
+repository = "https://github.com/martynovs/wrq"
 "#,
     )
     .unwrap();
@@ -350,7 +350,7 @@ fn stage_pool_release_downloads_verifies_and_caches_release_bundle() {
     });
 
     let cfg: UpdateConfig = toml::from_str(&format!(
-        "source = \"github-release\"\nrepository = \"{base}/kennworx/wrq\"\n"
+        "source = \"github-release\"\nrepository = \"{base}/martynovs/wrq\"\n"
     ))
     .unwrap();
     let mut pool = test_pool(true);

@@ -6,12 +6,12 @@ jars="${1:-${WRQ_JARS:-$HOME/.local/share/wrq/jars}}"
 . just/scripts/wrq-context.sh
 docker=(docker --context "$(wrq_context)")
 tag="$(cat docker.compose/model-check-image-tag)"
-image="ghcr.io/kennworx/wrq-model-check:$tag"
+image="ghcr.io/martynovs/wrq-model-check:$tag"
 . just/scripts/image-version.sh
 version=$(image_version "${docker[2]}")
 image_labels "$version" "$tag"
 if "${docker[@]}" image inspect "$image" >/dev/null 2>&1; then
-    if recover_image_tag "$image" "$(versioned_tag ghcr.io/kennworx/wrq-model-check "$version")" "$version" "$tag"; then exit; fi
+    if recover_image_tag "$image" "$(versioned_tag ghcr.io/martynovs/wrq-model-check "$version")" "$version" "$tag"; then exit; fi
     echo "error: $image exists; change model-check-image-tag for a new image revision" >&2
     exit 1
 fi
@@ -44,7 +44,7 @@ cp -R crates docker.compose "$context/"
 mkdir "$context/jars"
 for jar in tla2tools.jar CommunityModules-deps.jar; do
     if [ ! -f "$jars/$jar" ]; then
-        echo "error: missing $jars/$jar; put the jar there, e.g. copy it from another host's image with docker --context <host> run --rm --entrypoint cat ghcr.io/kennworx/wrq-model-check:<tag> /opt/wrq/jars/$jar > $jars/$jar" >&2
+        echo "error: missing $jars/$jar; put the jar there, e.g. copy it from another host's image with docker --context <host> run --rm --entrypoint cat ghcr.io/martynovs/wrq-model-check:<tag> /opt/wrq/jars/$jar > $jars/$jar" >&2
         exit 1
     fi
     cp "$jars/$jar" "$context/jars/$jar"
@@ -60,4 +60,4 @@ export DOCKER_BUILDKIT=0
     --memory "${WRQ_CI_MEMORY:-8g}" --label "wrq.model-check.build=$run" \
     "${image_label_args[@]}" --label wrq.component=model-check-image --label "wrq.created=$(date -u +%s)000" --label "wrq.pin=$tag" \
     -t "$image" -f "$context/docker.compose/model-check.Dockerfile" "$context"
-"${docker[@]}" tag "$image" "$(versioned_tag ghcr.io/kennworx/wrq-model-check "$version")"
+"${docker[@]}" tag "$image" "$(versioned_tag ghcr.io/martynovs/wrq-model-check "$version")"

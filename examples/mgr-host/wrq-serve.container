@@ -17,7 +17,7 @@ StartLimitIntervalSec=0
 
 [Container]
 ContainerName=wrq-runner
-Image=ghcr.io/kennworx/wrq:latest
+Image=ghcr.io/martynovs/wrq:latest
 Entrypoint=wrqd
 Exec=serve --config /etc/wrq/host.toml --host mgr
 Environment=DOCKER_HOST=unix:///var/run/docker.sock

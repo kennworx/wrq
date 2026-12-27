@@ -133,7 +133,7 @@ fn peer_view(peer_id: &str, entry_id: &str) -> PeerQueueView {
         last_fresh_ms: 1_000,
         entries: vec![PeerQueueEntry {
             entry_id: entry_id.into(),
-            project: "https://github.com/kennworx/wrq".into(),
+            project: "https://github.com/martynovs/wrq".into(),
             job_name: "gate".into(),
             branch: Some("main".into()),
             kind: "container".into(),

@@ -43,7 +43,7 @@ for kind in runner job model-check; do
  case $kind in
  runner) bash just/scripts/runner.sh image fixture; content=fixture; repo="localhost/wrq-runner" ;;
  job) bash just/scripts/ci-run.sh image; source just/deps/job-image; content=$tag; repo="localhost/wrq-job" ;;
- model-check) bash just/scripts/model-check-image.sh "$work/jars"; content=$(<docker.compose/model-check-image-tag); repo="ghcr.io/kennworx/wrq-model-check" ;;
+ model-check) bash just/scripts/model-check-image.sh "$work/jars"; content=$(<docker.compose/model-check-image-tag); repo="ghcr.io/martynovs/wrq-model-check" ;;
  esac
  grep -Fq -- '--label wrq.managed=true' "$CALLS"
  grep -Fq -- "--label wrq.version=$WRQ_IMAGE_VERSION" "$CALLS"

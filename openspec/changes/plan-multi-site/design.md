@@ -75,7 +75,7 @@ peer_queue_stale_secs = 30
 # Optional per-project numeric priorities on the stealing site (higher preferred; default 0).
 # Keys are canonical project URLs (forge URL + full project path).
 # Ties within the same priority tier are picked in random order.
-"https://github.com/kennworx/wrq" = 10
+"https://github.com/martynovs/wrq" = 10
 
 [iroh]
 relay = "default" # or a self-hosted relay URL, e.g. "https://relay.example.com"
@@ -164,7 +164,7 @@ An entry becomes stealable when all three hold:
 - the owner site's leave policy permits it (v1: container jobs only, no privileged services, and no job requiring host-local outputs, scratch, or the tools volume; jobs are self-sufficient with all required files, including Compose and Dockerfiles, in the job archive, so prepared/locally built images are allowed; a peer that has already reached `max_steal_failures_per_peer` — default `1` — for a job is excluded from seeing that job again);
 - it fits the peer's declared `policy` filter.
 
-Each entry carries an opaque per-peer `entry_id` (neither the local job id nor a content hash), display metadata (`project` as canonical forge URL + full project path, e.g. `https://github.com/kennworx/wrq`, falling back to the local project name only when no remote is configured; `job_name`; optional `branch`), `kind`, `platform`, `cpus`, `memory_mib`, `timeout_secs`, and coarse wait age. Local worktree paths, owner labels, private keys, tokens, hostnames, host breakdowns, accept lists, and details of other peers are never included.
+Each entry carries an opaque per-peer `entry_id` (neither the local job id nor a content hash), display metadata (`project` as canonical forge URL + full project path, e.g. `https://github.com/martynovs/wrq`, falling back to the local project name only when no remote is configured; `job_name`; optional `branch`), `kind`, `platform`, `cpus`, `memory_mib`, `timeout_secs`, and coarse wait age. Local worktree paths, owner labels, private keys, tokens, hostnames, host breakdowns, accept lists, and details of other peers are never included.
 
 After the initial snapshot, the owner pushes incremental `queue_sync` deltas (added, removed because started locally or cancelled, or claimed by another site) as changes occur, plus periodic freshness heartbeats while idle. If a peer receives no `queue_sync` push or heartbeat from an owner for `peer_queue_stale_secs` (configurable, default 30 s), detects a sequence gap, or sees the link drop, the receiver marks that owner's cached queue **stale** and excludes it from all stealing decisions until a fresh snapshot arrives (on resync or reconnect reconciliation). Slice P0 decides whether `queue_sync` rides over request/reply push RPCs or a unidirectional iroh/irpc push stream and records that decision in `docs/peer-contract.md`.
 

@@ -23,7 +23,7 @@ test("displays fresh and stale peer queues with project, job, and branch names",
       entries: [
         {
           entry_id: "e1",
-          project: "https://github.com/kennworx/wrq",
+          project: "https://github.com/martynovs/wrq",
           job_name: "gate",
           branch: "main",
           kind: "container",
@@ -47,7 +47,7 @@ test("displays fresh and stale peer queues with project, job, and branch names",
   const section = screen.getByRole("region", { name: "Peer queues" });
   expect(section.textContent).toContain("Peer friend-lab");
   expect(section.textContent).toContain("fresh");
-  expect(section.textContent).toContain("https://github.com/kennworx/wrq");
+  expect(section.textContent).toContain("https://github.com/martynovs/wrq");
   expect(section.textContent).toContain("gate");
   expect(section.textContent).toContain("main");
   expect(section.textContent).toContain("Peer silent-site");

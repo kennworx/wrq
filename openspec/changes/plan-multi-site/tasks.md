@@ -4,7 +4,7 @@
 
 ## E2 One cloud host by hand
 
-- [ ] Provision one GCE VM running `wrqd` from `ghcr.io/kennworx/wrq` with both `wrq-runner.container` and `wrq-watchdog.container` Quadlets from the image connected to the coordinator over iroh, add it to the coordinator pool file as a static host, and document the procedure in a cloud section of `docs/job-host-operator.md`. Depends on: E1. Accept: a container job runs end to end on the GCE host over iroh, `wrq hosts` lists it, and the first-job cold-start time is measured and recorded in `docs/job-host-operator.md`.
+- [ ] Provision one GCE VM running `wrqd` from `ghcr.io/martynovs/wrq` with both `wrq-runner.container` and `wrq-watchdog.container` Quadlets from the image connected to the coordinator over iroh, add it to the coordinator pool file as a static host, and document the procedure in a cloud section of `docs/job-host-operator.md`. Depends on: E1. Accept: a container job runs end to end on the GCE host over iroh, `wrq hosts` lists it, and the first-job cold-start time is measured and recorded in `docs/job-host-operator.md`.
 
 ## E3 Runtime host enrollment
 

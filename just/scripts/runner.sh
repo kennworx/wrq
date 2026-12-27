@@ -188,7 +188,7 @@ case ${1:?operation required} in
         lines+=("StartLimitIntervalSec=0" "[Container]" "ContainerName=$name" "Image=$image")
         for label in wrq.managed=true wrq.component=runner "wrq.created=$created" "wrq.runner=$name" "wrq.host=$wrq_host" \
             "$oci.title=wrq runner" "$oci.description=wrq coordinator and runner for $wrq_host" \
-            "$oci.source=https://github.com/kennworx/wrq" "$oci.revision=$revision" "$oci.version=$version" "$oci.created=$built"; do
+            "$oci.source=https://github.com/martynovs/wrq" "$oci.revision=$revision" "$oci.version=$version" "$oci.created=$built"; do
             lines+=("Label=\"$label\"")
         done
         # The page is published only when a host name is set; without it the runner joins no shared network.

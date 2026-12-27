@@ -298,7 +298,7 @@ pub fn retention_records(
 fn has_model_check_images(expected: &[String]) -> bool {
     expected
         .iter()
-        .any(|name| name.starts_with("ghcr.io/kennworx/wrq-model-check:"))
+        .any(|name| name.starts_with("ghcr.io/martynovs/wrq-model-check:"))
         || (expected.iter().any(|name| name.starts_with("wrq-tla:"))
             && expected.iter().any(|name| name.starts_with("wrq-quint:")))
 }

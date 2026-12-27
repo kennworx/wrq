@@ -136,7 +136,7 @@ fn pool_config_parses_steal_limits_and_rejects_zero_claim_timeout() {
             "steal_max_timeout_secs = 900\n",
             "steal_claim_timeout_secs = 45\n",
             "[steal_priority]\n",
-            "\"https://github.com/kennworx/wrq\" = 10\n",
+            "\"https://github.com/martynovs/wrq\" = 10\n",
             "[[hosts]]\n",
             "name = \"h1\"\n",
             "context = \"local\"\n",
@@ -151,7 +151,10 @@ fn pool_config_parses_steal_limits_and_rejects_zero_claim_timeout() {
     assert_eq!(loaded.steal.max_timeout_secs, 900);
     assert_eq!(loaded.steal.claim_timeout_secs, 45);
     assert_eq!(
-        loaded.steal.priority.get("https://github.com/kennworx/wrq"),
+        loaded
+            .steal
+            .priority
+            .get("https://github.com/martynovs/wrq"),
         Some(&10)
     );
 
@@ -178,9 +181,9 @@ fn priority_selector_ranks_fresh_views_ties_randomly_skips_active_and_respects_l
     cfg.max_cpus = 4;
     cfg.max_timeout_secs = 1800;
     cfg.priority
-        .insert("https://github.com/kennworx/wrq".into(), 10);
+        .insert("https://github.com/martynovs/wrq".into(), 10);
     cfg.priority
-        .insert("https://github.com/kennworx/other".into(), 10);
+        .insert("https://github.com/martynovs/other".into(), 10);
 
     let views = vec![
         PeerQueueView {
@@ -188,7 +191,13 @@ fn priority_selector_ranks_fresh_views_ties_randomly_skips_active_and_respects_l
             peer_name: "stale-friend".into(),
             stale: true,
             last_fresh_ms: 0,
-            entries: vec![entry("s1", "https://github.com/kennworx/wrq", 2, 1024, 600)],
+            entries: vec![entry(
+                "s1",
+                "https://github.com/martynovs/wrq",
+                2,
+                1024,
+                600,
+            )],
         },
         PeerQueueView {
             peer_id: "peer-fresh".into(),
@@ -197,9 +206,15 @@ fn priority_selector_ranks_fresh_views_ties_randomly_skips_active_and_respects_l
             last_fresh_ms: 1000,
             entries: vec![
                 entry("low", "https://github.com/someone/low", 2, 1024, 600),
-                entry("hi-a", "https://github.com/kennworx/wrq", 2, 1024, 600),
-                entry("hi-b", "https://github.com/kennworx/other", 2, 1024, 600),
-                entry("too-long", "https://github.com/kennworx/wrq", 2, 1024, 3600),
+                entry("hi-a", "https://github.com/martynovs/wrq", 2, 1024, 600),
+                entry("hi-b", "https://github.com/martynovs/other", 2, 1024, 600),
+                entry(
+                    "too-long",
+                    "https://github.com/martynovs/wrq",
+                    2,
+                    1024,
+                    3600,
+                ),
             ],
         },
     ];
@@ -308,7 +323,13 @@ fn placeholder_reserves_local_ledger_blocks_overcommit_and_enforces_timeouts_and
         peer_name: "friend".into(),
         stale: false,
         last_fresh_ms: 1000,
-        entries: vec![entry("e1", "https://github.com/kennworx/wrq", 3, 2048, 600)],
+        entries: vec![entry(
+            "e1",
+            "https://github.com/martynovs/wrq",
+            3,
+            2048,
+            600,
+        )],
     };
     let mut exec = PeerExecutorState::new("local-mgr");
     let cand = select_steal_candidate(&pool, &[view], &cfg, &exec, 0).unwrap();
@@ -392,7 +413,13 @@ fn executor_intake_enforces_all_contract_transitions_fencing_and_restart_log_rea
         peer_name: "friend".into(),
         stale: false,
         last_fresh_ms: 1000,
-        entries: vec![entry("e1", "https://github.com/kennworx/wrq", 2, 2048, 600)],
+        entries: vec![entry(
+            "e1",
+            "https://github.com/martynovs/wrq",
+            2,
+            2048,
+            600,
+        )],
     };
     let mut exec = PeerExecutorState::new("local-mgr");
     let cand = select_steal_candidate(&pool, &[view], &cfg, &exec, 0).unwrap();
@@ -664,7 +691,13 @@ fn executor_intake_enforces_all_contract_transitions_fencing_and_restart_log_rea
             peer_name: "friend".into(),
             stale: false,
             last_fresh_ms: 1000,
-            entries: vec![entry("e2", "https://github.com/kennworx/wrq", 2, 2048, 600)],
+            entries: vec![entry(
+                "e2",
+                "https://github.com/martynovs/wrq",
+                2,
+                2048,
+                600,
+            )],
         }],
         &cfg,
         &restored,
@@ -968,7 +1001,13 @@ async fn peer_link_round_trips_self_sufficient_archive_status_endpoint_and_sanit
         peer_name: "owner".into(),
         stale: false,
         last_fresh_ms: 10_000,
-        entries: vec![entry("e1", "https://github.com/kennworx/wrq", 2, 2048, 600)],
+        entries: vec![entry(
+            "e1",
+            "https://github.com/martynovs/wrq",
+            2,
+            2048,
+            600,
+        )],
     };
     let cand =
         select_steal_candidate(&pool, &[view], &cfg, &exec_state.lock().unwrap(), 0).unwrap();

@@ -12,7 +12,7 @@ StartLimitIntervalSec=0
 
 [Container]
 ContainerName=wrq-mgr
-Image=ghcr.io/kennworx/wrq:latest
+Image=ghcr.io/martynovs/wrq:latest
 Entrypoint=wrqd
 Exec=coordinate --listen-runners 0.0.0.0:9443 --auth-token-file /run/secrets/wrq-runner-token
 # Optional: pass --pool /etc/wrq/pool.toml for static host definitions instead of dynamic registration.

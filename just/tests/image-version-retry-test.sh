@@ -35,7 +35,7 @@ for kind in job model-check runner; do
  rm -f "$BUILT" "$FAILED"; : > "$CALLS"
  case $kind in
  job) source just/deps/job-image; export CONTENT=$tag; cmd=(bash just/scripts/ci-run.sh image); repo="localhost/wrq-job";;
- model-check) export CONTENT=$(<docker.compose/model-check-image-tag); cmd=(bash just/scripts/model-check-image.sh "$work/jars"); repo="ghcr.io/kennworx/wrq-model-check";;
+ model-check) export CONTENT=$(<docker.compose/model-check-image-tag); cmd=(bash just/scripts/model-check-image.sh "$work/jars"); repo="ghcr.io/martynovs/wrq-model-check";;
  runner) export CONTENT=fixture; cmd=(bash just/scripts/runner.sh image fixture); repo="localhost/wrq-runner";;
  esac
  if "${cmd[@]}"; then echo "first tag unexpectedly succeeded: $kind" >&2; exit 1; fi

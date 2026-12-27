@@ -28,7 +28,7 @@ fn claimable(job_id: &str, archive_path: PathBuf, archive_hash: String) -> Claim
     ClaimableJobMeta {
         candidate: OwnerQueueCandidate {
             job_id: job_id.into(),
-            project: "https://github.com/kennworx/wrq".into(),
+            project: "https://github.com/martynovs/wrq".into(),
             job_name: "gate".into(),
             branch: Some("main".into()),
             kind: PeerKind::Container,

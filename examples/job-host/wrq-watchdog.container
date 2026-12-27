@@ -15,7 +15,7 @@ StartLimitIntervalSec=0
 
 [Container]
 ContainerName=wrq-watchdog
-Image=ghcr.io/kennworx/wrq:latest
+Image=ghcr.io/martynovs/wrq:latest
 Entrypoint=wrqd
 Exec=placement-expiry --state-dir /var/lib/wrq/placement-expiry
 Environment=DOCKER_HOST=unix:///var/run/docker.sock

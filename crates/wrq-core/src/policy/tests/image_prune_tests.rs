@@ -387,7 +387,7 @@ fn one_version_drops_previous_but_never_current_even_at_zero() {
         "three",
         Some("0.1.0-2"),
         true,
-        &["ghcr.io/kennworx/wrq-model-check:1"],
+        &["ghcr.io/martynovs/wrq-model-check:1"],
     );
     model_check.component = "model-check-image".into();
     let images = vec![
@@ -419,7 +419,7 @@ fn one_version_drops_previous_but_never_current_even_at_zero() {
             .keep
             .contains(&("wrq-tla:0.1.0-2".into(), ImagePruneReason::Needed)));
         assert!(plan.keep.contains(&(
-            "ghcr.io/kennworx/wrq-model-check:1".into(),
+            "ghcr.io/martynovs/wrq-model-check:1".into(),
             ImagePruneReason::Needed
         )));
     }

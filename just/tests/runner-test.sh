@@ -310,7 +310,7 @@ just runner-up
 run=$(cat "$RUNNER_TEST_LOG.unit")
 for want in 'Label="wrq.host=pve"' 'Label="org.opencontainers.image.title=wrq runner"' \
     'Label="org.opencontainers.image.description=wrq coordinator and runner for pve"' \
-    'Label="org.opencontainers.image.source=https://github.com/kennworx/wrq"' \
+    'Label="org.opencontainers.image.source=https://github.com/martynovs/wrq"' \
     'Label="org.opencontainers.image.revision=abc123"' 'Label="org.opencontainers.image.version=7"' \
     'Label="org.opencontainers.image.created=2026-11-18T10:00:00Z"' 'Exec=serve --config /etc/wrq/host.toml --host pve'; do
     grep -Fqx -- "$want" <<< "$run" || { printf 'unit lacks: %s\n%s\n' "$want" "$run" >&2; exit 1; }

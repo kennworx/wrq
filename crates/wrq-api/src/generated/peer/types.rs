@@ -356,7 +356,7 @@ pub struct QueueSyncEntry {
     /// Opaque per-peer entry identity; never a local path or internal host label.
     #[serde(rename = "entry_id")]
     pub entry_id: String,
-    /// Canonical forge URL + full project path (e.g. `https://github.com/kennworx/wrq`), or bare project name when no remote exists.
+    /// Canonical forge URL + full project path (e.g. `https://github.com/martynovs/wrq`), or bare project name when no remote exists.
     #[serde(rename = "project")]
     pub project: String,
     /// Display job name from the job declaration.
@@ -383,7 +383,7 @@ pub struct QueueSyncEntry {
 impl QueueSyncEntry {
     pub const ENTRY_ID_DESCRIPTION: &'static str =
         r#"Opaque per-peer entry identity; never a local path or internal host label."#;
-    pub const PROJECT_DESCRIPTION: &'static str = r#"Canonical forge URL + full project path (e.g. `https://github.com/kennworx/wrq`), or bare project name when no remote exists."#;
+    pub const PROJECT_DESCRIPTION: &'static str = r#"Canonical forge URL + full project path (e.g. `https://github.com/martynovs/wrq`), or bare project name when no remote exists."#;
     pub const JOB_NAME_DESCRIPTION: &'static str = r#"Display job name from the job declaration."#;
     pub const BRANCH_DESCRIPTION: &'static str = r#"Optional git branch display name."#;
     pub const WAIT_SECS_DESCRIPTION: &'static str = r#"Coarse wait age in seconds."#;

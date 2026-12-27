@@ -120,7 +120,7 @@ async fn peer_link_round_trips_policy_and_queue_sync_with_mutual_allowlist() {
         kind: QueueSyncKind::Snapshot,
         entries: vec![QueueSyncEntry {
             entry_id: "ent-001".to_owned(),
-            project: "https://github.com/kennworx/wrq".to_owned(),
+            project: "https://github.com/martynovs/wrq".to_owned(),
             job_name: "gate".to_owned(),
             branch: Some("main".to_owned()),
             kind: PeerKind::Container,

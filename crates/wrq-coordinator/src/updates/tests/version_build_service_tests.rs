@@ -687,7 +687,7 @@ fn version_build_service_github_release_wraps_errors_as_source_failure() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
     let gh_update: wrq_core::UpdateConfig = toml::from_str(
-        "source = 'github-release'\nrepository = 'http://127.0.0.1:1/kennworx/wrq'\n",
+        "source = 'github-release'\nrepository = 'http://127.0.0.1:1/martynovs/wrq'\n",
     )
     .unwrap();
     let mut host_cfg = coordinator.state.ledger.config().clone();
@@ -710,7 +710,7 @@ fn version_build_service_github_release_wraps_errors_as_source_failure() {
         prepare: &prepare_fn,
     };
     let build = VersionBuild::new(
-        "http://127.0.0.1:1/kennworx/wrq",
+        "http://127.0.0.1:1/martynovs/wrq",
         "",
         COMMIT,
         VERSION,

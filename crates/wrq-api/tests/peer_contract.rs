@@ -126,7 +126,7 @@ message!(
         "kind": "snapshot",
         "entries": [{
             "entry_id": "e1",
-            "project": "https://github.com/kennworx/wrq",
+            "project": "https://github.com/martynovs/wrq",
             "job_name": "gate",
             "branch": "main",
             "kind": "container",

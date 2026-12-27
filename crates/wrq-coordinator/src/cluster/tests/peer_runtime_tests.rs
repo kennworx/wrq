@@ -154,7 +154,7 @@ fn peer_runtime_syncs_two_coordinators_and_handles_disconnect() {
         make_job(
             "j-rt-1",
             "gate",
-            Some("https://github.com/kennworx/wrq.git"),
+            Some("https://github.com/martynovs/wrq.git"),
             None,
             "",
         ),
@@ -226,7 +226,7 @@ fn peer_runtime_syncs_two_coordinators_and_handles_disconnect() {
     assert!(!coord_b.state.peer_queues[0].stale);
     assert_eq!(
         coord_b.state.peer_queues[0].entries[0].project,
-        "https://github.com/kennworx/wrq"
+        "https://github.com/martynovs/wrq"
     );
     assert_eq!(coord_b.state.peer_queues[0].entries[0].job_name, "gate");
     assert_eq!(

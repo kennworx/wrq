@@ -104,7 +104,7 @@ fn pinned_or_configured(image: &ImageInfo, configured: &[String]) -> bool {
             tag.ends_with(":current")
                 || [
                     "wrq-job:",
-                    "ghcr.io/kennworx/wrq-model-check:",
+                    "ghcr.io/martynovs/wrq-model-check:",
                     "wrq-tla:",
                     "wrq-quint:",
                 ]

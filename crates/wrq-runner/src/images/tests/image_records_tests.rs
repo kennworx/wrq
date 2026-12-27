@@ -240,12 +240,12 @@ fn unified_model_check_image_record_is_accepted() {
     std::fs::create_dir(root.path().join("versions")).unwrap();
     let expected = vec![
         "wrq-job:current".to_owned(),
-        "ghcr.io/kennworx/wrq-model-check:1".to_owned(),
+        "ghcr.io/martynovs/wrq-model-check:1".to_owned(),
     ];
     let id = format!("sha256:{}", "a".repeat(64));
     let needed = serde_json::json!({
         "wrq-job:current": id,
-        "ghcr.io/kennworx/wrq-model-check:1": id,
+        "ghcr.io/martynovs/wrq-model-check:1": id,
         "wrq-launcher": id,
     });
     std::fs::write(

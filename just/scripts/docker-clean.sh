@@ -86,7 +86,7 @@ human() {
 
 now="$(date -u +%s)000"
 source just/deps/job-image
-pins="[\"ghcr.io/kennworx/wrq-model-check:$(cat docker.compose/model-check-image-tag)\", \"localhost/$name:$tag\"]"
+pins="[\"ghcr.io/martynovs/wrq-model-check:$(cat docker.compose/model-check-image-tag)\", \"localhost/$name:$tag\"]"
 plan="$work/plan.tsv"
 jq -n -r -f just/lib/docker-clean.jq \
     --slurpfile containers "$work/containers.json" --slurpfile volumes "$work/volumes.json" \

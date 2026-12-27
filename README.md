@@ -119,7 +119,7 @@ See [`examples/mgr-host/host.toml`](./examples/mgr-host/host.toml) for host conf
 All Quadlets and sample host configs are also bundled inside the container image under `/usr/local/share/wrq/quadlets/`, so an external host can extract them without cloning the repo:
 
 ```sh
-podman run --rm --entrypoint cat ghcr.io/kennworx/wrq:latest \
+podman run --rm --entrypoint cat ghcr.io/martynovs/wrq:latest \
   /usr/local/share/wrq/quadlets/wrq-serve.container \
   > ~/.config/containers/systemd/wrq-serve.container
 ```

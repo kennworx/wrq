@@ -1,6 +1,6 @@
 # Quint checking (unified model-check image)
 
-Quint and TLA+ share the single unified image `ghcr.io/kennworx/wrq-model-check:<model-check-image-tag>`,
+Quint and TLA+ share the single unified image `ghcr.io/martynovs/wrq-model-check:<model-check-image-tag>`,
 published multi-arch to GHCR (or built locally with `just model-check-image`). It contains Node, upstream `informalsystems/quint` at the commit in `just/deps/quint.rev` with `docker.compose/quint-emit-dir.patch` applied at build time, the checksum-verified
 Apalache distribution and the TLA+ checker tools (`tlx`, TLC, CommunityModules). The image
 contains the compiler's distribution, so checking needs no network. Existing

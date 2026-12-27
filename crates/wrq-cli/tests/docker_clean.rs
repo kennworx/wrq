@@ -130,7 +130,7 @@ fn fixture() -> Vec<(&'static str, Value)> {
         .unwrap()
         .to_owned();
     let model_check = format!(
-        "ghcr.io/kennworx/wrq-model-check:{}",
+        "ghcr.io/martynovs/wrq-model-check:{}",
         pin_file("docker.compose/model-check-image-tag")
     );
     let old = |component| wrq(component, 10);

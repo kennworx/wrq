@@ -1591,7 +1591,7 @@ fn storage_shared_volumes_parses_and_validates() {
 #[test]
 fn update_source_validates_required_fields_for_forgejo_and_allows_github_release() {
     let gh = HostConfig::parse(&format!(
-        "{PVE}\n[update]\nsource = 'github-release'\nrepository = 'https://github.com/kennworx/wrq'\n"
+        "{PVE}\n[update]\nsource = 'github-release'\nrepository = 'https://github.com/martynovs/wrq'\n"
     ))
     .unwrap();
     let update = gh.update.unwrap();

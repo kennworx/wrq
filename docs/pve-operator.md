@@ -1745,20 +1745,20 @@ be smaller than the saved breakdown.
 
 ### The checker image and jars
 
-TLA and Quint jobs run in one unified image (`ghcr.io/kennworx/wrq-model-check:<tag>`), whose Compose
+TLA and Quint jobs run in one unified image (`ghcr.io/martynovs/wrq-model-check:<tag>`), whose Compose
 projects pull when missing (`pull_policy: missing`). Its tag is the pin file in the checkout the
 runner is built from:
 
 | Image | Tag file | Built locally by |
 | --- | --- | --- |
-| `ghcr.io/kennworx/wrq-model-check:<tag>` (Java, `tlx`, the two jars, Node, patched upstream Quint, Apalache) | `docker.compose/model-check-image-tag` | `just model-check-image` (or pulled from GHCR) |
+| `ghcr.io/martynovs/wrq-model-check:<tag>` (Java, `tlx`, the two jars, Node, patched upstream Quint, Apalache) | `docker.compose/model-check-image-tag` | `just model-check-image` (or pulled from GHCR) |
 
 Check it before a deploy, and pull or build it only when missing (a local build refuses an existing
 tag; change the tag file when the image's sources or pins change):
 
 ```sh
 docker --context pve images --format '{{.Repository}}:{{.Tag}}' | grep 'wrq-model-check'
-echo "ghcr.io/kennworx/wrq-model-check:$(cat docker.compose/model-check-image-tag)"
+echo "ghcr.io/martynovs/wrq-model-check:$(cat docker.compose/model-check-image-tag)"
 ```
 
 `just model-check-image` takes `tla2tools.jar` and `CommunityModules-deps.jar` from its argument,

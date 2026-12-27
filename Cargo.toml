@@ -7,7 +7,7 @@ edition = "2021"
 rust-version = "1.99"
 version = "0.1.20"
 license = "MIT"
-repository = "https://github.com/kennworx/wrq"
+repository = "https://github.com/martynovs/wrq"
 # Nothing here is published.
 publish = false
 

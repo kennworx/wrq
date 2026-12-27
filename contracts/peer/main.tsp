@@ -48,7 +48,7 @@ enum QueueSyncKind {
 model QueueSyncEntry {
   @doc("Opaque per-peer entry identity; never a local path or internal host label.")
   entry_id: string;
-  @doc("Canonical forge URL + full project path (e.g. `https://github.com/kennworx/wrq`), or bare project name when no remote exists.")
+  @doc("Canonical forge URL + full project path (e.g. `https://github.com/martynovs/wrq`), or bare project name when no remote exists.")
   project: string;
   @doc("Display job name from the job declaration.")
   job_name: string;

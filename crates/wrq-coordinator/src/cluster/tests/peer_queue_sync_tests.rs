@@ -21,7 +21,7 @@ fn sample_candidate(job_id: &str) -> OwnerQueueCandidate {
         job_id: job_id.to_owned(),
         project: canonical_project_display(
             Some("https://user:secret@github.com/"),
-            Some("kennworx/wrq.git"),
+            Some("martynovs/wrq.git"),
             "wrq",
         ),
         job_name: "gate".to_owned(),
@@ -56,10 +56,10 @@ fn canonical_project_strips_credentials_and_falls_back_cleanly() {
     assert_eq!(
         canonical_project_display(
             Some("https://tok:sec@github.com/?foo=bar#frag"),
-            Some("/kennworx/wrq.git"),
+            Some("/martynovs/wrq.git"),
             "local-wrq"
         ),
-        "https://github.com/kennworx/wrq"
+        "https://github.com/martynovs/wrq"
     );
     assert_eq!(
         canonical_project_display(None, None, "bare-project"),
@@ -77,10 +77,10 @@ fn canonical_project_strips_credentials_and_falls_back_cleanly() {
     assert_eq!(
         canonical_project_display(
             Some("https://github.com"),
-            Some("kennworx/wrq/.git"),
+            Some("martynovs/wrq/.git"),
             "bare-project"
         ),
-        "https://github.com/kennworx/wrq"
+        "https://github.com/martynovs/wrq"
     );
     assert_eq!(
         canonical_project_display(
@@ -163,7 +163,7 @@ fn leave_policy_filters_per_peer_failures_deltas_sequence_gaps_and_staleness() {
     let snap = publisher.build_push(peer_a, &all, false).unwrap();
     assert_eq!(snap.kind, QueueSyncKind::Snapshot);
     assert_eq!(snap.entries.len(), 1);
-    assert_eq!(snap.entries[0].project, "https://github.com/kennworx/wrq");
+    assert_eq!(snap.entries[0].project, "https://github.com/martynovs/wrq");
     assert_eq!(snap.entries[0].job_name, "gate");
     assert_eq!(snap.entries[0].branch.as_deref(), Some("main"));
 
@@ -434,7 +434,7 @@ async fn live_iroh_peer_link_syncs_read_only_queue_without_leaking_local_metadat
     assert!(!views[0].stale);
     assert_eq!(views[0].entries.len(), 1);
     let entry = &views[0].entries[0];
-    assert_eq!(entry.project, "https://github.com/kennworx/wrq");
+    assert_eq!(entry.project, "https://github.com/martynovs/wrq");
     assert_eq!(entry.job_name, "gate");
     assert_eq!(entry.branch.as_deref(), Some("main"));
     // Verify no local worktree path or raw job ID leaked into serialized wire view.
@@ -546,7 +546,7 @@ fn status_endpoint_serves_peer_queues_and_elastic_targets() {
         last_fresh_ms: 100_000,
         entries: vec![wrq_api::types::PeerQueueEntry {
             entry_id: "e1".into(),
-            project: "https://github.com/kennworx/wrq".into(),
+            project: "https://github.com/martynovs/wrq".into(),
             job_name: "gate".into(),
             branch: Some("main".into()),
             kind: "container".into(),

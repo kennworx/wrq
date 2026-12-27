@@ -142,7 +142,7 @@ fn pool_update_apply_and_restart_work_end_to_end() {
     .unwrap();
     pool.update = Some(
         toml::from_str(
-            "source = \"github-release\"\nrepository = \"https://github.com/kennworx/wrq\"\n",
+            "source = \"github-release\"\nrepository = \"https://github.com/martynovs/wrq\"\n",
         )
         .unwrap(),
     );

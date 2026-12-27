@@ -165,20 +165,20 @@ fn release_json(bundle_name: &str, bundle_url: &str, sums_url: &str, commitish: 
 #[test]
 fn github_repo_api_and_bundle_helpers_validate_inputs() {
     assert_eq!(
-        github_repo_api("https://github.com/kennworx/wrq")
+        github_repo_api("https://github.com/martynovs/wrq")
             .unwrap()
             .as_str(),
-        "https://api.github.com/repos/kennworx/wrq"
+        "https://api.github.com/repos/martynovs/wrq"
     );
     assert_eq!(
-        github_repo_api("https://github.com/kennworx/wrq.git")
+        github_repo_api("https://github.com/martynovs/wrq.git")
             .unwrap()
             .as_str(),
-        "https://api.github.com/repos/kennworx/wrq"
+        "https://api.github.com/repos/martynovs/wrq"
     );
-    let _ = github_repo_api("http://github.com/kennworx/wrq").unwrap_err();
-    let _ = github_repo_api("https://user:pass@github.com/kennworx/wrq").unwrap_err();
-    let _ = github_repo_api("https://github.com/kennworx/wrq?x=1").unwrap_err();
+    let _ = github_repo_api("http://github.com/martynovs/wrq").unwrap_err();
+    let _ = github_repo_api("https://user:pass@github.com/martynovs/wrq").unwrap_err();
+    let _ = github_repo_api("https://github.com/martynovs/wrq?x=1").unwrap_err();
     let _ = github_repo_api("https://github.com/only-owner").unwrap_err();
 
     assert_eq!(
@@ -211,7 +211,7 @@ fn start_end_to_end_server(saw_auth_on_asset: Arc<AtomicBool>) -> FixtureServer 
     FixtureServer::start(move |req, base| {
         let url = req.url().to_owned();
         let has_auth = req.headers().iter().any(|h| h.field.equiv("authorization"));
-        if url == "/repos/kennworx/wrq/releases/latest" {
+        if url == "/repos/martynovs/wrq/releases/latest" {
             let body = release_json(
                 &host_bundle,
                 &format!("{base}/redirect/bundle.tar.gz"),
@@ -219,11 +219,11 @@ fn start_end_to_end_server(saw_auth_on_asset: Arc<AtomicBool>) -> FixtureServer 
                 "main",
             );
             req.respond(Response::from_string(body)).unwrap();
-        } else if url == "/repos/kennworx/wrq/git/ref/tags/v0.1.0" {
+        } else if url == "/repos/martynovs/wrq/git/ref/tags/v0.1.0" {
             let body = serde_json::json!({ "object": { "type": "tag", "sha": "f".repeat(40) } });
             req.respond(Response::from_string(body.to_string()))
                 .unwrap();
-        } else if url == format!("/repos/kennworx/wrq/git/tags/{}", "f".repeat(40)) {
+        } else if url == format!("/repos/martynovs/wrq/git/tags/{}", "f".repeat(40)) {
             let body = serde_json::json!({ "object": { "type": "commit", "sha": COMMIT } });
             req.respond(Response::from_string(body.to_string()))
                 .unwrap();
@@ -260,7 +260,7 @@ fn github_release_check_redirect_stage_and_finish_candidate_end_to_end() {
     let saw_auth_on_asset = Arc::new(AtomicBool::new(false));
     let fixture = start_end_to_end_server(Arc::clone(&saw_auth_on_asset));
 
-    let repo_url = format!("{}/kennworx/wrq", fixture.base);
+    let repo_url = format!("{}/martynovs/wrq", fixture.base);
     let cfg = config_for(repo_url.clone(), token_path);
     let _ = check_release(&cfg, "dev").unwrap_err();
     assert_eq!(
@@ -330,7 +330,7 @@ fn github_release_rejects_sha256_mismatch_and_handles_lightweight_tag() {
     );
     let fixture = FixtureServer::start(move |req, base| {
         let url = req.url().to_owned();
-        if url == "/repos/kennworx/wrq/releases/latest" {
+        if url == "/repos/martynovs/wrq/releases/latest" {
             let body = release_json(
                 "wrqd-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
                 &format!("{base}/dl/bundle.tar.gz"),
@@ -338,7 +338,7 @@ fn github_release_rejects_sha256_mismatch_and_handles_lightweight_tag() {
                 "main",
             );
             req.respond(Response::from_string(body)).unwrap();
-        } else if url == "/repos/kennworx/wrq/git/ref/tags/v0.1.0" {
+        } else if url == "/repos/martynovs/wrq/git/ref/tags/v0.1.0" {
             let body = serde_json::json!({ "object": { "type": "commit", "sha": COMMIT } });
             req.respond(Response::from_string(body.to_string()))
                 .unwrap();
@@ -350,7 +350,7 @@ fn github_release_rejects_sha256_mismatch_and_handles_lightweight_tag() {
         }
     });
 
-    let repo_url = format!("{}/kennworx/wrq", fixture.base);
+    let repo_url = format!("{}/martynovs/wrq", fixture.base);
     let cfg = config_for(repo_url.clone(), PathBuf::new());
     let mismatch_build = test_build(&repo_url, OTHER_COMMIT, "0.1.0-fedcba9-20261220T150000Z");
     let err = stage_release_candidate_for_arch(
@@ -381,10 +381,10 @@ fn github_release_rejects_bad_tokens_api_errors_and_insecure_redirects() {
     let dir = TempDir::new().unwrap();
     let empty_tok = dir.path().join("empty-tok");
     fs::write(&empty_tok, "  \n").unwrap();
-    let cfg_empty = config_for("http://127.0.0.1:1/kennworx/wrq".into(), empty_tok);
+    let cfg_empty = config_for("http://127.0.0.1:1/martynovs/wrq".into(), empty_tok);
     let _ = check_release(&cfg_empty, VERSION).unwrap_err();
     let cfg_missing = config_for(
-        "http://127.0.0.1:1/kennworx/wrq".into(),
+        "http://127.0.0.1:1/martynovs/wrq".into(),
         dir.path().join("does-not-exist"),
     );
     let _ = check_release(&cfg_missing, VERSION).unwrap_err();
@@ -392,9 +392,9 @@ fn github_release_rejects_bad_tokens_api_errors_and_insecure_redirects() {
     let fixture = FixtureServer::start(move |req, base| {
         let url = req.url().to_owned();
         let asset = "wrqd-v0.1.0-x86_64-unknown-linux-gnu.tar.gz";
-        if url == "/repos/kennworx/api-302/releases/latest" {
+        if url == "/repos/martynovs/api-302/releases/latest" {
             req.respond(Response::empty(302)).unwrap();
-        } else if url == "/repos/kennworx/insecure/releases/latest" {
+        } else if url == "/repos/martynovs/insecure/releases/latest" {
             let body = release_json(
                 asset,
                 "http://example.com/bundle.tar.gz",
@@ -402,7 +402,7 @@ fn github_release_rejects_bad_tokens_api_errors_and_insecure_redirects() {
                 COMMIT,
             );
             req.respond(Response::from_string(body)).unwrap();
-        } else if url == "/repos/kennworx/loop/releases/latest" {
+        } else if url == "/repos/martynovs/loop/releases/latest" {
             let body = release_json(
                 asset,
                 &format!("{base}/dl/loop"),
@@ -410,7 +410,7 @@ fn github_release_rejects_bad_tokens_api_errors_and_insecure_redirects() {
                 COMMIT,
             );
             req.respond(Response::from_string(body)).unwrap();
-        } else if url == "/repos/kennworx/asset-204/releases/latest" {
+        } else if url == "/repos/martynovs/asset-204/releases/latest" {
             let body = release_json(
                 asset,
                 &format!("{base}/dl/no-content"),
@@ -418,7 +418,7 @@ fn github_release_rejects_bad_tokens_api_errors_and_insecure_redirects() {
                 COMMIT,
             );
             req.respond(Response::from_string(body)).unwrap();
-        } else if url == "/repos/kennworx/asset-err/releases/latest" {
+        } else if url == "/repos/martynovs/asset-err/releases/latest" {
             let body = release_json(
                 asset,
                 "http://127.0.0.1:1/unreachable",
@@ -441,7 +441,10 @@ fn github_release_rejects_bad_tokens_api_errors_and_insecure_redirects() {
         }
     });
 
-    let api_302 = config_for(format!("{}/kennworx/api-302", fixture.base), PathBuf::new());
+    let api_302 = config_for(
+        format!("{}/martynovs/api-302", fixture.base),
+        PathBuf::new(),
+    );
     assert!(check_release(&api_302, VERSION)
         .unwrap_err()
         .to_string()
@@ -453,7 +456,7 @@ fn github_release_rejects_bad_tokens_api_errors_and_insecure_redirects() {
         ("asset-204", "returned HTTP 204"),
         ("asset-err", "GitHub asset download failed"),
     ] {
-        let repo_url = format!("{}/kennworx/{slug}", fixture.base);
+        let repo_url = format!("{}/martynovs/{slug}", fixture.base);
         let cfg = config_for(repo_url.clone(), PathBuf::new());
         let build = test_build(&repo_url, COMMIT, VERSION);
         let err = stage_release_candidate_for_arch(dir.path(), slug, &build, &cfg, "x86_64")
@@ -510,7 +513,7 @@ fn github_release_rejects_unsafe_tar_and_broken_binary() {
         let url = req.url().to_owned();
         let asset = "wrqd-v0.1.0-x86_64-unknown-linux-gnu.tar.gz";
         for (slug, sha, gz) in &payloads {
-            if url == format!("/repos/kennworx/{slug}/releases/latest") {
+            if url == format!("/repos/martynovs/{slug}/releases/latest") {
                 let body = release_json(
                     asset,
                     &format!("{base}/dl/{slug}.tar.gz"),
@@ -531,7 +534,7 @@ fn github_release_rejects_unsafe_tar_and_broken_binary() {
     });
 
     for (slug, _, expected) in bundles {
-        let repo_url = format!("{}/kennworx/{slug}", fixture.base);
+        let repo_url = format!("{}/martynovs/{slug}", fixture.base);
         let cfg = config_for(repo_url.clone(), PathBuf::new());
         let build = test_build(&repo_url, COMMIT, VERSION);
         let err = stage_release_candidate_for_arch(dir.path(), slug, &build, &cfg, "x86_64")

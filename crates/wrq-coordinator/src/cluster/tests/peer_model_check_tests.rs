@@ -63,7 +63,7 @@ fn model_claimable(
     ClaimableJobMeta {
         candidate: OwnerQueueCandidate {
             job_id: job_id.into(),
-            project: "https://github.com/kennworx/wrq".into(),
+            project: "https://github.com/martynovs/wrq".into(),
             job_name: "model-check".into(),
             branch: Some("main".into()),
             kind,
@@ -587,7 +587,7 @@ fn pool_config_parses_peer_allow_model_checks_and_rejects_model_checks_by_defaul
         last_fresh_ms: 1000,
         entries: vec![wrq_api::types::PeerQueueEntry {
             entry_id: "e-q".into(),
-            project: "https://github.com/kennworx/wrq".into(),
+            project: "https://github.com/martynovs/wrq".into(),
             job_name: "q".into(),
             branch: None,
             kind: "quint".into(),

@@ -20,7 +20,7 @@ test("renders project, job, branch, capacity, host, and stage for active placeho
           placeholder_id: "ph-1",
           peer_id: "peer-abc",
           peer_name: "friend-lab",
-          project: "https://github.com/kennworx/wrq",
+          project: "https://github.com/martynovs/wrq",
           job_name: "gate",
           branch: "main",
           kind: "container",
@@ -34,7 +34,7 @@ test("renders project, job, branch, capacity, host, and stage for active placeho
   );
   const section = screen.getByRole("region", { name: "Steal placeholders" });
   expect(section.textContent).toContain("stealing from friend-lab:");
-  expect(section.textContent).toContain("https://github.com/kennworx/wrq / gate");
+  expect(section.textContent).toContain("https://github.com/martynovs/wrq / gate");
   expect(section.textContent).toContain("main");
   expect(section.textContent).toContain("4c, 4096 MiB on pve1");
   expect(section.textContent).toContain("running");

@@ -95,7 +95,7 @@ disk_cap = "150GiB"
 #
 # [forges.github]
 # kind = "github"
-# organization = "kennworx"   # or repositories = ["kennworx/wrq"]
+# organization = "martynovs"   # or repositories = ["martynovs/wrq"]
 # token_file = "/run/secrets/wrq-github-token"
 # job_label = "wrq-ci"
 # image = "ghcr.io/actions/actions-runner:latest"

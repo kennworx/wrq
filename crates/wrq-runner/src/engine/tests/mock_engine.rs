@@ -704,21 +704,21 @@ impl MockEngine {
         Ok(())
     }
 
-    /// Seeds wrq's unified model-check image (`ghcr.io/kennworx/wrq-model-check:<tag>`) and returns its `/opt/wrq` path.
+    /// Seeds wrq's unified model-check image (`ghcr.io/martynovs/wrq-model-check:<tag>`) and returns its `/opt/wrq` path.
     pub fn tla_image(&self, supervisor: Option<&Path>) -> PathBuf {
         let tag = include_str!("../../../../../docker.compose/model-check-image-tag").trim();
         self.seed_engine_image(
-            &format!("ghcr.io/kennworx/wrq-model-check:{tag}"),
+            &format!("ghcr.io/martynovs/wrq-model-check:{tag}"),
             supervisor,
             true,
         )
     }
 
-    /// Seeds wrq's unified model-check image (`ghcr.io/kennworx/wrq-model-check:<tag>`) with Quint and returns its `/opt/wrq` path.
+    /// Seeds wrq's unified model-check image (`ghcr.io/martynovs/wrq-model-check:<tag>`) with Quint and returns its `/opt/wrq` path.
     pub fn quint_image(&self, supervisor: Option<&Path>) -> PathBuf {
         let tag = include_str!("../../../../../docker.compose/model-check-image-tag").trim();
         self.seed_engine_image(
-            &format!("ghcr.io/kennworx/wrq-model-check:{tag}"),
+            &format!("ghcr.io/martynovs/wrq-model-check:{tag}"),
             supervisor,
             true,
         )

@@ -805,7 +805,7 @@ fn image_sweep_preserves_recent_used_claimed_and_protected_images() {
     let alias = f.image("example:current", "job", "100");
     let engine = f.image("wrq-tla:pinned", "job", "100");
     let model_check = f.image(
-        "ghcr.io/kennworx/wrq-model-check:pinned",
+        "ghcr.io/martynovs/wrq-model-check:pinned",
         "model-check-image",
         "100",
     );

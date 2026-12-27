@@ -1,9 +1,9 @@
 # Model-checking image (TLA+ and Quint)
 
-`just model-check-image [jars-directory]` builds `ghcr.io/kennworx/wrq-model-check:<model-check-image-tag>`
+`just model-check-image [jars-directory]` builds `ghcr.io/martynovs/wrq-model-check:<model-check-image-tag>`
 on the machine's wrq Docker context (`wrq config show`, default `pve`), using the same classic Docker builder,
 CPU cap and memory cap as `just ci image`. Multi-arch images (`linux/amd64` and `linux/arm64`) are also
-published to GHCR (`ghcr.io/kennworx/wrq-model-check`) by `.github/workflows/publish-image.yml`, so hosts
+published to GHCR (`ghcr.io/martynovs/wrq-model-check`) by `.github/workflows/publish-image.yml`, so hosts
 pull them automatically on demand (`pull_policy: missing`). For local builds, it takes jars from the supplied
 directory, `WRQ_JARS`, or `~/.local/share/wrq/jars` (in that order). Each file must match `jars.sha256`
 before the build. On a new host, copy the jars once from a host with the image,
@@ -11,8 +11,8 @@ for example (replace `pve` and `1` with that host's context and image tag):
 
 ```sh
 mkdir -p ~/.local/share/wrq/jars
-docker --context pve run --rm --entrypoint cat ghcr.io/kennworx/wrq-model-check:1 /opt/wrq/jars/tla2tools.jar > ~/.local/share/wrq/jars/tla2tools.jar
-docker --context pve run --rm --entrypoint cat ghcr.io/kennworx/wrq-model-check:1 /opt/wrq/jars/CommunityModules-deps.jar > ~/.local/share/wrq/jars/CommunityModules-deps.jar
+docker --context pve run --rm --entrypoint cat ghcr.io/martynovs/wrq-model-check:1 /opt/wrq/jars/tla2tools.jar > ~/.local/share/wrq/jars/tla2tools.jar
+docker --context pve run --rm --entrypoint cat ghcr.io/martynovs/wrq-model-check:1 /opt/wrq/jars/CommunityModules-deps.jar > ~/.local/share/wrq/jars/CommunityModules-deps.jar
 ```
 
 The image contains Java 25, gcc, the pinned

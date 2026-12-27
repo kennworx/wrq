@@ -290,7 +290,7 @@ fn the_runner_image_names_wrqs_repository_not_the_base_images() {
     let dockerfile = fs::read_to_string(Path::new(ROOT).join("docker/runner.Dockerfile")).unwrap();
     let last_stage = dockerfile.rsplit("\nFROM ").next().unwrap();
     assert!(
-        last_stage.contains("org.opencontainers.image.source=\"https://github.com/kennworx/wrq\"")
+        last_stage.contains("org.opencontainers.image.source=\"https://github.com/martynovs/wrq\"")
     );
     assert!(!dockerfile.contains("rust-lang"));
     let script = fs::read_to_string(Path::new(ROOT).join("just/scripts/runner.sh")).unwrap();

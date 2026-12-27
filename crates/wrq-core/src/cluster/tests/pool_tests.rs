@@ -1984,7 +1984,7 @@ token_file = "/run/secrets/wrq-forgejo-token"
 registration_file = "/run/secrets/wrq-forgejo-registration"
 [update]
 source = "github-release"
-repository = "https://github.com/kennworx/wrq"
+repository = "https://github.com/martynovs/wrq"
 [critical]
 projects = ["ruex"]
 "#,

@@ -71,7 +71,7 @@ RUN ln -s /usr/local/bin/docker-real /usr/local/bin/docker \
 # The runner identifies its own source rather than that of a build stage.
 # `just runner-image` adds the revision, version, creation time and host.
 LABEL org.opencontainers.image.title="wrq runner" \
-      org.opencontainers.image.source="https://github.com/kennworx/wrq"
+      org.opencontainers.image.source="https://github.com/martynovs/wrq"
 COPY --from=build /src/target/release/wrq /usr/local/bin/wrq
 COPY --from=build /src/target/release/wrqd /usr/local/bin/wrqd
 COPY --from=web /src/ui/dist /usr/local/share/wrq/ui
