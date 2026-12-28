@@ -349,7 +349,7 @@ pub enum Command {
 pub enum MgrCommand {
     /// Print only the existing mgr public key.
     Id {
-        /// Coordinator mgr/pool TOML.
+        /// Manager mgr/pool TOML.
         #[arg(long, alias = "config")]
         pool: PathBuf,
     },
@@ -836,7 +836,7 @@ pub fn run(command: &Command, out: &mut impl Write) -> ExitCode {
             out,
             "{}",
             if *check {
-                wrq_coordinator::check_line()
+                wrq_manager::check_line()
             } else {
                 version_line(*long)
             }
@@ -883,7 +883,7 @@ pub(crate) fn version_line(long: bool) -> String {
 
 /// Format the version line with or without checkout metadata.
 pub(super) fn version_line_with_build(long: bool, build: Option<&str>) -> String {
-    let full = wrq_coordinator::built_version();
+    let full = wrq_manager::built_version();
     let version = if long {
         full.into()
     } else {

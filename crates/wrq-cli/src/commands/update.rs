@@ -317,7 +317,7 @@ fn call_error<R: Debug>(error: Error<R>, mutating: bool, retry_read: bool) -> an
         Error::Unlisted { status, body } => {
             let message = format!("HTTP {status}: {}", String::from_utf8_lossy(&body));
             if !matches!(status.as_u16(), 502..=504) {
-                let reply = serde_json::from_slice::<wrq_coordinator::Response>(&body).ok();
+                let reply = serde_json::from_slice::<wrq_manager::Response>(&body).ok();
                 return reply
                     .and_then(|r| {
                         Some(

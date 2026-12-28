@@ -106,7 +106,7 @@ export function LogViewer({ jobId, live, state, jumpTo, service, sidecars = [], 
   const ended = state === "ended" || state === "paused";
   const snapshot = `${stream}:${ended}`;
   const linesOf = (p: TailBatch) => {
-    // An older coordinator sends no services: the lines then have none, and the page shows no tag.
+    // An older manager sends no services: the lines then have none, and the page shows no tag.
     if (p.services?.some(Boolean)) setNamed(true);
     if (p.service_counts) setCounts(p.service_counts);
     return p.lines.map((text, i) => ({ text, stream: p.streams[i] ?? "marker", service: p.services?.[i] ?? "" }));

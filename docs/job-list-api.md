@@ -8,4 +8,4 @@ in milliseconds. The versioned client list and socket `ls` report it as the opti
 Display strings are limited to 512 UTF-8 bytes and arrays and maps to 64
 entries; `truncated` marks a shortened row. The Ended page gets its rows from `/api/history`.
 MCP status explicitly requests the unbounded legacy list with `?all=1` to cover all active jobs.
-See the [coordinator HTTP API](../crates/wrq-coordinator/API.md) for filters and details.
+See the [manager HTTP API](../crates/wrq-manager/API.md) for filters and details.

@@ -1,7 +1,7 @@
 # Runner socket accept, backpressure, and drain
 
 Bounded protocol model of `wrq_core::RunnerAcceptState` and the async
-`runner.sock` accept loop in `crates/wrq-coordinator/src/runners/runner_service.rs`.
+`runner.sock` accept loop in `crates/wrq-manager/src/runners/runner_service.rs`.
 
 Models burst arrivals (`pending`), bounded concurrency (`LIMIT = 3`),
 backpressure deferral when full, immediate listener close on shutdown,

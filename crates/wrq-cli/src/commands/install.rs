@@ -11,7 +11,7 @@ use std::{
     process::Command,
     time::Duration,
 };
-use wrq_coordinator::Request;
+use wrq_manager::Request;
 
 const DEFAULT_URL: &str = "https://wrq.pve.local";
 /// HTTP checksum and binary downloads keep their own deadline for transferring the executable.
@@ -30,7 +30,7 @@ fn over_http() -> Result<Client> {
     let timeout = Duration::from_secs(DOWNLOAD_SECONDS);
     #[cfg(test)]
     let timeout = crate::http_transport::deadline_fixture::scale(timeout);
-    let agent = wrq_coordinator::http_tls::agent_builder()
+    let agent = wrq_manager::http_tls::agent_builder()
         .timeout(timeout)
         .build();
     let get = |path: &str| {

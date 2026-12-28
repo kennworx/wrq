@@ -26,7 +26,7 @@ fn a_good_start_needs_five_minutes_after_readiness() {
 fn only_a_live_nonstopping_ready_start_is_recorded_as_good() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
-    let path = root.join(wrq_coordinator::STARTUP_FALLBACK_FILE);
+    let path = root.join(wrq_manager::STARTUP_FALLBACK_FILE);
     super::super::fallback::tests::pin_aware_build(root, "2.0.0");
     let start = Instant::now();
     for (exited, stopping) in [(true, false), (false, true), (false, false)] {

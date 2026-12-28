@@ -41,7 +41,7 @@ You can also store the token in OpenBao and pass `--auth-token-openbao secret/wr
 
 ### 2. Start `wrqd manager` on the manager
 
-In `~/.config/containers/systemd/wrq-coordinate.container`:
+In `~/.config/containers/systemd/wrq-manager.container`:
 
 ```ini
 [Container]

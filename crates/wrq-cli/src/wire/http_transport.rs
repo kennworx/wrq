@@ -31,7 +31,7 @@ impl UreqTransport {
         let timeout = deadline_fixture::scale(timeout);
         let timing = std::env::var("WRQ_TIMING").is_ok_and(|value| value == "1");
         let start = Instant::now();
-        let builder = wrq_coordinator::http_tls::agent_builder()
+        let builder = wrq_manager::http_tls::agent_builder()
             .timeout(timeout)
             .redirects(0);
         let agent = builder.build();
@@ -60,7 +60,7 @@ impl UreqTransport {
         format!(
             "wrq: timing startup_ms={:.3} trust_store_ms={:.3} agent_ms={:.3}",
             self.startup.as_secs_f64() * 1000.0,
-            wrq_coordinator::http_tls::trust_store_time()
+            wrq_manager::http_tls::trust_store_time()
                 .saturating_sub(trust_before)
                 .as_secs_f64()
                 * 1000.0,
@@ -189,7 +189,7 @@ impl Timing {
             server: None,
             stats: None,
             transport: None,
-            trust_before: wrq_coordinator::http_tls::trust_store_time(),
+            trust_before: wrq_manager::http_tls::trust_store_time(),
         }
     }
 

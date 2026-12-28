@@ -69,7 +69,7 @@ function Compared({ job, tla, id, query }: { job: JobDetail; tla: NonNullable<Jo
 
 type Shape = { entry: RunEntry; colour: string; points: Point[]; loaded: boolean; dropped: boolean };
 
-/** The estimate from the earlier runs: the coordinator's own line, then the peaks it expects. */
+/** The estimate from the earlier runs: the manager's own line, then the peaks it expects. */
 function Headline({ answer }: { answer: ComparisonAnswer | undefined }) {
   if (!answer) return null;
   const comparison = answer.comparison;

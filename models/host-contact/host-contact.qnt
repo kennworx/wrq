@@ -1,6 +1,6 @@
 // One configured host and one container job, from queue to terminal outcome.
 // HostContact::step and job_contact (wrq-core) supply the contact transitions;
-// pool_contact.rs (wrq-coordinator) applies them and resets clocks on restart.
+// pool_contact.rs (wrq-manager) applies them and resets clocks on restart.
 // One exclusive reservation stands for the CPU/memory an attempt may still use.
 // Cleanup proof releases it, even after an independent host-lost verdict.
 // A replacement competes for that same capacity. No transport, pooling, explicit resubmission,

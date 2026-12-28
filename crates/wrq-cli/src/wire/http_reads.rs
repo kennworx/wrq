@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde::Serialize;
 use std::{fmt::Debug, time::Duration};
 use wrq_api::client::{self, wrq};
-use wrq_coordinator::{Request, Response};
+use wrq_manager::{Request, Response};
 
 #[cfg(test)]
 #[path = "tests/http_reads_tests.rs"]

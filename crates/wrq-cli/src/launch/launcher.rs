@@ -91,14 +91,11 @@ fn candidates(root: &Path) -> Result<Vec<(String, PathBuf, u32)>> {
         }
         // The live switch already gave this version up; a restart must not retry it.
         if entry.path().join("failed").exists()
-            || entry
-                .path()
-                .join(wrq_coordinator::HANDOVER_PENDING)
-                .exists()
+            || entry.path().join(wrq_manager::HANDOVER_PENDING).exists()
         {
             continue;
         }
-        if let Err(error) = wrq_coordinator::check_version_layout(root, &name) {
+        if let Err(error) = wrq_manager::check_version_layout(root, &name) {
             diagnostic(format!("wrq: version {name} refused: {error:#}"));
             continue;
         }
@@ -154,7 +151,7 @@ fn launch_with_stop(
         }
     };
     loop {
-        if let Err(error) = wrq_coordinator::settle_manual_rollback(root, None) {
+        if let Err(error) = wrq_manager::settle_manual_rollback(root, None) {
             diagnostic(format!("wrq: cannot settle manual rollback yet: {error:#}"));
         }
         let code = match select(root, &args, &stop) {
@@ -185,7 +182,7 @@ fn select(root: &Path, args: &[OsString], stop: &Arc<AtomicBool>) -> Result<Opti
         None
     });
     let image = std::env::current_exe()?;
-    let built = wrq_coordinator::running_version();
+    let built = wrq_manager::running_version();
     let mut skipped = Vec::new();
     let mut handover = true;
     for (version, binary, schema) in versions
@@ -206,7 +203,7 @@ fn select(root: &Path, args: &[OsString], stop: &Arc<AtomicBool>) -> Result<Opti
         }
         // Skipped volume entries cannot preempt an apply target. The image fallback also
         // settles the intent, even if schema filtering skipped the predecessor.
-        if wrq_coordinator::settle_apply_before_launch(root, &version)? {
+        if wrq_manager::settle_apply_before_launch(root, &version)? {
             return Ok(None);
         }
         let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP, SIGQUIT])?;
@@ -300,14 +297,14 @@ fn spawn_candidate(
         .env("WRQ_STARTUP_TOKEN", token)
         .env_remove("WRQ_HANDOVER_ID")
         .env(
-            wrq_coordinator::HANDOVER_SUPPORTED,
+            wrq_manager::HANDOVER_SUPPORTED,
             u8::from(handover).to_string(),
         )
-        .env(wrq_coordinator::HANDOVER_ROLLBACK, "1")
+        .env(wrq_manager::HANDOVER_ROLLBACK, "1")
         .env("WRQ_VERSION", version)
-        .env(wrq_coordinator::LAUNCHER_VERSION, version)
+        .env(wrq_manager::LAUNCHER_VERSION, version)
         .env(
-            wrq_coordinator::LAUNCHER_PROTOCOL,
+            wrq_manager::LAUNCHER_PROTOCOL,
             wrq_core::PROTOCOL_VERSION.to_string(),
         )
         .process_group(0)
@@ -346,13 +343,7 @@ fn settle_start(
         return Ok(Selection::Return(None));
     }
     let disposition = backup_disposition(published, backup);
-    if wrq_coordinator::settle_apply_startup_failure(
-        root,
-        version,
-        &reason,
-        &disposition,
-        published,
-    )? {
+    if wrq_manager::settle_apply_startup_failure(root, version, &reason, &disposition, published)? {
         return Ok(Selection::Return(None));
     }
     let reason = format!("{reason}{disposition}");
@@ -426,7 +417,7 @@ fn prepare_start(
     stop: &Arc<AtomicBool>,
     clock: &mut watch::Watch,
 ) -> Result<Preparation> {
-    let target = volume.unwrap_or(wrq_coordinator::LEDGER_SCHEMA);
+    let target = volume.unwrap_or(wrq_manager::LEDGER_SCHEMA);
     let prepared =
         prepare_isolated(root, version, binary, target, stop, clock).map(|work| Prepared {
             backup: work
@@ -470,7 +461,7 @@ fn prepare_isolated(
         return Ok(None);
     };
     let checked = || -> Result<()> {
-        let facts = wrq_coordinator::launcher_facts(binary)?;
+        let facts = wrq_manager::launcher_facts(binary)?;
         anyhow::ensure!(
             facts.handover,
             "candidate does not advertise cooperative handover"
@@ -543,15 +534,13 @@ fn eligible(
 }
 
 fn preserves_pins(root: &Path, binary: &Path, version: &str) -> bool {
-    let require_pins =
-        wrq_coordinator::fallback_pins_require_support(root).unwrap_or_else(|error| {
-            diagnostic(format!(
-                "wrq: cannot read known-good build pins: {error}; requiring pin support"
-            ));
-            true
-        });
-    if !require_pins
-        || wrq_coordinator::launcher_facts(binary).is_ok_and(|facts| facts.retention_pins)
+    let require_pins = wrq_manager::fallback_pins_require_support(root).unwrap_or_else(|error| {
+        diagnostic(format!(
+            "wrq: cannot read known-good build pins: {error}; requiring pin support"
+        ));
+        true
+    });
+    if !require_pins || wrq_manager::launcher_facts(binary).is_ok_and(|facts| facts.retention_pins)
     {
         return true;
     }
@@ -562,7 +551,7 @@ fn preserves_pins(root: &Path, binary: &Path, version: &str) -> bool {
 }
 
 fn record_failure(root: &Path, version: &str, reason: &str) -> Result<()> {
-    let dir = wrq_coordinator::version_directory(root, version)?;
+    let dir = wrq_manager::version_directory(root, version)?;
     let marker = dir.join("failed");
     let write_marker = || -> std::io::Result<()> {
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;

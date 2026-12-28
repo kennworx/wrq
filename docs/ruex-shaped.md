@@ -12,7 +12,7 @@ The job's image is built from this repository's own Dockerfile, copying its own
 script; it uses no ruex image or executable. wrq's gate continues to run in wrq's
 own pinned CI image.
 
-With a running coordinator, make the example its own Git project and submit it
+With a running manager, make the example its own Git project and submit it
 (from this repository's root):
 
 ```sh
@@ -27,7 +27,7 @@ The example's job file names paths from its own tree root, so use a separate Git
 project rather than submitting it from inside wrq's Git tree.
 wrq ships the Git-filtered job tree; the example's `.dockerignore` excludes local
 scratch and build output. The test does this with a disposable copy, then uses
-the real CLI, coordinator, ledger and runner. It supplies an extra `hold` argument
+the real CLI, manager, ledger and runner. It supplies an extra `hold` argument
 only to inspect live resources after the work completes; the script's hold has a
 finite deadline. Normal `gate` exits immediately after writing its result.
 
@@ -62,9 +62,9 @@ The example retains the relevant features of the originals:
 | Outputs and success | A real SQL result is written to `/work/result.txt`, copied to the attempt's `outputs/result.txt`, and asserted with outcome `passed` and exit 0. |
 | Privileged deployment job | `job-dtest` inherits the database job, sets `privileged: true`, and has its own job-file consent. Tests exercise missing declaration, missing host permission, both missing, and acceptance with both. |
 
-`dtest` requires top-level `allow_privileged = true` in the coordinator's host
+`dtest` requires top-level `allow_privileged = true` in the manager's host
 config and `privileged = true` for its service in the job file. Restart the
-coordinator after changing the host config. The supplied pve host config keeps
+manager after changing the host config. The supplied pve host config keeps
 the switch **off**. Missing consent is refused at submission with one line naming
 what is missing. Accepted status names `privileged=job-dtest`. wrq still pins and
 limits that service, but **a privileged container can step outside both CPU and

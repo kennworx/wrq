@@ -6,10 +6,10 @@ pub(super) mod tests;
 use super::{bad_at, candidates, diagnostic, older_schema, preserves_pins, record_failure, Path};
 use serde::{Deserialize, Serialize};
 use std::{fs, io, time::Duration};
-use wrq_coordinator::{
+use wrq_core::version_order as order;
+use wrq_manager::{
     launcher_facts, startup_fallback_committed, FallbackPins, STARTUP_FALLBACK_FILE,
 };
-use wrq_core::version_order as order;
 
 const LIMIT: u8 = 3;
 const WINDOW: Duration = Duration::from_secs(90);
@@ -111,7 +111,7 @@ pub(super) fn prefer<T>(
 ) -> io::Result<Option<String>> {
     let history = History::read(root)?;
     let active = history.committed_fallback(root).filter(|decision| {
-        !wrq_coordinator::version_directory(root, &decision.target)
+        !wrq_manager::version_directory(root, &decision.target)
             .is_ok_and(|dir| dir.join("failed").exists())
     });
     Ok(active.map(|decision| {

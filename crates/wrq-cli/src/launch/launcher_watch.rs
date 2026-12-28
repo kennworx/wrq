@@ -14,7 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use wrq_coordinator::{Handover, Startup};
+use wrq_manager::{Handover, Startup};
 
 const TICK: Duration = Duration::from_millis(25);
 
@@ -46,7 +46,7 @@ impl Watch {
             stall: std::env::var("WRQ_READY_STALL_SECS")
                 .ok()
                 .and_then(|value| value.parse().ok())
-                .map_or_else(wrq_coordinator::ready_interval, Duration::from_secs),
+                .map_or_else(wrq_manager::ready_interval, Duration::from_secs),
             max: Duration::from_secs(
                 std::env::var("WRQ_READY_MAX_SECS")
                     .ok()
@@ -235,7 +235,7 @@ pub(super) fn supervise(
             }
         }
         if rollback_retry.is_some_and(|at| Instant::now() >= at) {
-            rollback_retry = wrq_coordinator::settle_manual_rollback(root, Some(version))
+            rollback_retry = wrq_manager::settle_manual_rollback(root, Some(version))
                 .err()
                 .map(|error| {
                     super::diagnostic(format!("wrq: cannot settle manual rollback yet: {error:#}"));
@@ -330,7 +330,7 @@ impl Handovers {
                 || record.source == record.target
                 || uuid::Uuid::parse_str(&record.id).is_err()
                 || self.seen.contains(&record.id)
-                || !wrq_coordinator::volume_version_name(&record.target)
+                || !wrq_manager::volume_version_name(&record.target)
             {
                 continue;
             }
@@ -387,7 +387,7 @@ impl Probe {
         let _ = pid;
         let mut socket: UnixStream = socket.into();
         socket.write_all(b"version\n")?;
-        serde_json::to_writer(&socket, &wrq_coordinator::Request::new("version"))?;
+        serde_json::to_writer(&socket, &wrq_manager::Request::new("version"))?;
         socket.write_all(b"\n")?;
         socket.shutdown(Shutdown::Write)?;
         Ok(Self {

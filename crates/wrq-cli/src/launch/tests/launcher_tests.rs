@@ -98,7 +98,7 @@ fn launcher_skips_a_candidate_left_by_an_interrupted_deploy() {
         format!(
             "version = '{version}'\nprotocol = {}\nledger_schema = {}\n",
             wrq_core::PROTOCOL_VERSION,
-            wrq_coordinator::LEDGER_SCHEMA,
+            wrq_manager::LEDGER_SCHEMA,
         ),
     )
     .unwrap();
@@ -147,7 +147,7 @@ fn has_volume_candidates_reports_presence_of_runnable_versions() {
         format!(
             "version = \"2.0.0\"\nprotocol = {}\nledger_schema = {}\n",
             wrq_core::PROTOCOL_VERSION,
-            wrq_coordinator::LEDGER_SCHEMA
+            wrq_manager::LEDGER_SCHEMA
         ),
     )
     .unwrap();

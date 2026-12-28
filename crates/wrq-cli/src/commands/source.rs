@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use wrq_coordinator::Source;
+use wrq_manager::Source;
 
 fn git(directory: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = Command::new("timeout")
@@ -367,8 +367,7 @@ pub(crate) fn package(root: &Path, cap: u64) -> Result<SourcePackage> {
             manifest.insert(name.to_vec(), ("L 120000", target_hex));
         } else {
             let data = fs::read(&full)?;
-            let exec =
-                wrq_coordinator::canonical_git_mode(metadata.permissions().mode()) == "100755";
+            let exec = wrq_manager::canonical_git_mode(metadata.permissions().mode()) == "100755";
             let (tar_mode, kind_mode) = if exec {
                 (0o755, "F 100755")
             } else {
@@ -387,7 +386,7 @@ pub(crate) fn package(root: &Path, cap: u64) -> Result<SourcePackage> {
         "archive exceeds compressed size cap ({cap} bytes)"
     );
     let archive_sha256 = format!("sha256:{:x}", Sha256::digest(&bytes));
-    let source_tree_sha256 = wrq_coordinator::hash_source_manifest(&manifest);
+    let source_tree_sha256 = wrq_manager::hash_source_manifest(&manifest);
     Ok(SourcePackage {
         archive: STANDARD.encode(bytes),
         archive_sha256,

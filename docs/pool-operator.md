@@ -6,7 +6,7 @@ Privileged services need per-service job-file consent and a chosen host whose
 config has `allow_privileged = true`. Other hosts remain ineligible for that job;
 submission is refused if no host permits it.
 
-The existing `wrq serve --config host.toml --host pve` combines coordinator and
+The existing `wrq serve --config host.toml --host pve` combines manager and
 runner for one host. Its commands and [pve instructions](pve-operator.md) remain
 valid. To use a pool, run a local execution service on every host instead:
 
@@ -19,12 +19,12 @@ For an existing queue, see [Split a combined state](#split-a-combined-state).
 The runner needs no HTTP port. `--timeout-cap` sets its maximum container timeout
 in seconds (default 3600); `--archive-cap` limits compressed input bytes. Attempt
 files, logs and declared outputs stay on that host. The runner observes attempts
-even while disconnected from the coordinator.
+even while disconnected from the manager.
 
-On the designated coordinator, mount every host's existing config file and write
+On the designated manager, mount every host's existing config file and write
 a pool file. Host-file paths are relative to the pool file.
 
-A host with a `limit` tests pool can enable `[admit_by_load]`. The coordinator
+A host with a `limit` tests pool can enable `[admit_by_load]`. The manager
 uses that runner's load for each pool separately, not host-wide CPU pressure or
 the load on another runner. The same thresholds as in `wrq serve` apply: both the
 10- and 60-second averages must be below `admit_below_load_pct` (default 70%)
@@ -39,7 +39,7 @@ past its ramp contributes only its measured use. Admission adds measured use fro
 and inbound borrowers until both pool windows cover their entry. Reclaim does not restart an attempt's ramp; the settling window
 still starts at admission confirmation. Incomplete or stale per-container samples keep the fallback
 reservation.
-`[admit_by_load].start_confirm_secs` defaults to 120 seconds with the runner fence and coordinator proof handling; `0` disables it. Leave the key out of `host.toml` so the staged rollout uses the binary's default and the fallback build can still read the file. Runners without the fence keep the ordinary start and host-loss rules.
+`[admit_by_load].start_confirm_secs` defaults to 120 seconds with the runner fence and manager proof handling; `0` disables it. Leave the key out of `host.toml` so the staged rollout uses the binary's default and the fallback build can still read the file. Runners without the fence keep the ordinary start and host-loss rules.
 Priority orders jobs as usual until the oldest eligible general-side job has waited more than
 `reserve_after_secs` (default 600; 0 disables the reservation), then that job reserves its declared
 CPUs in every pool that can run it and takes precedence there, with age ties broken by priority
@@ -89,7 +89,7 @@ uses `[cpus] general` with hard CPU quotas. Each eligible pool uses its own load
 declaration takes precedence over overbooking tests; tests wins a tie. CPUs are never lent across
 hosts. Forgejo CI can also borrow on its own host with `lend_ci_as_pool = true`.
 
-When a TLA or Quint job needs lent IDs to start or thaw, the coordinator waits
+When a TLA or Quint job needs lent IDs to start or thaw, the manager waits
 for that host's runner to confirm that it moved the borrowers back to the tests
 pool. The borrowers keep running. A model job on a different host neither
 moves nor waits for those borrowers, even if the CPU numbers match.
@@ -143,7 +143,7 @@ The policy adds to the host's existing
 kind, platform, pin and privilege rules; it does not replace them.
 
 Jobs can queue before forge metadata arrives. Jobs with no accepting host stay
-queued; `wrq status` identifies the refusing rule per host. Restart the coordinator
+queued; `wrq status` identifies the refusing rule per host. Restart the manager
 to apply a pool-file change; it applies to placement, not to running attempts.
 Queued Forgejo runs saved before branch verification are checked again against
 the forge API. A direct job's temporary image-readiness pin is released if that
@@ -151,30 +151,30 @@ host's new accept list refuses it, so the job can wait for images on another hos
 Model checkpoint and forge job pins do not move.
 
 Stage the rollout: keep the pve configuration unchanged until the active
-coordinator and every eligible fallback build understand `hosts.accept`. Only
+manager and every eligible fallback build understand `hosts.accept`. Only
 then add a list to a pool host entry. Remove it before rolling back to any build
 that predates support; no pve `host.toml` should gain an `accept` key.
 
 Start `wrq coordinate --pool /etc/wrq/pool.toml` with a separate durable WRQ_ROOT.
 All service modes take the same exclusive state-directory lock, so a runner and
-coordinator cannot accidentally write the same attempts or cached snapshots.
-Clients keep using their `context` (`wrq config set context NAME`) for that designated coordinator and its
+manager cannot accidentally write the same attempts or cached snapshots.
+Clients keep using their `context` (`wrq config set context NAME`) for that designated manager and its
 `wrq-runner` container.
 
-<!-- crates/wrq-coordinator/src/runner_transport.rs: Remote::call -->
-The coordinator calls runners only via `docker --context HOST exec -i CONTAINER
+<!-- crates/wrq-manager/src/runner_transport.rs: Remote::call -->
+The manager calls runners only via `docker --context HOST exec -i CONTAINER
 wrq vm VERB`, not via HTTP. For remote hosts, configure SSH-backed Docker
-contexts and make their SSH credentials available to the coordinator. Each
+contexts and make their SSH credentials available to the manager. Each
 runner still uses its own local Docker. Its `--host` must match the pool entry's
 name. An optional `container` entry defaults to `wrq-runner` and allows distinct
 runner containers on one test daemon. A client reaching such a runner directly
 sets `WRQ_RUNNER_CONTAINER` to the same name.
 
-The coordinator commits each reservation before sending the content-addressed
+The manager commits each reservation before sending the content-addressed
 archive. Legacy starts send it with `runner-start`; leased placements send it
 with `runner-placement-prepare` (see [Placement leases and independent expiry](#placement-leases-and-independent-expiry)).
 Both use the same Docker exec transport. Repeated requests return the saved
-attempt. Coordinator restart observes committed admissions without starting
+attempt. Manager restart observes committed admissions without starting
 another attempt. Do not remove configured hosts from a saved pool; their
 reservations and history still name them.
 
@@ -195,12 +195,12 @@ reservations and history still name them.
    incomplete output and retry from the unchanged snapshot. Compare job/history/sample counts and queued ids.
 3. Keep the runner's original Docker daemon and state-volume binding: copying `runner/` elsewhere
    cannot redirect existing bind mounts. At cutover reuse the live attempt storage where Docker
-   already holds those mounts; preserve the input snapshot separately. Mount `coordinator/` as the
-   coordinator's `WRQ_ROOT`. Start the standalone runner before the pool coordinator, never alongside
+   already holds those mounts; preserve the input snapshot separately. Mount `manager/` as the
+   manager's `WRQ_ROOT`. Start the standalone runner before the pool manager, never alongside
    the combined service. Verify the original labelled attempts and reservations; then release the hold and restore intake.
 
 If image fencing is configured, disable automated and manual image pruning and unset `WRQ_IMAGE_FENCE_DIR`
-on the coordinator and runners until imported jobs finish. The split coordinator refuses to open if
+on the manager and runners until imported jobs finish. The split manager refuses to open if
 fencing would strand imported jobs without reservations. Restore the setting before resuming pruning.
 
 **Rollback:** Before either split service starts, discard the outputs and restart the combined service
@@ -229,23 +229,23 @@ the least loaded host. Volumes are identified by source project, worktree and
 Compose key. Pool capacity comes from each host's normal CPU/memory/size file.
 
 The HTTP hosts/ledger views report every host and its reservations. For the
-existing log API, the coordinator holds disposable snapshots of runner logs;
+existing log API, the manager holds disposable snapshots of runner logs;
 the runner remains their owner.
 
 <!-- crates/wrq-core/src/host_contact.rs: ContactPolicy, job_contact;
-     crates/wrq-coordinator/src/pool_contact.rs: host_answered, contact_tick;
+     crates/wrq-manager/src/pool_contact.rs: host_answered, contact_tick;
      crates/wrq-cli/tests/pool.rs: lost_contact -->
 A host becomes silent after `[contact] silent_after` without a runner reply
 (default `30s`) and stops receiving placements. It is marked down after another
 `down_after` (default `2m`). Running jobs without a placement lease show
 `lost contact` and keep their reservations during `lost_grace` (default `10m`),
 measured from when the host became silent, not when it was marked down. If the
-runner answers first, the coordinator resumes observing the existing attempt.
+runner answers first, the manager resumes observing the existing attempt.
 Otherwise the job ends `error: host lost` with a hint to resubmit.
 A late reply does not revive it. Opting in to `rerun_on_loss` does not change
 this legacy path: silence does not prove the old attempt stopped.
 TLA CPUs an attempt may still occupy or acquire stay reserved on the lost host,
-even after grace expiry or coordinator restart. They become reusable only when
+even after grace expiry or manager restart. They become reusable only when
 the owning runner proves cleanup or confirms that the closed intake epoch never
 started the attempt.
 
@@ -255,22 +255,22 @@ the same pinned checker image and advertised engine identities on TLA-capable
 hosts; submission policy comes from the first such host in name order.
 
 `wrq tla resume ID` checks the checkpoint through the recorded host's runner and
-queues the fresh attempt first on that host. A checkpoint on the coordinator or
+queues the fresh attempt first on that host. A checkpoint on the manager or
 another runner cannot satisfy that check. Running jobs retain their reservations;
 resume still obeys the host's CPU, memory and lending rules. Kept checkpoints
 and their input archives survive log expiration, maintenance before observation
 and restart.
 
-The coordinator periodically sends each runner the checkpoint references still
+The manager periodically sends each runner the checkpoint references still
 owned by jobs on that host, including active attempt identities awaiting
-observation. A runner keeps a newly accepted identity until the coordinator explicitly
+observation. A runner keeps a newly accepted identity until the manager explicitly
 retires that identity after final observation. Older snapshots cannot retire a start
 they predate. Retirement permits pruning even if historical facts name a checkpoint.
 Finished attempts without a checkpoint follow ordinary retention independently.
 A resumed job that succeeds or a paused job that is
 cancelled retires the old reference, so later maintenance can prune its checkpoint
 and input archive. Paused jobs continue to receive runner-side log expiration;
-their final paused outcome and checkpoint remain available through the coordinator.
+their final paused outcome and checkpoint remain available through the manager.
 
 ## Placement leases and independent expiry
 
@@ -322,15 +322,15 @@ If readiness disappears after discovery, the attempt does not fall back to `runn
 The runner resolves Compose and pulls missing images before recording that a create may
 be in flight. A failed pull can therefore clean up on the same boot. Once create is
 in flight, losing its result still requires proof it is settled. The runner creates
-containers without pulling or starting them and saves the preparation. The coordinator saves the execution grant before sending
+containers without pulling or starting them and saves the preparation. The manager saves the execution grant before sending
 launch authorization to that runner; neither the lease clock nor the attempt's run time
-includes preparation. After a lost reply or restart the coordinator can observe the saved
+includes preparation. After a lost reply or restart the manager can observe the saved
 preparation, or resend the same journaled authorization without starting the containers twice.
 The separate preparation window is 20 minutes from placement. The runner removes an
-abandoned preparation without starting it; the coordinator keeps any host-loss hold until
+abandoned preparation without starting it; the manager keeps any host-loss hold until
 cleanup is confirmed by the selected runner.
 
-The coordinator saves each renewal deadline before transport. It renews a live grant every 15 seconds by default, extending its deadline up to
+The manager saves each renewal deadline before transport. It renews a live grant every 15 seconds by default, extending its deadline up to
 60 seconds from issue. New renewals stop at the attempt timeout; the last renewal
 can extend up to 30 seconds past it for a normal stop. Before local expiry the runner
 can verify that every owned container is absent or stopped with restart disabled on
@@ -340,13 +340,13 @@ engine calls and 15 seconds for report delivery including clock error. This gran
 never authorizes execution. The enforcer leaves the stopped containers in place
 until the grant expires or verification fails. Once no containers remain, it records
 verified absence without shortening the report window. Normal runner cleanup can remove them
-after saving the logs and terminal snapshot. The coordinator accepts a cleaned
+after saving the logs and terminal snapshot. The manager accepts a cleaned
 terminal report from the placed attempt only inside its settlement grant, with five
 seconds allowed for clock error. Keep both clocks nondecreasing and within five seconds
 of each other across restarts.
 
 When the last issued deadline plus the 90-second grace passes, or a preparation
-is lost or expires without a grant, the coordinator takes back the placement. By default the
+is lost or expires without a grant, the manager takes back the placement. By default the
 job ends `error: host lost`. A job that sets `rerun_on_loss = true` in its job
 file can instead return to its original queue position and priority, with the same
 job id and a new attempt identity. It may repeat work whose outcome was not reported
@@ -356,9 +356,9 @@ finish the old attempt on behalf of its successor. The old host's reservation
 stays held and that host takes no new placements until its runner proves cleanup.
 
 A successor waits if no eligible upgraded runner is available; it never falls back
-to legacy start. Upgrade runners first, then the coordinator. Older or unready
+to legacy start. Upgrade runners first, then the manager. Older or unready
 runners keep the legacy `lost_grace` path for initial attempts. Expiry does not
-shorten log retention for a clean settlement the coordinator already accepted.
+shorten log retention for a clean settlement the manager already accepted.
 
 The optional `[placement_lease]` table in `pool.toml` sets `lease_secs` (60),
 `renew_secs` (15), `grace_secs` (90), and `max_losses` (3, including the initial
@@ -371,7 +371,7 @@ must be at least 90 seconds and at least 30 seconds longer than the lease, leavi
 Without the table, hosts whose `lost_grace` is 60 seconds or less use the legacy
 path. No `host.toml` change is needed. Do not submit lease requests manually.
 
-Before rolling back the coordinator, hold admission, let preparations and leased
+Before rolling back the manager, hold admission, let preparations and leased
 attempts settle, withdraw any queued fenced successors, and verify that their old
 CPU and load holds have cleared. A build that predates lease support cannot
 interpret the journal even if the optional table was never present. Remove any
@@ -394,7 +394,7 @@ need no change. This configuration does not open any peer connection or send job
 
 The optional top-level `[mgr]` table names a `key_file`. A relative path
 is relative to the pool file; choose an existing, owner-controlled directory on
-a durable writable mount outside job worktrees. On first start, the coordinator
+a durable writable mount outside job worktrees. On first start, the manager
 creates a mode-0600 file; later starts reuse it. Keep it private and back it up securely:
 losing it changes the public identity. Run `wrq mgr id --pool /etc/wrq/pool.toml`
 where the file is readable to print only the existing public key.
@@ -406,21 +406,21 @@ keys are refused. With no entries, the allowlist is empty.
 
 ## Forgejo CI
 
-The coordinator reads the first host config in host-name order with a
+The manager reads the first host config in host-name order with a
 `kind = "forgejo"` table and polls each of its Forgejo tables by name, even when
 that host is unavailable. By default a forge still pins its jobs to that host:
-mount `token_file` and `registration_file` on the coordinator and mount
+mount `token_file` and `registration_file` on the manager and mount
 `registration_file` at the same path on the runner.
 
 To let a forge's jobs run on any eligible host of the settings host's platform,
 set `registration_secret = "forgejo-card"` in its existing `[forges.<name>]` table
-in the coordinator's copy of the config. The coordinator still needs `token_file`
+in the manager's copy of the config. The manager still needs `token_file`
 for polling and outcome lookup. It does not need the runner registration for
 this forge. Install the registration for that forge separately in **each** eligible
 runner's secret store (a mode-0600 `/run/secrets/forgejo-card` inside the runner;
 `WRQ_RUNNER_SECRETS_DIR` can set a different local directory). The name accepts
 only ASCII letters, digits, `-` and `_`. The start request sends only the name,
-not the registration or the coordinator path. A missing or unreadable registration
+not the registration or the manager path. A missing or unreadable registration
 refuses the start with an error naming the secret. A configured `ca_file` or
 non-default `docker_socket` still pins the job to the settings host, even with
 a named registration. With the default `/var/run/docker.sock`, ensure the socket,
@@ -439,10 +439,10 @@ test -f "$card" && test -r "$card" && test "$(stat -Lc '%a' -- "$card")" = 600
 Use the runner's configured secret directory if it differs. Then run a small
 workflow for that forge and confirm it starts and reports a result; the mount
 check alone does not verify Forgejo accepts the registration. Keep the poll
-token on the coordinator and the card on each runner during these checks.
+token on the manager and the card on each runner during these checks.
 
-Stage the coordinator, eligible runners and their baked fallbacks before setting
-`registration_secret`. No runner `host.toml` change is needed. An older coordinator
+Stage the manager, eligible runners and their baked fallbacks before setting
+`registration_secret`. No runner `host.toml` change is needed. An older manager
 refuses the new table key, and an older runner receiving an opted-in start refuses
 it because the legacy registration path is empty. To roll back, hold admission,
 settle the opted-in jobs, and restore the legacy config and registration mounts
@@ -465,7 +465,7 @@ restart order below.
 
 ## GitHub CI configuration
 
-Each GitHub table (`[forges.<name>]` with `kind = "github"`) is named locally on its host. The coordinator polls configured repositories and launches ephemeral JIT runners through the ledger. The Hosts page reports the forge status without exposing credential paths.
+Each GitHub table (`[forges.<name>]` with `kind = "github"`) is named locally on its host. The manager polls configured repositories and launches ephemeral JIT runners through the ledger. The Hosts page reports the forge status without exposing credential paths.
 
 To inspect a local copy of the host config, run `wrq github check --config <local-host.toml>`.
 If more than one GitHub table is present, select it with `--forge <name>`. This read-only check
@@ -482,7 +482,7 @@ job_label = "wrq-ci"
 image = "example.invalid/actions-runner:current"
 ```
 
-Do not install this table before the coordinator and runner builds that read the config, including
+Do not install this table before the manager and runner builds that read the config, including
 their baked fallbacks, accept it. Do not add it to pve's config or examples before that cut.
 A GitHub table is not considered when choosing the Forgejo settings host or
 listing its Forgejo tables. A GitHub-only host cannot mask a later settings host.
@@ -500,45 +500,45 @@ GitHub key list and the rollback to a build that still requires `[forgejo]`.
 The pool uses **service restarts**, not live switching. Do not use `wrq reload`,
 SIGHUP, or `just runner-deploy` for a pool service. Use the following order for an
 upgrade involving both services, or skip the service that has not changed.
-A guarded runner restart requires a coordinator reachable by Docker exec from
-that runner's host. For the first guarded rollout, use a coordinator build that
-supports `pool-runner-address`. If the coordinator runs directly on its host,
+A guarded runner restart requires a manager reachable by Docker exec from
+that runner's host. For the first guarded rollout, use a manager build that
+supports `pool-runner-address`. If the manager runs directly on its host,
 move it into a container in step 2 before restarting any runner.
 
 **Fenced successor rollout exception:** Follow steps 1 → 3 → 2, then verify and
 release the hold as below. Upgrade every pool runner before upgrading the
-coordinator to enable fenced successors. If the existing coordinator is not
+manager to enable fenced successors. If the existing manager is not
 yet reachable through Docker exec, move it into a container on a compatible
 pre-successor build as a separate prerequisite before this rollout.
 
 1. **Prepare and hold admission.** Stage the builds and configs on their own hosts.
-   Make sure the new coordinator can talk to both the old and new runners, and
+   Make sure the new manager can talk to both the old and new runners, and
    check that fallback builds can read the resulting durable state and configs.
    If mixed versions are not supported, drain the pool first and keep admission
    held until every host is on compatible builds. For checker-pin changes also
    follow the [pin cutover procedure](job-host-operator.md#deploy-to-one-host-at-a-time).
-   Point the client at the pool coordinator. Run
+   Point the client at the pool manager. Run
    `wrq queue hold --reason 'pool upgrade'` and `wrq queue status`; confirm a
    manual hold, not a time-limited deploy hold. This stops admission across the
    pool, not submissions or running jobs. Record the hold and do not release it
    or change the pool topology during the rollout.
-2. **Restart the coordinator.** Do this before step 3 except for the fenced
+2. **Restart the manager.** Do this before step 3 except for the fenced
    successor rollout above. Stop `wrq coordinate`, install the new
-   executable or image and start it against the existing coordinator
+   executable or image and start it against the existing manager
    `WRQ_ROOT` and intended pool file. For a move from a native process, stop
-   the old service and disable its automatic restart. Use the coordinator
+   the old service and disable its automatic restart. Use the manager
    image's `wrq` entrypoint with `coordinate --pool /path/to/pool.toml`. Bind the existing
-   coordinator state directory read-write at its original absolute path and
+   manager state directory read-write at its original absolute path and
    set `WRQ_ROOT` to that path; do not create a new ledger. Mount the pool file,
    host configs, and Forgejo credentials at their existing paths, and make
-   the coordinator's Docker contexts and SSH credentials available inside the
+   the manager's Docker contexts and SSH credentials available inside the
    container. If a context uses a local engine socket, mount that socket too.
    Preserve the HTTP bind and published endpoint. On each runner host, configure
-   a Docker context that reaches the coordinator's container; check it with
+   a Docker context that reaches the manager's container; check it with
    `docker --context COORDINATOR_CONTEXT exec COORDINATOR_CONTAINER wrq version`.
    Keep the native process stopped, and confirm the original hold and queue
    before proceeding. This restart also picks up edits to the host
-   files the coordinator reads. Do not replace any runner or stop Docker
+   files the manager reads. Do not replace any runner or stop Docker
    in this step. The durable queue, hold, reservations and history survive;
    running jobs keep executing and their runners keep observing them. Clients
    may temporarily lose control requests, status and live logs. The replacement
@@ -551,22 +551,22 @@ pre-successor build as a separate prerequisite before this rollout.
    Quadlet, stage the new `Image=` or executable and
    any local host config, then run `systemctl --user daemon-reload` if the unit
    changed. Keep the same host name, mounts, runner `WRQ_ROOT` and Docker
-   engine. For a coordinator reachable through Docker exec as above, use:
+   engine. For a manager reachable through Docker exec as above, use:
 
    ```sh
-   WRQ_RUNNER_CONTAINER=wrq-runner just runner-restart coordinator-context coordinator-container
+   WRQ_RUNNER_CONTAINER=wrq-runner just runner-restart manager-context manager-container
    ```
 
-   The two arguments name the coordinator's Docker context (on this machine)
+   The two arguments name the manager's Docker context (on this machine)
    and container. The environment variable names the **local runner**; set
    `WRQ_CI_SOCKET` if its local Podman socket is non-default. The guard checks
-   that the named coordinator's pool actually addresses this Quadlet container,
-   takes or reuses the coordinator's manual hold, and refuses if Forgejo
+   that the named manager's pool actually addresses this Quadlet container,
+   takes or reuses the manager's manual hold, and refuses if Forgejo
    one-jobs on this host are starting, running or stopping. It checks for live
-   local one-job containers even if the coordinator no longer lists them.
+   local one-job containers even if the manager no longer lists them.
    On refusal, leave the hold in place, let the jobs finish and retry. Do not
    bypass the guard: restarting the runner closes its filtering socket and
-   interrupts active Forgejo Docker streams. Restarting only the coordinator
+   interrupts active Forgejo Docker streams. Restarting only the manager
    does not close that socket.
 
    Ordinary job containers, attempt files, logs and checkpoints stay on the
@@ -575,22 +575,22 @@ pre-successor build as a separate prerequisite before this rollout.
    runner is away. A silent or down host does not receive placements and
    rejoins automatically when it answers. Finish within the contact grace for
    unleased jobs. For leased jobs, keep the independent enforcer running and
-   restore renewal before the currently held deadline, not the coordinator's
+   restore renewal before the currently held deadline, not the manager's
    later take-back deadline. If you cannot guarantee that window, let leased
    jobs finish before restarting. A job ended as `host lost` is not revived.
 
    Before moving to the next host, confirm the guard reports readiness: the
    replacement must answer with its original runner identity through the
-   coordinator's configured address and protocol. Check the intended build with
+   manager's configured address and protocol. Check the intended build with
    `docker --context HOST exec RUNNER_CONTAINER wrq version --long`, and verify
-   the loaded config and that this host is up in the coordinator's Hosts view.
+   the loaded config and that this host is up in the manager's Hosts view.
 4. **Release admission.** The guard never releases the hold, even on failure.
    Once every affected service is verified and all required hosts are up, use
-   `wrq queue release` against the same coordinator. Confirm new jobs can be placed.
+   `wrq queue release` against the same manager. Confirm new jobs can be placed.
 
 Stage the lending rollout: before adding `lend_tla_as_pool` to a `host.toml`,
-make sure both the coordinator and that host's runner support pool lending and
+make sure both the manager and that host's runner support pool lending and
 that any fallback binary which may read the file already understands the key.
-A fallback to a coordinator that still refuses lending in a pool requires a
+A fallback to a manager that still refuses lending in a pool requires a
 compatible config and ledger; do not roll back past ledger schema 6 while holds
 may remain.

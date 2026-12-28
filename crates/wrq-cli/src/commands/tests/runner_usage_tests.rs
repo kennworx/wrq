@@ -1,5 +1,5 @@
 use std::io::{self, Write};
-use wrq_coordinator::{CpuTime, Response, ThreadCpuReport};
+use wrq_manager::{CpuTime, Response, ThreadCpuReport};
 
 /// A sink that rejects output after the given number of complete lines.
 struct FailAfter(usize);

@@ -18,7 +18,7 @@ export type Metric = "seconds" | "size" | "memory" | "disk";
 
 const GIB = 1024 ** 3;
 
-/** This run's points, from the job page's level rows; an older coordinator sends no size, memory or disk. */
+/** This run's points, from the job page's level rows; an older manager sends no size, memory or disk. */
 export function ownPoints(levels: TlaDetail["levels"], coarse: boolean): Point[] {
   return levels.map((row, i) => ({
     from: i > 0 ? levels[i - 1]![1] + 1 : row[1],

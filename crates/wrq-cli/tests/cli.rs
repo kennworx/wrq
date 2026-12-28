@@ -221,7 +221,7 @@ fn ended_http_wait(oom: bool) -> std::process::Output {
         format!("url = \"http://{}\"\n", server.server_addr()),
     )
     .unwrap();
-    let job: wrq_coordinator::Job = serde_json::from_value(serde_json::json!({
+    let job: wrq_manager::Job = serde_json::from_value(serde_json::json!({
         "id":"abc", "name":"job", "source":{"project":"test","worktree":"/a","agent":null},
         "job_file":"", "args":[], "tree":"", "phase":"Ended", "outcome":if oom { "Oom" } else { "Passed" },
         "submitted_ms":1000, "ended_ms":5000, "cpu_ids":[], "attempt":null, "fault":null, "lease_until":0
@@ -275,7 +275,7 @@ fn failed_http_wait_counts_its_call_and_finishes_on_stderr() {
             .unwrap()
             .respond(
                 wrq_runner::test_http::Response::from_string(
-                    serde_json::to_string(&wrq_coordinator::Response {
+                    serde_json::to_string(&wrq_manager::Response {
                         version: wrq_core::PROTOCOL_VERSION,
                         code: 64,
                         error: Some("unknown job id".into()),
@@ -335,7 +335,7 @@ fn version_prints_the_version_and_the_protocol_version() {
         text,
         format!(
             "wrq {} (protocol {}, build {build})\n",
-            wrq_core::short_version(&wrq_coordinator::built_version()),
+            wrq_core::short_version(&wrq_manager::built_version()),
             wrq_core::PROTOCOL_VERSION
         )
     );
@@ -454,7 +454,7 @@ fn runner_version_uses_exec_when_url_absent_or_unreachable() {
     let bin = home.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let program = bin.join("docker");
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         runner_version: Some("test-version".into()),
         ..Default::default()
@@ -663,7 +663,7 @@ fn exec_deadline_with_http_reply(status: u16) -> std::process::Output {
         .unwrap()
         .expect("HTTP retry");
     assert_eq!(request.url(), "/api/v1/client/version");
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         runner_version: Some("test-version".into()),
         error: (status == 403).then(|| "test refusal".into()),
@@ -759,7 +759,7 @@ fn job_controls_send_the_callers_worktree_and_report_refusals() {
                 req.as_reader().read_to_string(&mut body).unwrap();
                 let input: serde_json::Value = serde_json::from_str(&body).unwrap();
                 let allowed = input["worktree"] == expected.to_str().unwrap();
-                let mut response = wrq_coordinator::Response {
+                let mut response = wrq_manager::Response {
                     version: wrq_core::PROTOCOL_VERSION,
                     ..Default::default()
                 };
@@ -852,7 +852,7 @@ fn bulk_cancel_does_not_retry_a_lost_reply() {
 #[test]
 fn read_commands_render_the_same_over_http_and_exec() {
     use std::os::unix::fs::PermissionsExt;
-    use wrq_coordinator::{Reference, RunKey, RunList, RunSeries};
+    use wrq_manager::{Reference, RunKey, RunList, RunSeries};
     let key = RunKey {
         project: "p".into(),
         job: "model".into(),
@@ -917,7 +917,7 @@ fn read_commands_render_the_same_over_http_and_exec() {
             .unwrap()
             .success());
         let fake = DockerStub::empty();
-        let mut response = wrq_coordinator::Response {
+        let mut response = wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             ..Default::default()
         };
@@ -1006,8 +1006,8 @@ fn ls_http_and_exec_list_the_same_records_with_different_order() {
         .unwrap()
         .success());
     let fake = DockerStub::empty();
-    let jobs: Vec<wrq_coordinator::Job> = ["older", "newer"].into_iter().enumerate().map(|(index, id)| serde_json::from_value(serde_json::json!({"id":id,"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Ended","outcome":null,"submitted_ms":index,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap()).collect();
-    let response = |jobs| wrq_coordinator::Response {
+    let jobs: Vec<wrq_manager::Job> = ["older", "newer"].into_iter().enumerate().map(|(index, id)| serde_json::from_value(serde_json::json!({"id":id,"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Ended","outcome":null,"submitted_ms":index,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap()).collect();
+    let response = |jobs| wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs,
         ..Default::default()
@@ -1084,7 +1084,7 @@ fn ls_all_pages_over_http_without_socket() {
             .unwrap()
             .unwrap();
         assert_eq!(request.url(), "/api/v1/client/ls?limit=17&before=abc");
-        let response = wrq_coordinator::Response {
+        let response = wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             next: Some("def".into()),
             ..Default::default()
@@ -1135,7 +1135,7 @@ fn ls_following_next_visits_each_job_once() {
                 .unwrap();
             assert_eq!(request.url(), path);
             let job = serde_json::from_value(serde_json::json!({"id":id,"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Queued","outcome":null,"submitted_ms":0,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap();
-            let response = wrq_coordinator::Response {
+            let response = wrq_manager::Response {
                 version: wrq_core::PROTOCOL_VERSION,
                 jobs: vec![job],
                 next: next.map(str::to_owned),
@@ -1187,7 +1187,7 @@ fn status_reports_when_counts_exceed_listed_jobs() {
             .recv_timeout(std::time::Duration::from_secs(3))
             .unwrap()
             .unwrap();
-        let response = wrq_coordinator::Response {
+        let response = wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             job_counts: Some([("ended".into(), 5000)].into_iter().collect()),
             ..Default::default()
@@ -1232,8 +1232,8 @@ fn ls_prints_one_page_and_a_working_more_command() {
                     "/api/v1/client/ls?before=job-0049"
                 }
             );
-            let jobs: Vec<wrq_coordinator::Job> = (page * 50..page * 50 + 50).map(|n| serde_json::from_value(serde_json::json!({"id":format!("job-{n:04}"),"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Queued","outcome":null,"submitted_ms":0,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap()).collect();
-            let response = wrq_coordinator::Response {
+            let jobs: Vec<wrq_manager::Job> = (page * 50..page * 50 + 50).map(|n| serde_json::from_value(serde_json::json!({"id":format!("job-{n:04}"),"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Queued","outcome":null,"submitted_ms":0,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap()).collect();
+            let response = wrq_manager::Response {
                 version: wrq_core::PROTOCOL_VERSION,
                 jobs,
                 next: Some(format!("job-{:04}", page * 50 + 49)),
@@ -1286,8 +1286,8 @@ fn ls_all_pages_collects_5050_jobs() {
                 format!("/api/v1/client/ls?before=job-{:04}", page * 50 - 1)
             };
             assert_eq!(request.url(), expected);
-            let jobs: Vec<wrq_coordinator::Job> = (page * 50..page * 50 + 50).map(|n| serde_json::from_value(serde_json::json!({"id":format!("job-{n:04}"),"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":if n < 50 { "Running" } else { "Ended" },"outcome":null,"submitted_ms":0,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap()).collect();
-            let response = wrq_coordinator::Response {
+            let jobs: Vec<wrq_manager::Job> = (page * 50..page * 50 + 50).map(|n| serde_json::from_value(serde_json::json!({"id":format!("job-{n:04}"),"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":if n < 50 { "Running" } else { "Ended" },"outcome":null,"submitted_ms":0,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap()).collect();
+            let response = wrq_manager::Response {
                 version: wrq_core::PROTOCOL_VERSION,
                 jobs,
                 next: (page < 100).then(|| format!("job-{:04}", page * 50 + 49)),
@@ -1348,7 +1348,7 @@ fn ls_all_pages_refuses_a_repeated_cursor() {
                 .recv_timeout(std::time::Duration::from_secs(3))
                 .unwrap()
                 .unwrap();
-            let response = wrq_coordinator::Response {
+            let response = wrq_manager::Response {
                 version: wrq_core::PROTOCOL_VERSION,
                 next: Some("same".into()),
                 ..Default::default()
@@ -1386,7 +1386,7 @@ fn ls_clamps_large_limit_and_says_so() {
             .unwrap()
             .unwrap();
         assert_eq!(request.url(), "/api/v1/client/ls?limit=200");
-        let response = wrq_coordinator::Response {
+        let response = wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             ..Default::default()
         };
@@ -1430,7 +1430,7 @@ fn http_read_retries_a_broken_response_then_succeeds() {
         format!("url = \"http://{}\"\n", listener.local_addr().unwrap()),
     )
     .unwrap();
-    let body = serde_json::to_string(&wrq_coordinator::Response {
+    let body = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         runner_version: Some("retry-test".into()),
         ..Default::default()

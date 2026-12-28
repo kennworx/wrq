@@ -1,7 +1,7 @@
 import { generatedApi, type ElasticGroupTarget, type PeerQueueView, type StealPlaceholderView, type UpdateRequest } from "./generated/apiClient";
 export type { ElasticGroupTarget, PeerQueueView, StealPlaceholderView };
 
-/** Publication order is meaningful only within the same coordinator process. */
+/** Publication order is meaningful only within the same manager process. */
 export type SnapshotOrder = { epoch: string; seq: number };
 
 export type Job = {
@@ -17,7 +17,7 @@ export type Job = {
   outcome: string | null;
   priority: number;
   source: { project: string; worktree: string; /** The git branch (or short commit) of the worktree; absent on a job recorded before it was kept. */ branch?: string | null; /** Unauthenticated submitter label. */ owner?: string };
-  /** Resolved Forgejo CI source, absent for other jobs or older coordinators. */
+  /** Resolved Forgejo CI source, absent for other jobs or older managers. */
   forgejo?: { forge: string; forge_name?: string; project: string; commit: string | null; run: number | null; ref: string | null; run_url: string | null; workflow_id?: string | null; actor?: string | null; event?: string | null } | null;
   host: string;
   cpus: number;
@@ -56,7 +56,7 @@ export type Job = {
   pause_requested: boolean;
   /** Whole seconds the job has been stopping (being cancelled or stopped); null when it is not. */
   stopping_s?: number | null;
-  /** Why a paused job is paused, and for a cap stop its facts; null for any other job (absent from an older coordinator: read it as requested). */
+  /** Why a paused job is paused, and for a cap stop its facts; null for any other job (absent from an older manager: read it as requested). */
   pause?: Pause | null;
   /** What happened, who acts, the next commands, and what happens without action, as reported by the CLI. */
   next_steps?: string[];
@@ -94,7 +94,7 @@ export type Drain = { jobs: DrainJob[]; idle_in_s: number };
 export type Step = { depth: number; name: string; state: string; started_s: number; duration_s: number | null; line: number | null };
 export type ContainerMemory = { anon_mib: number; file_mib: number; active_file_mib: number; current_mib: number; container_name?: string };
 export type Sample = { t: number; cpu: number; mem_gib: number; containers?: Record<string, ContainerMemory> };
-/** A TLA or Quint check's standing, as the coordinator's `TlaProgress` serialises it. */
+/** A TLA or Quint check's standing, as the manager's `TlaProgress` serialises it. */
 export type TlaProgress = {
   depth: number;
   generated: number;
@@ -108,20 +108,20 @@ export type TlaDetail = {
   running_s: number;
   /**
    * `[running_s, depth, generated, distinct, queue, size, memory_gib, disk_gib]`: `size` is the new distinct states of
-   * the level, the memory is null before a sample; the last three are absent from an older coordinator.
+   * the level, the memory is null before a sample; the last three are absent from an older manager.
    */
   levels: [number, number, number, number, number, number?, (number | null)?, number?][];
   /** False when automatic symmetry is disabled for the selected TLA configuration. */
   autosymmetry?: boolean;
-  /** The run's id, configuration and hashes: what keys its comparison with earlier runs (absent from an older coordinator). */
+  /** The run's id, configuration and hashes: what keys its comparison with earlier runs (absent from an older manager). */
   run?: { id: string; configuration: string | null; spec_hash: string | null; config_hash: string | null };
-  /** The running seconds at which each resume happened (absent from an older coordinator). */
+  /** The running seconds at which each resume happened (absent from an older manager). */
   resumes?: number[];
   progress: TlaProgress | null;
   estimate_note: string | null;
   coarse: boolean;
   cap_s: number;
-  /** The engine's data on disk against the disk cap of the job's size, in GiB; null without a cap or before the first sample (absent from an older coordinator). */
+  /** The engine's data on disk against the disk cap of the job's size, in GiB; null without a cap or before the first sample (absent from an older manager). */
   disk_gib?: number | null;
   disk_cap_gib?: number | null;
   probe: { queue_percent: number; growth_percent: number | null; expanding: boolean } | null;
@@ -184,14 +184,14 @@ export type UsageProfile = {
 };
 export type JobDetail = Job & { container_written_bytes?: Record<string, number>; waiting_for?: string; overload_frozen_ms?: number; lent_placement?: "pending" | "unknown" | "lent" | "tests"; lent_move?: { at_ms: number; cpu_ids: number[] } | null; declared_cpus?: number; admitted_cpus?: number | null; usage_profile?: UsageProfile | null; usage_profile_unavailable?: string; resource_figures?: ResourceFigures; resource_figures_unavailable?: string; attempt_number: number; attempts: AttemptEnd[]; attempt_started_ms: number | null; steps: Step[]; series: Sample[]; last_output_s_ago: number | null; peak_mem_gib: number; /** Why a job ended out of memory when its containers together passed the quota: names the quota and container readings. */ oom_reason?: string | null; tla?: TlaDetail };
 
-/** `services` names each line's service, and `service_counts` counts the lines per service (both absent from an older coordinator). */
+/** `services` names each line's service, and `service_counts` counts the lines per service (both absent from an older manager). */
 export type LogPage = { from: number; count: number; total: number; lines: string[]; streams: string[]; services?: string[]; service_counts?: Record<string, number>; sequences: number[]; reset: boolean; ended: boolean; stale_as_of?: number };
 export type LogSearch = { q: string; matches: number[]; total_matches: number; scanned: number; ms: number };
 /** One server-sent batch of the live tail. */
 export type TailBatch = LogPage;
 /** Logical bytes by kind; a partial scan counts only files visited. */
 export type StateVolumeSize = { database_bytes: number; backups_bytes: number; attempts_bytes: number; archives_bytes: number; samples_bytes: number; partial: boolean; incomplete?: Record<string, "partial" | "unknown"> };
-/** A filesystem of the host's runner: free against the floor under which the host admits no new job. Absent from an older coordinator. */
+/** A filesystem of the host's runner: free against the floor under which the host admits no new job. Absent from an older manager. */
 export type Disk = { filesystem: string; free_bytes: number; total_bytes: number; floor_bytes: number; short: boolean };
 /** The host's tests pool: its CPUs, how many of them the running jobs hold (their declared CPUs added up) and those jobs. */
 type PoolLoad = { avg10: number; avg60: number; max_cpu_avg10: number };
@@ -296,7 +296,7 @@ export function newestEnded(jobs: Job[] | undefined): string {
   return job ? `${job.id}:${job.ended_ms ?? ""}` : "";
 }
 
-/** A control verb of the coordinator, the same operations `wrq` sends. */
+/** A control verb of the manager, the same operations `wrq` sends. */
 export type Verb = "cancel" | "pause" | "resume" | "freeze" | "unfreeze" | "hold" | "release";
 /** The overrides of a resume; a field left out keeps the job's own. */
 export type ResumeBody = { size?: "small" | "medium" | "big"; timeout_secs?: number; memory_mib?: number };
@@ -342,7 +342,7 @@ export const api = {
   },
   /**
    * `recovering` is the number of running jobs the start is still checking against Docker; null once it is done.
-   * `queue_hold` is the hold of the whole queue, null when there is none (absent from an older coordinator).
+   * `queue_hold` is the hold of the whole queue, null when there is none (absent from an older manager).
    * `version` is the one the runner runs (absent from a runner that predates it).
    * `usage` is the line that says what the runner process uses of its own (absent where it cannot be read).
    */

@@ -51,7 +51,7 @@ fn scenario(
         fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let signal = marker.clone();
-    let reply = serde_json::to_string(&wrq_coordinator::Response {
+    let reply = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         ..Default::default()
     })
@@ -206,12 +206,12 @@ fn exec_fatal_wait(unreachable_http: bool) {
         },
     )
     .unwrap();
-    let reply = serde_json::to_string(&wrq_coordinator::Response {
+    let reply = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         ..Default::default()
     })
     .unwrap();
-    let failure = serde_json::to_string(&wrq_coordinator::Response {
+    let failure = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         code: 70,
         error: Some("wait failed".into()),

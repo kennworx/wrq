@@ -108,7 +108,7 @@ See [`examples/mgr-host/host.toml`](./examples/mgr-host/host.toml) for host conf
 - **Manager / single-host (`examples/mgr-host/`):**
   - [`host.toml`](./examples/mgr-host/host.toml) — host topology, memory/disk limits, GitHub/GitLab/Forgejo/Gitea CI configs, and OIDC auth using Podman secrets
   - [`wrq-serve.container`](./examples/mgr-host/wrq-serve.container) — Podman Quadlet for single-host manager + runner (`wrqd serve`)
-  - [`wrq-coordinate.container`](./examples/mgr-host/wrq-coordinate.container) — Podman Quadlet for a multi-host pool manager (`wrqd manager`)
+  - [`wrq-manager.container`](./examples/mgr-host/wrq-manager.container) — Podman Quadlet for a multi-host pool manager (`wrqd manager`)
 - **Pool job-host (`examples/job-host/`):**
   - [`host.toml`](./examples/job-host/host.toml) — execution host config
   - [`wrq-runner.container`](./examples/job-host/wrq-runner.container) — Podman Quadlet for a pool runner (`wrqd runner`)

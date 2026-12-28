@@ -1,6 +1,6 @@
 //! Real HTTP requests with the socket deadline scaled down in this test process.
 use std::{cell::Cell, io, thread, time::Duration};
-use wrq_coordinator::{Request, Response};
+use wrq_manager::{Request, Response};
 
 thread_local! {
     static ACCELERATE: Cell<bool> = const { Cell::new(false) };

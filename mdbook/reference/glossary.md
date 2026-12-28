@@ -26,18 +26,18 @@ The binaries, services, and top-level entities in a `wrq` deployment.
 **Iroh**
 : The NAT-traversing QUIC transport used for remote/cloud `wrqd runner` connections (ALPN `wrq/runner/1`) and Manager-to-Manager peer links (ALPN `wrq/peer/1` and `wrq/peer-blob/1`), authenticated mutually by Ed25519 `EndpointId`.
 
-**Coordinator**
+**Manager**
 : The wrq runner, on one designated host, that holds the global queue and decides which host runs each job.
 
   _Avoid_: Scheduler, master, leader
 
 **Host**
-: A machine, reached through a Docker context, with its own CPUs, memory, platform and wrq runner. The coordinator places each job on a host.
+: A machine, reached through a Docker context, with its own CPUs, memory, platform and wrq runner. The manager places each job on a host.
 
   _Avoid_: Node, worker machine
 
 **MCP server**
-: `wrq mcp`: a read-only Model Context Protocol server on stdio for manager and planning agents. It reads the coordinator's HTTP API at `WRQ_URL` and offers the tools `wrq_status`, `wrq_hosts`, `wrq_job`, `wrq_log` and `wrq_history`; it changes nothing, and every write stays in the CLI.
+: `wrq mcp`: a read-only Model Context Protocol server on stdio for manager and planning agents. It reads the manager's HTTP API at `WRQ_URL` and offers the tools `wrq_status`, `wrq_hosts`, `wrq_job`, `wrq_log` and `wrq_history`; it changes nothing, and every write stays in the CLI.
 
   _Avoid_: Agent API, bot
 
@@ -191,7 +191,7 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
 
 **Launch authorization**
 : A request to start an already prepared attempt on its selected runner instance. The
-  coordinator sends it only after recording the first **Placement lease**. A repeated
+  manager sends it only after recording the first **Placement lease**. A repeated
   authorization names the same attempt and deadline and cannot start containers twice.
 
 **Outcome**
@@ -217,7 +217,7 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
   _Avoid_: Helper, dependency
 
 **Source archive receipt**
-: The pair of SHA-256 digests recorded on an uploaded container job: `archive_sha256` (`sha256:<64-hex>` of the compressed `.tar.gz` bytes received by the coordinator) and `source_tree_sha256` (`sha256:<64-hex>` of the canonical sorted manifest covering every regular file's Git mode and content hash and every symlink's target hash). Returned in `wrq submit --json`, `wrq status --json`, `wrq ls --json`, and job API records, and enforceable fail-closed via `--expect-source-sha256`.
+: The pair of SHA-256 digests recorded on an uploaded container job: `archive_sha256` (`sha256:<64-hex>` of the compressed `.tar.gz` bytes received by the manager) and `source_tree_sha256` (`sha256:<64-hex>` of the canonical sorted manifest covering every regular file's Git mode and content hash and every symlink's target hash). Returned in `wrq submit --json`, `wrq status --json`, `wrq ls --json`, and job API records, and enforceable fail-closed via `--expect-source-sha256`.
 
 **Start confirmation deadline**
 : The time after which an unconfirmed shared CPU grant needs proof from its owning runner, when that runner supports the **Start confirmation fence**. Non-start or cleaned-up completion permits a new attempt; a verified live attempt keeps its grant. Without proof the reservation stays held under the host-loss rules. Distinct from the **Ramp**, which limits how long a grant reserves startup demand.
@@ -253,13 +253,13 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
 **Admission**
 : A waiting job starting on a host: the moment the ledger gives it concrete CPU ids (or a pool share) and counts its memory against the host's usable memory: its memory quota and the running jobs' (a TLA or Quint job always counts so), or, for a job joining the tests pool or the lent pool with `admit_by_history.memory` on, the **Counted use** of every running job and itself plus the **Overrun margin**, with full memory counted for jobs with a [Tmpfs reservation](#tmpfs-reservation). With `admit_by_history.cpu` on, such a job's CPUs are its counted use too, unless the optional **Usage profile** rule is on.
 
-  _Avoid_: Dispatch, placement (placement is the coordinator's choice of host)
+  _Avoid_: Dispatch, placement (placement is the manager's choice of host)
 
 **Aging memory reservation**
 : An opt-in per-host admission rule that protects an older job waiting only for memory from later arrivals. Its bounded lifetime starts when it activates, not when the job joins the queue. An expired reservation cannot renew for the same queue entry on that host; nothing interrupts running jobs.
 
 **Brake**
-: A per-host admission rule behind `[admit_by_load]`, off by default. At the hold threshold for a pool's 10-second **Pool load**, no new jobs join that pool. The tests brake also prevents exclusive admissions from taking declarations over the host's configured CPUs. In a **Pool** of hosts, the coordinator applies the tests brake independently using each runner's load. Each pool's brake releases at or below the resume threshold only when its 60-second average is below hold (defaults: 90/75% hold/resume). Missing load prevents shared-pool admission under **Actual room**. The brake itself does not pause running jobs; see **Load freeze**.
+: A per-host admission rule behind `[admit_by_load]`, off by default. At the hold threshold for a pool's 10-second **Pool load**, no new jobs join that pool. The tests brake also prevents exclusive admissions from taking declarations over the host's configured CPUs. In a **Pool** of hosts, the manager applies the tests brake independently using each runner's load. Each pool's brake releases at or below the resume threshold only when its 60-second average is below hold (defaults: 90/75% hold/resume). Missing load prevents shared-pool admission under **Actual room**. The brake itself does not pause running jobs; see **Load freeze**.
 
 **Container memory cap**
 : The host config's `[container] memory_cap`: the limit on declared memory for a container job admitted to the tests pool or lent pool, excluding its tmpfs reservation. A job without tmpfs that declares more is admitted with the cap as its quota, shown as "declared 22 GiB, capped to 8 GiB (container cap)". TLA and Quint jobs, sized by `[sizes]`, are not capped.
@@ -433,7 +433,7 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
 **Queue hold**
 : A control on the whole queue, every host at once: no new job is admitted while it is in force. Running,
   frozen and paused jobs are untouched, queued jobs keep their order, and a job submitted meanwhile is
-  queued. It is kept in the coordinator's stored state with the time it was set and an optional reason,
+  queued. It is kept in the manager's stored state with the time it was set and an optional reason,
   so it survives restarts. A manual hold lasts until `wrq queue release`; a deploy's hold also has
   an optional drain limit that releases admission without stopping jobs. Not a hold of one job.
 
@@ -610,7 +610,7 @@ Model-checking sizes, checkpoints, progress curves, and run history.
 
 **Run history**
 : The runs of one TLA or Quint configuration, keyed by project, job name and configuration name and
-  kept in the coordinator's store. It also serves the choice of a size.
+  kept in the manager's store. It also serves the choice of a size.
 
 **Size**
 : A TLA job's slot count, with CPUs, memory and a time cap from host config: by default small is 1 slot (4 CPUs), medium 2 (8 CPUs), big 4 (16 CPUs); pve sets big to 3 (12 CPUs). It follows the job's expected duration: seconds to minutes, minutes to a dozen minutes, an hour or more.
@@ -674,7 +674,7 @@ Base images, prepared claims, fail-closed image sweeps, tools volumes, and disk 
 
 **Image prune fence**
 : An engine-local, durable record of the exact versions and epoch in one prune batch. It ends
-  when the coordinator acknowledges the runner's terminal report, or on operator clearance after
+  when the manager acknowledges the runner's terminal report, or on operator clearance after
   engine quiescence. A lost report leaves it ambiguous. On a single host, opaque intake reserves
   the engine and is deferred during the fence.
 
@@ -738,7 +738,7 @@ Base images, prepared claims, fail-closed image sweeps, tools volumes, and disk 
 : The generic job image named by `localhost/wrq-job:selected`. Promotion and rollback set it before moving `current`; the runner uses it to restore a missing `current`.
 
 **State split**
-: Offline preparation of separate coordinator and runner state from a combined snapshot. The coordinator
+: Offline preparation of separate manager and runner state from a combined snapshot. The manager
   keeps the queue, ledger and history; the runner keeps its instance identity and attempt files.
 
 **State volume size**
@@ -822,7 +822,7 @@ GitHub, GitLab, Forgejo, and Gitea pollers, sizing profiles, and the filtering c
 : A per-job Unix socket for Forgejo one-job. It reads the job's current published ledger cpuset inside each Docker-compatible container create and sets it on the request, refusing conflicting placement options. Create and a CPU move share a per-job lock. The socket adds a **CI task owner label** (`wrq.ci.task-owner`) so a move also finds task containers without Forgejo's labels, including `docker://` steps. Other calls stream through to the engine. This is a placement boundary, not a daemon authorization boundary.
 
 **Forge adapter**
-: The coordinator interface for polling waiting CI jobs, provisioning and starting a job, reading
+: The manager interface for polling waiting CI jobs, provisioning and starting a job, reading
   its outcome, and cancelling it before or after start. Forgejo, GitHub, GitLab, and Gitea implement it.
   This is separate from **CI container control**, which operates on the running containers.
 
@@ -860,11 +860,11 @@ GitHub, GitLab, Forgejo, and Gitea pollers, sizing profiles, and the filtering c
 : The **Forge source** of a Forgejo job. Lookup is asynchronous; failures are retried while the job has not ended. Without repository access, an early one-job log message supplies the project after start; a successful lookup takes precedence. Workflow container labels are set at start and may carry the `repo-<id>` fallback; the record and pages carry the resolved source.
 
 **Forgejo poll**
-: One lookup of the waiting CI jobs of the configured scope. The coordinator records each handle it
+: One lookup of the waiting CI jobs of the configured scope. The manager records each handle it
   placed, durably with its job, so a poll or a restart does not start it again. A queued job
   withdrawn on a complete omission can requeue at the same id if later listed as waiting; no
   admitted or explicitly cancelled job is retried. A recorded handle not seen waiting for ten
-  minutes is forgotten. On each coordinator restart every recorded handle gets a
+  minutes is forgotten. On each manager restart every recorded handle gets a
   fresh ten-minute grace, so a restart can delay forgetting an absent handle; repeated restarts can
   extend it again.
 
@@ -890,7 +890,7 @@ GitHub, GitLab, Forgejo, and Gitea pollers, sizing profiles, and the filtering c
   **Forgejo claim refusal**, it does not prove that no task remains claimed.
 
 **Poll round**
-: The polls of all the running jobs of one host that the coordinator's loop starts in the same pass,
+: The polls of all the running jobs of one host that the manager's loop starts in the same pass,
   at most once a second. They share what they read of Docker once: one listing and inspection of the
   runner's containers. A poll that finds nothing of its job in the round asks Docker for itself. The
   containers' usage is not in the round: it is sampled apart, on a thread of its own once a second, by
@@ -901,7 +901,7 @@ GitHub, GitLab, Forgejo, and Gitea pollers, sizing profiles, and the filtering c
 
 **Registration reference**
 : A Forgejo table's `registration_secret`: a name, not a path or credential. The executing runner
-  resolves it in its own secret store without giving the coordinator the **Runner registration**.
+  resolves it in its own secret store without giving the manager the **Runner registration**.
   In a pool the job can use any eligible host of the settings host's platform unless its one-job
   needs a CA file or a non-default Docker socket path from that host.
 
@@ -921,7 +921,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   _Avoid_: Countdown, ETA (an ETA is a model check's estimate of its own end)
 
 **Elastic group**
-: A configured set of cloud hosts the coordinator grows and shrinks.
+: A configured set of cloud hosts the manager grows and shrinks.
 
 **Elastic host**
 : A host of an elastic group. It is enrolled at runtime and removed only after it drains.
@@ -954,7 +954,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
 : A reservation in a pool host's ledger for CPUs and memory that a host-lost attempt may still use.
   The job stays ended. Exclusive CPUs stay reserved, lent CPUs become exclusive claims, and an
   unresolved tests-pool reservation blocks new placements on that host. The hold survives a
-  coordinator restart. Only the runner's cleanup proof or an attempt-bound non-start proof (from
+  manager restart. Only the runner's cleanup proof or an attempt-bound non-start proof (from
   a closed intake epoch or model non-start fence) releases it. Ledger schema 7 prevents older
   readers from placing onto a host with unresolved shared capacity.
 
@@ -971,7 +971,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
 
 **Lost contact**
 : A running job's state after its host goes silent: the job is kept, not killed, for the host config's
-  grace period. A coordinator restart keeps this status and gives it a fresh grace starting at
+  grace period. A manager restart keeps this status and gives it a fresh grace starting at
   restart. The first tick at or after the grace deadline while the host is silent or down ends the
   job `error: host lost` with a hint to resubmit. A runner answer processed before that tick restores
   contact even at or after the deadline; the job is settled from what its containers and files show.
@@ -991,15 +991,15 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   containers no longer exist.
 
 **Placement generation**
-: +A positive number the coordinator assigns to a cpuset move for one attempt on its placed runner.
+: +A positive number the manager assigns to a cpuset move for one attempt on its placed runner.
   +The runner records the newest generation before moving any containers. An older request or a
   +different cpuset for the same generation is refused; a repeat of an applied move needs no Docker call.
   +
 
 **Placement lease**
-: A durable, renewable grant from the coordinator to a capable runner for one attempt.
-  The coordinator records the last issued deadline before sending; the runner holds its
-  own deadline and cannot start or report execution once it expires. The coordinator
+: A durable, renewable grant from the manager to a capable runner for one attempt.
+  The manager records the last issued deadline before sending; the runner holds its
+  own deadline and cannot start or report execution once it expires. The manager
   uses the reported deadline to fence execution reports and the last issued deadline to
   time **Placement take-back**. Distinct from the client-owned **Foreground lease**.
 
@@ -1021,7 +1021,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
 : A unique identity bound to one runner instance and attempt on an engine. Closing the epoch
   refuses delayed reservations, image checks and starts; it does not release the live reservation
   until the runner confirms that accepted work is settled or never started.
-  A runner first makes an inert binding for the epoch on its engine. The coordinator can then
+  A runner first makes an inert binding for the epoch on its engine. The manager can then
   journal the host before asking it to reserve; a replacement engine without that binding cannot
   acknowledge release of an unanswered reservation. **Intake clearance** records an operator's
   release of one ambiguous intake reservation after verified engine quiescence; it retains the
@@ -1057,11 +1057,11 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   opt-in alone does not make a placement eligible for a fence.
 
 **Runner endpoint identity**
-: A runner's stable iroh public key. The coordinator binds it to a host in the pool file or at enrollment; the runner proves it on every connection.
+: A runner's stable iroh public key. The manager binds it to a host in the pool file or at enrollment; the runner proves it on every connection.
 
 **Runner fact**
 : A sequenced supervisor report carried in a runner observation. A level, heartbeat, resume or
-  engine-memory fact keeps its sampling resolution; the coordinator stores an attempt id and
+  engine-memory fact keeps its sampling resolution; the manager stores an attempt id and
   sequence only once on replay.
 
 **Runner handover record**
@@ -1079,7 +1079,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   On the third it selects an older compatible version from the last two **known-good runner versions**
   (volume versions observed ready for five minutes), or keeps the current choice and reports why.
   The launcher
-  reads the on-disk ledger schema without taking the coordinator's process lock, and skips a version
+  reads the on-disk ledger schema without taking the manager's process lock, and skips a version
   whose manifest names an older schema without marking it bad. `wrq version --runner --all` lists the
   volume versions and their status. The launcher logs the version it starts and passes it to the
   child as `WRQ_LAUNCHER_VERSION`. A live switch does not change that initial selection.
@@ -1135,7 +1135,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   the predecessor reports readiness.
 
 **Runner usage minute**
-: The coordinator process's CPU time over a minute, with the running build and point readings of
+: The manager process's CPU time over a minute, with the running build and point readings of
   resident memory, threads, open TCP connections and queue counts. In the **Metric store**, thread
   rows assign the same CPU time to Linux thread names and to `exited`, the remainder the sampler
   could not assign to a name. These figures exclude child processes. Hourly rollups keep CPU totals
@@ -1192,7 +1192,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
 : A private SQLite copy for a cooperative schema-raising launcher start. It is separate from the
   **Pre-schema ledger backup**. The launcher discards the working ledger on give-up, or atomically
   publishes it at `state.sqlite` after authenticated publication readiness and an exclusive check of
-  the original. HTTP and the coordinator socket remain passive until the service closes the working ledger, the launcher confirms publication, and the service reopens the published ledger.
+  the original. HTTP and the manager socket remain passive until the service closes the working ledger, the launcher confirms publication, and the service reopens the published ledger.
 
 ## Peer sites & work stealing
 
@@ -1206,7 +1206,7 @@ Manager-to-manager peer links, filtered peer queues, and cross-site work stealin
   rerun initiator must match. Labels are not permission.
 
 **Acknowledged sequence**
-: The last runner fact sequence of an attempt that the coordinator's Store holds, sent to the
+: The last runner fact sequence of an attempt that the manager's Store holds, sent to the
   runner in each observation request so the reply carries only newer facts. Merging rows never
   lowers it.
 
@@ -1221,11 +1221,11 @@ Manager-to-manager peer links, filtered peer queues, and cross-site work stealin
   **Run figures** or the **Job meter**, it is evidence both mgrs can match for that attempt.
 
 **Mgr identity**
-: A coordinator's stable peer identity, given by the public key of its private identity key.
+: A manager's stable peer identity, given by the public key of its private identity key.
   A peer's display name does not identify it.
 
 **Peer allowlist**
-: The trusted mgr identities configured at a coordinator, each with an accept policy and
+: The trusted mgr identities configured at a manager, each with an accept policy and
   capacity limits. This is separate from the pool's list of hosts.
 
 **Peer policy selector**
@@ -1237,8 +1237,8 @@ Manager-to-manager peer links, filtered peer queues, and cross-site work stealin
   Entries carry display names (`project` as canonical forge URL + full project path, `job_name`, optional `branch`) and resource specs, never local worktree paths, owner labels, tokens, or hostnames.
 
 **Queue snapshot**
-: The immutable view of jobs and their ledger that the coordinator publishes for list and queue reads.
-  Its age starts when the coordinator captures it, not when a client fetches it. Admission uses the
+: The immutable view of jobs and their ledger that the manager publishes for list and queue reads.
+  Its age starts when the manager captures it, not when a client fetches it. Admission uses the
   live ledger, not the queue snapshot.
 
 **Spill order**
@@ -1262,7 +1262,7 @@ CLI leases, log windows, metric sampling, and test-harness terms.
   _Avoid_: Settings file, profile
 
 **Coverage**
-: The runner instance id and highest start number of a `runner-retain` reply. The coordinator echoes the last one it received from a host with that host's next snapshot; a start numbered within it was accepted before the snapshot was composed, so an unlisted one is unknown, while a higher one may be newer than the snapshot and is kept.
+: The runner instance id and highest start number of a `runner-retain` reply. The manager echoes the last one it received from a host with that host's next snapshot; a start numbered within it was accepted before the snapshot was composed, so an unlisted one is unknown, while a higher one may be newer than the snapshot and is kept.
 
   _Avoid_: Watermark, high-water mark
 
@@ -1288,7 +1288,7 @@ CLI leases, log windows, metric sampling, and test-harness terms.
 : A lease owned and renewed by a `wrq run` client. Its identity is durable, but renewals are
   kept in memory. Its window is the larger of the service's grace and the client's declared minimum.
   After a restart every live foreground job gets a fresh window. If the client does not reconnect
-  before it expires, the coordinator cancels the job with a note. A `wrq wait` client never
+  before it expires, the manager cancels the job with a note. A `wrq wait` client never
   owns or renews this lease.
 
 **Host totals**
@@ -1301,7 +1301,7 @@ CLI leases, log windows, metric sampling, and test-harness terms.
   _Avoid_: Utilisation, load
 
 **HTTP route cost report**
-: The coordinator's process-lifetime counts, handler CPU, response bytes and approximate latency by
+: The manager's process-lifetime counts, handler CPU, response bytes and approximate latency by
   HTTP route template and response status class (such as 4xx). It never groups by a request's job ID, query or client.
 
 **Kernel OOM evidence**
@@ -1319,16 +1319,16 @@ CLI leases, log windows, metric sampling, and test-harness terms.
   the durable sequences acknowledged by a log cursor.
 
 **Manager credential**
-: A private file-backed secret the coordinator checks for cross-worktree cancel, pause and resume,
+: A private file-backed secret the manager checks for cross-worktree cancel, pause and resume,
   and for scoped bulk cancellation. It is not a worktree identity.
 
 **Metric store**
-: The store of every host's samples and wrq's own metrics, on the coordinator: a SQLite file separate from the coordinator's store, with OpenTelemetry metric and attribute names, behind the `SampleStore` interface so another database can replace it. Raw samples live 14 days and 1-minute rollups a year, set in the coordinator host's config.
+: The store of every host's samples and wrq's own metrics, on the manager: a SQLite file separate from the manager's store, with OpenTelemetry metric and attribute names, behind the `SampleStore` interface so another database can replace it. Raw samples live 14 days and 1-minute rollups a year, set in the manager host's config.
 
   _Avoid_: Telemetry DB, history (that is the **Run history**)
 
 **Private replay backend**
-: The coordinator's opt-in listener for generated HTTP replay, version, capabilities and queue-status
+: The manager's opt-in listener for generated HTTP replay, version, capabilities and queue-status
   reads. It shares replay slots and state with the legacy listener. Public TLS routing is configured separately.
 
 **Replay cursor**

@@ -8,7 +8,7 @@ use wrq_runner::{LogLine, Stream};
 fn foreground_window_covers_delayed_submit_replay_and_last_renewal() {
     use crate::client::with_lease_window;
     use std::time::Duration;
-    use wrq_coordinator::{Coordinator, Request, SqliteStore, Submission};
+    use wrq_manager::{Manager, Request, SqliteStore, Submission};
 
     std::env::set_var("WRQ_RECONNECT_SECS", "1200");
     std::env::set_var("WRQ_CALL_SECS", "120");
@@ -45,7 +45,7 @@ fn foreground_window_covers_delayed_submit_replay_and_last_renewal() {
         "[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'",
     )
     .unwrap();
-    let mut coordinator = Coordinator::open(
+    let mut coordinator = Manager::open(
         SqliteStore::open(&dir.path().join("state.sqlite")).unwrap(),
         dir.path().into(),
         config,
@@ -116,7 +116,7 @@ fn runner_config_for_host_preserves_host_and_tla_cpus() {
         "[cpus]\ntla=[4, 5, 6]\ngeneral=[16, 17]\n[memory]\ntotal='16GiB'\nreserve='2GiB'\n",
     )
     .unwrap();
-    let topology = wrq_coordinator::cpu_discovery::runner_topology(&parsed);
+    let topology = wrq_manager::cpu_discovery::runner_topology(&parsed);
     let runner_cfg = crate::client::runner_config_for_host(
         "pve2".into(),
         &parsed,
@@ -151,8 +151,8 @@ fn split_state_command_uses_explicit_offline_paths() {
     let host = "[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'";
     fs::write(dir.path().join("host.toml"), host).unwrap();
     fs::write(&pool, "[[hosts]]\nname='fixture'\ncontext='fake'\nplatform='linux/amd64'\nkinds=['container']\nconfig='host.toml'").unwrap();
-    let store = wrq_coordinator::SqliteStore::open(&source.join("state.sqlite")).unwrap();
-    let mut coordinator = wrq_coordinator::Coordinator::open(
+    let store = wrq_manager::SqliteStore::open(&source.join("state.sqlite")).unwrap();
+    let mut coordinator = wrq_manager::Manager::open(
         store,
         source.clone(),
         wrq_core::HostConfig::parse(host).unwrap(),
@@ -160,7 +160,7 @@ fn split_state_command_uses_explicit_offline_paths() {
     )
     .unwrap();
     coordinator
-        .handle(&wrq_coordinator::Request::new("queue-hold"), 1)
+        .handle(&wrq_manager::Request::new("queue-hold"), 1)
         .unwrap();
     drop(coordinator);
     let (command, _) = crate::cli::parse([
@@ -319,9 +319,7 @@ fn dispatch_rejects_missing_service_configs() {
         &mut Vec::new(),
         &stop,
     );
-    let mgr_id = wrq_coordinator::IrohSecretKey::generate()
-        .public()
-        .to_string();
+    let mgr_id = wrq_manager::IrohSecretKey::generate().public().to_string();
     let _ = crate::client::execute_with_stop(
         &Command::Runner {
             config: sample_cfg.clone(),
@@ -392,7 +390,7 @@ fn dispatch_rejects_missing_service_configs() {
     .expect("default iroh options");
     assert!(root.path().join("runner-iroh.key").is_file());
     let iroh_opts = default_iroh.iroh.expect("iroh");
-    assert_eq!(iroh_opts.relay, wrq_coordinator::IrohRelayConfig::Default);
+    assert_eq!(iroh_opts.relay, wrq_manager::IrohRelayConfig::Default);
     assert_eq!(
         iroh_opts.enrollment_credential.as_deref(),
         Some("test-jwt-token")
@@ -444,7 +442,7 @@ fn dispatch_rejects_missing_service_configs() {
     .unwrap();
     assert!(plain_quic.is_none());
 
-    let runner_ep = wrq_coordinator::IrohSecretKey::generate().public();
+    let runner_ep = wrq_manager::IrohSecretKey::generate().public();
     let iroh_pool = root.path().join("iroh-pool.toml");
     std::fs::write(
         &iroh_pool,
@@ -498,18 +496,18 @@ fn dispatch_rejects_missing_service_configs() {
 
     // Persisted enrolled_hosts in state.sqlite are loaded into EnrollmentAuthority on restart.
     let db_path = root.path().join("state.sqlite");
-    let store = wrq_coordinator::SqliteStore::open(&db_path).unwrap();
-    let mut coord = wrq_coordinator::Coordinator::open_pool(
+    let store = wrq_manager::SqliteStore::open(&db_path).unwrap();
+    let mut coord = wrq_manager::Manager::open_pool(
         store,
         root.path().to_path_buf(),
         wrq_core::Pool::empty(100),
         1000,
     )
     .unwrap();
-    let persisted_ep = wrq_coordinator::IrohSecretKey::generate().public();
+    let persisted_ep = wrq_manager::IrohSecretKey::generate().public();
     coord.state.enrolled_hosts.hosts.insert(
         "vm-saved".to_owned(),
-        wrq_coordinator::EnrolledHost {
+        wrq_manager::EnrolledHost {
             host: "vm-saved".to_owned(),
             group: "e1".to_owned(),
             endpoint_id: persisted_ep.to_string(),
@@ -518,13 +516,13 @@ fn dispatch_rejects_missing_service_configs() {
             host_config: parsed_cfg,
             enrolled_at_secs: 1,
             departed: false,
-            phase: wrq_coordinator::ElasticHostPhase::Serving,
+            phase: wrq_manager::ElasticHostPhase::Serving,
         },
     );
     let state = coord.state.clone();
     drop(coord);
-    let mut save_store = wrq_coordinator::SqliteStore::open(&db_path).unwrap();
-    wrq_coordinator::Store::save(&mut save_store, &state).unwrap();
+    let mut save_store = wrq_manager::SqliteStore::open(&db_path).unwrap();
+    wrq_manager::Store::save(&mut save_store, &state).unwrap();
     drop(save_store);
     let (_epool2, e_opts2) = crate::client::resolve_coordinate_pool(
         root.path(),
@@ -547,7 +545,7 @@ fn dispatch_rejects_missing_service_configs() {
     // resolve_coordinate_options loads PeerRuntimeConfig with [mgr] + [[peers]], rejects missing [mgr],
     // and rejects combining iroh runner hosts with [[peers]] on one [mgr] identity.
     let peer_pool = root.path().join("peer-pool.toml");
-    let friend_id = wrq_coordinator::IrohSecretKey::generate().public();
+    let friend_id = wrq_manager::IrohSecretKey::generate().public();
     std::fs::write(
         &peer_pool,
         format!(
@@ -599,7 +597,7 @@ fn dispatch_rejects_missing_service_configs() {
     assert!(err.to_string().contains("[mgr]"), "err: {err}");
 
     let peer_conflict = root.path().join("peer-conflict.toml");
-    let runner_id = wrq_coordinator::IrohSecretKey::generate().public();
+    let runner_id = wrq_manager::IrohSecretKey::generate().public();
     std::fs::write(
         &peer_conflict,
         format!(
@@ -627,7 +625,7 @@ fn dispatch_rejects_missing_service_configs() {
 
 #[test]
 fn image_preview_renders_text_json_and_rejects_empty_reply() {
-    let plan = || wrq_coordinator::Response {
+    let plan = || wrq_manager::Response {
         image_plan: Some(wrq_runner::ImagePrunePreview {
             text: "would remove 0 images\n".into(),
             would_remove: 0,
@@ -681,7 +679,7 @@ fn image_build_operator_uses_one_explicit_exec_target() {
         ),
     ] {
         let verb = format!("images-build-{action}");
-        let reply = serde_json::to_string(&wrq_coordinator::Response {
+        let reply = serde_json::to_string(&wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             progress: report.clone(),
             ..Default::default()
@@ -709,7 +707,7 @@ fn image_build_operator_uses_one_explicit_exec_target() {
         );
         assert_eq!(out, format!("{report}\n").as_bytes());
     }
-    let mut request = wrq_coordinator::Request::new("images-build-stop");
+    let mut request = wrq_manager::Request::new("images-build-stop");
     request.host = Some("test".into());
     request.id = Some(key.clone());
     fake.vm_response("canary", "images-build-stop", "");
@@ -725,7 +723,7 @@ fn image_build_operator_uses_one_explicit_exec_target() {
     let requests = fake.vm_requests();
     assert_eq!(requests.len(), 3, "no retries or fallback");
     for (body, id) in requests.iter().zip([None, Some(&key), Some(&key)]) {
-        let req: wrq_coordinator::Request = serde_json::from_str(body).unwrap();
+        let req: wrq_manager::Request = serde_json::from_str(body).unwrap();
         assert_eq!(req.host.as_deref(), Some("test"));
         assert_eq!(req.id.as_ref(), id);
     }
@@ -736,7 +734,7 @@ fn image_build_operator_uses_one_explicit_exec_target() {
             .count(),
         3
     );
-    let status = wrq_coordinator::Request::new("images-build-status");
+    let status = wrq_manager::Request::new("images-build-status");
     let missing = crate::transport::image_build(&status, "canary-context/missing").unwrap_err();
     assert!(missing
         .to_string()
@@ -751,7 +749,7 @@ fn clean_job_images_requires_both_flags_to_apply() {
     std::env::set_var("XDG_CONFIG_HOME", root.path());
     std::env::remove_var("WRQ_URL");
     std::env::set_var("WRQ_RUNNER_CONTAINER", "wrq-runner");
-    let reply = serde_json::to_string(&wrq_coordinator::Response {
+    let reply = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         image_plan: Some(wrq_runner::ImagePrunePreview {
             text: "report\n".into(),
@@ -792,7 +790,7 @@ fn clean_job_images_requires_both_flags_to_apply() {
         "wrq: Finished batch 1/2\n",
     );
     let error =
-        crate::transport::image_cleanup(&wrq_coordinator::Request::new("images-apply-job-clean"))
+        crate::transport::image_cleanup(&wrq_manager::Request::new("images-apply-job-clean"))
             .unwrap_err()
             .to_string();
     assert!(
@@ -800,7 +798,7 @@ fn clean_job_images_requires_both_flags_to_apply() {
             && error.contains("keep the queue held")
             && error.contains("not retrying")
     );
-    let requests: Vec<wrq_coordinator::Request> = fake
+    let requests: Vec<wrq_manager::Request> = fake
         .vm_requests()
         .iter()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -816,7 +814,7 @@ fn clean_job_images_requires_both_flags_to_apply() {
         ]
     );
     assert!(requests[3].engine_quiescent);
-    let refusal = serde_json::to_string(&wrq_coordinator::Response {
+    let refusal = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         error: Some("hold the queue first".into()),
         code: 64,
@@ -825,7 +823,7 @@ fn clean_job_images_requires_both_flags_to_apply() {
     .unwrap();
     fake.vm_response("wrq-runner", "images-apply-job-clean", &refusal);
     let error =
-        crate::transport::image_cleanup(&wrq_coordinator::Request::new("images-apply-job-clean"))
+        crate::transport::image_cleanup(&wrq_manager::Request::new("images-apply-job-clean"))
             .unwrap_err();
     assert_eq!(
         error
@@ -851,7 +849,7 @@ fn unavailable_managed_preview_still_prints_read_only_inventory() {
             .into())
         },
         || {
-            Ok(wrq_coordinator::Response {
+            Ok(wrq_manager::Response {
                 image_inventory: Some("unlabelled wrq-old age=1s\n".into()),
                 ..Default::default()
             })
@@ -872,7 +870,7 @@ fn image_inventory_json_is_one_document_and_yes_never_calls_inventory() {
         true,
         &mut output,
         || {
-            Ok(wrq_coordinator::Response {
+            Ok(wrq_manager::Response {
                 image_plan: Some(wrq_runner::ImagePrunePreview {
                     text: "managed\n".into(),
                     would_remove: 0,
@@ -883,7 +881,7 @@ fn image_inventory_json_is_one_document_and_yes_never_calls_inventory() {
             })
         },
         || {
-            Ok(wrq_coordinator::Response {
+            Ok(wrq_manager::Response {
                 image_inventory: Some("dangling one age=1s size=0B\n".into()),
                 ..Default::default()
             })
@@ -918,7 +916,7 @@ fn pool_dry_run_reports_unsupported_runner_operations() {
                 if plan_fails {
                     Err(anyhow::anyhow!("unsupported: runner image plan: host 1"))
                 } else {
-                    Ok(wrq_coordinator::Response {
+                    Ok(wrq_manager::Response {
                         image_plan: Some(wrq_runner::ImagePrunePreview {
                             text: String::new(),
                             would_remove: 0,
@@ -945,7 +943,7 @@ fn without_yes_nothing_is_removed() {
     let mut output = Vec::new();
     let result = crate::client::adoption_with(false, false, 86400, false, &mut output, |request| {
         assert_eq!(request.verb, "images-inventory");
-        Ok(wrq_coordinator::Response {
+        Ok(wrq_manager::Response {
             image_inventory: Some("would remove one\n".into()),
             ..Default::default()
         })
@@ -975,7 +973,7 @@ fn dangling_flag_is_sent_with_adoption_policy() {
         assert_eq!(request.verb, "images-adopt-host");
         assert_eq!(request.min_age_s, Some(3600));
         assert!(request.dangling);
-        Ok(wrq_coordinator::Response {
+        Ok(wrq_manager::Response {
             adopt_report: Some(wrq_runner::AdoptReport::default()),
             ..Default::default()
         })
@@ -993,7 +991,7 @@ fn adoption_renders_reports_and_errors() {
     for json in [false, true] {
         let mut out = Vec::new();
         let code = crate::client::adoption_with(true, json, 0, false, &mut out, |_| {
-            Ok(wrq_coordinator::Response {
+            Ok(wrq_manager::Response {
                 adopt_report: Some(report()),
                 ..Default::default()
             })
@@ -1005,7 +1003,7 @@ fn adoption_renders_reports_and_errors() {
     }
     let mut out = Vec::new();
     crate::client::adoption_with(false, true, 0, false, &mut out, |_| {
-        Ok(wrq_coordinator::Response {
+        Ok(wrq_manager::Response {
             image_inventory: Some("preview".into()),
             ..Default::default()
         })
@@ -1014,7 +1012,7 @@ fn adoption_renders_reports_and_errors() {
     assert_eq!(serde_json::from_slice::<String>(&out).unwrap(), "preview");
     for yes in [true, false] {
         crate::client::adoption_with(yes, false, 0, false, &mut Vec::new(), |_| {
-            Ok(wrq_coordinator::Response::default())
+            Ok(wrq_manager::Response::default())
         })
         .unwrap_err();
     }
@@ -1137,7 +1135,7 @@ fn foreground_wait_follows_short_replays_and_renews_past_twelve_seconds() {
                 .unwrap();
         }
     });
-    let mut request = wrq_coordinator::Request::new("wait");
+    let mut request = wrq_manager::Request::new("wait");
     request.lease = Some("secret".into());
     request.worktree = Some("/work".into());
     let mut out = Vec::new();
@@ -1180,7 +1178,7 @@ fn ended_job_fixture(
     let mut job = job_with("Ended", &serde_json::Value::Null);
     job.id = id.into();
     job.outcome = Some(outcome);
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job],
         ..Default::default()
@@ -1214,7 +1212,7 @@ fn progress_read_503_retries_over_http() {
     }
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr());
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job_with(
             "Queued",
@@ -1272,7 +1270,7 @@ fn http_wait_does_not_report_running_progress_after_queued_replay() {
     let base = format!("http://{}", server.server_addr());
     let _config = http_config(&base);
     std::env::set_var("WRQ_PROGRESS_SECS", "0");
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job_with("Running", &serde_json::json!({}))],
         ..Default::default()
@@ -1316,7 +1314,7 @@ fn http_wait_reports_progress_on_the_configured_interval() {
         &serde_json::json!({"position":2,"waiting_for":"cpus","tla":null}),
     );
     job.main_service = Some(String::new());
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job],
         ..Default::default()
@@ -1383,7 +1381,7 @@ fn http_wait_reports_the_exec_outcome_for_success_and_failure() {
             |timeout| format!("error: {timeout}"),
         );
         let expected = format!("wrq: job abc {explanation}\n");
-        let response = wrq_coordinator::Response {
+        let response = wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             jobs: vec![job],
             ..Default::default()
@@ -1467,7 +1465,7 @@ fn a_wait_of_a_finished_job_makes_at_most_n_requests() {
     job.id = "job".into();
     job.outcome = Some(wrq_runner::Outcome::Passed);
     let wait_job = serde_json::to_value(&job).unwrap();
-    let body = serde_json::to_string(&wrq_coordinator::Response {
+    let body = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job],
         ..Default::default()
@@ -1814,7 +1812,7 @@ fn wait_never_calls_the_worktree_status_when_the_summary_has_a_main_service() {
     let listed = job.clone();
     let result = crate::client::http_job_with("abc", |request| {
         assert_eq!(request.verb, "ls");
-        Ok(wrq_coordinator::Response {
+        Ok(wrq_manager::Response {
             jobs: vec![listed.clone()],
             ..Default::default()
         })
@@ -1838,7 +1836,7 @@ fn wait_for_a_job_omitted_from_a_truncated_status_replays_it_through_the_single_
     let mut job = job_with("Ended", &serde_json::Value::Null);
     job.main_service = Some("job".into());
     job.outcome = Some(wrq_runner::Outcome::Passed);
-    let body = serde_json::to_string(&wrq_coordinator::Response {
+    let body = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job],
         ..Default::default()
@@ -1877,7 +1875,7 @@ fn wait_falls_back_to_the_status_lookup_for_an_older_coordinator() {
     let mut calls = Vec::new();
     let result = crate::client::http_job_with("abc", |request| {
         calls.push(request.verb.clone());
-        Ok(wrq_coordinator::Response {
+        Ok(wrq_manager::Response {
             jobs: vec![job.clone()],
             ..Default::default()
         })
@@ -1892,7 +1890,7 @@ fn wait_with_an_empty_main_service_filters_no_sidecars() {
     let mut job = job_with("Running", &serde_json::Value::Null);
     job.main_service = Some(String::new());
     let result = crate::client::http_job_with("abc", |_| {
-        Ok(wrq_coordinator::Response {
+        Ok(wrq_manager::Response {
             jobs: vec![job.clone()],
             ..Default::default()
         })
@@ -1925,7 +1923,7 @@ fn http_wait_reads_job_details_for_default_service_filter() {
     )
     .unwrap();
     std::env::set_var("XDG_CONFIG_HOME", config.path());
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job_with("Running", &serde_json::Value::Null)],
         ..Default::default()
@@ -2013,7 +2011,7 @@ fn compare_http_and_exec(outcome: &wrq_runner::Outcome) {
         stream: Stream::Stdout,
         text: "same".into(),
     };
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job],
         logs: vec![
@@ -2086,7 +2084,7 @@ fn an_interrupted_run_cancels_its_own_job_over_exec() {
     std::env::set_current_dir(&root_path).unwrap();
     std::fs::create_dir(root_path.join("wrq")).unwrap();
     std::fs::write(root_path.join("wrq/config.toml"), "").unwrap();
-    let response = serde_json::to_string(&wrq_coordinator::Response {
+    let response = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         ..Default::default()
     })
@@ -2133,7 +2131,7 @@ fn wait_without_url_or_with_foreground_lease_uses_exec() {
     std::fs::create_dir(root_path.join("wrq")).unwrap();
     let mut job = job_with("Ended", &serde_json::Value::Null);
     job.outcome = Some(wrq_runner::Outcome::Failed(7));
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job],
         ..Default::default()
@@ -2226,7 +2224,7 @@ fn foreground_replay_details_avoid_job_reads() {
                 .unwrap();
         }
     });
-    let mut request = wrq_coordinator::Request::new("wait");
+    let mut request = wrq_manager::Request::new("wait");
     request.lease = Some("secret".into());
     request.worktree = Some("/a".into());
     let mut err = Vec::new();
@@ -2283,7 +2281,7 @@ fn foreground_http_wait_renews_until_job_ends() {
         }
         let mut job = job_with("Ended", &serde_json::Value::Null);
         job.outcome = Some(wrq_runner::Outcome::Failed(23));
-        let body = serde_json::to_string(&wrq_coordinator::Response {
+        let body = serde_json::to_string(&wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             jobs: vec![job],
             ..Default::default()
@@ -2313,7 +2311,7 @@ fn foreground_http_wait_renews_until_job_ends() {
             .unwrap()
             .is_none());
     });
-    let mut request = wrq_coordinator::Request::new("wait");
+    let mut request = wrq_manager::Request::new("wait");
     request.lease = Some("secret".into());
     request.worktree = Some("/a".into());
     let mut err = Vec::new();
@@ -2352,7 +2350,7 @@ fn foreground_http_wait_matches_exec_output_for_failure_and_cancellation() {
             "wrq: job abc {}\n",
             crate::client::job_explanation(&job, &outcome)
         );
-        let body = serde_json::to_string(&wrq_coordinator::Response {
+        let body = serde_json::to_string(&wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             jobs: vec![job],
             ..Default::default()
@@ -2390,7 +2388,7 @@ fn foreground_http_wait_matches_exec_output_for_failure_and_cancellation() {
                 }
             }
         });
-        let mut request = wrq_coordinator::Request::new("wait");
+        let mut request = wrq_manager::Request::new("wait");
         request.lease = Some("secret".into());
         request.worktree = Some("/a".into());
         let mut out = Vec::new();
@@ -2446,7 +2444,7 @@ fn interrupted_foreground_http_wait_cancels_the_job() {
         .success());
     let previous = std::env::current_dir().unwrap();
     std::env::set_current_dir(root.path()).unwrap();
-    let response = serde_json::to_string(&wrq_coordinator::Response {
+    let response = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         ..Default::default()
     })
@@ -2461,7 +2459,7 @@ fn interrupted_foreground_http_wait_cancels_the_job() {
             .respond(wrq_runner::test_http::Response::from_string(response))
             .unwrap();
     });
-    let mut request = wrq_coordinator::Request::new("wait");
+    let mut request = wrq_manager::Request::new("wait");
     request.lease = Some("secret".into());
     request.worktree = Some("/a".into());
     assert_eq!(
@@ -2527,7 +2525,7 @@ fn an_interrupted_run_cancels_its_own_job_over_http() {
                 let body: serde_json::Value = serde_json::from_reader(request.as_reader()).unwrap();
                 assert_eq!(body["id"], "submitted-job");
                 cancels += 1;
-                let response = serde_json::to_string(&wrq_coordinator::Response {
+                let response = serde_json::to_string(&wrq_manager::Response {
                     version: wrq_core::PROTOCOL_VERSION,
                     ..Default::default()
                 })
@@ -2539,7 +2537,7 @@ fn an_interrupted_run_cancels_its_own_job_over_http() {
         }
         cancels
     });
-    let mut request = wrq_coordinator::Request::new("wait");
+    let mut request = wrq_manager::Request::new("wait");
     request.lease = Some("secret".into());
     request.worktree = Some("/a".into());
     let result = crate::client::http_wait_with_lease(
@@ -2573,7 +2571,7 @@ fn finished_http_wait_returns_outcome_when_interrupted_at_completion() {
         let mut details = 0;
         let mut job = job_with("Ended", &serde_json::Value::Null);
         job.outcome = Some(wrq_runner::Outcome::Failed(23));
-        let body = serde_json::to_string(&wrq_coordinator::Response {
+        let body = serde_json::to_string(&wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             jobs: vec![job],
             ..Default::default()
@@ -2606,7 +2604,7 @@ fn finished_http_wait_returns_outcome_when_interrupted_at_completion() {
             }
         }
     });
-    let mut request = wrq_coordinator::Request::new("wait");
+    let mut request = wrq_manager::Request::new("wait");
     request.lease = Some("secret".into());
     request.worktree = Some("/a".into());
     let result = crate::client::http_wait_with_lease(
@@ -2670,7 +2668,7 @@ fn foreground_http_wait_reports_exhausted_lease_reconnect() {
         }
         assert!(lease_failed);
     });
-    let mut request = wrq_coordinator::Request::new("wait");
+    let mut request = wrq_manager::Request::new("wait");
     request.lease = Some("secret".into());
     request.worktree = Some("/a".into());
     let error = crate::client::http_wait_with_lease(
@@ -2696,7 +2694,7 @@ fn foreground_http_wait_stops_on_lease_refusal() {
         let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         std::env::set_var("WRQ_POLL_MS", "10");
-        let response = wrq_coordinator::Response {
+        let response = wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             code: 64,
             error: Some("foreground lease does not match".into()),
@@ -2718,7 +2716,7 @@ fn foreground_http_wait_stops_on_lease_refusal() {
             }
             request.respond(wrq_runner::test_http::Response::from_string(r#"{"next":{"seq":0,"offset":0},"text":"","stream":null,"service":null,"gap":false,"ended":false,"exit_code":null}"#)).unwrap();
         });
-        let mut request = wrq_coordinator::Request::new("wait");
+        let mut request = wrq_manager::Request::new("wait");
         request.lease = Some("secret".into());
         request.worktree = Some("/a".into());
         let error = crate::client::http_wait_with_lease(
@@ -2769,7 +2767,7 @@ fn paused_replacement_cli_uses_only_id_size_and_scope() {
     std::env::set_current_dir(root.path()).unwrap();
     let mut job = job_with("Queued", &serde_json::Value::Null);
     job.id = "abc".into();
-    let reply = serde_json::to_string(&wrq_coordinator::Response {
+    let reply = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job],
         ..Default::default()
@@ -2836,7 +2834,7 @@ fn status_and_ls_show_forgejo_source_and_pending_fallback() {
     let mut job = job_with("Queued", &serde_json::json!(null));
     job.id = "ci-12345678".into();
     job.name = "gate".into();
-    job.forgejo = Some(wrq_coordinator::ForgejoSource {
+    job.forgejo = Some(wrq_manager::ForgejoSource {
         forge_name: None,
         forge: "forgejo".into(),
         repo_id: 2,
@@ -2921,19 +2919,19 @@ fn ended_status_and_ls_show_written_bytes() {
 fn stale_cpu_reading_is_unavailable_in_status_text_and_json() {
     let mut value = serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
     value["meter"]["used_at_ms"] = 10_000.into();
-    let stale: wrq_coordinator::Job = serde_json::from_value(value.clone()).unwrap();
+    let stale: wrq_manager::Job = serde_json::from_value(value.clone()).unwrap();
     let mut missing = value.clone();
     missing.as_object_mut().unwrap().remove("meter");
-    let missing: wrq_coordinator::Job = serde_json::from_value(missing).unwrap();
+    let missing: wrq_manager::Job = serde_json::from_value(missing).unwrap();
     value["meter"]["used_at_ms"] = serde_json::json!(u64::try_from(
         std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()
     )
     .unwrap());
-    let fresh: wrq_coordinator::Job = serde_json::from_value(value.clone()).unwrap();
+    let fresh: wrq_manager::Job = serde_json::from_value(value.clone()).unwrap();
     value["attempt"] = serde_json::json!({"last_output_ms":null});
     let mut response = serde_json::json!({"jobs":[value]});
     crate::http_reads::expand_listing(&mut response);
-    let mut partial: wrq_coordinator::Job =
+    let mut partial: wrq_manager::Job =
         serde_json::from_value(response["jobs"][0].clone()).unwrap();
     let usage = &mut partial.attempt.as_mut().unwrap().usage;
     usage.cpu_reading_partial = true;
@@ -2984,7 +2982,7 @@ fn stale_cpu_reading_is_unavailable_in_status_text_and_json() {
     assert_eq!(values[3]["cpu_reading_partial"], true);
     assert!(values[3].get("meter").is_some());
     assert!(values[4].get("meter").is_some());
-    serde_json::from_slice::<Vec<wrq_coordinator::Job>>(&out).unwrap();
+    serde_json::from_slice::<Vec<wrq_manager::Job>>(&out).unwrap();
 }
 
 #[test]
@@ -2993,7 +2991,7 @@ fn running_status_and_ls_show_scratch_directory() {
     value["attempt"] = serde_json::json!({"last_output_ms": null, "scratch_dir": "/srv/ci/scratch/instance/project/job"});
     let mut response = serde_json::json!({"jobs":[value]});
     crate::http_reads::expand_listing(&mut response);
-    let job: wrq_coordinator::Job = serde_json::from_value(response["jobs"][0].clone()).unwrap();
+    let job: wrq_manager::Job = serde_json::from_value(response["jobs"][0].clone()).unwrap();
     for full in [false, true] {
         let mut out = Vec::new();
         write_jobs_detail(std::slice::from_ref(&job), false, full, &mut out).unwrap();
@@ -3014,7 +3012,7 @@ fn running_status_and_ls_show_live_written_bytes() {
     value["attempt"] = serde_json::json!({"last_output_ms": null, "written_bytes": 104_857_600});
     let mut response = serde_json::json!({"jobs":[value]});
     crate::http_reads::expand_listing(&mut response);
-    let job: wrq_coordinator::Job = serde_json::from_value(response["jobs"][0].clone()).unwrap();
+    let job: wrq_manager::Job = serde_json::from_value(response["jobs"][0].clone()).unwrap();
     for full in [false, true] {
         let mut out = Vec::new();
         write_jobs_detail(std::slice::from_ref(&job), false, full, &mut out).unwrap();
@@ -3029,7 +3027,7 @@ fn running_status_and_ls_show_live_written_bytes() {
 #[test]
 fn ls_waiting_sentence_comes_from_server() {
     let mut job = job_with("Queued", &serde_json::json!(null));
-    job.waiting = Some(vec![wrq_coordinator::ClientWaiting {
+    job.waiting = Some(vec![wrq_manager::ClientWaiting {
         host: "pve".into(),
         numbers: None,
         short: "needs 8 CPUs; 0 free of 16 general; — no cap".into(),
@@ -3054,19 +3052,19 @@ fn ls_waiting_sentence_comes_from_server() {
 fn client_shows_compact_queue_reason_once() {
     let mut job = job_with("Queued", &serde_json::json!(null));
     let reason = "reserving: needs 8, best pool has 7.8 CPUs (tests pool)";
-    job.progress = Some(wrq_coordinator::Progress {
+    job.progress = Some(wrq_manager::Progress {
         position: Some(1),
         waiting_for: Some(format!("{reason} on pve")),
         ..Default::default()
     });
-    job.waiting = Some(vec![wrq_coordinator::ClientWaiting {
+    job.waiting = Some(vec![wrq_manager::ClientWaiting {
         host: "pve".into(),
         numbers: None,
         short: reason.into(),
         full: format!("#1 of 2; {reason}"),
         truncated: false,
     }]);
-    let output = |job: &wrq_coordinator::Job| {
+    let output = |job: &wrq_manager::Job| {
         let mut out = Vec::new();
         write_jobs_detail(std::slice::from_ref(job), false, true, &mut out).unwrap();
         String::from_utf8(out).unwrap()
@@ -3078,7 +3076,7 @@ fn client_shows_compact_queue_reason_once() {
     job.waiting
         .as_mut()
         .unwrap()
-        .push(wrq_coordinator::ClientWaiting {
+        .push(wrq_manager::ClientWaiting {
             host: "second".into(),
             full: format!("#1 of 2; {second}"),
             short: second.into(),
@@ -3111,7 +3109,7 @@ fn client_shows_compact_queue_reason_once() {
 #[test]
 fn client_waiting_history_overdue_and_truncation_are_rendered_verbatim() {
     let mut job = job_with("Queued", &serde_json::json!(null));
-    job.waiting = Some(vec![wrq_coordinator::ClientWaiting { host: "pve".into(), numbers: None, short: "needs 8 CPUs; expected start in about 0s (estimate from the last 20 runs of gate: median 9m40s)".into(), full: "needs 8 CPUs; expected start in about 0s; the first is past its typical end by 5m10s".into(), truncated: true }]);
+    job.waiting = Some(vec![wrq_manager::ClientWaiting { host: "pve".into(), numbers: None, short: "needs 8 CPUs; expected start in about 0s (estimate from the last 20 runs of gate: median 9m40s)".into(), full: "needs 8 CPUs; expected start in about 0s; the first is past its typical end by 5m10s".into(), truncated: true }]);
     job.waiting_truncated = true;
     let expected =
         "needs 8 CPUs; expected start in about 0s; the first is past its typical end by 5m10s";
@@ -3124,7 +3122,7 @@ fn client_waiting_history_overdue_and_truncation_are_rendered_verbatim() {
 
 #[test]
 fn privileged_status_names_services_in_text_and_json() {
-    let mut job: wrq_coordinator::Job = serde_json::from_value(serde_json::json!({
+    let mut job: wrq_manager::Job = serde_json::from_value(serde_json::json!({
         "id":"job-1", "name":"gate", "source":{"project":"test", "worktree":"/a", "agent":null},
         "job_file":"", "args":[], "tree":"", "phase":"Queued", "outcome":null,
         "submitted_ms":0, "cpu_ids":[], "attempt":null, "fault":null, "lease_until":0
@@ -3149,7 +3147,7 @@ fn privileged_status_names_services_in_text_and_json() {
     }
 }
 
-fn job_with(phase: &str, progress: &serde_json::Value) -> wrq_coordinator::Job {
+fn job_with(phase: &str, progress: &serde_json::Value) -> wrq_manager::Job {
     serde_json::from_value(serde_json::json!({
         "id":"abc", "name":"model", "source":{"project":"test", "worktree":"/a", "agent":null},
         "job_file":"", "args":[], "tree":"", "phase":phase, "outcome":null,
@@ -3317,7 +3315,7 @@ fn status_with_a_job_id_shows_only_that_job_with_its_waited_lines() {
         {"attempt":1,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":20,"started_at":70000,"ended_at":90000},
         {"attempt":2,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":30,"started_at":100_000}
     ]);
-    let job: wrq_coordinator::Job = serde_json::from_value(value).unwrap();
+    let job: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
     let _config = http_config(&format!("http://{}", server.server_addr()));
     let thread = std::thread::spawn(move || {
@@ -3328,7 +3326,7 @@ fn status_with_a_job_id_shows_only_that_job_with_its_waited_lines() {
         assert!(request.url().contains("id=abc"));
         let mut other = job.clone();
         other.id = "other".into();
-        let response = wrq_coordinator::Response {
+        let response = wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             jobs: vec![job, other],
             ..Default::default()
@@ -3376,7 +3374,7 @@ fn attempt_waits_cover_missing_gaps_and_a_live_successor() {
         "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0,"container_count":null},
         "last_output_ms":null, "steps":[], "diagnostics":[]
     });
-    let mut job: wrq_coordinator::Job = serde_json::from_value(value).unwrap();
+    let mut job: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let mut out = Vec::new();
     write_attempt_waits(&job, &mut out).unwrap();
     assert_eq!(
@@ -3487,7 +3485,7 @@ fn status_and_ls_show_host_state_and_lost_contact_grace() {
     value["host_state"] = serde_json::json!("silent");
     value["contact"] = serde_json::json!({"LostContact":{"since_ms":1000}});
     value["grace_left_secs"] = serde_json::json!(42);
-    let job: wrq_coordinator::Job = serde_json::from_value(value).unwrap();
+    let job: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let mut out = Vec::new();
     write_jobs(std::slice::from_ref(&job), false, &mut out).unwrap();
     assert_eq!(
@@ -3772,7 +3770,7 @@ fn a_held_queue_is_said_with_its_time_its_age_and_its_reason() {
 
 /// A paused or OOM model check at size small with a checkpoint written by 4 workers, as a reply
 /// carries it: without its job file, and with the workers a TLC checkpoint fixes when `engine` is TLC.
-fn checkpointed(engine: &str) -> wrq_coordinator::Job {
+fn checkpointed(engine: &str) -> wrq_manager::Job {
     serde_json::from_value(serde_json::json!({
         "id":"abc", "name":"model", "source":{"project":"test", "worktree":"/a", "agent":null},
         "job_file":"", "args":[], "tree":"", "phase":"Paused", "outcome":null, "size":"Small",
@@ -3841,8 +3839,8 @@ fn a_pause_at_the_disk_cap_names_the_cap_and_a_resume_that_moves_it() {
     assert_eq!(report.lines().nth(2).unwrap().trim(), "wrq tla resume abc");
 }
 
-fn running(id: &str, running_s: u64, cap_s: u64) -> wrq_coordinator::DrainJob {
-    wrq_coordinator::DrainJob {
+fn running(id: &str, running_s: u64, cap_s: u64) -> wrq_manager::DrainJob {
+    wrq_manager::DrainJob {
         id: id.into(),
         name: "gate".into(),
         host: "pve".into(),
@@ -3860,7 +3858,7 @@ fn queue_status_prints_the_complete_head_reason_from_http() {
         "#1 test on pve: needs 8; tests pool: actual room 4.3 of 16 {}; lent pool: target 10.2 CPUs - busy 6.9 CPUs - ramp 0.0 CPUs - staged borrowers 0.0 CPUs",
         "long ramp detail ".repeat(30).trim_end(),
     );
-    let body = serde_json::to_string(&wrq_coordinator::Response {
+    let body = serde_json::to_string(&wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         head_waiting: Some(reason.clone()),
         head_memory_split: Some(wrq_core::MemorySplit {
@@ -3900,7 +3898,7 @@ fn queue_status_says_when_the_hosts_are_idle_and_what_they_wait_for() {
         since_ms: 0,
         reason: "deploying".into(),
     };
-    let view = wrq_coordinator::DrainView {
+    let view = wrq_manager::DrainView {
         jobs: vec![running("job-1", 300, 2700), running("job-2", 3300, 3600)],
         idle_in_s: 2400,
     };
@@ -3911,13 +3909,13 @@ fn queue_status_says_when_the_hosts_are_idle_and_what_they_wait_for() {
          job-1 gate on pve: ran 5m00s of 45m00s, 40m00s left\n\
          job-2 gate on pve: ran 55m00s of 1h00m, 5m00s left\n"
     );
-    let untimed = wrq_coordinator::DrainView {
+    let untimed = wrq_manager::DrainView {
         jobs: vec![running("build", 300, 0)],
         idle_in_s: 0,
     };
     assert_eq!(queue_status_text(None, &untimed, 0), "queue not held\n1 running; no finite idle bound\nbuild gate on pve: ran 5m00s, no time cap\n");
     // Past its cap a job is about to be stopped; a free queue says so, and nothing running is safe.
-    let late = wrq_coordinator::DrainView {
+    let late = wrq_manager::DrainView {
         jobs: vec![running("job-3", 90, 60)],
         idle_in_s: 0,
     };
@@ -3926,7 +3924,7 @@ fn queue_status_says_when_the_hosts_are_idle_and_what_they_wait_for() {
         "queue not held\n1 running; the hosts are idle within 0s\njob-3 gate on pve: ran 1m30s of 1m00s, 0s left\n"
     );
     assert_eq!(
-        queue_status_text(None, &wrq_coordinator::DrainView::default(), 0),
+        queue_status_text(None, &wrq_manager::DrainView::default(), 0),
         "queue not held\nnothing is running: a restart loses no job\n"
     );
 }
@@ -4020,7 +4018,7 @@ fn replay_with_sidecars_prints_every_line_on_its_stream() {
 }
 
 /// A job in the paused phase whose outcome is a pause of `kind`.
-fn paused_as(kind: &str) -> wrq_coordinator::Job {
+fn paused_as(kind: &str) -> wrq_manager::Job {
     let mut value = serde_json::to_value(job_with("Paused", &serde_json::json!(null))).unwrap();
     value["outcome"] = serde_json::json!({"Paused":{"kind":kind, "text":"at its 300s cap"}});
     serde_json::from_value(value).unwrap()
@@ -4060,7 +4058,7 @@ fn paused_report(kind: wrq_runner::PauseKind, reason: &str, happened: &str, opti
         command.as_str(),
         "If nobody acts: the job stays paused and keeps its checkpoint; logs may expire.",
     ];
-    let mut reply = serde_json::to_value(wrq_coordinator::Response {
+    let mut reply = serde_json::to_value(wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs: vec![job],
         ..Default::default()
@@ -4209,7 +4207,7 @@ fn ls_summary_keeps_display_and_json_fields() {
         "usage": {"cpu_millis": 0, "peak_cpu_millis": 0, "memory": 1, "peak_memory": 1, "container_count": 1},
         "last_output_ms": 42, "steps": [], "diagnostics": []
     });
-    let running: wrq_coordinator::Job = serde_json::from_value(running).unwrap();
+    let running: wrq_manager::Job = serde_json::from_value(running).unwrap();
     for job in [running, paused_as("cap")] {
         let summary: wrq_api::types::ClientJobSummary =
             serde_json::from_value(serde_json::to_value(&job).unwrap()).unwrap();
@@ -4225,7 +4223,7 @@ fn ls_summary_keeps_display_and_json_fields() {
         assert!(json.get("tree").is_none());
         let mut envelope = serde_json::json!({"jobs": [json]});
         crate::http_reads::expand_listing(&mut envelope);
-        let decoded: wrq_coordinator::Job =
+        let decoded: wrq_manager::Job =
             serde_json::from_value(envelope["jobs"][0].clone()).unwrap();
         let mut before = Vec::new();
         let mut after = Vec::new();
@@ -4271,7 +4269,7 @@ fn only_a_job_with_sidecars_has_a_main_service_to_filter_by() {
 fn status_says_pausing_for_a_job_with_a_pause_requested() {
     let mut value = serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
     value["pause_requested"] = serde_json::json!(true);
-    let job: wrq_coordinator::Job = serde_json::from_value(value).unwrap();
+    let job: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let mut out = Vec::new();
     write_jobs(&[job], false, &mut out).unwrap();
     assert_eq!(
@@ -4291,7 +4289,7 @@ fn ls_paused_includes_cap_stops_in_text_but_not_in_json() {
     let mut oom = serde_json::to_value(job_with("Paused", &serde_json::json!(null))).unwrap();
     oom["id"] = serde_json::json!("oom");
     oom["outcome"] = serde_json::json!("Oom");
-    let oom: wrq_coordinator::Job = serde_json::from_value(oom).unwrap();
+    let oom: wrq_manager::Job = serde_json::from_value(oom).unwrap();
     let all: Vec<_> = jobs.iter().chain([&running, &oom]).cloned().collect();
     let kept = |paused, at_cap, json| {
         let args = crate::cli::LsArgs {
@@ -4377,7 +4375,7 @@ fn ls_parses_the_paused_and_at_cap_filters() {
 fn status_and_ls_show_only_the_server_rounding_clause() {
     let mut value = serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
     value["admitted"] = serde_json::json!({"cpus":4, "pool_size":null, "memory_mib":2048, "cap_secs":null, "cpu_rounded_from":3, "cpu_rounding":"asked 3 CPUs, got 4: whole cores"});
-    let job: wrq_coordinator::Job = serde_json::from_value(value.clone()).unwrap();
+    let job: wrq_manager::Job = serde_json::from_value(value.clone()).unwrap();
     for full in [false, true] {
         let mut out = Vec::new();
         crate::client::write_jobs_detail(std::slice::from_ref(&job), false, full, &mut out)
@@ -4400,7 +4398,7 @@ fn status_and_ls_show_only_the_server_rounding_clause() {
         .as_object_mut()
         .unwrap()
         .remove("cpu_rounded_from");
-    let ordinary: wrq_coordinator::Job = serde_json::from_value(value).unwrap();
+    let ordinary: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let mut out = Vec::new();
     write_jobs(&[ordinary], false, &mut out).unwrap();
     assert_eq!(
@@ -4419,7 +4417,7 @@ fn status_shows_the_pool_quota_even_with_a_legacy_pool_mode() {
         let mut value =
             serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
         value["admitted"] = serde_json::json!({"cpus":cpus, "pool_size":16, "pool_mode":mode, "memory_mib":2048, "cap_secs":null});
-        let job: wrq_coordinator::Job = serde_json::from_value(value).unwrap();
+        let job: wrq_manager::Job = serde_json::from_value(value).unwrap();
         let mut out = Vec::new();
         write_jobs(&[job], false, &mut out).unwrap();
         assert_eq!(
@@ -4440,7 +4438,7 @@ fn status_shows_lent_allocation_and_last_confirmed_move() {
         ("unknown", "unknown"),
     ] {
         value["lent_placement"] = serde_json::json!(state);
-        let job: wrq_coordinator::Job = serde_json::from_value(value.clone()).unwrap();
+        let job: wrq_manager::Job = serde_json::from_value(value.clone()).unwrap();
         let mut out = Vec::new();
         write_jobs_detail(&[job], false, true, &mut out).unwrap();
         assert!(String::from_utf8(out).unwrap().contains(&format!(
@@ -4463,7 +4461,7 @@ fn status_shows_the_pool_quota_without_pool_mode() {
     let mut value = serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
     value["admitted"] =
         serde_json::json!({"cpus":4, "pool_size":16, "memory_mib":2048, "cap_secs":null});
-    let job: wrq_coordinator::Job = serde_json::from_value(value).unwrap();
+    let job: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let mut out = Vec::new();
     write_jobs(std::slice::from_ref(&job), false, &mut out).unwrap();
     assert_eq!(
@@ -4473,7 +4471,7 @@ fn status_shows_the_pool_quota_without_pool_mode() {
     // A job pinned to ids says nothing of a pool; the JSON carries the admission.
     let mut value = serde_json::to_value(&job).unwrap();
     value["admitted"]["pool_size"] = serde_json::json!(null);
-    let pinned: wrq_coordinator::Job = serde_json::from_value(value).unwrap();
+    let pinned: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let mut out = Vec::new();
     write_jobs(&[pinned], false, &mut out).unwrap();
     assert_eq!(
@@ -4561,7 +4559,7 @@ fn resolve_host_and_socket_addr_support_flags_and_env() {
 
 #[test]
 fn explain_outcome_describes_tla_parse_error_exit_65() {
-    let mut job: wrq_coordinator::Job = serde_json::from_value(serde_json::json!({
+    let mut job: wrq_manager::Job = serde_json::from_value(serde_json::json!({
         "id": "j-parse-65",
         "source": {
             "project": "wrq",
@@ -4608,7 +4606,7 @@ State 1: <Initial predicate>
 State 2: <Step line 5, col 1 of module M>
 /\\ x = 1
 ";
-    let mut job: wrq_coordinator::Job = serde_json::from_value(serde_json::json!({
+    let mut job: wrq_manager::Job = serde_json::from_value(serde_json::json!({
         "id": "j-sum",
         "source": {
             "project": "wrq",
@@ -4750,7 +4748,7 @@ fn source_digest_command_prints_json_and_text() {
 fn submit_receipt_verification_and_coordinator_enforcement() {
     use crate::client::verify_submit_receipt;
     use std::fs;
-    use wrq_coordinator::{Coordinator, Request, SqliteStore, Submission};
+    use wrq_manager::{Manager, Request, SqliteStore, Submission};
 
     let dir = make_container_worktree();
     let pkg = crate::source::package(dir.path(), 1024 * 1024).unwrap();
@@ -4760,7 +4758,7 @@ fn submit_receipt_verification_and_coordinator_enforcement() {
         "[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'",
     )
     .unwrap();
-    let mut coordinator = Coordinator::open(
+    let mut coordinator = Manager::open(
         SqliteStore::open(&dir.path().join("state.sqlite")).unwrap(),
         dir.path().into(),
         config,

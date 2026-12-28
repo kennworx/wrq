@@ -5,7 +5,7 @@
 )]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
-use wrq_coordinator::{Request, Response};
+use wrq_manager::{Request, Response};
 
 struct Fixture {
     dir: tempfile::TempDir,

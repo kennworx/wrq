@@ -12,7 +12,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use wrq_coordinator::{Request, Response};
+use wrq_manager::{Request, Response};
 
 #[derive(Debug)]
 pub(crate) struct ConnectionFault(pub String);

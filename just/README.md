@@ -46,7 +46,7 @@ base images or other jobs' images. If listing or inspection times out, leave the
 | `WRQ_CI_CPUS` | `4` | Positive whole CPU cap for an image build |
 | `WRQ_CI_CPUSET` | `16-31` | CPU list for the image build: pve's `general` ids |
 | `WRQ_CI_MEMORY` | `8g` | Image build memory cap |
-| `WRQ_CI_VIA` | `auto` | How `gate`, `test` and `clippy` run: `auto` probes the coordinator, `wrq` runs without a probe, and `script` is refused (see "As wrq jobs") |
+| `WRQ_CI_VIA` | `auto` | How `gate`, `test` and `clippy` run: `auto` probes the manager, `wrq` runs without a probe, and `script` is refused (see "As wrq jobs") |
 | `WRQ_CI_PROBE_SECS` | `30` | Positive seconds `auto` waits for each `wrq ls` probe; a connection failure or timeout is retried once |
 | `WRQ_BIN` | none | Path of the `wrq` client for `WRQ_CI_VIA`; else `wrq` on `PATH`, else `./tmp/wrq`, else built into `./tmp/wrq` |
 | `WRQ_CI_SELF_UPDATE` | none | `1` makes `auto` run `wrq self-update` when the client's protocol is not the runner's, then probe once more |
@@ -107,7 +107,7 @@ text in every run when it comes from a content id or a fixed name.
 
 The root `.wrq.toml` declares `clippy`, `test` and `gate` as container jobs, all using
 `docker.compose/clippy.yml` and the shared tools volume. `wrq run gate` runs what `just ci gate` runs under
-wrq's queue; `just ci` uses these jobs when a coordinator answers (see "As wrq jobs").
+wrq's queue; `just ci` uses these jobs when a manager answers (see "As wrq jobs").
 `wrq run test -- 'test(name)'` appends the nextest filterset after `-E` (it is required: `all` selects every test).
 The jobs' `volumes` are the two shared caches, which wrq creates when missing. Their output keeps the step markers below.
 
@@ -118,15 +118,15 @@ The jobs' `volumes` are the two shared caches, which wrq creates when missing. T
 
 | `WRQ_CI_VIA` | Behaviour |
 | --- | --- |
-| `auto` (default) | wrq when `wrq version` runs (the client is built into `tmp/wrq` when there is none) and `wrq ls` succeeds within `WRQ_CI_PROBE_SECS`; otherwise **nothing runs**: connection failures and timeouts are retried once, then exit 69; a timeout names the probe, its limit and elapsed time rather than claiming the coordinator is down. A coordinator that answers with another protocol (`wrq ls` exits 64 with `protocol mismatch`) is not "not answering": exit 64 and "wrq answers on <context> but speaks another protocol: <the client's message>; redeploy the runner from this checkout (`just runner-deploy`) or use a client of the runner's protocol (`WRQ_BIN`), which `wrq self-update` fetches from the runner (`WRQ_CI_SELF_UPDATE=1` runs it here)"; any other failure of the probe prints the command's own output and its exit code |
+| `auto` (default) | wrq when `wrq version` runs (the client is built into `tmp/wrq` when there is none) and `wrq ls` succeeds within `WRQ_CI_PROBE_SECS`; otherwise **nothing runs**: connection failures and timeouts are retried once, then exit 69; a timeout names the probe, its limit and elapsed time rather than claiming the manager is down. A manager that answers with another protocol (`wrq ls` exits 64 with `protocol mismatch`) is not "not answering": exit 64 and "wrq answers on <context> but speaks another protocol: <the client's message>; redeploy the runner from this checkout (`just runner-deploy`) or use a client of the runner's protocol (`WRQ_BIN`), which `wrq self-update` fetches from the runner (`WRQ_CI_SELF_UPDATE=1` runs it here)"; any other failure of the probe prints the command's own output and its exit code |
 | `script` | refused for gate, test and clippy with exit 64 |
-| `wrq` | always `wrq run`; a missing client is an error, and a coordinator that is down fails the run (`wrq` waits out its own reconnect grace, `WRQ_RECONNECT_SECS`, 600 s by default, first), so a broken wrq is seen |
+| `wrq` | always `wrq run`; a missing client is an error, and a manager that is down fails the run (`wrq` waits out its own reconnect grace, `WRQ_RECONNECT_SECS`, 600 s by default, first), so a broken wrq is seen |
 
-**CI never bypasses the queue.** With the coordinator down, `auto` has no fallback. `image` and `pins` still use `ci-run.sh`; it refuses direct gate, test and clippy requests. `tmp/ci-<recipe>.log` holds the whole output, the
+**CI never bypasses the queue.** With the manager down, `auto` has no fallback. `image` and `pins` still use `ci-run.sh`; it refuses direct gate, test and clippy requests. `tmp/ci-<recipe>.log` holds the whole output, the
 terminal shows the same step report, and the exit code is the recipe's; the `wrq:` progress lines are in the log only, and an
 interrupt cancels the wrq job (exit 130, as `wrq run` does).
 
-The job file decides the CPUs, memory and timeout (4 CPUs, 8 GiB, 30m, 45m and 1h); admission is wrq's ledger. `WRQ_CI_CPUS`, `WRQ_CI_MEMORY` and `WRQ_CI_CPUSET` apply to image builds, not these jobs. `wrq` reaches the coordinator
+The job file decides the CPUs, memory and timeout (4 CPUs, 8 GiB, 30m, 45m and 1h); admission is wrq's ledger. `WRQ_CI_CPUS`, `WRQ_CI_MEMORY` and `WRQ_CI_CPUSET` apply to image builds, not these jobs. `wrq` reaches the manager
 through the runner container on a Docker context: `WRQ_CONTEXT`, else `WRQ_CI_DOCKER_CONTEXT` (deprecated), else the `context` of `~/.config/wrq/config.toml` (`wrq config show`, default `pve`). The client's container is
 `WRQ_RUNNER_CONTAINER`, else the file's `runner` (default `wrq-runner`); the recipes below do not read the file's `runner`, only the variable; `just runner-up`, `runner-down` and `runner-image` take the same variable for the name
 they create (`WRQ_RUNNER_NAME` still works when it is unset), so a second runner on one Docker host is
@@ -141,7 +141,7 @@ Applying a changed mount needs a unit restart; use [`just runner-restart`](../do
 on the Podman host for a running unit. It holds admission and refuses active Forgejo one-jobs.
 `runner-deploy` only switches the executable and cannot change mounts. Generating the unit requires Python 3.11 or newer.
 
-`just runner-up` publishes the wrq page (the coordinator's port 8080) through Traefik only when `WRQ_RUNNER_HOST_NAME` is set,
+`just runner-up` publishes the wrq page (the manager's port 8080) through Traefik only when `WRQ_RUNNER_HOST_NAME` is set,
 e.g. `wrq.pve.local`: the container then joins the network `WRQ_RUNNER_NETWORK` (default `exposed`) and carries the Traefik labels
 for an https router and an http-to-https redirect. The router name `WRQ_RUNNER_ROUTER` (default `wrq`) must be unique per runner.
 The DNS record for the host name and the shared network must already exist; see [the operator guide](../docs/pve-operator.md#expose-the-page).
@@ -262,7 +262,7 @@ keeps the scripts to this):
 | `just/scripts/dev.sh` (`just dev`, `just shots`) | its fixture server and browser containers and images | `wrq.dev.run=<run>` |
 | `just runner-down` | the runner's container, when no unit manages it (its state and config volumes stay) | `wrq.runner=<container name>` |
 | image builds (`just/scripts/runner.sh image`, `model-check-image.sh`) | their intermediate images | `wrq.runner.build`, `wrq.model-check.build` |
-| Docker-backed test fixtures (`wrq-runner/tests/support/scratch.rs`, `wrq-cli/tests/support/owned.rs`, `wrq-coordinator/src/docker_fixture_tests.rs`) | the objects their own runner made on the test's unique host | `wrq.runner=<the test's runner id>` and `wrq.host`, plus `wrq.job` for a kill; a test's own build marker for its image |
+| Docker-backed test fixtures (`wrq-runner/tests/support/scratch.rs`, `wrq-cli/tests/support/owned.rs`, `wrq-manager/src/docker_fixture_tests.rs`) | the objects their own runner made on the test's unique host | `wrq.runner=<the test's runner id>` and `wrq.host`, plus `wrq.job` for a kill; a test's own build marker for its image |
 | `just docker-clean` | old, unused containers, networks and volumes | `wrq.managed=true` and `wrq.created` |
 
 An attempt started before `wrq.runner` existed leaves its objects to `just docker-clean`.

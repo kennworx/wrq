@@ -28,8 +28,8 @@ fn install_stop_signals() -> anyhow::Result<Arc<AtomicBool>> {
 fn main() -> anyhow::Result<()> {
     let (root, address) = parse_args()?;
     let stop = install_stop_signals()?;
-    let coordinator = wrq_coordinator::fixtures::preview(&root)?;
-    wrq_coordinator::fixture_server::serve(coordinator, &root, &address, &stop, |address| {
+    let manager = wrq_manager::fixtures::preview(&root)?;
+    wrq_manager::fixture_server::serve(manager, &root, &address, &stop, |address| {
         println!("{address}");
     })
 }

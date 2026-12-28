@@ -55,7 +55,7 @@ fn call_bound_accepts_the_previous_thirty_second_override() {
 
 #[test]
 fn request_deadlines_preserve_slow_calls_and_keep_http_lists_short() {
-    use wrq_coordinator::Request;
+    use wrq_manager::Request;
 
     std::env::remove_var("WRQ_CALL_SECS");
     for verb in ["submit", "submit-from"] {

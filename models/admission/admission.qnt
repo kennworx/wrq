@@ -591,7 +591,7 @@ module admission {
   val inv_unreached_exclusive_start = not(members(exclusiveRoute).exists(j => job(j).memory > s.memory.poolCap))
 }
 
-// One local coordinator and one tests-pool slot. The ready waiter needs the
+// One local manager and one tests-pool slot. The ready waiter needs the
 // whole slot. A runner exit is not the same event as durable settlement.
 module admission_service {
   type ServiceView = { running: Set[int], captured: int }

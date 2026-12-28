@@ -139,7 +139,7 @@ keeps the exit-code contract and prints queued `wrq:` lines every 10 seconds; no
 waits for, cancels or re-prioritises a job, or holds the queue. A write tool needs the owner's word,
 because wrq cannot enforce against bypassing the queue.
 
-It is a client of the coordinator's [HTTP API](../wrq-coordinator/API.md), `GET` only, at the address
+It is a client of the coordinator's [HTTP API](../wrq-manager/API.md), `GET` only, at the address
 in `WRQ_URL` (the one the page is served on, such as `https://wrq.pve.local`, or `http://pve:8080` on the
 coordinator's own port). It needs no token and opens no port. Without `WRQ_URL`, or with an address that
 is not http or https, it exits 64 and says so on stderr.

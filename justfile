@@ -18,7 +18,7 @@ runner-image tag:
 runner-image-smoke:
     @bash just/scripts/runner-image-smoke.sh
 
-# Switch the runner to a build of HEAD without stopping jobs. Verify CPU before and after (docs/pve-operator.md#verify-coordinator-cpu-after-a-deploy).
+# Switch the runner to a build of HEAD without stopping jobs. Verify CPU before and after (docs/pve-operator.md#verify-manager-cpu-after-a-deploy).
 [positional-arguments]
 runner-deploy *args:
     bash just/scripts/runner.sh deploy "$@"
@@ -26,7 +26,7 @@ runner-deploy *args:
 runner-up:
     bash just/scripts/runner.sh up
 
-# Restart the local Quadlet with admission held; for a pool pass its coordinator context and container.
+# Restart the local Quadlet with admission held; for a pool pass its manager context and container.
 [positional-arguments]
 runner-restart *args:
     bash just/scripts/runner.sh restart "$@"
@@ -357,7 +357,7 @@ architecture mode="":
     rm -rf tmp/architecture && mkdir -p tmp/architecture
     "${likec4_cmd[@]}" gen mermaid --no-use-dot architecture -o tmp/architecture
     page="mdbook/reference/architecture.md"
-    for view in index containers networking coordinator runner; do
+    for view in index containers networking manager runner; do
         mmd="tmp/architecture/${view}.mmd"
         if [ ! -f "$mmd" ]; then
             echo "architecture: missing generated $mmd" >&2

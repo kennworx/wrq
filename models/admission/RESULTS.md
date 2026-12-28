@@ -151,10 +151,10 @@ The first five states are common to the two counterexamples. The clock units
 are synthetic (P=1, B=2); the trace does not explain what caused the pause on
 pve or predict its duration.
 
-| State | Time | Runner, coordinator and published view |
+| State | Time | Runner, manager and published view |
 | ---: | ---: | --- |
 | 1 | 0 | Incumbent runs and holds the whole slot. Waiter is image-ready. |
-| 2 | 0 | Incumbent exits at the runner; the coordinator has not settled it. |
+| 2 | 0 | Incumbent exits at the runner; the manager has not settled it. |
 | 3–4 | 1–2 | Nominal scans can be missed. Both the live ledger and the list still show the incumbent as Running. |
 | 5 | 3 | Published list still shows Running, past B from exit. `inv_running_listing` fails. |
 | 6 (deadline run) | 4 | No grant, past P+B from the physical release. `inv_service_deadline` fails. |
@@ -165,7 +165,7 @@ models a stalled service pass, not time from admission to launch. See the
 [queued directed run](https://wrq.pve.local/api/jobs/a8e946fc07a24e6aa0f3dadf849e853e/log/raw)
 adds both outcomes of `admit_ready`: at time 3 the live
 ledger still holds the slot, so a scan refuses; after settlement at time 4 a
-scan grants. In a second trace the coordinator settles at time 1, then stalls
+scan grants. In a second trace the manager settles at time 1, then stalls
 until time 4. It grants on the free **live** ledger while the list is three
 units old and has not published the grant. These are witnesses for the passing
 live-input check, not a promise that the live ledger or load sample is current
@@ -192,7 +192,7 @@ The failure is after entry, not a failure of `lent_kind_fits` at entry or an
 exclusive-ID overlap. This shows what the ledger requests on a known hybrid
 layout, not that Docker applied it or that the layout was present on pve.
  measured 191% of one CPU
-for the coordinator, over 30 s; it is not a parameter or a result of this model.
+for the manager, over 30 s; it is not a parameter or a result of this model.
 
 ## Queue results
 

@@ -56,7 +56,7 @@ reuse Gitea's ordering assumptions, daemon log format or withdrawal protocol.
    job. The isolated bootstrap must keep that argument out of container metadata
    and other jobs' process views. Reuse the filtered CI
    Docker socket, quotas, scoped volumes, network and owned-object cleanup;
-   no raw host Docker socket, privileged escape, or coordinator credentials
+   no raw host Docker socket, privileged escape, or manager credentials
    in the runner or its workflow containers. Enforce the retained grant on the
    runner and its job containers from first start. Treat the JIT configuration
    as a secret: deliver it only to the isolated bootstrap through a transient
@@ -67,7 +67,7 @@ reuse Gitea's ordering assumptions, daemon log format or withdrawal protocol.
 ```mermaid
 sequenceDiagram
     participant G as GitHub Actions
-    participant C as Coordinator / named forge
+    participant C as Manager / named forge
     participant L as Host ledger
     participant R as Isolated JIT runner (NEW)
     C->>G: Discover queued runs and exact-attempt jobs
@@ -100,7 +100,7 @@ Take the group ID from the owner-approved scope, not a guessed default. Use the
 corresponding GET and DELETE by numeric runner ID from the same
 [runner REST documentation][runners]. Org launch is not part of the first rollout:
 it would also need an inventory and policy covering every repository/workflow
-that can use the group, not just the repositories this coordinator polls.
+that can use the group, not just the repositories this manager polls.
 
 Prefer an App installed only where needed. The owner provides the repository,
 visibility, runner group and routing controls, and either an approved installation
@@ -108,7 +108,7 @@ with its App and installation IDs and protected key file, or an admin's approved
 PAT through a protected token file. Give the App or fine-grained PAT **Actions:
 read** for private workflow run/job reads ([runs][runs], [jobs][jobs]); registration
 permission alone is not the poll permission. [Installation tokens][app] are
-minted on the coordinator and expire after one hour. The documented App support
+minted on the manager and expire after one hour. The documented App support
 is explicit; proving it on the owner's target is not the same as assuming that
 installation and organization policy permit it. Prefer the fine-grained PAT over
 a classic PAT if a PAT is needed. Organization access, Actions enablement,
@@ -117,7 +117,7 @@ They are not a substitute for the wrq accept list or the routing prerequisite.
 
 The named reference is the chosen `[forges.<name>]` table's absolute `token_file`,
 or its `app_key_file` with `app_id` and `installation_id`. Resolve it only on the
-coordinator in production; use a coordinator-readable mode-0600 file and retain
+manager in production; use a manager-readable mode-0600 file and retain
 only the reference and a non-secret credential generation in reconciliation
 state. Don't publish the PAT, App key, installation token or JIT configuration
 in a ticket, fixture, trace, log, job record or API response from wrq. Rotation

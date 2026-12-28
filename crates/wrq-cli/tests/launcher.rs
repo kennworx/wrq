@@ -140,7 +140,7 @@ fn a_schema_incompatible_good_version_does_not_replace_the_current_version() {
         r#"{"good":["1.0.0"],"failing":"2.0.0","count":2}"#,
     )
     .unwrap();
-    let schema = wrq_coordinator::LEDGER_SCHEMA;
+    let schema = wrq_manager::LEDGER_SCHEMA;
     for (name, version_schema) in [("1.0.0", schema - 1), ("2.0.0", schema)] {
         fs::write(
             root.join("versions").join(name).join("manifest.toml"),
@@ -188,16 +188,16 @@ fn launcher_settles_manual_rollback_only_after_predecessor_readiness() {
     ] {
         let dir = tempfile::tempdir_in("../../tmp").unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let db = wrq_coordinator::SqliteStore::open(&root.join("state.sqlite")).unwrap();
-        let schema = wrq_coordinator::LEDGER_SCHEMA;
+        let db = wrq_manager::SqliteStore::open(&root.join("state.sqlite")).unwrap();
+        let schema = wrq_manager::LEDGER_SCHEMA;
         rusqlite::Connection::open(root.join("state.sqlite"))
             .unwrap()
             .pragma_update(None, "user_version", schema)
             .unwrap();
-        db.record_runner_version(&wrq_coordinator::VersionRecord {
+        db.record_runner_version(&wrq_manager::VersionRecord {
             version: SOURCE.into(),
             replaces: Some(TARGET.into()),
-            applied_outcome: wrq_coordinator::AppliedOutcome::Applied,
+            applied_outcome: wrq_manager::AppliedOutcome::Applied,
             ..Default::default()
         })
         .unwrap();
@@ -276,7 +276,7 @@ done
                 format!(
                     "version='{name}'\nprotocol={}\nledger_schema={}\n",
                     wrq_core::PROTOCOL_VERSION,
-                    wrq_coordinator::LEDGER_SCHEMA
+                    wrq_manager::LEDGER_SCHEMA
                 ),
             )
             .unwrap();
@@ -323,7 +323,7 @@ done
                 while !(if handover {
                     root.join("next-serving").exists()
                 } else {
-                    wrq_coordinator::Startup::read(&root).is_some_and(|report| {
+                    wrq_manager::Startup::read(&root).is_some_and(|report| {
                         report.version == SOURCE && report.step == "service up"
                     })
                 }) {
@@ -353,12 +353,12 @@ done
         let record = db.runner_version(SOURCE).unwrap().unwrap();
         if healthy {
             assert!(
-                matches!(record.applied_outcome, wrq_coordinator::AppliedOutcome::RolledBack(reason) if reason.contains("requested by operator"))
+                matches!(record.applied_outcome, wrq_manager::AppliedOutcome::RolledBack(reason) if reason.contains("requested by operator"))
             );
         } else {
             assert!(matches!(
                 record.applied_outcome,
-                wrq_coordinator::AppliedOutcome::Applied
+                wrq_manager::AppliedOutcome::Applied
             ));
             assert!(record.apply_failure.unwrap().contains(if interrupted {
                 assert!(!root.join("handover.json").exists());
@@ -516,7 +516,7 @@ fn marker_write_failure_skips_a_legacy_volume_fallback() {
     let root = dir.path();
     let db = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
     let protocol = wrq_core::PROTOCOL_VERSION;
-    let schema = wrq_coordinator::LEDGER_SCHEMA;
+    let schema = wrq_manager::LEDGER_SCHEMA;
     db.pragma_update(None, "user_version", schema).unwrap();
     for (name, version_schema) in [("1.0.0", schema), ("2.0.0", schema + 1)] {
         version(root, name, protocol, "ready; echo volume candidate started");

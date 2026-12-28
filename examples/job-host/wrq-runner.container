@@ -16,7 +16,7 @@ StartLimitIntervalSec=0
 ContainerName=wrq-runner
 Image=ghcr.io/martynovs/wrq:latest
 Entrypoint=wrqd
-# Replace 192.0.2.10:9443 with the coordinator's IP:port (`--manager` requires an IP address).
+# Replace 192.0.2.10:9443 with the manager's IP:port (`--manager` requires an IP address).
 Exec=runner --config /etc/wrq/host.toml --host job-host --manager 192.0.2.10:9443 --auth-token-file /run/secrets/wrq-runner-token
 Environment=DOCKER_HOST=unix:///var/run/docker.sock
 Environment=WRQ_ROOT=/var/lib/wrq

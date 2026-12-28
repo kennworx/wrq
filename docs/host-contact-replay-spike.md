@@ -10,7 +10,7 @@ Use model-based tests for pure state machines where the order of events changes 
 
 A 41-line Quint model used absolute deadlines from the last answer: silence at 30 s, down another 120 s later, and lost grace at 600 s after silence. One deterministic simulation (initial state plus 11 inputs) covered the silence boundary, return from silent, a late tick emitting silent then down in one step, return from down on the grace deadline before an expiry tick, expiry on a tick at the exact deadline, and a return after expiry that did not revive the job.
 
-Both paths fed the model's `(answered, now_ms)` inputs through the real `HostContact::step` and `job_contact` exported by `wrq-core`. The same Rust helper projected the host state, silence timestamp, ordered host changes, job contact state and job action for comparison at each frame. This models the pure functions as composed for the spike, not coordinator polling, settlement I/O, non-default policies, backward time or saturating arithmetic. It is not exhaustive verification.
+Both paths fed the model's `(answered, now_ms)` inputs through the real `HostContact::step` and `job_contact` exported by `wrq-core`. The same Rust helper projected the host state, silence timestamp, ordered host changes, job contact state and job action for comparison at each frame. This models the pure functions as composed for the spike, not manager polling, settlement I/O, non-default policies, backward time or saturating arithmetic. It is not exhaustive verification.
 
 | Path | Code specific to the path (in addition to the shared Rust helper) | Nextest time per test |
 | --- | --- | --- |

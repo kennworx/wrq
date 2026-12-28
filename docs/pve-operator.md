@@ -73,7 +73,7 @@ keep it closed and unavailable for new activity until the checks and cleanup are
 
 ## Host config
 
-`WRQ_HTTP_LOG_CACHE_MAX_AGE_SECS` sets the pool coordinator's HTTP log snapshot cache maximum age since last access (default 604800 seconds; zero or invalid values use the default). Set it in a persistent [Quadlet drop-in](#how-the-runner-comes-back-after-a-host-restart), not by exporting it before `just runner-up`.
+`WRQ_HTTP_LOG_CACHE_MAX_AGE_SECS` sets the pool manager's HTTP log snapshot cache maximum age since last access (default 604800 seconds; zero or invalid values use the default). Set it in a persistent [Quadlet drop-in](#how-the-runner-comes-back-after-a-host-restart), not by exporting it before `just runner-up`.
 
 Copy [examples/mgr-host/host.toml](../examples/mgr-host/host.toml) to a local file and set
 `WRQ_RUNNER_CONFIG` to its path when starting the runner. The checked-in example is pre-cut:
@@ -107,7 +107,7 @@ The combined service and standalone runner record configured images after becomi
 
 The **host image report** in `wrq status`, `wrq version --runner`, and the Hosts page shows distinct images (including untagged ones), how many are wrq-labelled, their estimated summed size (shared layers can count more than once), and when the last reported sweep started and how many images it removed. Set top-level `image_count_warn` (default `300`) and restart or switch the runner; a count strictly above it warns without blocking jobs. The report lists counts by keep reason and the remaining images without repository tags separately. The runner warns after three consecutive completed sweeps above the limit without a confirmed removal. These are sweep-time figures, not a live disk measurement; no report is available before the first inventory, and a failed inventory leaves the previous report in place.
 
-The **image sweep** runs after readiness on deploy and every `image_sweep_interval` (default `10m`). It tries non-forced removal by ID of unused managed dangling images whose exact ID is recorded by a local ended attempt, and runner-scoped prepared Compose images older than `image_prepared_min_age` (default `3h`). A build's job label only locates the attempt record; an inherited label cannot prove that wrq built the image. The scheduled sweep needs the runner's own content-keyed build tag before it can remove a tagged job image; inherited labels do not establish tag ownership. It defers shared tagged images when queued build keys are unresolved or unavailable. One-time job image cleanup still uses `image_job_min_age` for ordinary tagged job images (default `1h`). On the combined service, a plain `wrq reload` applies these top-level positive durations at the next sweep check: the new interval is measured from the last pass's start, and a pass already running keeps its age floors. A runner without a coordinator reads them at startup. See the [fallback config warning](#fallback-compatible-host-config). The sweep leaves unlabelled images alone. It protects the IDs behind exact configured and current references, queued build keys, active claims and container use; a component label or a tag pattern is not a pin. For runner images owned by this host and runner container, it keeps the running version and the previous two, plus newer versions, launcher and rollback protection, and builds still present in the state volume. Volume directories follow the existing daily retention rule. The launcher logs its selection and passes `WRQ_LAUNCHER_VERSION` to the service; if an old launcher omits it, retention logs the skip. Regenerate the unit and restart it with an updated launcher image to enable this on an older installation. Obsolete single-tag images are re-inspected and removed by ID without force. The scheduled sweep holds the alias guard only while creating a per-image removal reservation, never while reading the engine inventory or waiting for deletion. wrq alias lookups and publications reject an ID under that reservation. The sweep logs the count and total inspected size of obsolete multi-tag runner images and keeps them because the engine cannot untag conditionally by ID.
+The **image sweep** runs after readiness on deploy and every `image_sweep_interval` (default `10m`). It tries non-forced removal by ID of unused managed dangling images whose exact ID is recorded by a local ended attempt, and runner-scoped prepared Compose images older than `image_prepared_min_age` (default `3h`). A build's job label only locates the attempt record; an inherited label cannot prove that wrq built the image. The scheduled sweep needs the runner's own content-keyed build tag before it can remove a tagged job image; inherited labels do not establish tag ownership. It defers shared tagged images when queued build keys are unresolved or unavailable. One-time job image cleanup still uses `image_job_min_age` for ordinary tagged job images (default `1h`). On the combined service, a plain `wrq reload` applies these top-level positive durations at the next sweep check: the new interval is measured from the last pass's start, and a pass already running keeps its age floors. A runner without a manager reads them at startup. See the [fallback config warning](#fallback-compatible-host-config). The sweep leaves unlabelled images alone. It protects the IDs behind exact configured and current references, queued build keys, active claims and container use; a component label or a tag pattern is not a pin. For runner images owned by this host and runner container, it keeps the running version and the previous two, plus newer versions, launcher and rollback protection, and builds still present in the state volume. Volume directories follow the existing daily retention rule. The launcher logs its selection and passes `WRQ_LAUNCHER_VERSION` to the service; if an old launcher omits it, retention logs the skip. Regenerate the unit and restart it with an updated launcher image to enable this on an older installation. Obsolete single-tag images are re-inspected and removed by ID without force. The scheduled sweep holds the alias guard only while creating a per-image removal reservation, never while reading the engine inventory or waiting for deletion. wrq alias lookups and publications reject an ID under that reservation. The sweep logs the count and total inspected size of obsolete multi-tag runner images and keeps them because the engine cannot untag conditionally by ID.
 
 Each scheduled pass makes up to 128 removal attempts and stops starting them after ten seconds in the removal phase. Inventory and an in-flight engine call keep their own deadlines. The next pass starts after the last attempted ID and wraps at the end, so a permanently refused prefix does not starve later IDs. The cursor resets when the runner restarts. The sweep rechecks the time limit after persisting each reservation so a slow write cannot start a new removal attempt after the window. Unused managed dangling IDs that lack trusted proof are kept and reported as `unverified provenance`. The [one-time cleanup preview and operator-acknowledged apply](#preview-and-clean-up-job-images) still protects images whose `wrq.component` is `ci-image`, even when they inherited that label and have no tag. It does not clear that legacy backlog; safe cleanup remains outstanding in. Prepared-build provenance is tracked in.
 
@@ -224,10 +224,10 @@ To configure the fence, first stop intake and finish all Compose and Forgejo job
 Provision one persistent local directory and bind-mount the same directory into every wrq
 service using that engine; set `WRQ_IMAGE_FENCE_DIR` to its absolute in-container path. Keep it
 separate from job mounts and private state volumes. Do not mix participating and
-non-participating coordinators or replace a mount with a pending request. Direct Docker and
+non-participating managers or replace a mount with a pending request. Direct Docker and
 other tenants do not participate in this protocol.
 
-For pool apply, configure the mount on the coordinator and participating runners after
+For pool apply, configure the mount on the manager and participating runners after
 stopping opaque intake and draining those jobs, including in-flight starts. Use a separate
 persistent directory per engine. A configured pool reserves every eligible engine before
 accepting opaque Compose intake, and the pinned engine before accepting Forgejo intake.
@@ -250,7 +250,7 @@ writers too; if you cannot establish quiescence, do not clear. Then run
 `wrq images prune --host <name> --clear-intake <full-record-name>`. For `pool-*`, select the
 runner that owns the record. The command refuses detected in-flight work or running jobs that
 could name the versions, and keeps a timestamped clearance record. It deletes no images. The
-closed pool epoch rejects delayed work, and the coordinator retires its binding on the next
+closed pool epoch rejects delayed work, and the manager retires its binding on the next
 successful release reply. If the clearance reply is lost, the outcome is unknown: check the
 record on the selected engine before retrying or resuming intake. `--clear-fence` still clears only prune batches (`batch-*`).
 
@@ -280,7 +280,7 @@ unavailable.
 
 For a pool, add `--host <name>` to the dry run or preview command when there is more than one
 host; a single host is selected automatically. Inventory and the managed plan come from that host's
-runner, not the coordinator's engine. The preview records its host, and `--yes --from-preview`
+runner, not the manager's engine. The preview records its host, and `--yes --from-preview`
 routes only to that host; an explicitly supplied `--host` must match it. The runner verifies its
 own host before removing anything, so a remapped endpoint is refused. Unknown hosts are refused
 with the available names. Older runners without the necessary operations report `unsupported`.
@@ -607,7 +607,7 @@ The new runner requests `retire`, which an old helper refuses without touching t
 no fallback to `remove`. Saved markers stay pending until the updated helper acknowledges them;
 placement-lease settlement also waits if the old helper is still installed.
 
-After Docker cleanup, the coordinator frees an ordinary attempt's CPU and memory grant. The runner
+After Docker cleanup, the manager frees an ordinary attempt's CPU and memory grant. The runner
 keeps the slice marker and retries quota removal independently, with a delay of 1 to 60 seconds.
 The helper signals an owned slice's lingering `conmon` only if the local Podman store confirms its
 container no longer exists. It never signals unknown processes or the conmon of an existing container,
@@ -799,7 +799,7 @@ What carries which labels, so a Docker UI (`docker ps`, arcane) says what each o
 
 | Object | Labels |
 | --- | --- |
-| Runner image and runner container | `org.opencontainers.image.title` (`wrq runner`), `.description` (`wrq coordinator and runner for <host>`), `.source` (`https://git.pve.local/sergey/wrq`, replacing the Rust base image's), `.revision` (the build's full commit), `.version` (the image tag), `.created` (RFC 3339); `wrq.host` (`WRQ_RUNNER_HOST`, default `pve`), so `docker ps --filter label=wrq.host=pve` lists them; and the bookkeeping `wrq.managed`, `wrq.component`, `wrq.runner`, `wrq.created` and, on the image, `wrq.pin` |
+| Runner image and runner container | `org.opencontainers.image.title` (`wrq runner`), `.description` (`wrq manager and runner for <host>`), `.source` (`https://git.pve.local/sergey/wrq`, replacing the Rust base image's), `.revision` (the build's full commit), `.version` (the image tag), `.created` (RFC 3339); `wrq.host` (`WRQ_RUNNER_HOST`, default `pve`), so `docker ps --filter label=wrq.host=pve` lists them; and the bookkeeping `wrq.managed`, `wrq.component`, `wrq.runner`, `wrq.created` and, on the image, `wrq.pin` |
 | Job container | `wrq.job` (the full job id), `wrq.kind` (`container`, `tla`, `quint`), `wrq.name` (the job's name), `wrq.source` (the project name), `wrq.host`, `wrq.runner` and the bookkeeping labels |
 | Job network and volume | `wrq.job`, `wrq.host`, `wrq.runner` and the bookkeeping labels |
 
@@ -869,16 +869,16 @@ the page shows a notice, and no job is admitted until it is done. A command that
 container is restarting) retries for `WRQ_RECONNECT_SECS` (default 600 s) and exits 69 only then, saying
 `gave up after waiting N s`. Ordinary calls are bounded by `WRQ_CALL_SECS` (default 10 s);
 the last call can extend beyond the reconnect window. A foreground `wrq run` job is cancelled if its lease is not
-renewed before the coordinator's lease grace expires. The service uses the larger of its configured
+renewed before the manager's lease grace expires. The service uses the larger of its configured
 `WRQ_RECONNECT_SECS` (default 660 s) and the window a new client declares, which includes time for
-the submit reply, follow calls and polling around the reconnect window. The coordinator rejects a client-declared
+the submit reply, follow calls and polling around the reconnect window. The manager rejects a client-declared
 window over 3,600 seconds or a window on a submission without a foreground lease. Older clients
 use just the service's setting. `grace_left_secs`
 in job status instead describes the host lost-contact grace, not the foreground lease.
 
 ### Check the runner's update branch
 
-Add `[update]` to the combined coordinator and runner's host config to enable scheduled checks:
+Add `[update]` to the combined manager and runner's host config to enable scheduled checks:
 
 ```toml
 [update]
@@ -889,8 +889,8 @@ gate_context = "gate/main" # default
 interval_secs = 600 # default
 ```
 
-The coordinator uses the same Forgejo metadata client and TLS trust as CI metadata lookup. Mount a
-mode-0600 token file on the coordinator with read-only repository access (`read:repository`);
+The manager uses the same Forgejo metadata client and TLS trust as CI metadata lookup. Mount a
+mode-0600 token file on the manager with read-only repository access (`read:repository`);
 this is not the runner registration or a build checkout credential. The read-only check runs off
 its queue loop and reports to the runner log. It does not build or apply anything.
 
@@ -1000,7 +1000,7 @@ A version that passes is switched to: the runner stops placing work, finishes it
 records the stop on each running job and saves the ledger, exactly as on SIGTERM, and then `exec`s the
 new binary in the same process, so the container does not stop. `wrq reload` can print
 `host config reloaded; switching to version <v>`, but the switch can cut its first call: `lost the
-coordinator, reconnecting` is normal, and a retry can answer only `host config reloaded` after the
+manager, reconnecting` is normal, and a retry can answer only `host config reloaded` after the
 switch. The new version starts as after a stop: it
 checks the running jobs against Docker in parallel (up to eight at once by default), adopting the
 containers that survived by their labels. `wrq status` says `recovering` and shows how many of the
@@ -1082,7 +1082,7 @@ restart command on pve. This is one deployment; do not roll out a watchdog witho
 <a id="restart-only-rollback-by-hand"></a>
 
 **Restart-only rollback by hand.** Do not run `just runner-deploy` from a pre-guard checkout against
-this runner: the old script can publish a boot-eligible version before the coordinator sees the
+this runner: the old script can publish a boot-eligible version before the manager sees the
 request. To return to such a build, first verify that it understands the committed ledger schema and
 host config. Build it as a separate image with `just runner-image <tag>`, then manually hold the
 queue and wait for `wrq queue status` to show it drained. Stop the runner unit and follow the
@@ -1187,8 +1187,8 @@ this policy accepts only pushes, even if a pull request event is listed.
 Labels and room on the host cannot override the refusal.
 
 A refused run remains in the diagnostic listing with the reason from the poll result. The
-coordinator does not yet poll or launch GitHub jobs; the launch path and live views will use
-this same decision when GitHub is bound to the coordinator. Repository visibility (public or
+manager does not yet poll or launch GitHub jobs; the launch path and live views will use
+this same decision when GitHub is bound to the manager. Repository visibility (public or
 private), approval for outside collaborators and the Actions fork-workflow setting remain the
 repository owner's settings; wrq does not set or enforce them.
 
@@ -1260,7 +1260,7 @@ For a schema raise selected at startup, the launcher requires a candidate advert
 `handover` and `working_ledger` in `version --check`. It checks space for two SQLite copies:
 a consistent, standalone snapshot at `backup-pre-schema-<n>/state.sqlite` (including committed
 WAL), and a separate working ledger. The candidate migrates and reconciles on the working
-ledger without accepting HTTP or coordinator socket requests. It closes the working ledger,
+ledger without accepting HTTP or manager socket requests. It closes the working ledger,
 then waits for the launcher to publish it. Requests can be served only after the candidate
 reopens `state.sqlite` and reports readiness. Schema-neutral starts still answer during recovery
 and do not take a pre-schema backup.
@@ -1310,7 +1310,7 @@ are not included. Before publishing the version it prints the running and candid
 the host's one-minute load average. A schema increase above the top-level host config setting
 `deploy_max_load` (default 20) is refused; a schema-neutral deploy is not refused for high load. This
 check does not take a backup or hold the queue. Before running the recipe, take the predecessor's
-reading for the [coordinator CPU comparison](#verify-coordinator-cpu-after-a-deploy).
+reading for the [manager CPU comparison](#verify-manager-cpu-after-a-deploy).
 
 Before publishing, deploy also checks for running or stopping Forgejo one-jobs with `wrq vm ls-active`,
 which excludes ledger history. The request deadline defaults to 5 seconds; set
@@ -1319,7 +1319,7 @@ An unavailable list refuses the deploy unless forced; there is no full ledger fa
 
 After building, deploy holds the queue while running or stopping jobs finish. `just runner-deploy --hold-limit MINUTES` overrides
 `WRQ_DEPLOY_HOLD_LIMIT_MINUTES` (default **30**, `0` unlimited); there is no `host.toml` key. `wrq queue status` shows the reason, age, limit and time left.
-At expiry, the coordinator releases admission without stopping any job. Deploy does not switch; both the deploy log and queue status say why. Retry, allow more time or use `--force`.
+At expiry, the manager releases admission without stopping any job. Deploy does not switch; both the deploy log and queue status say why. Retry, allow more time or use `--force`.
 
 ```mermaid
 flowchart TD
@@ -1379,7 +1379,7 @@ on `PATH`), jq and Python 3.11 or newer. It observes the runner, not just the re
 
 - `now running <v>`: the placed version reports `service up` and is not Recovering. Only this exits 0.
   Run `wrq self-update` on each Linux host that carries a client. Include the
-  [coordinator CPU comparison](#verify-coordinator-cpu-after-a-deploy) in the deploy report.
+  [manager CPU comparison](#verify-manager-cpu-after-a-deploy) in the deploy report.
 - `given up: <reason>; running <old>`: startup failed, reload was refused, progress stalled, or the
   deploy ran out of time without readiness or verified progress. If no service answers, the running version
   is reported as unconfirmed. A deploy observation deadline does not itself stop an in-flight switch.
@@ -1395,9 +1395,9 @@ and `versions/<v>/failed` or `bad` before retrying. If the predecessor or image 
 retry using the **restart-only** rule above, not `wrq reload`. The build's temporary image tag is removed
 at the end of live deploy; no running container is stopped.
 
-#### Verify coordinator CPU after a deploy
+#### Verify manager CPU after a deploy
 
-In every deploy report, `wrq-mgr` records the coordinator process CPU **before → after** the
+In every deploy report, `wrq-mgr` records the manager process CPU **before → after** the
 version switch. Take the baseline while the predecessor is still serving, and keep its
 build and reading with the deploy record. After the target reports `service up` and is no longer
 Recovering, take the same reading for the new build when the ten completed UTC minutes all
@@ -1405,7 +1405,7 @@ started after readiness. Do not extend a deploy hold for this reading. If readin
 the after reading as unavailable, not as a reading for the target.
 
 For each reading, take the full version from `wrq version --runner --long` (the `runner` line,
-without `runner` or the protocol). On the coordinator's Podman host, as the user who owns its
+without `runner` or the protocol). On the manager's Podman host, as the user who owns its
 state volume, set `build` to that version and run the read-only query below. `wrq-state` is the
 default volume name; substitute the deployed name if different.
 
@@ -1468,7 +1468,7 @@ request and one pending replacement across restarts. Trusted local submission ca
 CPUs and memory at `[build]` and runs without a timer. History keeps 200 rows without deleting
 version files.
 
-The fetch runs in the coordinator's runner container, using that container's DNS, network and
+The fetch runs in the manager's runner container, using that container's DNS, network and
 trusted CAs. It verifies the commit on the requested branch and gives the build container only
 a source archive, without `.git`. The four job arguments remain the credential-free HTTPS URL,
 branch, full commit and expected version. The Forgejo one-job's reach settings are not injected.
@@ -1521,13 +1521,13 @@ sets the deadline (default 120 seconds); leave it unset while an older binary th
 this key is eligible for rollback.
 
 If the deadline expires during ledger startup, wrq saves the failure outside SQLite and exits
-without execing the predecessor. A coordinator that understands the intent checks the committed
+without execing the predecessor. A manager that understands the intent checks the committed
 schema on restart. The updated launcher settles a failed apply before starting a predecessor
 that cannot read the intent. If migration committed, older versions cannot start. A live apply
 uses the pre-switch copy under `ledger-backups/`; it does not use the launcher's schema-raising
 startup snapshot in `backup-pre-schema-<n>`. To recover from a failed live apply after migration,
 stop the runner, restore the matching pre-switch ledger backup, and clear the failed marker only
-when ready to retry that version. Never restore over a running coordinator.
+when ready to retry that version. Never restore over a running manager.
 
 `build` checks the configured branch and queues a newer green head. To accept other gate evidence,
 set `allow_unverified: true`. To bootstrap a runner whose commit is unknown, also supply `commit`
@@ -1667,7 +1667,7 @@ Allow headroom in the reserve for the host, runner and short-lived old generatio
 The job view reports the sizes of the remaining engine files at teardown, not the bytes previously
 discarded by rotation.
 
-To override the pool coordinator's HTTP log cache age, create a Quadlet drop-in on pve as the
+To override the pool manager's HTTP log cache age, create a Quadlet drop-in on pve as the
 Podman account (replace `wrq-runner` if `WRQ_RUNNER_CONTAINER` names another unit). For example,
 this sets one day:
 
@@ -1777,7 +1777,7 @@ old Quint identity; a queued job or a kept checkpoint is not migrated by switchi
    switch. With the old runner and `wrq-quint:9` still in service, let old-pin Quint jobs finish.
    Resume paused or at-cap jobs on the old runner and let them finish there, too.
 2. Hold admission with `wrq queue hold --reason 'Quint pin cutover'`. Set `WRQ_URL` to the
-   coordinator's HTTP base URL. Use one unscoped status response for all worktrees and pool
+   manager's HTTP base URL. Use one unscoped status response for all worktrees and pool
    hosts. The response includes counts before clipping and full records for the jobs it
    returns. Compare the nonterminal count to those records: ended history may be omitted,
    but no nonterminal record may be missing. Do not paginate `wrq ls`: a job ending between
@@ -1787,12 +1787,12 @@ old Quint identity; a queued job or a kept checkpoint is not migrated by switchi
    (
      set -euo pipefail
      snapshot=$(curl --fail --silent --show-error --max-time 30 \
-       "${WRQ_URL:?set the coordinator URL}/api/v1/client/status")
+       "${WRQ_URL:?set the manager URL}/api/v1/client/status")
      jq -e --arg mode "${INVENTORY_MODE:-quint}" '
        if $mode != "quint" and $mode != "all" then
          error("INVENTORY_MODE must be quint or all")
        elif.queue_hold == null or.recovering != null then
-         error("coordinator must be holding admission and not recovering")
+         error("manager must be holding admission and not recovering")
        elif (.job_counts | type) != "object" or (.jobs | type) != "array" then
          error("missing status inventory or phase counts")
        else
@@ -1860,7 +1860,7 @@ are per host name, so a second one needs that argument changed by hand.
 
 ### Expose the page
 
-The coordinator serves the wrq page and `/api/...` on port 8080 (`WRQ_HTTP_ADDR`). `just runner-up` publishes it through
+The manager serves the wrq page and `/api/...` on port 8080 (`WRQ_HTTP_ADDR`). `just runner-up` publishes it through
 Traefik when `WRQ_RUNNER_HOST_NAME` is set; without it the runner joins no shared network and publishes nothing, so a
 second (test) runner never takes the name.
 
@@ -1881,7 +1881,7 @@ variables, then restart the unit); the labels are part of the unit, so a rewrite
 
 #### Opt in to the private replay backend
 
-In the coordinator container set `WRQ_REPLAY_HTTP_ADDR` to a private bind address, for example
+In the manager container set `WRQ_REPLAY_HTTP_ADDR` to a private bind address, for example
 `0.0.0.0:8081` inside the container. Do not publish that port. After checking the backend on the
 Traefik network, add a higher-priority rule on the same TLS host for ``Path(`/api/v1/client/replay`)``
 and ``(Method(`GET`) || Method(`HEAD`))`` only, forwarding to the private port over HTTP/1.1. Leave the existing
@@ -1943,7 +1943,7 @@ retry without releasing the hold. Do not run concurrent queue or unit maintenanc
 
 The command confirms the replacement runner is ready and the same hold is still in force.
 It never releases the hold, even if it refuses or cannot confirm readiness. After verifying the
-intended build and configuration on that runner, use `wrq queue release` against its coordinator.
+intended build and configuration on that runner, use `wrq queue release` against its manager.
 
 A direct `systemctl --user restart` or a crash bypasses the guard. For a planned restart, use
 `just runner-restart`; if it cannot confirm a non-expiring manual hold and an active-job list
@@ -2168,7 +2168,7 @@ as they arrive, and print no progress while running. Over HTTP, between replay c
 new output reset the interval, and retained output drains without a sleep. Use `wait`
 again to observe completed cleanup after cancellation. Usage errors are 64 and
 connection errors 69. For submission, reconnect, storage and retention details see
-the [coordinator notes](../crates/wrq-coordinator/README.md).
+the [manager notes](../crates/wrq-manager/README.md).
 
 ### Hold the queue before a restart or a deploy
 
@@ -2178,7 +2178,7 @@ this is an operator rule, not an enforced credential. See [job control ownership
 for the current worktree check, its limits and the refusal inventory.
 
 Before enabling Manager job control, read the [fallback-compatible host config warning](#fallback-compatible-host-config).
-Set the top-level `manager_credential_file` in the coordinator's host config to a runner-only, read-only secret (runner-owned, mode 0600, like the Forgejo token).
+Set the top-level `manager_credential_file` in the manager's host config to a runner-only, read-only secret (runner-owned, mode 0600, like the Forgejo token).
 Provision the same long random value in a private 0600 file on the Manager's client, outside all
 worktrees, and give the CLI only its path. Enabling this setting disables the page's cancel,
 pause and resume controls; use the [Manager CLI controls](job-control-ownership.md#manager-job-controls)
@@ -2189,8 +2189,8 @@ the Manager credential included; do not give such access to untrusted jobs.
 `wrq queue hold --reason "deploying 3f2a9c1"` stops the whole queue (every host of a pool, no host
 argument): no new job starts, the running jobs, and the frozen and paused ones, carry on, nothing is
 cancelled, the queued jobs keep their order, and a job submitted meanwhile is accepted and waits.
-The hold is in the coordinator's stored state, so it stays through a restart of a runner or of the
-coordinator, a runner that joins or comes back, and `wrq reload`. `wrq status` says on stderr
+The hold is in the manager's stored state, so it stays through a restart of a runner or of the
+manager, a runner that joins or comes back, and `wrq reload`. `wrq status` says on stderr
 `wrq: queue held since 14:02:11 UTC (3m ago): deploying 3f2a9c1`. Wait for the running jobs to
 finish, or cancel the ones that must not be waited for, then restart; `wrq queue release`
 lets the queue start jobs again, in order. Holding a held queue keeps the first hold, and releasing a
@@ -2221,8 +2221,8 @@ layouts between an image check and the start that uses it. The owner or Manager
 must do the following instead of switching runners with admissions open:
 
 1. Run `wrq queue hold --reason 'prepared Compose tag cutover'` against the
-   coordinator. Confirm the hold and that recovery has finished in `GET /api/status`
-   (`queue_hold` is present and `recovering` is null). Check the coordinator's
+   manager. Confirm the hold and that recovery has finished in `GET /api/status`
+   (`queue_hold` is present and `recovering` is null). Check the manager's
    **unfiltered `GET /api/jobs?all=1`** response: require a successful HTTP response
    with a valid JSON array and no `X-Wrq-Next-Before` header. Do not proceed if any
    row is `running`, `stopping`, or `frozen`. Pending starts appear as `running`
@@ -2233,11 +2233,11 @@ must do the following instead of switching runners with admissions open:
    first confirm on the affected runner that the start has settled.
 2. Keep the hold in place while switching the affected runners. Check the
    running version through each affected runner's own endpoint, not just the
-   coordinator's endpoint.
-3. Restart the coordinator process **after the last runner switch**, even if its
+   manager's endpoint.
+3. Restart the manager process **after the last runner switch**, even if its
    own version did not change. This discards in-memory image probes and readiness;
    restarting a remote runner alone does not. If another runner switches across
-   the tag change, restart the coordinator again before releasing the hold.
+   the tag change, restart the manager again before releasing the hold.
 4. Repeat the status and full job-list checks from step 1. Only then run
    `wrq queue release`. Queued Compose builds get a fresh image check on the
    selected runner before admission.
@@ -2246,7 +2246,7 @@ must do the following instead of switching runners with admissions open:
 
 An image build is never stopped by a timer. `wrq status` shows `no output for N` when a waiting
 build has been idle for at least a minute. Do **not** use ordinary HTTP status to select the stop
-target. Use the same explicit Docker context and coordinator container in both commands (and the
+target. Use the same explicit Docker context and manager container in both commands (and the
 same `--host HOST` on both when selecting a runner in a pool):
 
 ```sh
@@ -2259,7 +2259,7 @@ for that key, shared by all its requesters. A successful reply reports the accep
 write on the owned slice, verified emptiness and terminal engine rejection for that generation.
 A step may have exited before the write; the reply does not prove a process received a signal.
 It reports whether slice removal was confirmed. Stop does not delete images or logs. A lost reply
-from either the coordinator or the runner is not retried: a fresh request could stop a replacement generation.
+from either the manager or the runner is not retried: a fresh request could stop a replacement generation.
 
 #### Enable or roll back the canary
 
@@ -2307,17 +2307,17 @@ removes entries reports what it removed and estimated bytes freed. Link sharing 
 space recovered smaller.
 
 - **The attempt directory** holds the log and declared outputs. The combined service removes it
-  once the coordinator has confirmed the exact attempt ended and its job has been ended for at least
+  once the manager has confirmed the exact attempt ended and its job has been ended for at least
   `retention.attempts` (default 72 hours). All attempts of a queued, held, running, or paused job
   stay. Split runners skip directory pruning pending.
-  Directories that predate this change and have no coordinator record are not proof of an ended job.
+  Directories that predate this change and have no manager record are not proof of an ended job.
   After pruning, the job page keeps the result and reports the log expired; `wrq wait` (including
   `--replay` over HTTP) keeps the verdict and exit code, with an expiration notice instead of logs.
   Stats reads the ledger and metric store, not the attempt log.
 - **A TLA or Quint job's copied engine state** (`outputs/state/scratch`, `recover`, `emit`) is removed when
   its containers are cleaned up; maintenance (every three minutes and at startup) removes it from attempts that
   ended before that. Its engine log, facts and series files stay with the record.
-- **A job's input** (`archives/<hash>` and `archives/<hash>.tar.gz` on the coordinator, and a runner's own
+- **A job's input** (`archives/<hash>` and `archives/<hash>.tar.gz` on the manager, and a runner's own
   copy on its host) can be pruned once unreferenced and older than `retention.archives` (default
   72 hours, from modification time). Identical inputs share one copy. Queued, held and running jobs
   pin their inputs, as does a paused job that can resume. An ended job's content id does not pin
@@ -2338,10 +2338,10 @@ container (`docker --context pve exec wrq-runner du -sh /var/lib/wrq/attempts/ch
 
 The runner reports the free space of the filesystem that holds its attempt directories
 (`/var/lib/wrq/attempts`) and, when it can see it as a path, the one that holds the Docker root; on pve
-both are the `pve-podman` volume, so there is one entry. The coordinator asks every five seconds.
+both are the `pve-podman` volume, so there is one entry. The manager asks every five seconds.
 While a reported filesystem has less free space than its floor, the host admits **no new job**: a
 queued job waits `disk space` for that host (`wrq status` shows `waiting for disk space on pve`) and the
-coordinator places none on it, so a job goes to another host of the pool that has room. Running, frozen and
+manager places none on it, so a job goes to another host of the pool that has room. Running, frozen and
 paused jobs are never touched, and the host takes jobs again on the next report that shows room. A runner
 that sends no free space (an older one, or `df` failing) leaves the host unguarded.
 
@@ -2395,7 +2395,7 @@ for Quint, its emitted model (`state/emit`) into the container's writable layer,
 medium or big check that runs to its cap, and the floor above only keeps *new* jobs off a full disk
 . So each size has a **disk cap** in the host config, counted over
 those three directories together: **20 GiB for small, 60 GiB for medium, 150 GiB for big** in
-[examples/mgr-host/host.toml](../examples/mgr-host/host.toml) (proposed by the Coordinator on 2026-11-21 after the disk-full of
+[examples/mgr-host/host.toml](../examples/mgr-host/host.toml) (proposed by the Manager on 2026-11-21 after the disk-full of
 2026-11-17; the owner can change the numbers):
 
 ```toml
@@ -2437,5 +2437,5 @@ checker images above:
   its job sets `tlc_opts = ["-deadlock"]`, as the TLA kind does (8 of the 22 ruex Quint specs
   did in the acceptance run, before the option existed for Quint jobs; it was added by
 , merged the same day).
-- Submitting many large jobs at once keeps the coordinator busy for minutes; the client's calls
+- Submitting many large jobs at once keeps the manager busy for minutes; the client's calls
   can answer exit 69 meanwhile and recover.

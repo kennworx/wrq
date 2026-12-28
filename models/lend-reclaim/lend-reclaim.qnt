@@ -1,5 +1,5 @@
 // One host, limit mode, two CPUs per home, three pool jobs (including CI), and
-// one TLA or Quint job. Represents wrq-core's Ledger and wrq-coordinator's
+// one TLA or Quint job. Represents wrq-core's Ledger and wrq-manager's
 // lend_reclaim and overload_freeze. See README.md for the sampling, timing and
 // engine assumptions behind the checked admission, exclusion and progress bounds.
 module lend_reclaim {

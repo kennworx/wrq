@@ -22,7 +22,7 @@ toml = { workspace = true }
 rusqlite = { version = "0.38", features = ["backup", "bundled", "hooks"] }
 wrq-core = { path = "../wrq-core" }
 wrq-runner = { path = "../wrq-runner" }
-wrq-coordinator = { path = "../wrq-coordinator" }
+wrq-manager = { path = "../wrq-manager" }
 serde_json = "1"
 anyhow = "1"
 base64 = "0.22"

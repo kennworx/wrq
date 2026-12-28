@@ -200,7 +200,7 @@ fn update_waits_past_job_pass_and_reconnects_until_staged() {
 
 #[test]
 fn update_applies_only_after_staging() {
-    let refusal = wrq_coordinator::Response {
+    let refusal = wrq_manager::Response {
         code: 64,
         error: Some("cannot switch while image prune apply is in flight".into()),
         ..Default::default()

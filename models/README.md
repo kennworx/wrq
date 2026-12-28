@@ -60,7 +60,7 @@ counterexample. `just models` simulation and directed tests are separate.
 Time is recorded running time, not queue wait. `—` means a figure was unavailable,
 not zero. Job is the first 12 characters of the content id; unchanged inputs can
 reuse an ended job. Generation uses Node.js, `curl`, and wrq with a
-coordinator HTTP URL. It waits for the verdict; interrupting leaves the job on
+manager HTTP URL. It waits for the verdict; interrupting leaves the job on
 the queue. If a witness or an expected Quint violation has an expired log,
 only an intact, previously verified row for the same full job id is reused.
 
@@ -102,5 +102,5 @@ scratch and rejects stale fixtures without modifying the checkout. Nextest
 replays timestamps and events against the real
 `HostContact::step` and `job_contact`, checking the resulting contact states and
 ordered effects. Placement and final runner observations are modeled, not
-replayed in `wrq-core`; the coordinator restart test separately opens the real
+replayed in `wrq-core`; the manager restart test separately opens the real
 SQLite ledger. Run the replay with `cargo nextest run -p wrq-core host_contact_replays`.

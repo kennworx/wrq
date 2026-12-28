@@ -5,7 +5,7 @@
     reason = "fixture setup failures retain the failing call site"
 )]
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
-use wrq_coordinator::Response;
+use wrq_manager::Response;
 
 /// Run `wrq version --runner` against a runner that answers `reply`; the output and the request.
 fn ask(reply: &Response) -> (std::process::Output, serde_json::Value) {
@@ -219,7 +219,7 @@ fn status_runner_prints_what_the_runner_uses_of_its_own() {
         &["status", "--runner"],
         &Response {
             version: wrq_core::PROTOCOL_VERSION,
-            runner_usage: Some(wrq_coordinator::OwnUsage {
+            runner_usage: Some(wrq_manager::OwnUsage {
                 rss_bytes: 53556 * 1024,
                 cpu_millis: 6_960_000,
                 running_ms: (3 * 3600 + 12 * 60) * 1000,

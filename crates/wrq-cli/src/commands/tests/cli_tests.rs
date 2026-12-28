@@ -23,13 +23,13 @@ impl Write for Broken {
 #[test]
 fn version_does_not_load_the_system_trust_store() {
     assert_eq!(
-        wrq_coordinator::http_tls::trust_store_time(),
+        wrq_manager::http_tls::trust_store_time(),
         std::time::Duration::ZERO
     );
     let command = parse(["wrq", "version"]).unwrap();
     assert_eq!(run(&command, &mut Vec::new()), ExitCode::SUCCESS);
     assert_eq!(
-        wrq_coordinator::http_tls::trust_store_time(),
+        wrq_manager::http_tls::trust_store_time(),
         std::time::Duration::ZERO
     );
 }
@@ -104,7 +104,7 @@ fn adoption_flags_include_dangling_and_age() {
 fn base_image_prune_rejects_an_explicit_minimum_age() {
     let args = ["wrq", "images", "prune", "--base-images", "--yes"];
     let fake = super::vm_stub::VmExecStub::on_path();
-    let reply = wrq_coordinator::Response {
+    let reply = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         image_plan: Some(wrq_runner::ImagePrunePreview::default()),
         ..Default::default()
@@ -127,7 +127,7 @@ fn base_image_prune_rejects_an_explicit_minimum_age() {
         "images-base-prune",
         &serde_json::to_string(&reply).unwrap(),
     );
-    let partial = wrq_coordinator::Response {
+    let partial = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         code: 70,
         error: Some("could not acknowledge fence".into()),
@@ -273,7 +273,7 @@ fn version_check_prints_the_facts_a_switch_checks_against_the_manifest() {
     );
     let said: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(said["protocol"], wrq_core::PROTOCOL_VERSION);
-    assert_eq!(said["ledger_schema"], wrq_coordinator::LEDGER_SCHEMA);
+    assert_eq!(said["ledger_schema"], wrq_manager::LEDGER_SCHEMA);
     assert_eq!(said["handover"], true);
 }
 
@@ -306,7 +306,7 @@ fn no_command_is_a_parse_error() {
 
 #[test]
 fn the_version_line_names_the_crate_and_protocol_version() {
-    let version = wrq_coordinator::built_version();
+    let version = wrq_manager::built_version();
     let protocol = wrq_core::PROTOCOL_VERSION;
     assert_eq!(
         crate::cli::version_line_with_build(true, None),

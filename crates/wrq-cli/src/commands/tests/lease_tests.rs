@@ -234,7 +234,7 @@ fn refused_lease_preserves_exec_error_message() {
     for status in [404, 409] {
         let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
-        let response = wrq_coordinator::Response {
+        let response = wrq_manager::Response {
             version: wrq_core::PROTOCOL_VERSION,
             code: 64,
             error: Some("foreground lease does not match".into()),

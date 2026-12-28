@@ -2,8 +2,8 @@
 
 The owner narrowed on 2026-11-23: reads remain open, but job controls must respect the
 submitting worktree. This is a **cooperation filter, not an authentication barrier**. The CLI
-sends its worktree; the coordinator checks the claimed path against the job's source and, for a
-shared model job, its references. This claimed path is not authenticated. When the coordinator
+sends its worktree; the manager checks the claimed path against the job's source and, for a
+shared model job, its references. This claimed path is not authenticated. When the manager
 has `manager_credential_file` configured, omitting the worktree no longer bypasses the check for
 cancel, pause, or resume (including page controls that omit it). Without that setting, unscoped
 requests retain their legacy behavior.
@@ -15,12 +15,12 @@ status` are open reads. The HTTP API and page can show other worktrees' jobs: fo
 `GET /api/jobs` is not authenticated. Queue hold, queue release and reload are reserved by the
 operator rule for the owner or Manager, but the runner does **not** enforce that class. Other
 model-job controls (`freeze`, `unfreeze`, `hold`, `release`) likewise do not use the worktree
-check. The implemented boundaries are in [`check_control_ownership`](../crates/wrq-coordinator/src/coordinator.rs)
-and [`check_queue_control_ownership`](../crates/wrq-coordinator/src/http_adapter.rs). Agents must
+check. The implemented boundaries are in [`check_control_ownership`](../crates/wrq-manager/src/manager.rs)
+and [`check_queue_control_ownership`](../crates/wrq-manager/src/http_adapter.rs). Agents must
 follow the job-ownership rule in `AGENTS.md` regardless of what a request permits.
 
 With a client URL, `wait` follows output over HTTP and `run` renews its foreground lease through
-`POST /api/v1/client/lease`. The lease route uses the same coordinator ownership check as exec.
+`POST /api/v1/client/lease`. The lease route uses the same manager ownership check as exec.
 Without a URL, or when the first connection cannot open, the client uses exec. This describes
 current behaviour, not a promise that a client-supplied path proves identity.
 
@@ -34,9 +34,9 @@ and selects jobs eligible for cancellation in the current worktree, or in the ex
 `--project`. For Forgejo CI, use the project shown by `wrq ls`: the resolved `owner/name` or,
 while unresolved, `repo-<id>`. If a bulk cancellation reply is lost, the CLI reports an unknown
 outcome rather than retrying against a scope that may contain new jobs. The
-coordinator compares the presented value against its own file in constant time; a refused
+manager compares the presented value against its own file in constant time; a refused
 override does not distinguish absent, unreadable and wrong credentials. Each applied action is recorded
-in the job note and coordinator log. The CLI sends the value only over HTTPS or through exec's
+in the job note and manager log. The CLI sends the value only over HTTPS or through exec's
 stdin; it does not mount the file into jobs or pass it in their environment. A job with the
 container daemon socket or an external host mount can read host files, the Manager credential
 included; do not give such access to untrusted jobs.
@@ -44,7 +44,7 @@ included; do not give such access to untrusted jobs.
 ## Control refusal inventory
 
 For the job and queue write verbs, this is a principal refusal of each verb, not an exhaustive
-list of malformed requests or host faults. The coordinator sends the same
+list of malformed requests or host faults. The manager sends the same
 error text and code on HTTP and exec for the HTTP client routes; `wrq` prefixes its stderr with
 `wrq:`. A usage or control refusal is code 64. An I/O, storage or runner fault is code 70; a
 connection failure after retries is code 69. HTTP status and process exit code are distinct.
@@ -65,6 +65,6 @@ connection failure after retries is code 69. HTTP status and process exit code a
 | `queue release` | No ownership refusal is enforced. Releasing a free queue succeeds. | `http_tests::generated_queue_controls_match_exec`. |
 | `reload` | No ownership refusal is enforced. A bad host config says `the host config <path> is refused and the running config stays: <error>` (64); storage and runner faults use 70. | `http_tests::generated_queue_controls_match_exec`, `reload_tests::a_file_that_is_not_toml_is_refused_with_its_line_and_the_old_config_stays`. |
 
-Test module names above are under `crates/wrq-coordinator/src/` unless another path is given.
+Test module names above are under `crates/wrq-manager/src/` unless another path is given.
 The parity tests exercise refusals as well as success; some state-rule tests check that an error
 occurs without asserting every word. They are not proof of authentication.

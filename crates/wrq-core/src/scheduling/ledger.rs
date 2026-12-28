@@ -477,7 +477,7 @@ pub struct Ledger {
     // None until observed; the flag marks an overbooked reservation.
     #[serde(default)]
     pool_starts: std::collections::BTreeMap<JobId, (Option<u64>, bool)>,
-    // Coordinator grant time, independent of the receipt and preserved across reclaim.
+    // Manager grant time, independent of the receipt and preserved across reclaim.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pool_granted_at: BTreeMap<JobId, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

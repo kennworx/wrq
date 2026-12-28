@@ -1,6 +1,6 @@
 // Two hosts (1, 2), two regular jobs (1, 2), one steal placeholder ("steal"),
 // and one retired placement ("lost"). Models the ownership invariant between
-// host ledger reservations (running + frozen) and coordinator state (jobs,
+// host ledger reservations (running + frozen) and manager state (jobs,
 // peer_executor placeholders, retired_placements, pool queue metadata), plus
 // forget_ended_beyond pruning and restart orphan reaping (reap_orphaned_pool_entries).
 //
@@ -326,7 +326,7 @@ module ledger_ownership {
     }
   }
 
-  // Mirrors State::reap_orphaned_pool_entries in model.rs on coordinator restart.
+  // Mirrors State::reap_orphaned_pool_entries in model.rs on manager restart.
   action restartReap: bool = {
     val keep1 = activeOn(st, 1).filter(id => isLiveOn(st, id, 1))
     val keep2 = activeOn(st, 2).filter(id => isLiveOn(st, id, 2))

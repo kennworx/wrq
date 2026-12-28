@@ -4,7 +4,7 @@ Design for, following the owner's
 2026-12-05 direction in the pool decisions
 and the coordination map. This is a proposal,
 not a description of shipped accounting. Start with trusted peers, each with its own mgr
-(coordinator), ledger and hosts. Local jobs still come first on local hardware; peer jobs
+(manager), ledger and hosts. Local jobs still come first on local hardware; peer jobs
 use spare capacity under the planned peer accept policy
 (,
 ). Accounting does not grant access.

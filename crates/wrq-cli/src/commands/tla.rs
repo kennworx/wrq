@@ -3,8 +3,8 @@ use crate::{cli::JobArgs, transport};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{fs, io::Write, path::Path};
-use wrq_coordinator::{Request, Source, Submission};
 use wrq_core::{JobFile, TlaInput, TlaLimits};
+use wrq_manager::{Request, Source, Submission};
 
 #[expect(
     clippy::too_many_lines,

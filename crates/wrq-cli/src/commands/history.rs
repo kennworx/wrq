@@ -3,7 +3,7 @@
 use crate::{cli::RunsArgs, source, transport};
 use anyhow::{Context, Result};
 use std::io::Write;
-use wrq_coordinator::{Request, RunKey, RunList, RunQuery};
+use wrq_manager::{Request, RunKey, RunList, RunQuery};
 
 /// The query `args` ask for, in the project the current directory belongs to unless named.
 fn query(args: &RunsArgs, project: String) -> RunQuery {
@@ -60,7 +60,7 @@ pub(crate) fn write_runs(list: &RunList, json: bool, out: &mut impl Write) -> Re
             out,
             "{} {} {} {} {} {}ms",
             entry.run,
-            wrq_coordinator::outcome_name(&entry.outcome),
+            wrq_manager::outcome_name(&entry.outcome),
             if entry.complete {
                 "complete"
             } else {

@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Coordinator HTTP & MCP authentication configuration (`[auth]` in `host.toml`).
+/// Manager HTTP & MCP authentication configuration (`[auth]` in `host.toml`).
 ///
 /// Omitting `[auth]` leaves the LAN API open (intended for local development and tests).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

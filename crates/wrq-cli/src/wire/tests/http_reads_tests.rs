@@ -1,7 +1,7 @@
 use super::{answer as answer_with_fallback, read as read_with_fallback};
 use crate::transport::{HttpFault, RemoteFault};
 use std::time::Duration;
-use wrq_coordinator::{Reference, Request, Response, RunKey, RunList, RunQuery, RunSeries};
+use wrq_manager::{Reference, Request, Response, RunKey, RunList, RunQuery, RunSeries};
 
 fn answer<T: serde::Serialize, R: std::fmt::Debug>(
     result: Result<T, wrq_api::client::Error<R>>,
@@ -211,10 +211,10 @@ fn generated_reads_fall_back_when_connection_cannot_open() {
 
 fn container_submit(archive: String) -> Request {
     let mut input = Request::new("submit");
-    input.submission = Some(wrq_coordinator::Submission {
+    input.submission = Some(wrq_manager::Submission {
         id: "job-123".into(),
         name: "gate".into(),
-        source: wrq_coordinator::Source {
+        source: wrq_manager::Source {
             project: "project".into(),
             worktree: "/work".into(),
             agent: None,
@@ -603,7 +603,7 @@ fn generated_controls_send_complete_request_and_preserve_refusal() {
             input.reason = Some("maintenance".into());
         }
         if verb == "resume" {
-            input.resume = Some(wrq_coordinator::Resume {
+            input.resume = Some(wrq_manager::Resume {
                 size: Some(wrq_core::Size::Medium),
                 timeout_secs: Some(7200),
                 memory_mib: Some(2048),
@@ -713,7 +713,7 @@ fn generated_read_refusals_keep_exec_code_and_message() {
 
 #[test]
 fn generated_status_reads_an_old_server_attempt_row() {
-    let job: wrq_coordinator::Job = serde_json::from_value(serde_json::json!({
+    let job: wrq_manager::Job = serde_json::from_value(serde_json::json!({
         "id":"abc", "name":"model", "source":{"project":"test", "worktree":"/a", "agent":null},
         "job_file":"", "args":[], "tree":"", "phase":"Ended", "outcome":null,
         "submitted_ms":0, "cpu_ids":[], "attempt":null, "fault":null, "lease_until":0,

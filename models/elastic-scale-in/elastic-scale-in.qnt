@@ -15,8 +15,8 @@
 //
 // Rust modules and transitions represented:
 // - crates/wrq-core/src/cluster/pool.rs (Pool::draining, select, host_has_active_work)
-// - crates/wrq-coordinator/src/cluster/enrollment.rs (ElasticHostPhase, EnrolledHosts)
-// - crates/wrq-coordinator/src/cluster/pool_service.rs (start_drain_host, cancel_drain_host,
+// - crates/wrq-manager/src/cluster/enrollment.rs (ElasticHostPhase, EnrolledHosts)
+// - crates/wrq-manager/src/cluster/pool_service.rs (start_drain_host, cancel_drain_host,
 //   try_mark_host_removable, mark_host_lost, depart_enrolled_host)
 //
 // Deliberate omissions:

@@ -1,4 +1,4 @@
-# Quadlet unit for a single-host wrq service (coordinator + local runner).
+# Quadlet unit for a single-host wrq service (manager + local runner).
 # Install under ~/.config/containers/systemd/wrq-serve.container, then run:
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now wrq-serve.service
@@ -10,7 +10,7 @@
 #   openssl rand -hex 32 | podman secret create wrq-session-secret -
 
 [Unit]
-Description=wrq single-host coordinator and runner
+Description=wrq single-host manager and runner
 Requires=podman.socket
 After=podman.socket
 StartLimitIntervalSec=0

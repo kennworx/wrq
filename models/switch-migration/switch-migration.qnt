@@ -1,6 +1,6 @@
 // proposed protocol, not a description of deployed wrq.
 // 1. State split (store.rs / store_history.rs / store_metrics.rs): fence
-// writers and settle in-flight starts; copy the coordinator data (including
+// writers and settle in-flight starts; copy the manager data (including
 // placements, history, samples, archives and ci_handles) and the runner data
 // (including instance id, attempts and their paths) into private destinations.
 // Validate both against the same snapshot. Publish one durable layout choice,
@@ -10,7 +10,7 @@
 // the combined layout; after publication recover only the split layout.
 // A retained source is NOT a rollback after new writes.
 // 2. Pool (pool_service.rs / runner_service.rs): proposed order is one
-// runner at a time, then the coordinator. Require old/new RPC compatibility
+// runner at a time, then the manager. Require old/new RPC compatibility
 // in both directions throughout. Before starting a unit's maintenance, all
 // units must be ready. Never place on a down or recovering runner; resume
 // placement only after readiness. An unexpected crash is not maintenance.
@@ -27,7 +27,7 @@
 // after it, restart the new version and replay reconciliation idempotently.
 // Do not try the old binary on the new committed schema.
 //
-// Bounds: one split, two runner hosts and one coordinator, one schema raise per
+// Bounds: one split, two runner hosts and one manager, one schema raise per
 // unit; two surviving attempts per runner (one CI with an already-open stream),
 // one queued and one ended job, two history rows. Split crashes interrupt the
 // migration or reopen operation. Service crashes spare the engine and independent
@@ -38,7 +38,7 @@
 // not eventual success under repeated crashes.
 module switch_migration {
   pure val runners = Set(1, 2)
-  pure val units = Set(1, 2, 3) // 3 = coordinator only
+  pure val units = Set(1, 2, 3) // 3 = manager only
   pure def attempts(h: int): Set[int] = if (runners.contains(h)) Set(1, 2) else Set()
   pure def instance(h: int): int = 10 + h
   // Attempt numbers are local here, so both the other host and a stale runner

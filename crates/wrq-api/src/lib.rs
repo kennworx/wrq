@@ -16,7 +16,7 @@ pub mod peer {
     pub mod types;
 }
 
-/// Coordinator-to-runner wire types, client and irpc protocol.
+/// Manager-to-runner wire types, client and irpc protocol.
 #[allow(
     missing_docs,
     clippy::allow_attributes,

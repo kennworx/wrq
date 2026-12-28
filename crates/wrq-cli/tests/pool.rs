@@ -12,7 +12,7 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
-use wrq_coordinator::{Job, Request, Response, SqliteStore, Store};
+use wrq_manager::{Job, Request, Response, SqliteStore, Store};
 
 #[test]
 fn a_preview_of_another_host_is_refused() {

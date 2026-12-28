@@ -180,12 +180,12 @@ fn source_package_is_deterministic_and_matches_coordinator_receipt() {
     // Included: .dockerignore, ignored/keep.txt (re-included via `!`), link.sh, script.sh.
     assert_eq!(first.file_count, 4);
 
-    // Coordinator's store_archive_with_receipt must produce the exact same digests.
+    // Manager's store_archive_with_receipt must produce the exact same digests.
     let coord_dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let stored = wrq_coordinator::store_archive_with_receipt(
+    let stored = wrq_manager::store_archive_with_receipt(
         coord_dir.path(),
         &first.archive,
-        wrq_coordinator::ArchiveLimits::default(),
+        wrq_manager::ArchiveLimits::default(),
         Some(&first.source_tree_sha256),
     )
     .unwrap();

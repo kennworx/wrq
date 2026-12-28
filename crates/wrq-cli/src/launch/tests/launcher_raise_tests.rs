@@ -205,10 +205,7 @@ fn exercise(mode: &str, schema: u32, rows: &str, failure: Option<&str>) {
         let reason = fs::read_to_string(root.join("versions/2.0.0/failed")).unwrap();
         assert!(reason.contains("published ledger retained"), "{reason}");
         exit = select(&root, &args, &Arc::default()).unwrap();
-        assert_eq!(
-            wrq_coordinator::Startup::read(&root).unwrap().version,
-            "0.9.0"
-        );
+        assert_eq!(wrq_manager::Startup::read(&root).unwrap().version, "0.9.0");
         assert!(!root.join("predecessor-started").exists());
     }
     let marker = root.join("versions/2.0.0/failed");

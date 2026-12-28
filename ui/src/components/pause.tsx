@@ -6,7 +6,7 @@ import { Badge, Muted } from "./primitives";
 
 type Kind = NonNullable<Job["pause"]>["kind"];
 
-/** Why a job is paused; null for a job that is not. A job from a coordinator that predates kinds reads as the owner's pause. */
+/** Why a job is paused; null for a job that is not. A job from a manager that predates kinds reads as the owner's pause. */
 export const pauseKind = (job: Pick<Job, "state" | "pause">): Kind | null => (job.state === "paused" ? (job.pause?.kind ?? "requested") : null);
 
 /** A cap stop: the job needs more time than its size gives, so it waits for a decision. */

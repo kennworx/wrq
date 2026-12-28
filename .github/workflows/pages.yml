@@ -44,7 +44,7 @@ jobs:
           mkdir -p tmp/architecture
           npx --yes likec4@1.62.0 gen mermaid --no-use-dot architecture -o tmp/architecture
           page="mdbook/reference/architecture.md"
-          for view in index containers networking coordinator runner; do
+          for view in index containers networking manager runner; do
             mmd="tmp/architecture/${view}.mmd"
             test -f "$mmd"
             begin="<!-- generated:begin architecture-${view} -->"

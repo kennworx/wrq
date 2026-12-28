@@ -1,10 +1,10 @@
 # Container lifecycle timing
 
-The coordinator and runner write `phase job=<id> name=<phase> ms=<n>` to their service log.
+The manager and runner write `phase job=<id> name=<phase> ms=<n>` to their service log.
 `ms` is Unix epoch milliseconds, not a duration. Select a job id and subtract timestamps;
-use the job record's `submitted_ms` for the start of queueing. Coordinator and runner clocks
+use the job record's `submitted_ms` for the start of queueing. Manager and runner clocks
 must agree when a job runs on another host. In a pool, admission and `coordinator_ended` are in
-the coordinator service log; all other marks are in the chosen host's **runner service log**.
+the manager service log; all other marks are in the chosen host's **runner service log**.
 `docker --context <host-context> logs <runner-container> 2>&1 | grep -F "phase job=<id> "`
 reads that runner's marks. The VM process proxies through `runner.sock`; its stderr is not the
 runner service log. These are diagnostic events, not a durable job record; a restart or an error
@@ -24,7 +24,7 @@ read's marks when an older job initiated it.
 
 Regardless of the 30-second window, an exit seen more than 1,200 ms after Docker's reported
 process exit emits one `phase job=<id> name=late_exit` line. It includes the poll entry path
-(`service=coordinator` for `poll_in`, `service=runner` for `poll`), poll start, round creation
+(`service=manager` for `poll_in`, `service=runner` for `poll`), poll start, round creation
 and shared-read completion timestamps, and this poll's inspection and log-capture durations in
 milliseconds. `lock_ms=unknown` and `sleep_ms=unknown` mean these scheduler waits are not
 measured at the runner boundary, not that they took zero time. Round creation can precede the
@@ -42,6 +42,6 @@ outputs; when `/job/state` is among them, `state_copy_begin` / `state_copy_end` 
 copy. Missing marks mean the corresponding operation did not complete or was not attempted.
 
 `ended_recorded` is the runner's saved outcome, **before** `teardown_begin` / `teardown_end`;
-`coordinator_ended` is the coordinator's saved ended state after cleanup. The record's `ended_ms`
-is the former, not the time the coordinator published the end. These boundaries overlap with
+`coordinator_ended` is the manager's saved ended state after cleanup. The record's `ended_ms`
+is the former, not the time the manager published the end. These boundaries overlap with
 process execution and do not form a sum without splitting the overlapping intervals.

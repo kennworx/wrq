@@ -46,7 +46,7 @@ LoseRecord ==
                    ownedVolumes, persistentVolumes, foreignContainers,
                    startRefused, unstartedGuarded>>
 
-\* Operator cancels a running job (coordinator.rs:cancel -> Phase::Stopping).
+\* Operator cancels a running job (manager.rs:cancel -> Phase::Stopping).
 RequestCancel ==
     /\ mgrPhase = "Running"
     /\ mgrPhase' = "Stopping"

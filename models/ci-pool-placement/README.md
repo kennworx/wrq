@@ -16,9 +16,9 @@ translation, and unpinned CI job spreading across pool hosts (`pve1`, `pve2`,
 
 | Quint action or rule | Implementation counterpart |
 | --- | --- |
-| `joinHost` | `sync_registered_runners` (`crates/wrq-coordinator/src/cluster/pool_service.rs`) |
-| `provisionCi` | `ci_job_request` + `CiJobRequest::requires_settings_host` (`crates/wrq-coordinator/src/forge/forgejo_job.rs`) |
-| `admitJob` | `Pool::admit_next` (`crates/wrq-core/src/cluster/pool.rs`) + runner-local socket & inline CA materialization (`crates/wrq-coordinator/src/core/service.rs`, `crates/wrq-runner/src/engine/container_api_proxy.rs`) |
+| `joinHost` | `sync_registered_runners` (`crates/wrq-manager/src/cluster/pool_service.rs`) |
+| `provisionCi` | `ci_job_request` + `CiJobRequest::requires_settings_host` (`crates/wrq-manager/src/forge/forgejo_job.rs`) |
+| `admitJob` | `Pool::admit_next` (`crates/wrq-core/src/cluster/pool.rs`) + runner-local socket & inline CA materialization (`crates/wrq-manager/src/core/service.rs`, `crates/wrq-runner/src/engine/container_api_proxy.rs`) |
 
 Run `just models-check` for typechecking, fixed-seed simulation, and four
 directed traces (`quint test models/ci-pool-placement/ci-pool-placement.qnt --backend=typescript`).

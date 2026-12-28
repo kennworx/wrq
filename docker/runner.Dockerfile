@@ -35,10 +35,10 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/wrq-api/Cargo.toml crates/wrq-api/Cargo.toml
 COPY crates/wrq-cli/Cargo.toml crates/wrq-cli/Cargo.toml
-COPY crates/wrq-coordinator/Cargo.toml crates/wrq-coordinator/Cargo.toml
+COPY crates/wrq-manager/Cargo.toml crates/wrq-manager/Cargo.toml
 COPY crates/wrq-core/Cargo.toml crates/wrq-core/Cargo.toml
 COPY crates/wrq-runner/Cargo.toml crates/wrq-runner/Cargo.toml
-RUN for d in crates/wrq-api crates/wrq-coordinator crates/wrq-core crates/wrq-runner; do \
+RUN for d in crates/wrq-api crates/wrq-manager crates/wrq-core crates/wrq-runner; do \
       mkdir -p "$d/src" && printf '//! stub\n' > "$d/src/lib.rs"; \
     done \
  && mkdir -p crates/wrq-cli/src/bin \
@@ -76,7 +76,7 @@ COPY --from=build /src/target/release/wrq /usr/local/bin/wrq
 COPY --from=build /src/target/release/wrqd /usr/local/bin/wrqd
 COPY --from=web /src/ui/dist /usr/local/share/wrq/ui
 COPY examples/mgr-host/wrq-serve.container \
-     examples/mgr-host/wrq-coordinate.container \
+     examples/mgr-host/wrq-manager.container \
      examples/job-host/wrq-runner.container \
      examples/job-host/wrq-watchdog.container \
      /usr/local/share/wrq/quadlets/

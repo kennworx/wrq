@@ -4775,13 +4775,31 @@ dependencies = [
  "ureq",
  "uuid",
  "wrq-api",
- "wrq-coordinator",
  "wrq-core",
+ "wrq-manager",
  "wrq-runner",
 ]
 
 [[package]]
-name = "wrq-coordinator"
+name = "wrq-core"
+version = "0.1.20"
+dependencies = [
+ "anyhow",
+ "proptest",
+ "quint-connect",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "url",
+]
+
+[[package]]
+name = "wrq-manager"
 version = "0.1.20"
 dependencies = [
  "anyhow",
@@ -4824,24 +4842,6 @@ dependencies = [
  "wrq-core",
  "wrq-runner",
  "zeroize",
-]
-
-[[package]]
-name = "wrq-core"
-version = "0.1.20"
-dependencies = [
- "anyhow",
- "proptest",
- "quint-connect",
- "serde",
- "serde_json",
- "serde_norway",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "toml",
- "url",
 ]
 
 [[package]]

@@ -43,7 +43,7 @@ Portability audit:
 | GNU `timeout` | Required by runner Docker/log/disk commands, client Git/transport calls and Docker test helpers. The macOS boot-identity call uses it too. |
 | `/proc/sys` in the ruex CI fixture | A comment describing Linux containers in the upstream fixture; not a host filesystem access. |
 | `/dev/zero`, `head -c`, `tail`, `tr`, `sleep` in Docker tests | Executed inside Alpine Linux containers on both hosts. |
-| Unix sockets, symlinks and signals | Used by coordinator/client tests and supported on both host platforms. |
+| Unix sockets, symlinks and signals | Used by manager/client tests and supported on both host platforms. |
 | `justfile` shell tools | `sed -nE`, `find`, `head`, `sort`, `awk`, `wc` and `grep` use forms supported by GNU and macOS tools. Apple's [find manual](https://github.com/apple-oss-distributions/shell_cmds/blob/main/find/find.1) documents `-not`, `-maxdepth`, `-delete` and `-size +30k`. `jq` and Bash are required by the gate. |
 | `systemctl`, `loginctl`, `/run/user` in pve notes | Deliberately Linux-only deployment instructions, separate from local Docker acceptance. |
 

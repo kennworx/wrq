@@ -6,7 +6,7 @@ model CPUs. Priority then FIFO orders submissions until the age-first reservatio
 kicks in (the older rules keep priority then FIFO); the distinguished head's
 age saturates after two scans in the untimed projections. The timed and
 overtaking projections use the configured threshold. Other arrivals do not age
-into CPU reservations. `tick` abstracts one `admit_if` scan, not the coordinator
+into CPU reservations. `tick` abstracts one `admit_if` scan, not the manager
 service tick that repeats scans until
 no job is granted. An unprobed fitting job starts its first probe and the scan
 continues. A separate `probeReady` step allows a later scan to grant it. Known
@@ -22,12 +22,12 @@ probe defers the grant and a second job can join the other pool without consumin
 | --- | --- |
 | `submit` / priority then FIFO | `Ledger::submit`, `Ledger::order`, `Waiting::order_key` |
 | `tick` / `candidates`, `pin`, `choose` | `Ledger::admit_if`, `pin_with_limited_pools`, `lent_before_tests_overbooking`; `Checks::allow` defers a fitting unprobed job and the scan continues |
-| `probeReady` | The coordinator collects a successful probe in `image_admission::refresh` |
-| `reservation` / `allowed` | `Ledger::refresh_reservations`, `cpu_reservation`, `pin_preserving_cpu_room`, `ReservedCpuRoom::permits`; `pool_memory_fits` guards activation and retention; coordinator `Checks::ready_queue_age_start` vs `cpu_queue_age_start` in !1638 |
+| `probeReady` | The manager collects a successful probe in `image_admission::refresh` |
+| `reservation` / `allowed` | `Ledger::refresh_reservations`, `cpu_reservation`, `pin_preserving_cpu_room`, `ReservedCpuRoom::permits`; `pool_memory_fits` guards activation and retention; manager `Checks::ready_queue_age_start` vs `cpu_queue_age_start` in !1638 |
 | `fits` / `room` | `load_cpu_fits`, `actual_room`, `startup_reservations`, `uncertain_tests_use`; `shared_pool_wait` explains refusals but does not decide starts |
 | `sample`, `use` | `observe_cpu_loads`, `update_load_brake`, `observe_recent_load_use` |
 | `reflected`, `settle` | Untimed projections only: abstract completion of the ramp, coverage by both samples, and settle expiry |
-| `timedDeadlineInit`, `requestProofTick`, `closeBurst`, `reconcileBurst` | At 120 s, the coordinator asks for proof, without releasing any grant. The deadline row starts with six unobserved grants and supplies timely non-start proof; the witness row reaches the ready 8-CPU head’s grant on the next scan. The historical ramp fixtures still include the measured start. The proof row explores delay, silence, non-start, cleaned-up completion and verified live execution. Replies stand for validated evidence from the owner; the projection batches six equal grants and does not model attempt numbers, runner clocks or the durable fence itself. |
+| `timedDeadlineInit`, `requestProofTick`, `closeBurst`, `reconcileBurst` | At 120 s, the manager asks for proof, without releasing any grant. The deadline row starts with six unobserved grants and supplies timely non-start proof; the witness row reaches the ready 8-CPU head’s grant on the next scan. The historical ramp fixtures still include the measured start. The proof row explores delay, silence, non-start, cleaned-up completion and verified live execution. Replies stand for validated evidence from the owner; the projection batches six equal grants and does not model attempt numbers, runner clocks or the durable fence itself. |
 | `timedDeployedInit`, `timedPendingInit`, `timedConfirmedInit`, `timedLateInit`, `timedLateStep` | Fixtures for missing, immediate, or late receipts. All use the !1638 head reservation (`fixed = true`). [`observe_load_profile`] records attempt time and measured use; [`confirm_pool_start`] records the receipt and begins overbook settling. These fixtures supply those facts, not a runner protocol or a guarantee of delivery. |
 | `timedStep` | One fresh reading (`observe_cpu_loads_at`, `pool_load`, `update_load_brake`) and one `admit_if` scan per interval; rolling buckets stand in for the sampler's 10 s and 60 s windows. |
 | `loadElapsed`, `beforeGrantDeadline`, `rampActive` | [`load_elapsed_ms`], [`grant_ramp_remaining_ms`], [`ramp_forecast`] in `crates/wrq-core/src/ledger.rs:3719–3773`: use the real start for the confirmed profile, fall back to the grant for an unresolved launch, and cap either at grant + `ramp_max_secs`. The model supplies the profile-derived duration, not the profile buckets, reclaim origins or sub-tick rounding. |
@@ -42,7 +42,7 @@ probe defers the grant and a second job can join the other pool without consumin
 | `emptyCpuRoutes` / `emptyCapReason` | `check_tmpfs_cap` probes `empty_for_capacity`. Before !1651, `load_cpu_fits` could not get `actual_room` without a sample; !1651 uses `IgnoreLoad` on the empty ledger |
 | `waitReason` / `tick` reason snapshot | `waiting_uses_pool` prefers a feasible pin; `memory_wait_reason` reports cap or host pressure. !1651's `tmpfs_cap_blocker` compares live pins with and without route caps. `obstacle` can fall back to generic `pool_wait_reason`; `Checks::allow` accounts for the image probe |
 | `memoryDeployedInit`, `memoryFixedInit`, `memoryInit`, `memoryIncidentStep`, `memoryStep` | TLC fixtures, not additional ledger operations: choose the cap policy and lending mode, then exercise `submit`, `tick`, `reflected` and `finish` |
-| `serviceTime` / `runnerEnds` | Elapsed time and runner outcome before the local coordinator observes it in [`collect_attempt_calls`]. The idle wait in [`serve_inner_with_poll`] does not bound the preceding work. |
+| `serviceTime` / `runnerEnds` | Elapsed time and runner outcome before the local manager observes it in [`collect_attempt_calls`]. The idle wait in [`serve_inner_with_poll`] does not bound the preceding work. |
 | `settleEnd`, `serviceScan`, `publishAfterScan` / `snapshotAge` | [`publish_settlement`] publishes durable settlement, [`admit_ready`] admits from the live ledger, and [`serve_inner_with_poll`] publishes the pass's list; [`ListSnapshot::age_ms`] measures age since capture. |
 | `queueId`, `tryId`, `endId` / `pickIds` | `Ledger::submit`, `Ledger::finish`, and [`pin_with_limited_pools`]: [`pin_exclusive`] and [`topology_loan`] exclude held IDs; [`pin_lent_pool`] checks the CI switch and `lent_kind_fits` on the candidate cpuset. |
 | `growIds` | [`lend_reclaim::widen`] uses `lent_pool_growth` and `apply_lent_pool_growth` to replace each live lent share's recorded cpuset with all idle TLA IDs. |
@@ -190,7 +190,7 @@ One scan can grant at most one job. With scans at 10, 20, … seconds from
 submission, `K = floor(reserve_after_secs / 10 s) = 60`: sixty scan ticks
 (**600 seconds**) before protection can activate. The strict `>` test makes
 tick 61 (**610 seconds**) the first scan eligible to reserve. This is a
-candidate bound for the projection, not a bound on the deployed coordinator,
+candidate bound for the projection, not a bound on the deployed manager,
 which can perform multiple scans in a service tick. The model saturates age at
 61 because older ages do not change the reservation decision.
 
@@ -250,7 +250,7 @@ production text and describe the state before the scan's grant.
 ### Service timing and CPU IDs
 
 `admission_service` separates runner exit, durable settlement, admission, and
-publication. The fixture is one local coordinator with one full tests-pool slot
+publication. The fixture is one local manager with one full tests-pool slot
 and an image-ready waiter that needs the slot. A grant, not a container launch,
 is the start. The nominal service period P is one time unit; the candidate
 staleness bound B is two. These are model inputs, not measured durations or
@@ -295,7 +295,7 @@ config reload, freezes, reclaim, or delivery of cpuset changes to Docker.
   lent cpuset without repeating the entry check. This is a ledger-level
   finding, not a confirmed Docker update or a pve incident.
 
- measured the coordinator
+ measured the manager
 at 191% of one CPU over 30 s on pve. No conversion from that measurement to
 per-pass latency is assumed here.
 

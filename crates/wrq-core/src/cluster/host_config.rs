@@ -259,7 +259,7 @@ pub struct HostConfig {
     /// CI configurations keyed by their local forge names, independently of kind.
     #[serde(default, alias = "forgejo", deserialize_with = "read_forges_snapshot")]
     pub forges: std::collections::BTreeMap<String, ForgeConfig>,
-    /// Coordinator-only file holding the Manager credential.
+    /// Manager-only file holding the Manager credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_credential_file: Option<std::path::PathBuf>,
     /// Repository and schedule for runner update checks.

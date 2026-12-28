@@ -23,8 +23,8 @@ export function JobPage({ id }: { id: string }) {
   const live = job?.state === "running" || job?.state === "stopping" || job?.state === "frozen";
   const clockRuns = live && !job?.cleaning_up;
   const now = useNow(clockRuns);
-  // Anchor the live clock to the coordinator's elapsed time at receipt, not its start timestamp:
-  // the browser's clock can differ from the coordinator's. A job that is not live stands still.
+  // Anchor the live clock to the manager's elapsed time at receipt, not its start timestamp:
+  // the browser's clock can differ from the manager's. A job that is not live stands still.
   const attemptS = job ? job.elapsed_s + (clockRuns ? Math.max(0, now - q.dataUpdatedAt) / 1000 : 0) : 0;
   const lastSample = job?.series.at(-1);
   // Resource samples arrive at most once a second; allow for the two-second refresh and jitter.

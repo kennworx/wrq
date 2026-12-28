@@ -14,7 +14,7 @@ use std::{
     process::{Child, Command},
     time::{Duration, Instant},
 };
-use wrq_coordinator::{Request, Response, Startup, LEDGER_SCHEMA};
+use wrq_manager::{Request, Response, Startup, LEDGER_SCHEMA};
 
 const CONFIG: &str = "[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n";
 
@@ -228,16 +228,16 @@ fn publication_boundary(mode: &str) {
     assert!(response.starts_with("HTTP/1.0 200"), "{response}");
     let reply: Response = serde_json::from_reader(socket).unwrap();
     assert_eq!(reply.code, 0, "{:?}", reply.error);
-    let store = wrq_coordinator::SqliteStore::open(&final_path).unwrap();
+    let store = wrq_manager::SqliteStore::open(&final_path).unwrap();
     assert!(matches!(
         store
             .runner_version("2.0.0")
             .unwrap()
             .unwrap()
             .applied_outcome,
-        wrq_coordinator::AppliedOutcome::Applied
+        wrq_manager::AppliedOutcome::Applied
     ));
-    let state = wrq_coordinator::Store::load(&store).unwrap().unwrap();
+    let state = wrq_manager::Store::load(&store).unwrap().unwrap();
     assert!(
         state.ledger.queue_hold().is_some(),
         "mutations should write to the published ledger"

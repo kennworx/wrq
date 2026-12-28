@@ -16,7 +16,7 @@ function withFixture(fn) {
   fs.mkdirSync("tmp", { recursive: true });
   const root = fs.mkdtempSync(path.join("tmp", "model-image-inputs-test."));
   try {
-    const source = path.join(root, "crates/wrq-coordinator/src/fixture.rs");
+    const source = path.join(root, "crates/wrq-manager/src/fixture.rs");
     fs.mkdirSync(path.dirname(source), { recursive: true });
     fs.writeFileSync(path.join(root, ".wrq.toml"), "");
     fs.mkdirSync(path.join(root, "docker.compose"), { recursive: true });

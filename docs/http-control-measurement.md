@@ -15,14 +15,14 @@ consecutive calls per verb and transport, elapsed wall time in milliseconds:
 
 The client ran as a separate process for every call. Both transports received the same
 successful, empty response envelope: HTTP from a local Python server and exec from a local
-`docker` shell substitute. The server and substitute did not execute coordinator controls.
+`docker` shell substitute. The server and substitute did not execute manager controls.
 Calls were sequential on the same host, with no added load; HTTP was measured before exec
 for each verb. The command inputs were `cancel fixture`, `priority fixture 42`, `tla pause
 fixture`, `tla resume fixture`, `queue hold --reason maintenance`, `queue release` and
 `reload`. The client used a loopback URL for HTTP and an empty URL for exec.
 
 **These are fixture timings, not live runner or Docker-over-SSH timings.** They do not
-measure the proxy, network, Docker daemon, coordinator work or loaded-host performance and
+measure the proxy, network, Docker daemon, manager work or loaded-host performance and
 cannot establish the owner's sub-second goal in production. The Manager will take live
 numbers after deployment; the owner's running runner was not changed for this measurement.
 

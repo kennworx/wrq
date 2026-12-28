@@ -1,5 +1,5 @@
 use crate::history::write_runs;
-use wrq_coordinator::RunList;
+use wrq_manager::RunList;
 
 fn list() -> RunList {
     serde_json::from_value(serde_json::json!({

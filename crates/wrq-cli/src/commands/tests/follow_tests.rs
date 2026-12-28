@@ -1141,7 +1141,7 @@ fn generated_replay_preserves_remote_errors_and_transport_cuts() {
     use std::io::{Read, Write};
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr());
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         error: Some("no such job".into()),
         code: 64,

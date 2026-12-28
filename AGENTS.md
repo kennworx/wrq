@@ -82,7 +82,7 @@ The test: every changed line should trace directly to the request.
 - `wrq-api` — Generated Axum/client Rust code from TypeSpec specs in `contracts/{client,runner,peer}/`.
 - `wrq-core` — Pure job model, ledger, placement and pool policies (no engine I/O).
 - `wrq-runner` — Executes and observes admitted jobs on a host via the container engine API.
-- `wrq-coordinator` — Global queue, placement, durable store and Axum HTTP service.
+- `wrq-manager` — Global queue, placement, durable store and Axum HTTP service.
 - `wrq-cli` — The `wrq` CLI binary and MCP server.
 
 ## Conventions

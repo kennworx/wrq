@@ -3,7 +3,7 @@
 Design only. The first
 version of this form is for **trusted friends only**. The owner's rules in
  put authenticated peer
-traffic between coordinators (mgrs), leave the local runner channel unauthenticated,
+traffic between managers (mgrs), leave the local runner channel unauthenticated,
 and give local jobs priority. The first trusted-peer exchange in
  does not require this form.
 This page specifies the later restricted path; it does not change local jobs,

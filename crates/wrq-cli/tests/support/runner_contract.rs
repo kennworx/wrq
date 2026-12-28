@@ -4,7 +4,7 @@ use wrq_api::runner::{
     client::{runner, Error},
     types,
 };
-use wrq_coordinator::RunnerExec;
+use wrq_manager::RunnerExec;
 
 fn client(fixture: &Fixture, host: &str) -> (runner::Client<RunnerExec>, tokio::runtime::Runtime) {
     let command = fixture.command(&[]);

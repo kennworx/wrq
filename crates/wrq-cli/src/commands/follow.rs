@@ -96,7 +96,7 @@ impl ReplayClient for HttpReplay {
                 .into());
             }
             Err(client::Error::Unlisted { status, body }) => {
-                if let Ok(response) = serde_json::from_slice::<wrq_coordinator::Response>(&body) {
+                if let Ok(response) = serde_json::from_slice::<wrq_manager::Response>(&body) {
                     if let Some(message) = response.error {
                         return Err(crate::transport::RemoteFault {
                             code: response.code,

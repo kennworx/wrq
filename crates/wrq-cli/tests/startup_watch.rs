@@ -159,17 +159,17 @@ exec '{1}' "$@"
     let started = Instant::now();
     let mut recovering = false;
     let ready = loop {
-        if wrq_coordinator::Startup::read(&root).is_some_and(|s| s.step == "service up") {
+        if wrq_manager::Startup::read(&root).is_some_and(|s| s.step == "service up") {
             break true;
         }
         if child.try_wait().unwrap().is_some() || started.elapsed() >= Duration::from_secs(8) {
             break false;
         }
         if !recovering && root.join("blocked").exists() {
-            let request = serde_json::to_vec(&wrq_coordinator::Request::new("status")).unwrap();
+            let request = serde_json::to_vec(&wrq_manager::Request::new("status")).unwrap();
             let mut output = Vec::new();
-            if wrq_coordinator::proxy(&root, "status", Cursor::new(request), &mut output).is_ok() {
-                let reply: wrq_coordinator::Response = serde_json::from_slice(&output).unwrap();
+            if wrq_manager::proxy(&root, "status", Cursor::new(request), &mut output).is_ok() {
+                let reply: wrq_manager::Response = serde_json::from_slice(&output).unwrap();
                 recovering = reply.error.is_none() && reply.recovering == Some(0);
             }
         }
@@ -190,9 +190,9 @@ exec '{1}' "$@"
 
 const APPLY_FAILURE: &str = "health deadline expired during migration";
 
-fn failed_apply_fixture(root: &Path, committed_schema: u32) -> wrq_coordinator::SqliteStore {
+fn failed_apply_fixture(root: &Path, committed_schema: u32) -> wrq_manager::SqliteStore {
     let path = root.join("state.sqlite");
-    let store = wrq_coordinator::SqliteStore::open(&path).unwrap();
+    let store = wrq_manager::SqliteStore::open(&path).unwrap();
     let db = rusqlite::Connection::open(path).unwrap();
     db.pragma_update(None, "user_version", committed_schema)
         .unwrap();
@@ -238,7 +238,7 @@ fn launcher_settles_failed_apply_before_the_legacy_predecessor_starts() {
     let record = store.runner_version("2.0.0").unwrap().unwrap();
     assert_eq!(record.replaces.as_deref(), Some("1.0.0"));
     assert!(
-        matches!(record.applied_outcome, wrq_coordinator::AppliedOutcome::RolledBack(reason) if reason == APPLY_FAILURE)
+        matches!(record.applied_outcome, wrq_manager::AppliedOutcome::RolledBack(reason) if reason == APPLY_FAILURE)
     );
     assert_eq!(
         fs::read_to_string(marker(root)).unwrap().trim(),
@@ -306,7 +306,7 @@ fn launcher_records_early_apply_target_exit_in_history() {
     assert!(root.join("predecessor-ran").exists());
     let record = store.runner_version("2.0.0").unwrap().unwrap();
     assert!(
-        matches!(record.applied_outcome, wrq_coordinator::AppliedOutcome::RolledBack(text) if text == reason)
+        matches!(record.applied_outcome, wrq_manager::AppliedOutcome::RolledBack(text) if text == reason)
     );
     assert_eq!(fs::read_to_string(marker(root)).unwrap().trim(), reason);
 }

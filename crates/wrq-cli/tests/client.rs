@@ -13,7 +13,7 @@ use std::{
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
-use wrq_coordinator::Request;
+use wrq_manager::Request;
 
 // The `e2e` set: real Docker tests, plus the literal long reconnection window.
 #[path = "support/dogfood_e2e.rs"]
@@ -91,7 +91,7 @@ fn an_old_coordinator_preview_prints_but_cannot_be_confirmed() {
     let fixture = Fixture::new();
     let root = fixture.root();
     let preview = root.join("old-preview.json");
-    let response = wrq_coordinator::Response {
+    let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         image_inventory: Some("old inventory\n".into()),
         adoption_preview: Some(wrq_runner::AdoptionPreview {
@@ -738,9 +738,9 @@ impl Fixture {
             .append_path_with_name(root.join("compose.yml"), "compose.yml")
             .unwrap();
         let mut request = Request::new("submit");
-        request.submission = Some(wrq_coordinator::Submission {
+        request.submission = Some(wrq_manager::Submission {
             id: uuid::Uuid::new_v4().simple().to_string(),
-            source: wrq_coordinator::Source {
+            source: wrq_manager::Source {
                 project: "switch-test".into(),
                 worktree: root.display().to_string(),
                 agent: None,
@@ -1409,7 +1409,7 @@ invariants = ['Safe']
 "#,
     )
     .unwrap();
-    let mut reply = wrq_coordinator::Response {
+    let mut reply = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         ..Default::default()
     };
@@ -2113,7 +2113,7 @@ fn hold_container_removal(fixture: &Fixture) {
 
 #[test]
 fn restart_reports_cleanup_while_removal_is_held() {
-    use wrq_coordinator::Store;
+    use wrq_manager::Store;
 
     let mut fixture = Fixture::new();
     fixture.job("echo live; sleep 300", "30s");
@@ -2123,7 +2123,7 @@ fn restart_reports_cleanup_while_removal_is_held() {
     Fixture::signal(&fixture.server, "-KILL");
     assert!(!fixture.server.wait().unwrap().success());
     let state = root.join("state");
-    let store = wrq_coordinator::SqliteStore::open(&state.join("state.sqlite")).unwrap();
+    let store = wrq_manager::SqliteStore::open(&state.join("state.sqlite")).unwrap();
     let saved = store.load().unwrap().unwrap();
     assert_eq!(saved.jobs[&id].phase, wrq_runner::Phase::Running);
     assert!(!saved.jobs[&id].cleaning_up);
@@ -2165,7 +2165,7 @@ fn restart_reports_cleanup_while_removal_is_held() {
     let blocked = wrq_runner::read_attempt_readonly(&attempts, &id)
         .unwrap()
         .unwrap();
-    let saved = wrq_coordinator::SqliteStore::open(&state.join("state.sqlite"))
+    let saved = wrq_manager::SqliteStore::open(&state.join("state.sqlite"))
         .unwrap()
         .load()
         .unwrap()
@@ -2697,7 +2697,7 @@ impl Fixture {
             .args(["version", "--check"])
             .output()
             .unwrap();
-        let facts: wrq_coordinator::Facts = serde_json::from_slice(&said.stdout).unwrap();
+        let facts: wrq_manager::Facts = serde_json::from_slice(&said.stdout).unwrap();
         fs::write(
             binary.with_file_name("manifest.toml"),
             format!(
@@ -2794,7 +2794,7 @@ fn local_version_reports_handover_only_under_a_capable_launcher() {
         let mut input = serde_json::to_vec(&Request::new("version")).unwrap();
         input.push(b'\n');
         let mut output = Vec::new();
-        wrq_coordinator::proxy(
+        wrq_manager::proxy(
             &fixture.root().join("state"),
             "version",
             input.as_slice(),
@@ -2820,7 +2820,7 @@ fn reload_does_not_select_an_uncooperative_schema_raise_refused_by_launcher() {
     fs::set_permissions(&predecessor, fs::Permissions::from_mode(0o755)).unwrap();
     let candidate = fixture.place_version("999.0.0");
     let protocol = wrq_core::PROTOCOL_VERSION;
-    let schema = wrq_coordinator::LEDGER_SCHEMA + 1;
+    let schema = wrq_manager::LEDGER_SCHEMA + 1;
     fs::write(
         candidate.with_file_name("manifest.toml"),
         format!("version='999.0.0'\nprotocol={protocol}\nledger_schema={schema}\n"),
@@ -2852,7 +2852,7 @@ fn marker_write_failure_keeps_the_fallback_up_but_fences_reload() {
     let root = fixture.root().join("state");
     let candidate = fixture.place_version("999.0.0");
     let protocol = wrq_core::PROTOCOL_VERSION;
-    let schema = wrq_coordinator::LEDGER_SCHEMA + 1;
+    let schema = wrq_manager::LEDGER_SCHEMA + 1;
     fs::write(
         candidate.with_file_name("manifest.toml"),
         format!("version='999.0.0'\nprotocol={protocol}\nledger_schema={schema}\n"),
@@ -2904,7 +2904,7 @@ impl Fixture {
     }
 
     /// Write a request to the inherited listener while neither version can accept it.
-    fn request_during_switch(&mut self, request: &Request) -> (PathBuf, wrq_coordinator::Response) {
+    fn request_during_switch(&mut self, request: &Request) -> (PathBuf, wrq_manager::Response) {
         use std::os::unix::net::UnixStream;
 
         let mut release = self.server.stdin.take().unwrap();
@@ -3008,11 +3008,8 @@ fn reload_switches_to_a_newer_version_in_place_and_no_request_fails() {
     assert_eq!(fixture.running_binary(), binary);
     call(&["ls", "--all", "--json"]);
     let root = fixture.root().join("state");
-    let handover = wrq_coordinator::Handover::read(&root)
-        .unwrap()
-        .pop()
-        .unwrap();
-    let startup = wrq_coordinator::Startup::read(&root).unwrap();
+    let handover = wrq_manager::Handover::read(&root).unwrap().pop().unwrap();
+    let startup = wrq_manager::Startup::read(&root).unwrap();
     assert_eq!(startup.handover_id.as_deref(), Some(handover.id.as_str()));
     assert_eq!(startup.pid, pid);
     assert_eq!(call(&["reload"]), "host config reloaded\n");
@@ -3705,7 +3702,7 @@ fn startup_is_ready_before_recording_a_slow_large_image_inventory() {
         Some(Instant::now() + Duration::from_secs(6)),
     );
     let root = fixture.root().join("state");
-    let version = wrq_coordinator::running_version();
+    let version = wrq_manager::running_version();
     let record = root.join(format!("versions/{version}.json"));
     Fixture::wait_for(&root.join("inventory-entered"));
     assert!(!record.exists());
@@ -3794,10 +3791,7 @@ fn startup_reports_only_the_first_id_of_a_twice_failed_batch() {
         "100\n100\n100\n"
     );
     assert!(!root
-        .join(format!(
-            "versions/{}.json",
-            wrq_coordinator::running_version()
-        ))
+        .join(format!("versions/{}.json", wrq_manager::running_version()))
         .exists());
 }
 
@@ -3866,7 +3860,7 @@ fn a_version_without_launcher_identity_does_not_prune_old_builds() {
 
 #[test]
 fn handover_reload_save_failure_rolls_back_and_can_retry() {
-    use wrq_coordinator::HANDOVER_PENDING;
+    use wrq_manager::HANDOVER_PENDING;
     let fixture = Fixture::with_env(
         TWO_CPUS,
         "8",
@@ -3937,7 +3931,7 @@ fn handover_exec_refuses_an_unpublishable_record_and_records_exec_failure() {
                 &binary,
                 format!(
                     "#!/bin/sh\nrm -- \"$0\"\nprintf '%s\\n' '{}'\n",
-                    wrq_coordinator::check_line()
+                    wrq_manager::check_line()
                 ),
             )
             .unwrap();
@@ -3966,10 +3960,7 @@ exit 37
             assert_eq!(output.status.code(), Some(37), "{log}");
             assert!(!log.contains("starting version 999.0.0"), "{log}");
         } else {
-            let record = wrq_coordinator::Handover::read(&root)
-                .unwrap()
-                .pop()
-                .unwrap();
+            let record = wrq_manager::Handover::read(&root).unwrap().pop().unwrap();
             assert_eq!(record.target, "999.0.0");
             assert!(record
                 .exec_failed

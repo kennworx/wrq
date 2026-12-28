@@ -146,7 +146,7 @@ function Fleet({ hosts, current }: { hosts: FleetHostVersion[]; current: string 
         const mismatch = Boolean(host.version && host.version !== current);
         return <tr key={`${host.role}:${host.host}`}>
           <Td className="font-mono text-xs">{host.host}</Td>
-          <Td>{host.role === "coordinator" ? "Coordinator" : "Runner"}</Td>
+          <Td>{host.role === "coordinator" ? "Manager" : "Runner"}</Td>
           <Td>
             <div className="flex flex-wrap items-center gap-2">
               <span className={commitClass} title={host.version ?? undefined}>{host.version ? shortVersion(host.version) : "Unknown"}</span>

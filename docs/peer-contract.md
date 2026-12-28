@@ -8,7 +8,7 @@ client and irpc protocol in `crates/wrq-api/src/generated/peer`. It generates no
 ## Transport, push-sync, and blob decisions (P0, P2)
 
 - **Endpoint identity and relay:** Peer links run over `iroh` on ALPN `wrq/peer/1`, sharing
-  endpoint construction with the iroh runner link (`wrq/runner/1`). Each coordinator's iroh
+  endpoint construction with the iroh runner link (`wrq/runner/1`). Each manager's iroh
   endpoint ID is its mgr identity (`[mgr] key_file`, `iroh-base` key). Both inbound and
   outbound connections verify the counterparty's authenticated `EndpointId` against the local
   peer allowlist before decoding any RPC frame. Relay selection is configured under `[iroh]`:

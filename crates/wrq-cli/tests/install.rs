@@ -266,11 +266,11 @@ fn without_an_http_route_the_client_comes_through_the_docker_context() {
     let (dir, to) = scratch();
     let new = client_saying(NEW_LINE);
     fs::write(dir.path().join("client"), &new).unwrap();
-    let reply = wrq_coordinator::Response {
+    let reply = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         runner_version: Some("0.1.0-1763500000".into()),
         runner_sha256: Some(sum(&new)),
-        ..wrq_coordinator::Response::default()
+        ..wrq_manager::Response::default()
     };
     fs::write(
         dir.path().join("reply.json"),
@@ -314,12 +314,12 @@ fn docker_fallback_downloads_the_running_service_not_the_launcher() {
     let launcher = client_saying(OLD_LINE);
     fs::write(dir.path().join("launcher"), &launcher).unwrap();
     fs::write(dir.path().join("running"), &running).unwrap();
-    let reply = wrq_coordinator::Response {
+    let reply = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         runner_version: Some("selected".into()),
         runner_sha256: Some(sum(&running)),
         runner_client_path: Some("/var/lib/wrq/versions/selected/wrq".into()),
-        ..wrq_coordinator::Response::default()
+        ..wrq_manager::Response::default()
     };
     fs::write(
         dir.path().join("reply.json"),

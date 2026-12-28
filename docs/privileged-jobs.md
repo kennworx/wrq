@@ -22,7 +22,7 @@ timeout = "5m"
 The host operator must also set top-level `allow_privileged = true` in the host
 config, before any TOML table. It defaults to false, and the
 [pve example](../examples/mgr-host/host.toml) explicitly keeps it false. Restart the
-coordinator after changing the host config.
+manager after changing the host config.
 
 Submission reads the uploaded Compose project, follows `extends`, and checks each
 service the job starts. Missing job-file consent, host consent, or both produces
@@ -40,7 +40,7 @@ variables remain supported elsewhere in Compose, such as build args and volumes.
 
 `wrq status` and `wrq ls` append `privileged=job-dtest` for an accepted privileged
 service. JSON includes `privileged_services`, a list of service names. These names
-survive coordinator restart without exposing the private job declaration.
+survive manager restart without exposing the private job declaration.
 
 wrq still pins each accepted privileged service to its assigned CPUs and sets its
 CPU and memory limits, including sidecars. **A privileged container can step

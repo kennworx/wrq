@@ -18,7 +18,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use wrq_coordinator::{Request, Submission};
+use wrq_manager::{Request, Submission};
 use wrq_runner::{LogLine, Outcome, PauseKind, Stream};
 
 pub(crate) fn execute(command: &Command, out: &mut impl Write) -> Result<u8> {
@@ -48,7 +48,7 @@ pub(crate) fn execute_with_stop(
         Command::Mgr {
             command: MgrCommand::Id { pool },
         } => {
-            writeln!(out, "{}", wrq_coordinator::mgr_id(pool)?)?;
+            writeln!(out, "{}", wrq_manager::mgr_id(pool)?)?;
             Ok(0)
         }
         Command::Exec { .. }
@@ -144,7 +144,7 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
             pool,
             host,
         } => {
-            wrq_coordinator::split_state(source, output, pool, host)?;
+            wrq_manager::split_state(source, output, pool, host)?;
             writeln!(out, "Split prepared in {}", output.display())?;
             Ok(0)
         }
@@ -165,7 +165,7 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
                 auth_token_openbao.as_deref(),
                 auth_token.as_deref(),
             )?;
-            wrq_coordinator::serve_pool_with_options(
+            wrq_manager::serve_pool_with_options(
                 &root,
                 loaded_pool,
                 transport::number("WRQ_RECONNECT_SECS", transport::LEASE_SECONDS)?
@@ -195,7 +195,7 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
             let host = resolve_host(host.as_deref(), false)?;
             let parsed = wrq_core::HostConfig::parse(&fs::read_to_string(config)?)
                 .map_err(|error| anyhow::anyhow!("host config {}: {error}", config.display()))?;
-            let topology = wrq_coordinator::cpu_discovery::runner_topology(&parsed);
+            let topology = wrq_manager::cpu_discovery::runner_topology(&parsed);
             let root = transport::root();
             let quic = resolve_runner_link_options(
                 &root,
@@ -210,7 +210,7 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
                 auth_token.as_deref(),
                 manager_cert_sha256.as_deref(),
             )?;
-            wrq_coordinator::serve_runner_with_quic(
+            wrq_manager::serve_runner_with_quic(
                 &root,
                 runner_config_for_host(
                     host,
@@ -225,7 +225,7 @@ fn service_command(command: &Command, out: &mut impl Write, stop: &AtomicBool) -
             Ok(0)
         }
         Command::Vm { verb } => {
-            wrq_coordinator::proxy(
+            wrq_manager::proxy(
                 &transport::root(),
                 verb,
                 BufReader::new(std::io::stdin()),
@@ -283,7 +283,7 @@ pub(crate) fn resolve_coordinate_pool(
     auth_token_file: Option<&Path>,
     auth_token_openbao: Option<&str>,
     auth_token: Option<&str>,
-) -> Result<(wrq_core::Pool, Option<wrq_coordinator::QuicPoolOptions>)> {
+) -> Result<(wrq_core::Pool, Option<wrq_manager::QuicPoolOptions>)> {
     let (loaded_pool, quic, _) = resolve_coordinate_options(
         root,
         pool,
@@ -304,13 +304,13 @@ pub(crate) fn resolve_coordinate_options(
     auth_token: Option<&str>,
 ) -> Result<(
     wrq_core::Pool,
-    Option<wrq_coordinator::QuicPoolOptions>,
-    Option<wrq_coordinator::PeerRuntimeConfig>,
+    Option<wrq_manager::QuicPoolOptions>,
+    Option<wrq_manager::PeerRuntimeConfig>,
 )> {
     let listen_addr = resolve_socket_addr(listen_runners, "WRQ_LISTEN_RUNNERS")?;
     let (loaded_pool, iroh_pool, peer_cfg) = match pool {
         Some(path) => {
-            let configured = wrq_coordinator::load_configured_pool(path)?;
+            let configured = wrq_manager::load_configured_pool(path)?;
             let needs_iroh =
                 !configured.host_identities.is_empty() || !configured.elastic_groups.is_empty();
             let has_peers = !configured.peers.is_empty();
@@ -318,12 +318,12 @@ pub(crate) fn resolve_coordinate_options(
                 !(needs_iroh && has_peers),
                 "pool cannot combine iroh runner hosts/[[elastic]] with [[peers]] on one [mgr] identity yet"
             );
-            let secret_key = wrq_coordinator::load_mgr_secret_key(path, false)?;
+            let secret_key = wrq_manager::load_mgr_secret_key(path, false)?;
             let peer_cfg = if has_peers {
                 let key = secret_key
                     .clone()
                     .ok_or_else(|| anyhow::anyhow!("[[peers]] requires a [mgr] section"))?;
-                Some(wrq_coordinator::PeerRuntimeConfig::from_configured_pool(
+                Some(wrq_manager::PeerRuntimeConfig::from_configured_pool(
                     key,
                     &configured,
                 ))
@@ -338,17 +338,17 @@ pub(crate) fn resolve_coordinate_options(
                     let static_hosts = configured.pool.hosts.keys().cloned().collect();
                     let audience = secret_key.public().to_string();
                     Some(std::sync::Arc::new(
-                        wrq_coordinator::EnrollmentAuthority::new(
+                        wrq_manager::EnrollmentAuthority::new(
                             configured.elastic_groups,
                             static_hosts,
-                            std::sync::Arc::new(wrq_coordinator::GceJwtVerifier::new()),
+                            std::sync::Arc::new(wrq_manager::GceJwtVerifier::new()),
                             initial,
                             audience,
                         )
                         .with_spill_order(configured.spill_order),
                     ))
                 };
-                wrq_coordinator::IrohPoolOptions {
+                wrq_manager::IrohPoolOptions {
                     secret_key,
                     relay: configured.iroh_relay,
                     host_identities: configured.host_identities,
@@ -373,7 +373,7 @@ pub(crate) fn resolve_coordinate_options(
         };
         let auth_token =
             resolve_quic_auth_token(auth_token_file, auth_token_openbao, auth_token, context)?;
-        Some(wrq_coordinator::QuicPoolOptions {
+        Some(wrq_manager::QuicPoolOptions {
             listen_addr,
             iroh: iroh_pool,
             auth_token,
@@ -384,13 +384,13 @@ pub(crate) fn resolve_coordinate_options(
     Ok((loaded_pool, quic, peer_cfg))
 }
 
-fn load_persisted_enrolled_hosts(root: &Path) -> wrq_coordinator::EnrolledHosts {
-    use wrq_coordinator::Store as _;
+fn load_persisted_enrolled_hosts(root: &Path) -> wrq_manager::EnrolledHosts {
+    use wrq_manager::Store as _;
     let db = root.join("state.sqlite");
     if !db.is_file() {
-        return wrq_coordinator::EnrolledHosts::default();
+        return wrq_manager::EnrolledHosts::default();
     }
-    wrq_coordinator::SqliteStore::open(&db)
+    wrq_manager::SqliteStore::open(&db)
         .ok()
         .and_then(|store| store.load().ok().flatten())
         .map(|state| state.enrolled_hosts)
@@ -413,7 +413,7 @@ pub(crate) fn resolve_runner_link_options(
     auth_token_openbao: Option<&str>,
     auth_token: Option<&str>,
     manager_cert_sha256: Option<&str>,
-) -> Result<Option<wrq_coordinator::QuicRunnerOptions>> {
+) -> Result<Option<wrq_manager::QuicRunnerOptions>> {
     let manager_addr = resolve_socket_addr(manager, "WRQ_MANAGER_ADDR")?;
     let manager_iroh_id = manager_iroh
         .map(str::to_owned)
@@ -452,7 +452,7 @@ pub(crate) fn resolve_runner_link_options(
         .map(str::to_owned)
         .or_else(|| std::env::var("WRQ_MANAGER_CERT_SHA256").ok());
     let expected_cert_sha256 = cert_pin.as_deref().map(parse_hex_sha256).transpose()?;
-    Ok(Some(wrq_coordinator::QuicRunnerOptions {
+    Ok(Some(wrq_manager::QuicRunnerOptions {
         manager_addr: Some(manager_addr),
         iroh: None,
         auth_token,
@@ -478,14 +478,14 @@ fn resolve_iroh_runner_options(
     auth_token_openbao: Option<&str>,
     auth_token: Option<&str>,
     kinds: Vec<wrq_core::JobKind>,
-) -> Result<wrq_coordinator::QuicRunnerOptions> {
+) -> Result<wrq_manager::QuicRunnerOptions> {
     let auth_token = resolve_quic_auth_token(
         auth_token_file,
         auth_token_openbao,
         auth_token,
         "--manager-iroh",
     )?;
-    let manager_id: wrq_coordinator::IrohEndpointId = raw_id
+    let manager_id: wrq_manager::IrohEndpointId = raw_id
         .trim()
         .parse()
         .with_context(|| format!("invalid --manager-iroh endpoint ID {raw_id:?}"))?;
@@ -500,18 +500,18 @@ fn resolve_iroh_runner_options(
     if let Some(parent) = key_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let secret_key = wrq_coordinator::load_runner_secret_key(&key_path, true)?;
+    let secret_key = wrq_manager::load_runner_secret_key(&key_path, true)?;
     eprintln!("wrq: runner iroh endpoint identity {}", secret_key.public());
     let relay_raw = iroh_relay
         .map(str::to_owned)
         .or_else(|| std::env::var("WRQ_IROH_RELAY").ok())
         .unwrap_or_else(|| "default".to_owned());
-    let relay = wrq_coordinator::IrohRelayConfig::parse(&relay_raw)?;
+    let relay = wrq_manager::IrohRelayConfig::parse(&relay_raw)?;
     let enrollment_credential = read_enrollment_credential(enrollment_credential_file)?;
-    Ok(wrq_coordinator::QuicRunnerOptions {
+    Ok(wrq_manager::QuicRunnerOptions {
         manager_addr: None,
-        iroh: Some(wrq_coordinator::IrohRunnerOptions {
-            manager_addr: wrq_coordinator::IrohEndpointAddr::from(manager_id),
+        iroh: Some(wrq_manager::IrohRunnerOptions {
+            manager_addr: wrq_manager::IrohEndpointAddr::from(manager_id),
             secret_key,
             relay,
             enrollment_credential,
@@ -581,7 +581,7 @@ pub(crate) fn resolve_quic_auth_token(
     }
     let env_openbao = std::env::var("WRQ_RUNNER_QUIC_TOKEN_OPENBAO").ok();
     if let Some(spec) = openbao_spec.or(env_openbao.as_deref()) {
-        return wrq_coordinator::fetch_kv2_from_env(spec);
+        return wrq_manager::fetch_kv2_from_env(spec);
     }
     if let Some(token) = inline_token
         .map(str::to_owned)
@@ -624,9 +624,7 @@ fn forgejo_check(config: &Path, out: &mut impl Write) -> Result<u8> {
     let forgejo = parsed
         .only_forgejo()
         .context("forgejo check needs exactly one [forges.<name>] table")?;
-    Ok(u8::from(!wrq_coordinator::forgejo_check::check(
-        forgejo, out,
-    )?))
+    Ok(u8::from(!wrq_manager::forgejo_check::check(forgejo, out)?))
 }
 
 /// `wrq github check`: inspect one configured GitHub forge without starting jobs.
@@ -637,7 +635,7 @@ fn github_check(
     out: &mut impl Write,
 ) -> Result<u8> {
     let (config, accept) = match pool_host {
-        Some((pool, host)) => wrq_coordinator::host_policy(pool, host)?,
+        Some((pool, host)) => wrq_manager::host_policy(pool, host)?,
         None => (config.to_path_buf(), None),
     };
     let parsed = wrq_core::HostConfig::parse(&fs::read_to_string(config)?)?;
@@ -652,7 +650,7 @@ fn github_check(
         forges.next().is_none(),
         "select a GitHub table with --forge"
     );
-    wrq_coordinator::github::check(github, accept, out)?;
+    wrq_manager::github::check(github, accept, out)?;
     Ok(0)
 }
 
@@ -742,7 +740,7 @@ fn login_subject(body: &str) -> Result<String> {
 }
 
 fn verify_login_token(base: &str, token: &str) -> Result<String> {
-    let agent = wrq_coordinator::http_tls::agent_builder()
+    let agent = wrq_manager::http_tls::agent_builder()
         .timeout(std::time::Duration::from_secs(10))
         .build();
     let reply = agent
@@ -826,7 +824,7 @@ fn client(command: &ClientCommand, out: &mut impl Write) -> Result<u8> {
                     api_url,
                     token_file,
                 },
-        } => Ok(u8::from(!wrq_coordinator::gitea::check(
+        } => Ok(u8::from(!wrq_manager::gitea::check(
             api_url, token_file, out,
         )?)),
         ClientCommand::Hosts { json } => crate::hosts::run(*json, out),
@@ -868,7 +866,7 @@ fn status(args: &crate::cli::StatusArgs, out: &mut impl Write) -> Result<u8> {
 }
 
 /// `wrq status --runner`: what the runner process uses of its own, as the runner reads it.
-fn runner_usage(out: &mut impl Write, reply: &wrq_coordinator::Response) -> Result<u8> {
+fn runner_usage(out: &mut impl Write, reply: &wrq_manager::Response) -> Result<u8> {
     if let Some(version) = &reply.runner_version {
         writeln!(
             out,
@@ -969,7 +967,7 @@ fn write_route_costs(
 fn write_cpu_time(
     out: &mut impl Write,
     name: &str,
-    cpu: &wrq_coordinator::CpuTime,
+    cpu: &wrq_manager::CpuTime,
 ) -> std::io::Result<()> {
     let seconds = |ms| format!("{}.{:03} s", ms / 1000, ms % 1000);
     let minute = cpu.minute_cpu_millis.map_or_else(
@@ -1087,25 +1085,25 @@ pub(crate) fn runner_config_for_host(
 fn serve(config: &Path, host: &str, archive_cap: u64, stop: &Arc<AtomicBool>) -> Result<u8> {
     let parsed = wrq_core::HostConfig::parse(&fs::read_to_string(config)?)
         .map_err(|error| anyhow::anyhow!("host config {}: {error}", config.display()))?;
-    let topology = wrq_coordinator::cpu_discovery::runner_topology(&parsed);
+    let topology = wrq_manager::cpu_discovery::runner_topology(&parsed);
     let runner = runner_config_for_host(host.to_owned(), &parsed, topology, None);
     eprintln!(
         "wrq: running version {}",
-        wrq_core::short_version(&wrq_coordinator::running_version())
+        wrq_core::short_version(&wrq_manager::running_version())
     );
     let hangup = Arc::new(AtomicBool::new(false));
     let signal = signal_hook::flag::register(signal_hook::consts::SIGHUP, Arc::clone(&hangup))?;
-    let served = wrq_coordinator::serve(
+    let served = wrq_manager::serve(
         &transport::root(),
         parsed,
         runner,
         transport::number("WRQ_RECONNECT_SECS", transport::LEASE_SECONDS)?.saturating_mul(1000),
-        wrq_coordinator::ArchiveLimits {
+        wrq_manager::ArchiveLimits {
             compressed: archive_cap,
             expanded: archive_cap.saturating_mul(8),
         },
         stop,
-        Some(&wrq_coordinator::Reload {
+        Some(&wrq_manager::Reload {
             path: fs::canonicalize(config)?,
             requested: &hangup,
         }),
@@ -1155,7 +1153,7 @@ fn tla(command: &TlaCommand, out: &mut impl Write, stop: &AtomicBool) -> Result<
             memory,
             ..
         } => {
-            request.resume = Some(wrq_coordinator::Resume {
+            request.resume = Some(wrq_manager::Resume {
                 size: *size,
                 timeout_secs: timeout.map(|timeout| timeout.duration().as_secs()),
                 memory_mib: memory.map(|memory| memory.bytes().div_ceil(1 << 20)),
@@ -1248,7 +1246,7 @@ pub(crate) fn adoption_with(
     min_age_s: u64,
     dangling: bool,
     out: &mut impl Write,
-    call: impl FnOnce(&Request) -> Result<wrq_coordinator::Response>,
+    call: impl FnOnce(&Request) -> Result<wrq_manager::Response>,
 ) -> Result<u8> {
     let mut request = Request::new(if yes {
         "images-adopt-host"
@@ -1320,8 +1318,8 @@ pub(crate) fn images_prune_inventory_with(
     yes: bool,
     json: bool,
     out: &mut impl Write,
-    managed: impl FnOnce() -> Result<wrq_coordinator::Response>,
-    inventory: impl FnOnce() -> Result<wrq_coordinator::Response>,
+    managed: impl FnOnce() -> Result<wrq_manager::Response>,
+    inventory: impl FnOnce() -> Result<wrq_manager::Response>,
 ) -> Result<u8> {
     let mut text = Vec::new();
     let code = images_prune_with(yes, json, &mut text, managed)?;
@@ -1353,7 +1351,7 @@ pub(crate) fn images_prune_with(
     yes: bool,
     json: bool,
     out: &mut impl Write,
-    call: impl FnOnce() -> Result<wrq_coordinator::Response>,
+    call: impl FnOnce() -> Result<wrq_manager::Response>,
 ) -> Result<u8> {
     if yes {
         eprintln!("error: image pruning is not available yet");
@@ -1464,7 +1462,7 @@ fn span(seconds: u64) -> String {
 /// their time left against their cap. The cap is the longest a job runs, and most end sooner.
 pub(crate) fn queue_status_text(
     hold: Option<&wrq_core::QueueHold>,
-    drain: &wrq_coordinator::DrainView,
+    drain: &wrq_manager::DrainView,
     now_ms: u64,
 ) -> String {
     let mut lines = vec![hold.map_or_else(
@@ -1532,14 +1530,12 @@ pub(crate) fn elastic_targets_text(targets: &[wrq_api::types::ElasticGroupTarget
     out
 }
 
-fn manager_credential(
-    args: &crate::cli::ManagerArgs,
-) -> Option<wrq_coordinator::ManagerCredential> {
+fn manager_credential(args: &crate::cli::ManagerArgs) -> Option<wrq_manager::ManagerCredential> {
     args.manager_credential
         .clone()
         .or_else(|| std::env::var_os("WRQ_MANAGER_CREDENTIAL_FILE").map(Into::into))
         .as_deref()
-        .and_then(wrq_coordinator::ManagerCredential::read)
+        .and_then(wrq_manager::ManagerCredential::read)
 }
 
 fn cancel(
@@ -1567,8 +1563,8 @@ fn cancel(
     Ok(0)
 }
 
-fn archive_limits(compressed: u64) -> wrq_coordinator::ArchiveLimits {
-    wrq_coordinator::ArchiveLimits {
+fn archive_limits(compressed: u64) -> wrq_manager::ArchiveLimits {
+    wrq_manager::ArchiveLimits {
         compressed,
         expanded: compressed.saturating_mul(8),
     }
@@ -1604,7 +1600,7 @@ pub(crate) fn source_digest(
 }
 
 pub(crate) fn verify_submit_receipt(
-    reply_job: Option<&wrq_coordinator::Job>,
+    reply_job: Option<&wrq_manager::Job>,
     local_receipt: Option<&(String, String)>,
     require_ack: bool,
 ) -> Result<()> {
@@ -1748,8 +1744,8 @@ fn submit(args: &JobArgs, foreground: bool, out: &mut impl Write, stop: &AtomicB
 }
 
 pub(crate) fn with_lease_window(
-    mut submission: wrq_coordinator::Submission,
-) -> Result<wrq_coordinator::Submission> {
+    mut submission: wrq_manager::Submission,
+) -> Result<wrq_manager::Submission> {
     if submission.lease.is_some() {
         // The lease already runs while submit's reply is in flight. After that,
         // allow initial replay (or the last successful renewal's reply), the first
@@ -1818,7 +1814,7 @@ pub(crate) fn write_image_reports(
 fn write_status_image_reports(
     out: &mut impl Write,
     scope: &crate::cli::Scope,
-    reply: &wrq_coordinator::Response,
+    reply: &wrq_manager::Response,
 ) -> Result<()> {
     // Keep the machine-readable job list on stdout unchanged.
     if scope.json {
@@ -1951,7 +1947,7 @@ pub(crate) fn forgejo_note(status: &str) -> String {
 }
 
 /// Text `--paused` includes cap stops; keep the existing JSON filter for scripts.
-pub(crate) fn listed(job: &wrq_coordinator::Job, args: &LsArgs) -> bool {
+pub(crate) fn listed(job: &wrq_manager::Job, args: &LsArgs) -> bool {
     match job.pause_kind() {
         _ if !args.paused && !args.at_cap => true,
         Some(PauseKind::Cap) => args.at_cap || (args.paused && !args.scope.json),
@@ -1964,7 +1960,7 @@ pub(crate) fn listed(job: &wrq_coordinator::Job, args: &LsArgs) -> bool {
 
 /// The phase column: a paused job says what it waits for (`Paused`, `AtCap`, or the system's own
 /// `Interrupted` and `ResumeFailed`), any other job the phase.
-fn phase_word(job: &wrq_coordinator::Job) -> String {
+fn phase_word(job: &wrq_manager::Job) -> String {
     if job.cleaning_up {
         return "Cleaning up".into();
     }
@@ -1996,7 +1992,7 @@ pub(crate) fn recovering_note(jobs: usize, checked: Option<usize>) -> String {
     )
 }
 
-fn source_text(job: &wrq_coordinator::Job) -> String {
+fn source_text(job: &wrq_manager::Job) -> String {
     let Some(source) = &job.forgejo else {
         let owner = job
             .source
@@ -2035,7 +2031,7 @@ fn source_text(job: &wrq_coordinator::Job) -> String {
 
 #[cfg(test)]
 pub(crate) fn write_jobs(
-    jobs: &[wrq_coordinator::Job],
+    jobs: &[wrq_manager::Job],
     json: bool,
     out: &mut impl Write,
 ) -> Result<()> {
@@ -2043,7 +2039,7 @@ pub(crate) fn write_jobs(
 }
 
 fn write_listed_jobs(
-    jobs: &[wrq_coordinator::Job],
+    jobs: &[wrq_manager::Job],
     verb: &str,
     scope: &crate::cli::Scope,
     with_waits: bool,
@@ -2080,7 +2076,7 @@ fn write_listed_jobs(
     Ok(())
 }
 
-pub(crate) fn write_attempt_waits(job: &wrq_coordinator::Job, out: &mut impl Write) -> Result<()> {
+pub(crate) fn write_attempt_waits(job: &wrq_manager::Job, out: &mut impl Write) -> Result<()> {
     for pair in job.attempts.windows(2) {
         let [first, second] = pair else { continue };
         if first.attempt.checked_add(1) != Some(second.attempt) {
@@ -2105,7 +2101,7 @@ pub(crate) fn write_attempt_waits(job: &wrq_coordinator::Job, out: &mut impl Wri
     Ok(())
 }
 
-pub(crate) fn attempt_timing(job: &wrq_coordinator::Job, now: u64) -> Option<String> {
+pub(crate) fn attempt_timing(job: &wrq_manager::Job, now: u64) -> Option<String> {
     if job.attempt_number == 0 {
         return None;
     }
@@ -2151,7 +2147,7 @@ pub(crate) fn attempt_timing(job: &wrq_coordinator::Job, now: u64) -> Option<Str
 }
 
 fn distinct_wait_reason<'a>(
-    entries: &[wrq_coordinator::ClientWaiting],
+    entries: &[wrq_manager::ClientWaiting],
     mut reason: &'a str,
 ) -> Option<Cow<'a, str>> {
     let mut distinct = String::new();
@@ -2188,7 +2184,7 @@ fn distinct_wait_reason<'a>(
 }
 
 pub(crate) fn write_jobs_detail(
-    jobs: &[wrq_coordinator::Job],
+    jobs: &[wrq_manager::Job],
     json: bool,
     full: bool,
     out: &mut impl Write,
@@ -2329,7 +2325,7 @@ pub(crate) fn write_jobs_detail(
     Ok(())
 }
 
-fn write_status_cpu_note(job: &wrq_coordinator::Job, out: &mut impl Write) -> Result<()> {
+fn write_status_cpu_note(job: &wrq_manager::Job, out: &mut impl Write) -> Result<()> {
     let now = now_ms();
     if let Some(reason) = job.cpu_reading_reason(now) {
         if job.cpu_reading_partial(now) {
@@ -2348,7 +2344,7 @@ fn write_status_cpu_note(job: &wrq_coordinator::Job, out: &mut impl Write) -> Re
     Ok(())
 }
 
-fn status_json(jobs: &[wrq_coordinator::Job], now: u64, out: &mut impl Write) -> Result<()> {
+fn status_json(jobs: &[wrq_manager::Job], now: u64, out: &mut impl Write) -> Result<()> {
     use serde::ser::SerializeSeq as _;
     let mut serializer = serde_json::Serializer::new(out);
     let mut seq = serde::Serializer::serialize_seq(&mut serializer, Some(jobs.len()))?;
@@ -2375,7 +2371,7 @@ fn status_json(jobs: &[wrq_coordinator::Job], now: u64, out: &mut impl Write) ->
     Ok(())
 }
 
-fn pool_status(job: &wrq_coordinator::Job, full: bool) -> String {
+fn pool_status(job: &wrq_manager::Job, full: bool) -> String {
     use std::fmt::Write as _;
     let Some(admitted) = job.admitted.as_ref().filter(|a| a.pool_size.is_some()) else {
         return String::new();
@@ -2462,7 +2458,7 @@ pub(crate) fn check_expected_source_sha256(
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let expected = wrq_coordinator::normalize_sha256_digest(raw)?;
+    let expected = wrq_manager::normalize_sha256_digest(raw)?;
     anyhow::ensure!(
         actual == expected,
         "source tree digest mismatch: expected {expected}, got {actual}"
@@ -2550,7 +2546,7 @@ fn prepare(args: &JobArgs, foreground: bool) -> Result<Vec<PreparedSubmission>> 
 }
 
 /// The service that runs a job's command when the job starts sidecars; none for a job without.
-pub(crate) fn main_service(job: &wrq_coordinator::Job) -> Option<String> {
+pub(crate) fn main_service(job: &wrq_manager::Job) -> Option<String> {
     if let Some(service) = &job.main_service {
         return (!service.is_empty()).then(|| service.clone());
     }
@@ -2661,7 +2657,7 @@ impl crate::follow::ReplayClient for FirstReplay {
     }
 }
 
-fn http_job(id: &str, http: &crate::http_transport::UreqTransport) -> Result<wrq_coordinator::Job> {
+fn http_job(id: &str, http: &crate::http_transport::UreqTransport) -> Result<wrq_manager::Job> {
     http_job_with(id, |request| {
         transport::call_with_transport(request, Some(http))
     })
@@ -2671,7 +2667,7 @@ fn http_job_once(
     id: &str,
     base: &str,
     http: &crate::http_transport::UreqTransport,
-) -> Result<wrq_coordinator::Job> {
+) -> Result<wrq_manager::Job> {
     http_job_with(id, |request| {
         let reply = if request.verb == "status" {
             let seconds = transport::request_call_seconds(request, false)?;
@@ -2685,8 +2681,8 @@ fn http_job_once(
 
 pub(crate) fn http_job_with(
     id: &str,
-    mut call: impl FnMut(&Request) -> Result<wrq_coordinator::Response>,
-) -> Result<wrq_coordinator::Job> {
+    mut call: impl FnMut(&Request) -> Result<wrq_manager::Response>,
+) -> Result<wrq_manager::Job> {
     let mut listing = Request::new("ls");
     listing.id = Some(id.to_owned());
     let listed = call(&listing)?;
@@ -2711,7 +2707,7 @@ pub(crate) fn http_job_with(
         .context("coordinator did not return the waited job")
 }
 
-fn replay_job(client: &crate::follow::HttpReplay) -> Option<wrq_coordinator::Job> {
+fn replay_job(client: &crate::follow::HttpReplay) -> Option<wrq_manager::Job> {
     let value = serde_json::to_value(&client.wait_job.as_ref()?.job).ok()?;
     serde_json::from_value(value).ok()
 }
@@ -2720,7 +2716,7 @@ fn replay_main_service(
     sidecars: bool,
     client: &crate::follow::HttpReplay,
     replay_has_job: bool,
-    job: Option<&wrq_coordinator::Job>,
+    job: Option<&wrq_manager::Job>,
 ) -> Option<String> {
     if sidecars {
         None
@@ -2771,7 +2767,7 @@ fn http_wait_with_lease_inner(
     err: &mut impl Write,
     stop: &AtomicBool,
     request: Option<&Request>,
-    captured_job: Option<&mut Option<wrq_coordinator::Job>>,
+    captured_job: Option<&mut Option<wrq_manager::Job>>,
 ) -> Result<Option<u8>> {
     use crate::follow::{Cursor, HttpReplay, ReplayClient};
     let foreground = request.filter(|request| request.lease.is_some());
@@ -2855,10 +2851,10 @@ fn http_wait_with_lease_inner(
 fn finish_http_follow(
     result: Result<i32>,
     id: &str,
-    finished_job: Option<wrq_coordinator::Job>,
+    finished_job: Option<wrq_manager::Job>,
     client: &crate::follow::HttpReplay,
     err: &mut impl Write,
-    captured_job: Option<&mut Option<wrq_coordinator::Job>>,
+    captured_job: Option<&mut Option<wrq_manager::Job>>,
 ) -> Result<Option<u8>> {
     match result {
         Ok(code) => {
@@ -2928,7 +2924,7 @@ fn wait_command(
     Ok(code)
 }
 
-fn resolve_check_source(spec: &Path, cwd: &Path) -> Result<wrq_coordinator::Source> {
+fn resolve_check_source(spec: &Path, cwd: &Path) -> Result<wrq_manager::Source> {
     let spec_dir = spec
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -2944,7 +2940,7 @@ fn resolve_check_source(spec: &Path, cwd: &Path) -> Result<wrq_coordinator::Sour
                 .and_then(std::ffi::OsStr::to_str)
                 .unwrap_or("tla")
                 .to_owned();
-            wrq_coordinator::Source {
+            wrq_manager::Source {
                 project,
                 worktree: canonical.display().to_string(),
                 agent: std::env::var("WRQ_AGENT").ok(),
@@ -3006,7 +3002,7 @@ fn tla_trace_command(id: &str, json: bool, out: &mut impl Write, stop: &AtomicBo
 
 pub(crate) fn build_tla_summary(
     id: &str,
-    job: Option<&wrq_coordinator::Job>,
+    job: Option<&wrq_manager::Job>,
     exit_code: i32,
     log: &str,
 ) -> wrq_runner::TlaSummary {
@@ -3133,7 +3129,7 @@ fn wait_with_request_inner(
     err: &mut impl Write,
     stop: &AtomicBool,
     mut request: Request,
-    mut captured_job: Option<&mut Option<wrq_coordinator::Job>>,
+    mut captured_job: Option<&mut Option<wrq_manager::Job>>,
 ) -> Result<u8> {
     crate::http_transport::begin_job_timing();
     let settings = config::effective()?;
@@ -3199,7 +3195,7 @@ fn wait_with_request_inner(
     }
 }
 
-pub(crate) fn job_explanation(job: &wrq_coordinator::Job, outcome: &Outcome) -> String {
+pub(crate) fn job_explanation(job: &wrq_manager::Job, outcome: &Outcome) -> String {
     let reading = quota_reason(job).filter(|reason| reason.starts_with("kernel OOM;"));
     let explanation = explain_outcome(
         job,
@@ -3214,7 +3210,7 @@ pub(crate) fn job_explanation(job: &wrq_coordinator::Job, outcome: &Outcome) -> 
 }
 
 pub(crate) fn explain_outcome(
-    job: &wrq_coordinator::Job,
+    job: &wrq_manager::Job,
     outcome: &Outcome,
     reason: Option<&str>,
 ) -> String {
@@ -3323,7 +3319,7 @@ pub(crate) fn explain_outcome(
 }
 
 /// Why the job's containers together passed its memory quota, when that ended it.
-fn quota_reason(job: &wrq_coordinator::Job) -> Option<&str> {
+fn quota_reason(job: &wrq_manager::Job) -> Option<&str> {
     job.attempt.as_ref()?.oom_reason.as_deref()
 }
 

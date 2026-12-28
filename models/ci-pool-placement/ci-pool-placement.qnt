@@ -31,7 +31,7 @@ module ci_pool_placement {
   var placedOnBusyWhileIdleAvailable: bool
 
   action init = all {
-    // pve1 and pve2 start up; pve3 can join dynamically without coordinator restart.
+    // pve1 and pve2 start up; pve3 can join dynamically without manager restart.
     available' = Map("pve1" -> true, "pve2" -> true, "pve3" -> false),
     used' = Map("pve1" -> 0, "pve2" -> 0, "pve3" -> 0),
     jobs' = Map(),
@@ -39,7 +39,7 @@ module ci_pool_placement {
     placedOnBusyWhileIdleAvailable' = false,
   }
 
-  // Dynamic QUIC runner registration (e.g., pve3 connects without coordinator restart).
+  // Dynamic QUIC runner registration (e.g., pve3 connects without manager restart).
   action joinHost(h: str): bool = all {
     HOSTS.contains(h),
     not(available.get(h)),

@@ -12,7 +12,7 @@ when their timestamps are unknown, including on older rows; the final row has no
 
 `runner/main.tsp` separately describes the coordinator-to-runner exec JSON envelopes and
 verbs. `just api` generates the HTTP client and irpc protocol for the same runner `Api`.
-The generated HTTP client also accepts `wrq_coordinator::RunnerExec` as its transport: it
+The generated HTTP client also accepts `wrq_manager::RunnerExec` as its transport: it
 uses the existing Docker-context exec call, not a network listener. The coordinator keeps
 its current dispatch. Embedded domain records marked `unknown` retain their Rust serde shape.
 
@@ -40,7 +40,7 @@ messages. `just api` generates its types, client and irpc protocol, not a server
 | `cancel`, `priority` | In contract: `POST /api/v1/client/cancel`, `POST /api/v1/client/priority`. |
 | `pause`, `resume`, `freeze`, `unfreeze`, `hold`, `release` | In contract: `POST /api/v1/client/<verb>`. |
 | `queue-hold`, `queue-release`, `reload` | In contract: `POST /api/v1/client/<verb>`. |
-| `submit` (`wrq submit`, first half of `wrq run`) | `POST /api/v1/client/submit`: multipart gzip archive and job file, bounded metadata and an optional lease header. Model jobs add kind, configuration, optional size and checker identity query fields; all three job kinds use HTTP when a URL is configured. See `crates/wrq-coordinator/API.md`. |
+| `submit` (`wrq submit`, first half of `wrq run`) | `POST /api/v1/client/submit`: multipart gzip archive and job file, bounded metadata and an optional lease header. Model jobs add kind, configuration, optional size and checker identity query fields; all three job kinds use HTTP when a URL is configured. See `crates/wrq-manager/API.md`. |
 | `wait` (`wrq wait`, second half of `wrq run`), output replay and foreground lease renewal | Replay accepts an optional one-based `attempt` identifying the cursor's attempt. The response carries the current `attempt` and `attempt_changed`; when they differ, the cursor is reset and replay starts at the first record of the current attempt. Omission preserves older clients' behavior; older coordinators omit both response fields. |
 | `capabilities` (model submission policy) | In contract: `GET /api/v1/client/capabilities`. |
 | `runs` (`wrq tla runs`) | In contract: `GET /api/v1/client/runs`. |

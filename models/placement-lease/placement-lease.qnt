@@ -1,5 +1,5 @@
 // one Job, one origin mgr, a local runner and a peer runner. Design for
-// (crates/wrq-coordinator's pool_contact and wrq-runner) and, not a
+// (crates/wrq-manager's pool_contact and wrq-runner) and, not a
 // replay of current Rust. Checks exclusive execution, bounded stop, fresh reports,
 // durable recovery and the offer-side accept policy. TLC checks settlement.
 //
