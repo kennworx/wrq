@@ -1112,12 +1112,6 @@ fn docker_acceptance_2_failure_replay_and_scope() {
     let db = wrq_runner::SqliteAttemptDb::open(&attempts).unwrap();
     wrq_runner::AttemptStore::delete_attempt(&db, &id).unwrap();
     wrq_runner::AttemptLogStore::delete_logs(&db, &id).unwrap();
-    let path = attempts.join(&id).join("state.json");
-    assert_eq!(
-        fixture.cmd(&["wait", &id]).output().unwrap().status.code(),
-        Some(70)
-    );
-    fs::create_dir_all(&path).unwrap();
     assert_eq!(
         fixture.cmd(&["wait", &id]).output().unwrap().status.code(),
         Some(70)
@@ -2416,13 +2410,9 @@ fn docker_wait_retention_keeps_container_exit_code() {
     assert_eq!(output.status.code(), Some(23));
     assert_eq!(output.stdout, b"retained\n");
     let attempts = fixture.root().join("state/attempts");
-    let path = attempts.join(&id).join("state.json");
-    let saved = serde_json::to_vec(
-        &wrq_runner::read_attempt_readonly(&attempts, &id)
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap();
+    let saved = wrq_runner::read_attempt_readonly(&attempts, &id)
+        .unwrap()
+        .unwrap();
     let config = fixture.root().join("host.toml");
     let prior = fs::read_to_string(&config).unwrap();
     fs::write(&config, format!("{prior}\n[retention]\nattempts='0s'\n")).unwrap();
@@ -2452,10 +2442,9 @@ fn docker_wait_retention_keeps_container_exit_code() {
     assert!(stderr.contains("logs expired"), "{stderr}");
     assert!(stderr.contains("GET /api/v1/client/replay"), "{stderr}");
     for state_still_exists in [false, true] {
-        // Retention publishes the expiry marker before deleting the old attempt directory.
+        // Retention publishes the expiry marker before deleting the old attempt row.
         if state_still_exists {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, &saved).unwrap();
+            wrq_runner::save_attempt_to_db(&attempts, &saved).unwrap();
         }
         let output = fixture.cmd(&["wait", &id]).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);

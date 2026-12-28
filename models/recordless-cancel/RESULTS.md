@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-recordless-cancel` | passes | 19 | 94 | 4 | 4 s | `b387edbb8306` |
+| `model-recordless-cancel` | passes | 19 | 94 | 4 | 4 s | `393dc91f8197` |
 
-<!-- models-results sha256: 1ff3455c4d6442209e0afdd4ecb02c16afbb35f3dc72d898f865e3e8a0cf8c6f dcd7e2db06f6fadf556019a3903aa03519fef23a61956e90a17eb50498ecf2eb b387edbb83062f18e99e5506de9e9ee66ab3e189341468bf663e0639250a5b50 -->
+<!-- models-results sha256: 29cb33d1bf47becdba47380dc99a2549c08fbd032774d25b73a09e2a8ea78d0c c58f8a5c8c14483b2caa734ac871678aa175da82b9cc4fb9457dc640238f3cd0 393dc91f8197f49350f437bf11a65b83adf0d2f4d387dcfb7ec7559a37b22e08 -->

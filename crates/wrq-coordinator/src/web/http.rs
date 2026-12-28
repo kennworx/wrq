@@ -3163,19 +3163,19 @@ fn attempt_log_route(
         policy.as_ref(),
     ) {
         AttemptLogAnswer::Window {
-            path,
+            attempts_root,
+            attempt_id,
             stale_as_of,
             lease: _lease,
         } => {
-            let file = std::fs::File::open(path).map_err(|error| {
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    fault(404, "missing or legacy")
-                } else {
-                    error.into()
-                }
-            })?;
+            let version = wrq_runner::attempt_version_readonly(&attempts_root, &attempt_id)
+                .ok_or_else(|| fault(404, "missing or legacy"))?;
             let mut page = crate::http_logs::window_stream(
-                Some(crate::http_logs::LogSource::File(file)),
+                Some(crate::http_logs::LogSource::Db {
+                    attempts: attempts_root,
+                    id: attempt_id,
+                    version,
+                }),
                 number(query, "from", 0)?,
                 number(query, "count", 100)?.min(2000),
                 None,

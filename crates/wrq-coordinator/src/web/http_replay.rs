@@ -246,11 +246,7 @@ fn read_replay(
             );
         }
         if !position.build_feed || job.attempt.is_some() {
-            let path = context
-                .root
-                .join("attempts")
-                .join(job.attempt_id())
-                .join("state.json");
+            let path = context.root.join("attempts").join(job.attempt_id());
             wrq_runner::watch_log(path, position.seq.saturating_sub(base).max(1), ready);
         }
     }

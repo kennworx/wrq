@@ -2109,7 +2109,7 @@ fn direct_replay_matches_legacy_gap_attempt_build_verdict_and_fault_bytes() {
     let attempts = fixture.root.path().join("attempts");
     std::fs::create_dir_all(attempts.join("expired")).unwrap();
     std::fs::write(attempts.join("expired/job-1"), "").unwrap();
-    std::fs::remove_file(attempts.join("job-1/state.json")).unwrap();
+    wrq_runner::delete_attempt_from_db(&attempts, "job-1").unwrap();
     let _expired = read("job-1", 4097, 1, "", 410);
     fixture.configure(|coordinator| {
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
@@ -2161,7 +2161,7 @@ fn direct_replay_advisory_wake_reuses_the_original_deadline() {
     get(&mut socket, EOF);
     wait_for(|| clock.replay_parked.load(Ordering::Acquire) == 1);
     wrq_runner::clock::sleep_blocking(Duration::from_millis(500));
-    wrq_runner::publish_log(&fixture.root.path().join("attempts/job-1/state.json"), 4097);
+    wrq_runner::publish_log(&fixture.root.path().join("attempts/job-1"), 4097);
     wait_for(|| clock.replay_parked.load(Ordering::Acquire) == 2);
     let (status, _, body) = reply(&mut BufReader::new(socket));
     assert_eq!(status, 200);

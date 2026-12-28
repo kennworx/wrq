@@ -159,21 +159,21 @@ fn attempt_db_covers_migration_phases_readonly_fallbacks_and_runner_with_stores(
             .contains("open:")
     );
 
-    // 2. Legacy state.json fallback in read_attempt_readonly.
-    let legacy = sample_attempt("legacy-1", Phase::Ended, true);
-    std::fs::create_dir_all(empty.path().join("legacy-1")).unwrap();
-    std::fs::write(
-        empty.path().join("legacy-1/state.json"),
-        serde_json::to_vec(&legacy).unwrap(),
-    )
-    .unwrap();
+    // 2. save_attempt_to_db / delete_attempt_from_db round-trip via attempts.sqlite.
+    crate::attempt_db::delete_attempt_from_db(empty.path(), "nope").unwrap();
+    let saved = sample_attempt("saved-1", Phase::Ended, true);
+    crate::attempt_db::save_attempt_to_db(empty.path(), &saved).unwrap();
     assert_eq!(
-        read_attempt_readonly(empty.path(), "legacy-1")
+        read_attempt_readonly(empty.path(), "saved-1")
             .unwrap()
             .unwrap()
             .id,
-        "legacy-1"
+        "saved-1"
     );
+    crate::attempt_db::delete_attempt_from_db(empty.path(), "saved-1").unwrap();
+    assert!(read_attempt_readonly(empty.path(), "saved-1")
+        .unwrap()
+        .is_none());
 
     // 3. Schema migration adds missing `record` column on older attempts tables.
     let mig_dir = tempfile::tempdir_in("../../tmp").unwrap();

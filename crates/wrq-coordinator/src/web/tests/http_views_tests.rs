@@ -603,11 +603,14 @@ fn fixture(events: &Value) -> Fixture {
 }
 
 fn write_log(fixture: &Fixture, records: &Value) {
-    let directory = fixture.root.path().join("attempts/job-1");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("state.json"),
-        serde_json::to_vec(&json!({"phase":"Running","log":records})).unwrap(),
+    let mut attempt = crate::pool_service_tests::ended_attempt();
+    attempt.id = "job-1".into();
+    attempt.phase = wrq_runner::Phase::Running;
+    let lines: Vec<wrq_runner::LogLine> = serde_json::from_value(records.clone()).unwrap();
+    wrq_runner::save_attempt_with_logs_to_db(
+        &fixture.root.path().join("attempts"),
+        &attempt,
+        &lines,
     )
     .unwrap();
 }

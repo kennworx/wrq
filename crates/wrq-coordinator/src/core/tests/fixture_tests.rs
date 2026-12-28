@@ -13,10 +13,11 @@ fn fixture_builder_contains_jobs_and_long_log() {
         .values()
         .any(|job| job.phase == wrq_runner::Phase::Queued));
     assert!(jobs.values().any(|job| job.tla.is_some()));
-    // The last record of the file, not a parse of all of it: reading half a million records into a
-    // `Value` took 15 s in a debug build. `http_windows_and_search_half_a_million_lines` counts them.
-    let log = std::fs::read_to_string(root.path().join("attempts/job-1/state.json")).unwrap();
-    assert!(log.ends_with("\"sequence\":500000,\"newline\":true,\"timestamp_ms\":500999,\"service\":\"job\",\"stream\":\"Stderr\",\"text\":\"line 499999\"}]}"));
+    let attempts = root.path().join("attempts");
+    assert_eq!(
+        wrq_runner::attempt_version_readonly(&attempts, "job-1").map(|(_, count)| count),
+        Some(500_000)
+    );
 }
 
 #[test]

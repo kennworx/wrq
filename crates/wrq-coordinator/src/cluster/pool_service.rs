@@ -1235,12 +1235,11 @@ pub(crate) fn retention_targets<S: Store>(coordinator: &Coordinator<S>) -> Vec<S
         })
         .filter(|job| {
             coordinator.state.retains_lost_load_hold(job)
-                || coordinator
-                    .root
-                    .join("attempts")
-                    .join(job.attempt_id())
-                    .join("state.json")
-                    .is_file()
+                || wrq_runner::attempt_version_readonly(
+                    &coordinator.root.join("attempts"),
+                    &job.attempt_id(),
+                )
+                .is_some()
         })
         .map(|job| job.id.clone())
         .collect()
@@ -1734,14 +1733,39 @@ fn settle_ended_host_lost<S: Store>(
     settle_lost_load_hold(coordinator, id, &result, false);
     if let Ok(reply) = result {
         crate::pool_contact::settle_lost_cpu_hold(coordinator, id, reply);
-    } else if held
-        && coordinator.state.jobs.get(id).is_some_and(|job| {
-            result.is_err_and(|error| {
-                proves_absence(job, &error, job.model_dispatch_instance.as_deref(), true)
-            })
-        })
-    {
-        crate::pool_contact::release_lost_cpu_hold(coordinator, id);
+    } else if held {
+        let absence = coordinator.state.jobs.get(id).map(|job| {
+            let require_refusal = wrq_core::host_lost_requires_start_refusal(job.attempt.is_some());
+            let proved = result.as_ref().is_err_and(|error| {
+                proves_absence(
+                    job,
+                    error,
+                    job.model_dispatch_instance.as_deref(),
+                    require_refusal,
+                )
+            });
+            let escalate_cancel = !proved
+                && job.attempt.is_some()
+                && result.as_ref().is_err_and(|error| {
+                    error.downcast_ref::<RunnerFault>().is_some_and(|fault| {
+                        !fault.safe_to_release
+                            && job.host.is_some()
+                            && fault.host == job.host
+                            && job
+                                .model_dispatch_instance
+                                .as_deref()
+                                .is_none_or(|instance| fault.instance.as_deref() == Some(instance))
+                    })
+                });
+            (proved, escalate_cancel)
+        });
+        if let Some((true, _)) = absence {
+            crate::pool_contact::release_lost_cpu_hold(coordinator, id);
+        } else if let Some((_, true)) = absence {
+            if let Some(job) = coordinator.state.jobs.get_mut(id) {
+                job.cleaning_up = true;
+            }
+        }
     }
 }
 
@@ -2102,23 +2126,17 @@ fn refresh_snapshot<S: Store>(
 }
 
 pub(crate) fn cache(root: &Path, attempt: &wrq_runner::Attempt, expired: bool) -> Result<()> {
-    let directory = root.join("attempts").join(&attempt.id);
-    fs::create_dir_all(&directory)?;
-    let path = directory.join("state.json");
+    let attempts = root.join("attempts");
     if expired {
-        fs::create_dir_all(root.join("attempts/expired"))?;
+        fs::create_dir_all(attempts.join("expired"))?;
         fs::write(
-            root.join("attempts/expired").join(&attempt.id),
+            attempts.join("expired").join(&attempt.id),
             serde_json::to_vec(attempt)?,
         )?;
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
+        wrq_runner::delete_attempt_from_db(&attempts, &attempt.id)?;
     } else {
-        let staging = directory.join("state.new");
-        fs::write(&staging, serde_json::to_vec(attempt)?)?;
-        fs::rename(staging, &path)?;
-        attempt.publish_log(&path);
+        wrq_runner::save_attempt_to_db(&attempts, attempt)?;
+        attempt.publish_log(&attempts.join(&attempt.id));
     }
     Ok(())
 }
@@ -2753,7 +2771,12 @@ fn dispatch_observations<S: Store>(
         if !tasks.contains_key(&job.id) {
             let remote = remote_for(remotes, job)?.clone();
             let request = if cleanup_held(coordinator, job) {
-                observing(coordinator, "runner-recover", job)?
+                let verb = if job.host_lost_cpu_hold && job.attempt.is_some() && job.cleaning_up {
+                    "runner-cancel"
+                } else {
+                    "runner-recover"
+                };
+                observing(coordinator, verb, job)?
             } else {
                 poll_request(coordinator, job)?
             };

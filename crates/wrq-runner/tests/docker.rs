@@ -3109,9 +3109,12 @@ fn docker_output_failure_preserves_stop_reason_and_rejects_bad_input() {
     runner.attempt("../escape").unwrap_err();
     runner.attempt("missing").unwrap_err();
     fs::create_dir(runner.directory("broken")).unwrap();
-    fs::write(
-        runner.directory("broken").join("state.json"),
-        "invalid JSON",
+    let attempts = runner.directory("broken").parent().unwrap().to_path_buf();
+    let _ = wrq_runner::SqliteAttemptDb::open(&attempts).unwrap();
+    let conn = rusqlite::Connection::open(attempts.join("attempts.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid JSON')",
+        [],
     )
     .unwrap();
     assert!(matches!(

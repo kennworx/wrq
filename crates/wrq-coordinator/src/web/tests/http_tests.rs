@@ -4173,9 +4173,14 @@ fn service_log(fixture: &Fixture) {
         "sequence":sequence, "stream":stream, "text":text, "newline":true, "timestamp_ms":sequence*1000, "service":service
     }))
     .collect();
-    std::fs::write(
-        directory.join("state.json"),
-        serde_json::to_vec(&serde_json::json!({"phase":"Ended", "log":records})).unwrap(),
+    let mut attempt = crate::pool_service_tests::ended_attempt();
+    attempt.id = "job-1".into();
+    let log_lines: Vec<wrq_runner::LogLine> =
+        serde_json::from_value(serde_json::Value::Array(records)).unwrap();
+    wrq_runner::save_attempt_with_logs_to_db(
+        &fixture.root.path().join("attempts"),
+        &attempt,
+        &log_lines,
     )
     .unwrap();
 }
@@ -5197,21 +5202,39 @@ fn log(fixture: &Fixture, lines: &[(u64, &str, &str, bool)], ended: bool) {
 }
 
 fn write_log(directory: &std::path::Path, lines: &[(u64, &str, &str, bool)], ended: bool) {
-    std::fs::create_dir_all(directory).unwrap();
-    let records: Vec<_> = lines.iter().map(|(sequence, stream, text, newline)| serde_json::json!({
-        "sequence":sequence, "stream":stream, "text":text, "newline":newline, "timestamp_ms":sequence*1000, "service":"job"
-    })).collect();
-    std::fs::write(
-        directory.join("state.new"),
-        serde_json::to_vec(
-            &serde_json::json!({"phase":if ended {"Ended"} else {"Running"}, "log":records,"metadata":{"ignored":[{"other":"facts"}]}}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let path = directory.join("state.json");
-    std::fs::rename(directory.join("state.new"), &path).unwrap();
-    wrq_runner::publish_log(&path, lines.last().map_or(0, |line| line.0));
+    let id = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("job-1");
+    let attempts = directory.parent().unwrap();
+    let mut attempt = crate::pool_service_tests::ended_attempt();
+    attempt.id = id.into();
+    attempt.host = "fixture".into();
+    attempt.phase = if ended {
+        wrq_runner::Phase::Ended
+    } else {
+        wrq_runner::Phase::Running
+    };
+    let max_seq = lines.last().map_or(0, |line| line.0);
+    let mut value = serde_json::to_value(&attempt).unwrap();
+    value["next_log_sequence"] = max_seq.into();
+    let attempt: wrq_runner::Attempt = serde_json::from_value(value).unwrap();
+    let log_lines: Vec<wrq_runner::LogLine> = lines
+        .iter()
+        .map(|(sequence, stream, text, newline)| {
+            serde_json::from_value(serde_json::json!({
+                "sequence": sequence,
+                "stream": stream,
+                "text": text,
+                "newline": newline,
+                "timestamp_ms": sequence * 1000,
+                "service": "job"
+            }))
+            .unwrap()
+        })
+        .collect();
+    wrq_runner::save_attempt_with_logs_to_db(attempts, &attempt, &log_lines).unwrap();
+    wrq_runner::publish_log(directory, max_seq);
 }
 
 pub(crate) fn get_build_feed(address: &str, id: &str, seq: u64, offset: u64) -> serde_json::Value {
@@ -5398,16 +5421,11 @@ fn a_replay_whose_attempt_is_older_restarts_at_the_first_line_and_says_so() {
             .unwrap()
             .attempt_number = 2
     });
-    log(
-        &fixture,
+    write_log(
+        &fixture.root.path().join("attempts/job-1-2"),
         &[(1, "Stdout", "first", true), (2, "Stdout", "second", true)],
         false,
     );
-    std::fs::rename(
-        fixture.root.path().join("attempts/job-1"),
-        fixture.root.path().join("attempts/job-1-2"),
-    )
-    .unwrap();
     let (_, reply) = fixture.get("/api/v1/client/replay?id=job-1&seq=2&offset=999&attempt=2");
     assert_eq!(reply["attempt"], 3);
     assert_eq!(reply["attempt_changed"], true);
@@ -5556,7 +5574,7 @@ fn replay_reuses_the_published_job_and_indexes_each_immutable_log_once() {
     let attempts = fixture.root.path().join("attempts");
     std::fs::create_dir_all(attempts.join("expired")).unwrap();
     std::fs::write(attempts.join("expired/job-1"), "").unwrap();
-    std::fs::remove_file(attempts.join("job-1/state.json")).unwrap();
+    wrq_runner::delete_attempt_from_db(&attempts, "job-1").unwrap();
     let (_, expired) = fixture.get(path);
     assert_eq!(expired["stream"], "marker");
     assert!(expired["text"].as_str().unwrap().contains("logs expired"));
@@ -6224,17 +6242,10 @@ fn client_ended_verdict_is_bounded_and_checks_log_retention() {
         reply["wait_job"]["job"]["attempt"]["facts"]["tla"]["errors"],
         serde_json::json!(["first diagnostic"])
     );
-    let path = fixture.root.path().join("attempts/job-1/state.json");
-    std::fs::remove_file(&path).unwrap();
+    wrq_runner::delete_attempt_from_db(&fixture.root.path().join("attempts"), "job-1").unwrap();
     let (status, reply) = lookup();
     assert_eq!(status, 500);
     assert_eq!(reply["code"], 70);
-    std::fs::create_dir(&path).unwrap();
-    assert_eq!(lookup().0, 500);
-    std::fs::remove_dir(&path).unwrap();
-    std::os::unix::fs::symlink(&path, &path).unwrap();
-    assert_eq!(lookup().0, 500);
-    std::fs::remove_file(path).unwrap();
     let expired = fixture.root.path().join("attempts/expired/job-1");
     std::fs::create_dir_all(expired.parent().unwrap()).unwrap();
     std::fs::write(expired, "").unwrap();
@@ -6943,12 +6954,11 @@ fn http_current_attempt_logs_keep_the_stable_job_url() {
         job.phase = wrq_runner::Phase::Ended;
         job.outcome = Some(wrq_runner::Outcome::Passed);
     });
-    log(&fixture, &[(1, "Stdout", "current attempt", true)], true);
-    std::fs::rename(
-        fixture.root.path().join("attempts/job-1"),
-        fixture.root.path().join("attempts/job-1-1"),
-    )
-    .unwrap();
+    write_log(
+        &fixture.root.path().join("attempts/job-1-1"),
+        &[(1, "Stdout", "current attempt", true)],
+        true,
+    );
     log(&fixture, &[(1, "Stdout", "old attempt", true)], true);
     assert_eq!(fixture.get("/api/v1/jobs/job-1").1["attempt_number"], 1);
     let (status, window) = fixture.get("/api/v1/jobs/job-1/log");
@@ -6977,9 +6987,7 @@ fn http_paused_job_keeps_its_state_when_runner_logs_expire() {
     attempt.id = "job-1".into();
     attempt.host = "fixture".into();
     attempt.outcome = Some(wrq_runner::Outcome::Paused("at cap".into()));
-    let state = fixture.root.path().join("attempts/job-1/state.json");
-    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-    std::fs::write(&state, serde_json::to_vec(&attempt).unwrap()).unwrap();
+    wrq_runner::save_attempt_to_db(&fixture.root.path().join("attempts"), &attempt).unwrap();
 
     crate::pool_service::cache(fixture.root.path(), &attempt, true).unwrap();
 
@@ -7107,7 +7115,7 @@ fn http_tail_starts_at_current_end_and_reports_expiration() {
         "expired",
     )
     .unwrap();
-    std::fs::remove_file(fixture.root.path().join("attempts/job-1/state.json")).unwrap();
+    wrq_runner::delete_attempt_from_db(&fixture.root.path().join("attempts"), "job-1").unwrap();
     let mut ending = String::new();
     tail.read_to_string(&mut ending).unwrap();
     assert!(ending.contains("event: error\ndata: {\"error\":\"logs expired\"}"));
@@ -7125,13 +7133,22 @@ impl Drop for Fixture {
 fn two_earlier_attempts_and_current_have_distinct_logs() {
     let fixture = Fixture::with_three_attempts();
     for (number, text) in [(1, "first"), (2, "second"), (3, "current")] {
-        let directory = fixture
-            .root
-            .path()
-            .join("attempts")
-            .join(format!("attempt-{number}"));
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("state.json"), serde_json::to_vec(&serde_json::json!({"phase":"Ended","log":[{"sequence":1,"stream":"Stdout","text":text,"newline":true,"timestamp_ms":1,"service":"job"}]})).unwrap()).unwrap();
+        let mut attempt = crate::pool_service_tests::ended_attempt();
+        attempt.id = format!("attempt-{number}");
+        attempt.host = "fixture".into();
+        wrq_runner::save_attempt_with_logs_to_db(
+            &fixture.root.path().join("attempts"),
+            &attempt,
+            &[wrq_runner::LogLine {
+                sequence: 1,
+                stream: wrq_runner::Stream::Stdout,
+                text: text.into(),
+                newline: true,
+                timestamp_ms: 1,
+                service: "job".into(),
+            }],
+        )
+        .unwrap();
     }
     for (number, text) in [(1, "first"), (2, "second"), (3, "current")] {
         let (status, page) = fixture.get(&format!("/api/v1/jobs/job-1/attempts/{number}/log"));
@@ -7152,11 +7169,8 @@ impl crate::http_attempt_log::HistoricalLogSource for ThreeHistories {
         assert_eq!(job.id, "job-1");
         Ok(crate::historical_cache::HistoricalLog {
             lease: None,
-            path: self
-                .root
-                .join("attempts")
-                .join(format!("attempt-{number}"))
-                .join("state.json"),
+            attempts_root: self.root.join("attempts"),
+            attempt_id: format!("attempt-{number}"),
             stale_as_of: None,
         })
     }
@@ -7238,12 +7252,40 @@ fn local_http_reads_each_recorded_attempt_and_its_markers() {
         (2, "job-1-1", "second"),
         (3, "job-1-2", "current"),
     ] {
-        let dir = fixture.root.path().join("attempts").join(id);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("state.json"), serde_json::to_vec(&serde_json::json!({"id":id,"host":"fixture","phase":"Ended","log":[
-            {"sequence":1,"stream":"Stderr","text":text,"newline":true,"timestamp_ms":1,"service":"job"},
-            {"sequence":2,"stream":"Marker","text":"omitted","newline":true,"timestamp_ms":2,"service":"wrq"}
-        ]})).unwrap()).unwrap();
+        let attempt: wrq_runner::Attempt = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "host": "fixture",
+            "project_name": format!("wrq-{id}"),
+            "tree": ".",
+            "compose": "compose.yml",
+            "service": "job",
+            "source_project": "fixture",
+            "source_worktree": "/fixture",
+            "cpu_ids": [0],
+            "memory_limit": 134_217_728,
+            "phase": "Ended",
+            "outcome": "Passed",
+            "started_ms": 1000,
+            "ended_ms": 2000,
+            "timeout_ms": 60_000,
+            "boot_id": "fixture",
+            "outputs": [],
+            "stop_reason": null,
+            "cleaned": false,
+            "usage": {"cpu_millis": 0, "peak_cpu_millis": 0, "memory": 0, "peak_memory": 0},
+            "last_output_ms": null,
+            "steps": [],
+            "diagnostics": [],
+            "log": [
+                {"sequence":1,"stream":"Stderr","text":text,"newline":true,"timestamp_ms":1,"service":"job"},
+                {"sequence":2,"stream":"Marker","text":"omitted","newline":true,"timestamp_ms":2,"service":"wrq"}
+            ],
+            "next_log_sequence": 2,
+            "omitted": 0,
+            "seen": {},
+        }))
+        .unwrap();
+        wrq_runner::save_attempt_to_db(&fixture.root.path().join("attempts"), &attempt).unwrap();
         let (status, body) = fixture.get(&format!(
             "/api/v1/jobs/job-1/attempts/{number}/log?stream=stderr&from=0&count=2"
         ));
@@ -7267,12 +7309,6 @@ fn local_http_serves_kept_and_expired_attempt_logs() {
         },
     );
     crate::fixtures::long_log(fixture.root.path(), "Ended", 10).unwrap();
-    let path = fixture.root.path().join("attempts/job-1/state.json");
-    let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    state["id"] = serde_json::json!("job-1");
-    state["host"] = serde_json::json!("fixture");
-    std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
     let (status, body) = fixture.get("/api/v1/jobs/job-1/attempts/1/log?from=1&count=1");
     assert_eq!(status, 200);
     assert_eq!(body["lines"], serde_json::json!(["line 1"]));
@@ -7298,7 +7334,8 @@ impl crate::http_attempt_log::HistoricalLogSource for TestHistory {
     ) -> Result<crate::historical_cache::HistoricalLog, crate::historical_log::HistoricalLog> {
         Ok(crate::historical_cache::HistoricalLog {
             lease: None,
-            path: self.root.join("attempts/job-1/state.json"),
+            attempts_root: self.root.join("attempts"),
+            attempt_id: "job-1".into(),
             stale_as_of: None,
         })
     }
@@ -7319,11 +7356,13 @@ impl crate::http_attempt_log::HistoricalLogSource for RemovedHistory {
         _job: &crate::Job,
         _number: u32,
     ) -> Result<crate::historical_cache::HistoricalLog, crate::historical_log::HistoricalLog> {
-        let path = self.0.join("attempts/job-1/state.json");
-        std::fs::remove_file(&path).map_err(|_| crate::historical_log::HistoricalLog::Missing)?;
+        let attempts_root = self.0.join("attempts");
+        wrq_runner::delete_attempt_from_db(&attempts_root, "job-1")
+            .map_err(|_| crate::historical_log::HistoricalLog::Missing)?;
         Ok(crate::historical_cache::HistoricalLog {
             lease: None,
-            path,
+            attempts_root,
+            attempt_id: "job-1".into(),
             stale_as_of: None,
         })
     }
@@ -7359,7 +7398,8 @@ impl crate::http_attempt_log::HistoricalLogSource for StaleHistory {
     ) -> Result<crate::historical_cache::HistoricalLog, crate::historical_log::HistoricalLog> {
         Ok(crate::historical_cache::HistoricalLog {
             lease: None,
-            path: self.0.join("attempts/job-1/state.json"),
+            attempts_root: self.0.join("attempts"),
+            attempt_id: "job-1".into(),
             stale_as_of: Some(42),
         })
     }
@@ -7543,7 +7583,7 @@ fn a_kept_old_attempt_log_is_served_in_windows() {
     );
     assert_eq!(fixture.get("/api/v1/jobs/job-1/attempts/no/log").0, 404);
     assert_eq!(fixture.get("/api/v1/jobs/job-1/attempts/1").0, 404);
-    std::fs::remove_file(fixture.root.path().join("attempts/job-1/state.json")).unwrap();
+    wrq_runner::delete_attempt_from_db(&fixture.root.path().join("attempts"), "job-1").unwrap();
     assert_eq!(fixture.get("/api/v1/jobs/job-1/attempts/1/log").0, 404);
 }
 
@@ -7580,7 +7620,7 @@ fn http_jobs_match_the_prototype_without_private_submission_data() {
 fn reused_log_scan_preserves_records_and_errors() {
     let fixture = Fixture::new();
     log(&fixture, &[], true);
-    let path = fixture.root.path().join("attempts/job-1/state.json");
+    let path = fixture.root.path().join("attempts/job-tail-fixture.json");
     for (data, valid) in [
         (
             r#"{"phase":"Ended","next_log_sequence":5,"log":[{"sequence":1,"newline":true,"timestamp_ms":3,"service":"one","stream":"Stdout","text":"hello"},{"sequence":4,"newline":false,"timestamp_ms":8,"service":"two","stream":"Stderr","text":"escaped \\\"text\\\""}]}"#,
@@ -7759,11 +7799,13 @@ fn http_retention_reconnect_expiration_and_bad_requests() {
     assert!(output.contains("omitted by retention"));
     assert!(output.contains("\"reset\":true"));
     log(&fixture, &[(1, "Stdout", "head", true)], true);
-    let path = fixture.root.path().join("attempts/job-1/state.json");
-    let mut saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    saved["next_log_sequence"] = serde_json::json!(10);
-    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let attempts = fixture.root.path().join("attempts");
+    let conn = rusqlite::Connection::open(attempts.join("attempts.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE attempts SET next_log_sequence = 10 WHERE id = 'job-1'",
+        [],
+    )
+    .unwrap();
     assert_eq!(
         fixture.get("/api/v1/jobs/job-1/log").1["sequences"],
         serde_json::json!([1, 10])
@@ -7778,31 +7820,8 @@ fn http_retention_reconnect_expiration_and_bad_requests() {
         fixture.json("DELETE", "/api/v1/jobs/job-1/log/raw", "").0,
         405
     );
-    std::fs::write(
-        fixture.root.path().join("attempts/job-1/state.json"),
-        "broken",
-    )
-    .unwrap();
-    assert_eq!(fixture.get("/api/v1/jobs/job-1/log").0, 500);
-    assert_eq!(fixture.get("/api/v1/jobs/job-1/log/raw").0, 500);
-    std::fs::write(fixture.root.path().join("attempts/job-1/state.json"), "[]").unwrap();
-    assert_eq!(fixture.get("/api/v1/jobs/job-1/log").0, 500);
-    std::fs::write(fixture.root.path().join("attempts/job-1/state.json"), "{}").unwrap();
-    assert_eq!(fixture.get("/api/v1/jobs/job-1/log").0, 500);
-    std::fs::remove_file(fixture.root.path().join("attempts/job-1/state.json")).unwrap();
-    std::os::unix::fs::symlink(
-        "state.json",
-        fixture.root.path().join("attempts/job-1/state.json"),
-    )
-    .unwrap();
-    assert_eq!(fixture.get("/api/v1/jobs/job-1/log").0, 500);
-    std::fs::remove_file(fixture.root.path().join("attempts/job-1/state.json")).unwrap();
-    std::fs::create_dir_all(fixture.root.path().join("attempts/expired")).unwrap();
-    std::fs::write(
-        fixture.root.path().join("attempts/expired/job-1"),
-        "expired",
-    )
-    .unwrap();
+    std::fs::create_dir_all(attempts.join("expired")).unwrap();
+    std::fs::write(attempts.join("expired/job-1"), "expired").unwrap();
     assert_eq!(fixture.get("/api/v1/jobs/job-1/log").0, 410);
     assert_eq!(fixture.get("/api/v1/jobs/job-1/log/raw").0, 410);
     assert_eq!(fixture.get("/api/v1/jobs/job-1/tail").0, 410);

@@ -1311,15 +1311,14 @@ fn observation_fault_retains_reservation_until_missing_attempt_is_known() {
     coordinator.handle(&request, 0).unwrap();
     coordinator.state.ledger.admit_all();
     coordinator.state.jobs.get_mut("job-1").unwrap().phase = Phase::Running;
-    let path = dir.path().join("attempts/job-1");
-    std::fs::create_dir_all(&path).unwrap();
-    std::fs::write(path.join("state.json"), "existing attempt").unwrap();
+    let attempts = dir.path().join("attempts");
+    wrq_runner::save_attempt_to_db(&attempts, &crate::pool_service_tests::ended_attempt()).unwrap();
     coordinator
         .observed("job-1", Err(anyhow::anyhow!("Docker unavailable")), false)
         .unwrap();
     assert_eq!(coordinator.state.ledger.running().len(), 1);
     assert_eq!(coordinator.state.jobs["job-1"].phase, Phase::Running);
-    std::fs::remove_file(path.join("state.json")).unwrap();
+    wrq_runner::delete_attempt_from_db(&attempts, "job-1").unwrap();
     coordinator
         .observed("job-1", Err(anyhow::anyhow!("attempt missing")), true)
         .unwrap();
@@ -1670,11 +1669,7 @@ fn pending_quota_removal_does_not_hold_the_grant() {
     ended.cleaned = false;
     let attempt_dir = runner.directory(id);
     fs::create_dir(&attempt_dir).unwrap();
-    fs::write(
-        attempt_dir.join("state.json"),
-        serde_json::to_vec(&ended).unwrap(),
-    )
-    .unwrap();
+    wrq_runner::save_attempt_to_db(&dir.path().join("attempts"), &ended).unwrap();
     let socket = dir.path().join("engine.sock");
     let helper = UnixListener::bind(&socket).unwrap();
     std::env::set_var("WRQ_CONTAINER_SOCKET", &socket);
@@ -2176,10 +2171,10 @@ fn http_logs_source_clone_rewind_and_db_omitted_markers() {
     assert_eq!(seen[1], "hello");
     assert!(seen[2].contains("omitted"));
 
-    // Legacy file source clone + rewind.
-    std::fs::create_dir_all(attempts.join("file-log")).unwrap();
+    // Image-build file source clone + rewind.
+    std::fs::create_dir_all(attempts.join("image-builds")).unwrap();
     std::fs::write(
-        attempts.join("file-log/state.json"),
+        attempts.join("image-builds/file-log.job-tail"),
         serde_json::to_vec(&attempt).unwrap(),
     )
     .unwrap();

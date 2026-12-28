@@ -169,22 +169,16 @@ pub(crate) fn open(root: &Path, id: &str) -> Result<Option<LogSource>> {
     if attempts.join("expired").join(id).try_exists()? {
         return Err(Expired.into());
     }
-    if let Some(version) = wrq_runner::attempt_version_readonly(&attempts, id) {
+    if let Some(version) = wrq_runner::try_attempt_version_readonly(&attempts, id)? {
         return Ok(Some(LogSource::Db {
             attempts,
             id: id.to_owned(),
             version,
         }));
     }
-    match File::open(attempts.join(id).join("state.json")) {
+    match File::open(attempts.join("image-builds").join(format!("{id}.job-tail"))) {
         Ok(file) => Ok(Some(LogSource::File(file))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match File::open(attempts.join("image-builds").join(format!("{id}.job-tail"))) {
-                Ok(file) => Ok(Some(LogSource::File(file))),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error.into()),
-            }
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
 }

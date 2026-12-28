@@ -191,8 +191,12 @@ impl Example {
             fs::read_to_string(directory.join("outputs/result.txt")).unwrap(),
             "database-ready\n"
         );
-        let attempt: Attempt =
-            serde_json::from_slice(&fs::read(directory.join("state.json")).unwrap()).unwrap();
+        let attempt: Attempt = wrq_runner::read_attempt_readonly(
+            directory.parent().unwrap(),
+            directory.file_name().unwrap().to_str().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(attempt.outcome, Some(Outcome::Passed));
         assert!(attempt.cleaned);
         assert!(attempt.built_images.is_empty(), "{attempt:?}");

@@ -512,8 +512,10 @@ fn docker_forgejo_kill_cleans_only_attributable_task_resources() {
         ])
         .is_empty()
     });
-    let saved: serde_json::Value = serde_json::from_slice(
-        &fs::read(root.join("attempts").join(&id).join("state.json")).unwrap(),
+    let saved: serde_json::Value = serde_json::to_value(
+        wrq_runner::read_attempt_readonly(&root.join("attempts"), &id)
+            .unwrap()
+            .unwrap(),
     )
     .unwrap();
     let report = saved["log"]
@@ -560,8 +562,10 @@ fn docker_forgejo_kill_cleans_only_attributable_task_resources() {
     )
     .unwrap();
     recovered.poll(&id).unwrap();
-    let replayed: serde_json::Value = serde_json::from_slice(
-        &fs::read(root.join("attempts").join(&id).join("state.json")).unwrap(),
+    let replayed: serde_json::Value = serde_json::to_value(
+        wrq_runner::read_attempt_readonly(&root.join("attempts"), &id)
+            .unwrap()
+            .unwrap(),
     )
     .unwrap();
     assert_eq!(

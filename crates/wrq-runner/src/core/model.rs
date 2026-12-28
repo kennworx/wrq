@@ -620,11 +620,9 @@ impl Attempt {
 
     /// Whether one-job reported no task without enough evidence to confirm a claim refusal.
     pub fn forgejo_no_task_reported(&self) -> bool {
-        self.forgejo_cleanup.as_ref().is_some_and(|state| {
-            state
-                .no_task_reported
-                .unwrap_or_else(|| crate::ci_task_cleanup::legacy_no_task_report(self, state))
-        })
+        self.forgejo_cleanup
+            .as_ref()
+            .is_some_and(|state| state.no_task_reported == Some(true))
     }
 
     pub(crate) fn remember_forgejo_task(&mut self) {

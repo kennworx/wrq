@@ -353,49 +353,158 @@ impl AttemptLogStore for SqliteAttemptDb {
     }
 }
 
-/// Read-only lookup of a saved attempt from `attempts.sqlite`, falling back to legacy `state.json`.
-pub fn read_attempt_readonly(attempts_root: &Path, id: &str) -> Result<Option<Attempt>> {
-    let path = attempts_root.join(FILE);
-    if path.is_file() {
-        let db = Connection::open_with_flags(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+/// Save an attempt and its log records into `attempts.sqlite` under `attempts_root`.
+pub fn save_attempt_to_db(attempts_root: &Path, attempt: &Attempt) -> Result<()> {
+    save_attempt_with_logs_to_db(attempts_root, attempt, &attempt.log)
+}
+
+/// Save an attempt and explicit log records atomically into `attempts.sqlite` under `attempts_root`.
+pub fn save_attempt_with_logs_to_db(
+    attempts_root: &Path,
+    attempt: &Attempt,
+    lines: &[LogLine],
+) -> Result<()> {
+    std::fs::create_dir_all(attempts_root)?;
+    let db = SqliteAttemptDb::open(attempts_root)?;
+    let updated_ms = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis()),
+    )
+    .unwrap_or(u64::MAX);
+    db.replace_attempt_with_logs(attempt, updated_ms, lines)
+}
+
+impl SqliteAttemptDb {
+    fn replace_attempt_with_logs(
+        &self,
+        attempt: &Attempt,
+        updated_ms: u64,
+        lines: &[LogLine],
+    ) -> Result<()> {
+        let mut compact = attempt.clone();
+        compact.log.clear();
+        let record = serde_json::to_string(&compact)?;
+        let log_count = i64::try_from(lines.len()).unwrap_or(i64::MAX);
+        let last_sequence =
+            i64::try_from(lines.last().map_or(0, |line| line.sequence)).unwrap_or(i64::MAX);
+        let mut db = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tx = db
+            .transaction()
+            .map_err(|error| io::Error::other(format!("begin replace attempt tx: {error}")))?;
+        tx.execute(
+            "INSERT INTO attempts
+             (id, phase, cleaned, next_log_sequence, omitted, updated_ms, log_count, last_sequence, record)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+                 phase = excluded.phase,
+                 cleaned = excluded.cleaned,
+                 next_log_sequence = excluded.next_log_sequence,
+                 omitted = excluded.omitted,
+                 updated_ms = excluded.updated_ms,
+                 log_count = excluded.log_count,
+                 last_sequence = excluded.last_sequence,
+                 record = excluded.record",
+            params![
+                &attempt.id,
+                phase_name(attempt.phase),
+                i64::from(attempt.cleaned),
+                i64::try_from(attempt.next_log_sequence).unwrap_or(i64::MAX),
+                i64::try_from(attempt.omitted).unwrap_or(i64::MAX),
+                i64::try_from(updated_ms).unwrap_or(i64::MAX),
+                log_count,
+                last_sequence,
+                record,
+            ],
         )
-        .map_err(|error| db_error("open attempt db readonly", &path, &error))?;
-        db.busy_timeout(Duration::from_millis(500))
-            .map_err(|error| db_error("configure readonly attempt db timeout", &path, &error))?;
-        let record: Option<String> = db
-            .query_row("SELECT record FROM attempts WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(|error| db_error("read attempt readonly", &path, &error))?;
-        if let Some(json) = record {
-            let attempt: Attempt = serde_json::from_str(&json)?;
-            return Ok(Some(attempt));
+        .map_err(|error| io::Error::other(format!("replace attempt record: {error}")))?;
+        tx.execute(
+            "DELETE FROM attempt_logs WHERE attempt_id = ?1",
+            [&attempt.id],
+        )
+        .map_err(|error| io::Error::other(format!("clear replaced attempt logs: {error}")))?;
+        {
+            let mut insert = tx
+                .prepare_cached(
+                    "INSERT INTO attempt_logs
+                     (attempt_id, idx, sequence, newline, timestamp_ms, service, stream, text)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )
+                .map_err(|error| {
+                    io::Error::other(format!("prepare replaced log insert: {error}"))
+                })?;
+            for (idx, line) in lines.iter().enumerate() {
+                insert
+                    .execute(params![
+                        &attempt.id,
+                        i64::try_from(idx).unwrap_or(i64::MAX),
+                        i64::try_from(line.sequence).unwrap_or(i64::MAX),
+                        i64::from(line.newline),
+                        i64::try_from(line.timestamp_ms).unwrap_or(i64::MAX),
+                        &line.service,
+                        stream_code(line.stream),
+                        &line.text,
+                    ])
+                    .map_err(|error| io::Error::other(format!("insert replaced log: {error}")))?;
+            }
         }
-    }
-    let legacy = attempts_root.join(id).join("state.json");
-    match std::fs::read(&legacy) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+        tx.commit()
+            .map_err(|error| io::Error::other(format!("commit replace attempt tx: {error}")))?;
+        Ok(())
     }
 }
 
-/// Read-only existence + version stamp check for `id` in `attempts.sqlite`.
-/// Returns `Some((updated_ms, log_count))` if the attempt exists in the DB.
-pub fn attempt_version_readonly(attempts_root: &Path, id: &str) -> Option<(u64, u64)> {
+/// Remove an attempt and its log records from `attempts.sqlite` under `attempts_root`, if present.
+pub fn delete_attempt_from_db(attempts_root: &Path, id: &str) -> Result<()> {
+    if !attempts_root.join(FILE).is_file() {
+        return Ok(());
+    }
+    let db = SqliteAttemptDb::open(attempts_root)?;
+    db.delete_logs(id)?;
+    db.delete_attempt(id)?;
+    Ok(())
+}
+
+/// Read-only lookup of a saved attempt from `attempts.sqlite`.
+pub fn read_attempt_readonly(attempts_root: &Path, id: &str) -> Result<Option<Attempt>> {
     let path = attempts_root.join(FILE);
     if !path.is_file() {
-        return None;
+        return Ok(None);
     }
     let db = Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .ok()?;
-    db.busy_timeout(Duration::from_millis(500)).ok()?;
+    .map_err(|error| db_error("open attempt db readonly", &path, &error))?;
+    db.busy_timeout(Duration::from_millis(500))
+        .map_err(|error| db_error("configure readonly attempt db timeout", &path, &error))?;
+    let record: Option<String> = db
+        .query_row("SELECT record FROM attempts WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(|error| db_error("read attempt readonly", &path, &error))?;
+    record
+        .map(|json| serde_json::from_str(&json).map_err(Into::into))
+        .transpose()
+}
+
+/// Read-only existence + version stamp check for `id` in `attempts.sqlite`, surfacing DB errors.
+pub fn try_attempt_version_readonly(attempts_root: &Path, id: &str) -> Result<Option<(u64, u64)>> {
+    let path = attempts_root.join(FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| db_error("open attempt db readonly", &path, &error))?;
+    db.busy_timeout(Duration::from_millis(500))
+        .map_err(|error| db_error("configure readonly attempt db timeout", &path, &error))?;
     let row: Option<(i64, i64)> = db
         .query_row(
             "SELECT updated_ms, log_count FROM attempts WHERE id = ?1",
@@ -403,13 +512,21 @@ pub fn attempt_version_readonly(attempts_root: &Path, id: &str) -> Option<(u64, 
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
-        .ok()?;
-    row.map(|(updated, count)| {
+        .map_err(|error| db_error("read attempt version readonly", &path, &error))?;
+    Ok(row.map(|(updated, count)| {
         (
             u64::try_from(updated).unwrap_or(0),
             u64::try_from(count).unwrap_or(0),
         )
-    })
+    }))
+}
+
+/// Read-only existence + version stamp check for `id` in `attempts.sqlite`.
+/// Returns `Some((updated_ms, log_count))` if the attempt exists in the DB.
+pub fn attempt_version_readonly(attempts_root: &Path, id: &str) -> Option<(u64, u64)> {
+    try_attempt_version_readonly(attempts_root, id)
+        .ok()
+        .flatten()
 }
 
 pub(crate) fn ro_io(ctx: &'static str, error: rusqlite::Error) -> io::Error {

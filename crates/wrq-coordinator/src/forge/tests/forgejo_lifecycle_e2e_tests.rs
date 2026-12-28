@@ -75,7 +75,7 @@ impl Forge {
             let name = entry.file_name();
             if let Some(id) = name
                 .to_str()
-                .filter(|id| id.starts_with("ci-") && entry.path().join("state.json").is_file())
+                .filter(|id| id.starts_with("ci-") && runner.has_attempt(id).unwrap_or(false))
             {
                 if let Some(main) = runner
                     .recover_attempt(id)?

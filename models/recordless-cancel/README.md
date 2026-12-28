@@ -1,6 +1,6 @@
 # Recordless `runner-cancel` Teardown Model
 
-Bounded Quint model of `wrq_core::decide_recordless_cancel`, `wrq_core::recordless_safe_to_release`, `runner_service.rs`, and `wrq_runner::Runner::cleanup_recordless` when an attempt record (`attempts.sqlite` / `state.json`) is missing or corrupt while owned containers and non-persistent volumes still exist on the runner.
+Bounded Quint model of `wrq_core::decide_recordless_cancel`, `wrq_core::recordless_safe_to_release`, `runner_service.rs`, and `wrq_runner::Runner::cleanup_recordless` when an attempt record (`attempts.sqlite`) is missing or corrupt while owned containers and non-persistent volumes still exist on the runner.
 
 ## What it checks
 

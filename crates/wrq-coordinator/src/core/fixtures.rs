@@ -2,10 +2,7 @@
 use crate::{Coordinator, Request, Source, SqliteStore, Store, Submission};
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use std::{
-    io::{BufWriter, Write},
-    path::Path,
-};
+use std::{io::Write, path::Path};
 use wrq_runner::{Outcome, Phase};
 
 /// Build the single queued job used by the HTTP tests.
@@ -331,30 +328,57 @@ fn quint_submission() -> Result<Submission> {
 /// Write a log of `lines` records (at least five), every `lines / 5`th a "Needle" line, for the HTTP
 /// window tests; the preview uses 500,000.
 pub fn long_log(root: &Path, phase: &str, lines: u64) -> Result<()> {
-    let directory = root.join("attempts/job-1");
-    std::fs::create_dir_all(&directory)?;
-    let mut output = BufWriter::new(std::fs::File::create(directory.join("state.json"))?);
-    write!(output, "{{\"phase\":\"{phase}\",\"log\":[")?;
-    // Written by hand, not through `serde_json::json!`: half a million maps built and dropped took
-    // about 3.5 s of a debug build. The fields are plain ASCII, so nothing needs escaping.
+    let attempt: wrq_runner::Attempt = serde_json::from_value(serde_json::json!({
+        "id": "job-1",
+        "host": "fixture",
+        "project_name": "wrq-job-1",
+        "tree": ".",
+        "compose": "compose.yml",
+        "service": "job",
+        "source_project": "fixture",
+        "source_worktree": "/fixture",
+        "cpu_ids": [0],
+        "memory_limit": 134_217_728,
+        "phase": phase,
+        "outcome": null,
+        "started_ms": 1000,
+        "ended_ms": null,
+        "timeout_ms": 60_000,
+        "boot_id": "fixture",
+        "outputs": [],
+        "stop_reason": null,
+        "cleaned": false,
+        "usage": {"cpu_millis": 0, "peak_cpu_millis": 0, "memory": 0, "peak_memory": 0},
+        "last_output_ms": null,
+        "steps": [],
+        "diagnostics": [],
+        "log": [],
+        "next_log_sequence": lines,
+        "omitted": 0,
+        "seen": {},
+    }))?;
+    let mut log_lines = Vec::with_capacity(usize::try_from(lines).unwrap_or(0));
+    let needle_every = (lines / 5).max(1);
     for index in 0..lines {
-        if index > 0 {
-            write!(output, ",")?;
-        }
-        let stream = if index % 2 == 0 { "Stdout" } else { "Stderr" };
-        let text = if index % (lines / 5) == 0 {
+        let stream = if index % 2 == 0 {
+            wrq_runner::Stream::Stdout
+        } else {
+            wrq_runner::Stream::Stderr
+        };
+        let prefix = if index % needle_every == 0 {
             "Needle "
         } else {
             "line "
         };
-        write!(
-            output,
-            "{{\"sequence\":{},\"newline\":true,\"timestamp_ms\":{},\"service\":\"job\",\"stream\":\"{stream}\",\"text\":\"{text}{index}\"}}",
-            index + 1,
-            1000 + index
-        )?;
+        log_lines.push(wrq_runner::LogLine {
+            sequence: index + 1,
+            newline: true,
+            timestamp_ms: 1000 + index,
+            service: "job".into(),
+            stream,
+            text: format!("{prefix}{index}"),
+        });
     }
-    write!(output, "]}}")?;
-    output.flush()?;
+    wrq_runner::save_attempt_with_logs_to_db(&root.join("attempts"), &attempt, &log_lines)?;
     Ok(())
 }

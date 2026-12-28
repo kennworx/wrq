@@ -148,7 +148,14 @@ fn fitting_snapshot_admits_while_due_maintenance_cannot_start() {
         coordinator.state.jobs.get_mut(id).unwrap().phase = Phase::Stopping;
         let directory = runner.directory(id);
         std::fs::create_dir(&directory).unwrap();
-        std::fs::write(directory.join("state.json"), "{").unwrap();
+        let attempts = directory.parent().unwrap();
+        let _ = wrq_runner::SqliteAttemptDb::open(attempts).unwrap();
+        let conn = rusqlite::Connection::open(attempts.join("attempts.sqlite")).unwrap();
+        conn.execute(
+            "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES (?1, 'Running', 0, 0, 0, 1, '{')",
+            [id],
+        )
+        .unwrap();
         pass(&mut coordinator, &mut tasks);
         assert_eq!(tasks.len(), 2, "only {id} and the outstanding start");
         wait_for_call(&tasks[id]);

@@ -82,7 +82,7 @@ fn snapshot_larger_than_the_http_limit_is_never_written() {
     let result =
         crate::historical_cache::historical_log_limited(dir.path(), &FakeCheck, 100, &job, 0, 1);
     assert!(matches!(result, Err(HistoricalLog::TooLarge)));
-    assert!(!dir.path().join("attempts/job-1/state.json").exists());
+    assert!(wrq_runner::attempt_version_readonly(&dir.path().join("attempts"), "job-1").is_none());
 }
 
 #[test]
@@ -98,7 +98,8 @@ fn a_kept_historical_snapshot_is_served_and_its_verified_time_updated() {
     let attempt = crate::pool_service_tests::ended_attempt();
     crate::pool_service::cache(dir.path(), &attempt, false).unwrap();
     let result = historical_log(dir.path(), &FakeCheck, 1234, &job, 0).unwrap();
-    assert_eq!(result.path, dir.path().join("attempts/job-1/state.json"));
+    assert_eq!(result.attempts_root, dir.path().join("attempts"));
+    assert_eq!(result.attempt_id, "job-1");
     assert_eq!(result.stale_as_of, None);
     assert_eq!(
         read_meta(&dir.path().join("attempts"), "job-1")
@@ -122,7 +123,7 @@ fn an_expired_marker_deletes_the_cached_snapshot() {
         historical_log(dir.path(), &ExpiredCheck, 1234, &job, 0),
         Err(HistoricalLog::Expired)
     );
-    assert!(!dir.path().join("attempts/job-1/state.json").exists());
+    assert!(wrq_runner::attempt_version_readonly(&dir.path().join("attempts"), "job-1").is_none());
 }
 
 #[test]
@@ -139,7 +140,7 @@ fn a_missing_file_without_marker_deletes_the_cache() {
         historical_log(dir.path(), &MissingCheck, 1234, &job, 0),
         Err(HistoricalLog::Missing)
     );
-    assert!(!dir.path().join("attempts/job-1/state.json").exists());
+    assert!(wrq_runner::attempt_version_readonly(&dir.path().join("attempts"), "job-1").is_none());
 }
 
 #[test]
@@ -196,8 +197,12 @@ fn verification_refreshes_an_existing_older_snapshot() {
     )
     .unwrap();
     let result = historical_log(dir.path(), &FakeCheck, 60_001, &job, 0).unwrap();
-    let fetched: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(result.path).unwrap()).unwrap();
+    let fetched = serde_json::to_value(
+        wrq_runner::read_attempt_readonly(&result.attempts_root, &result.attempt_id)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(fetched["next_log_sequence"], 0);
 }
 
@@ -224,7 +229,9 @@ fn the_first_fetch_writes_the_snapshot_and_its_metadata() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let job = job(dir.path());
     let result = historical_log(dir.path(), &FakeCheck, 1234, &job, 0).unwrap();
-    assert!(result.path.is_file());
+    assert!(
+        wrq_runner::attempt_version_readonly(&result.attempts_root, &result.attempt_id).is_some()
+    );
     assert_eq!(
         read_meta(&dir.path().join("attempts"), "job-1")
             .unwrap()
@@ -243,7 +250,7 @@ fn an_expired_answer_deletes_the_snapshot_and_its_metadata() {
         Err(HistoricalLog::Expired)
     );
     assert!(read_meta(&dir.path().join("attempts"), "job-1").is_none());
-    assert!(!dir.path().join("attempts/job-1/state.json").exists());
+    assert!(wrq_runner::attempt_version_readonly(&dir.path().join("attempts"), "job-1").is_none());
 }
 
 #[test]
@@ -381,7 +388,7 @@ fn expiration_during_refresh_discards_an_older_cache() {
         .unwrap_err(),
         HistoricalLog::Expired
     );
-    assert!(!dir.path().join("attempts/job-1/state.json").exists());
+    assert!(wrq_runner::attempt_version_readonly(&dir.path().join("attempts"), "job-1").is_none());
     assert!(read_meta(&dir.path().join("attempts"), "job-1").is_none());
 }
 
@@ -416,8 +423,8 @@ fn runner_marker_check_distinguishes_kept_expired_and_missing() {
         crate::runner_service::check_log(dir.path(), "job-1").unwrap(),
         Remote::Missing
     );
-    std::fs::create_dir_all(dir.path().join("attempts/job-1")).unwrap();
-    std::fs::write(dir.path().join("attempts/job-1/state.json"), b"not parsed").unwrap();
+    let attempts = dir.path().join("attempts");
+    wrq_runner::save_attempt_to_db(&attempts, &crate::pool_service_tests::ended_attempt()).unwrap();
     assert_eq!(
         crate::runner_service::check_log(dir.path(), "job-1").unwrap(),
         Remote::Kept
@@ -428,7 +435,7 @@ fn runner_marker_check_distinguishes_kept_expired_and_missing() {
         crate::runner_service::check_log(dir.path(), "job-1").unwrap(),
         Remote::Expired
     );
-    std::fs::remove_file(dir.path().join("attempts/job-1/state.json")).unwrap();
+    wrq_runner::delete_attempt_from_db(&attempts, "job-1").unwrap();
     assert_eq!(
         crate::runner_service::check_log(dir.path(), "job-1").unwrap(),
         Remote::Expired
@@ -506,7 +513,7 @@ fn expiration_between_marker_and_snapshot_checks_is_not_missing() {
     let mut checks = Vec::new();
     let result = crate::runner_service::check_log_with(dir.path(), "job-1", |path| {
         checks.push(path.to_path_buf());
-        Ok(checks.len() == 3)
+        Ok(checks.len() == 2)
     })
     .unwrap();
     assert_eq!(result, Remote::Expired);
@@ -514,7 +521,6 @@ fn expiration_between_marker_and_snapshot_checks_is_not_missing() {
         checks,
         [
             dir.path().join("attempts/expired/job-1"),
-            dir.path().join("attempts/job-1/state.json"),
             dir.path().join("attempts/expired/job-1"),
         ]
     );
@@ -523,8 +529,11 @@ fn expiration_between_marker_and_snapshot_checks_is_not_missing() {
 #[test]
 fn the_runner_answers_kept_for_a_retained_attempt() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    std::fs::create_dir_all(dir.path().join("attempts/job-1")).unwrap();
-    std::fs::write(dir.path().join("attempts/job-1/state.json"), b"snapshot").unwrap();
+    wrq_runner::save_attempt_to_db(
+        &dir.path().join("attempts"),
+        &crate::pool_service_tests::ended_attempt(),
+    )
+    .unwrap();
     assert_eq!(
         crate::runner_service::check_log(dir.path(), "job-1").unwrap(),
         Remote::Kept

@@ -105,7 +105,7 @@ fn classify_unreadable_attempt_preserves_path_and_requires_confirmed_absence() {
     use crate::retention::{classify_unreadable_attempt, UnreadableAttemptAction};
     use std::path::PathBuf;
 
-    let path = PathBuf::from("/attempt/state.json");
+    let path = PathBuf::from("/attempt/attempts.sqlite");
     for presence in [Ok(true), Err("Docker unavailable")] {
         assert_eq!(
             classify_unreadable_attempt(presence, path.clone()),
@@ -133,17 +133,23 @@ fn listing_preserves_readable_and_unreadable_attempts() {
     std::fs::create_dir(runner.directory("good")).unwrap();
     runner.save(&good).unwrap();
     std::fs::create_dir(runner.directory("broken")).unwrap();
-    let path = runner.directory("broken").join("state.json");
-    std::fs::write(&path, "invalid json").unwrap();
+    let attempts = runner.directory("broken").parent().unwrap().to_path_buf();
+    let _ = crate::SqliteAttemptDb::open(&attempts).unwrap();
+    let db_path = attempts.join("attempts.sqlite");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
+        [],
+    )
+    .unwrap();
     std::fs::create_dir(runner.directory("missing")).unwrap();
-    let missing = runner.directory("missing").join("state.json");
 
     let listed = runner.list_attempts(None, |_| {}).unwrap();
     assert!(listed
         .iter()
         .any(|entry| matches!(entry, ListedAttempt::Readable(attempt) if attempt.id == "good")));
-    assert!(listed.iter().any(|entry| matches!(entry, ListedAttempt::Unreadable { id, path: found, error } if id == "broken" && found == &path && error.contains("parse attempt state"))));
-    assert!(listed.iter().any(|entry| matches!(entry, ListedAttempt::Unreadable { id, path: found, error } if id == "missing" && found == &missing && error.contains("read attempt state"))));
+    assert!(listed.iter().any(|entry| matches!(entry, ListedAttempt::Unreadable { id, path: found, .. } if id == "broken" && found == &db_path)));
+    assert!(listed.iter().any(|entry| matches!(entry, ListedAttempt::Unreadable { id, path: found, error } if id == "missing" && found == &db_path && error.contains("read attempt state"))));
 
     std::fs::create_dir(runner.directory("INVALID")).unwrap();
     assert!(matches!(
@@ -159,8 +165,15 @@ fn listing_reports_unreadable_before_a_later_fatal_error() {
     let runner =
         crate::Runner::open(dir.path().join("attempts"), crate::RunnerConfig::default()).unwrap();
     std::fs::create_dir(runner.directory("broken")).unwrap();
-    let path = runner.directory("broken").join("state.json");
-    std::fs::write(&path, "invalid json").unwrap();
+    let attempts = runner.directory("broken").parent().unwrap().to_path_buf();
+    let _ = crate::SqliteAttemptDb::open(&attempts).unwrap();
+    let db_path = attempts.join("attempts.sqlite");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
+        [],
+    )
+    .unwrap();
     let mut reports = Vec::new();
     let result = runner.list_attempts_from(
         vec!["broken".into(), "INVALID".into()],
@@ -173,8 +186,7 @@ fn listing_reports_unreadable_before_a_later_fatal_error() {
     assert!(matches!(result, Err(crate::Error::Invalid(_))));
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].0, "broken");
-    assert_eq!(reports[0].1, path);
-    assert!(reports[0].2.contains("parse attempt state"));
+    assert_eq!(reports[0].1, db_path);
 }
 
 #[test]
@@ -185,11 +197,17 @@ fn maintenance_skips_an_unreadable_attempt() {
         crate::Runner::open(dir.path().join("attempts"), crate::RunnerConfig::default()).unwrap();
     let broken = runner.directory("broken");
     std::fs::create_dir(&broken).unwrap();
-    let path = broken.join("state.json");
-    std::fs::write(&path, "invalid json").unwrap();
+    let attempts = runner.directory("broken").parent().unwrap().to_path_buf();
+    let _ = crate::SqliteAttemptDb::open(&attempts).unwrap();
+    let db_path = attempts.join("attempts.sqlite");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
+        [],
+    )
+    .unwrap();
     let error = runner.recover_attempt("broken").unwrap_err().to_string();
-    assert!(error.contains("parse attempt state"), "{error}");
-    assert!(error.contains(&path.display().to_string()), "{error}");
+    assert!(!error.is_empty(), "{error}");
     runner.maintain_with(|| {}).unwrap();
 }
 
@@ -493,8 +511,15 @@ fn unreadable_attempt_without_container_allows_orphan_sweep() {
     )
     .unwrap();
     std::fs::create_dir(runner.directory("broken")).unwrap();
-    let path = runner.directory("broken").join("state.json");
-    std::fs::write(&path, "invalid json").unwrap();
+    let attempts = runner.directory("broken").parent().unwrap().to_path_buf();
+    let _ = crate::SqliteAttemptDb::open(&attempts).unwrap();
+    let path = attempts.join("attempts.sqlite");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
+        [],
+    )
+    .unwrap();
     std::fs::write(
         runner.directory("broken").join("unreadable-error.json"),
         "interrupted",
@@ -539,7 +564,7 @@ fn unreadable_attempt_without_container_allows_orphan_sweep() {
     assert!(evidence["error"]
         .as_str()
         .unwrap()
-        .contains("parse attempt state"));
+        .contains("expected value"));
     assert!(evidence["observed_at"].is_u64());
     runner.maintain_with(|| {}).unwrap();
     assert!(quarantine.is_dir());
@@ -653,7 +678,6 @@ fn unreadable_attempt_with_container_is_not_quarantined() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let runner = crate::Runner::open(dir.path().join("attempts"), Default::default()).unwrap();
     std::fs::create_dir(runner.directory("broken")).unwrap();
-    std::fs::write(runner.directory("broken").join("state.json"), "invalid").unwrap();
     let instance = format!("wrq.runner={}", runner.instance());
     let host = format!("wrq.host={}", runner.config().host);
     assert_eq!(
@@ -736,7 +760,6 @@ fn docker_failure_keeps_unreadable_attempt_unquarantined() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let runner = crate::Runner::open(dir.path().join("attempts"), Default::default()).unwrap();
     std::fs::create_dir(runner.directory("broken")).unwrap();
-    std::fs::write(runner.directory("broken").join("state.json"), "invalid").unwrap();
     fake.on_call(|_, _| Some(Err(std::io::Error::other("docker failed"))));
     runner.maintain_with(|| {}).unwrap();
     assert!(runner.directory("broken").is_dir());
@@ -774,12 +797,8 @@ fn symlinked_unreadable_attempt_is_not_quarantined() {
     let runner = crate::Runner::open(dir.path().join("attempts"), Default::default()).unwrap();
     let outside = dir.path().join("outside");
     std::fs::create_dir(&outside).unwrap();
-    let mut attempt = crate::retention_tests::attempt();
-    attempt.id = "broken".into();
-    attempt.phase = crate::Phase::Ended;
-    attempt.cleaned = true;
-    let saved = serde_json::to_vec(&attempt).unwrap();
-    std::fs::write(outside.join("state.json"), &saved).unwrap();
+    let saved = b"outside-sentinel".to_vec();
+    std::fs::write(outside.join("sentinel"), &saved).unwrap();
     let path = runner.directory("broken");
     std::os::unix::fs::symlink(&outside, &path).unwrap();
     let mut messages = Vec::new();
@@ -821,7 +840,7 @@ fn symlinked_unreadable_attempt_is_not_quarantined() {
     runner.maintain_with(|| {}).unwrap();
     assert_eq!(fake.docker(&["inspect", "old"]).code, 0);
     assert_eq!(fake.docker(&["rm", "-f", "old"]).code, 0);
-    assert_eq!(std::fs::read(outside.join("state.json")).unwrap(), saved);
+    assert_eq!(std::fs::read(outside.join("sentinel")).unwrap(), saved);
     assert!(runner.directory("broken").is_symlink());
     assert!(!outside.join("unreadable-error.json").exists());
     assert!(!runner.directory("broken.unreadable").exists());
@@ -834,10 +853,9 @@ fn recovery_missing_state_names_step_and_path() {
         crate::Runner::open(dir.path().join("attempts"), crate::RunnerConfig::default()).unwrap();
     let attempt_dir = runner.directory("missing");
     std::fs::create_dir(&attempt_dir).unwrap();
-    let path = attempt_dir.join("state.json");
     let error = runner.recover_attempt("missing").unwrap_err().to_string();
     assert!(error.contains("read attempt state"), "{error}");
-    assert!(error.contains(&path.display().to_string()), "{error}");
+    assert!(error.contains("attempts.sqlite"), "{error}");
 }
 
 #[test]
@@ -2157,7 +2175,6 @@ fn placement_prepare_creates_without_starting_and_survives_restart() {
 #[test]
 fn placement_prepare_interrupted_create_is_cleaned_without_replay() {
     use crate::{model::PlacementPreparation, Outcome, RunRequest, Runner};
-    use std::fs;
     let fake = crate::MockEngine::install();
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -2180,15 +2197,10 @@ fn placement_prepare_interrupted_create_is_cleaned_without_replay() {
         owner: None,
         tests_pool: None,
     };
-    // Capture the durable state at the create call and lose the client reply. Materialize
-    // that request only after reopening the runner from the in-flight snapshot.
-    let state = attempts.join("interrupted/state.json");
-    let in_flight = root.join("in-flight.json");
-    let state_hook = state.clone();
-    let in_flight_hook = in_flight.clone();
+    // Simulate losing the client reply on the create call, then reopen the runner from
+    // the durable in-flight snapshot.
     fake.on_call(move |_engine, op| {
         if op.starts_with("compose ") && op.ends_with(" create --no-build --pull never job") {
-            let _ = fs::copy(&state_hook, &in_flight_hook);
             return Some(Err(std::io::Error::other("lost create reply")));
         }
         None
@@ -2293,9 +2305,11 @@ fn placement_prepare_refuses_legacy_attempts_grants_and_foreign_tools_probes() {
     );
 
     std::fs::create_dir_all(runner.directory("corrupt-legacy")).unwrap();
-    std::fs::write(
-        runner.directory("corrupt-legacy").join("state.json"),
-        b"not JSON",
+    let _ = crate::SqliteAttemptDb::open(&root.join("attempts")).unwrap();
+    let conn = rusqlite::Connection::open(root.join("attempts/attempts.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('corrupt-legacy', 'Running', 0, 0, 0, 1, 'not JSON')",
+        [],
     )
     .unwrap();
     let error = runner

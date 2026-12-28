@@ -1511,14 +1511,11 @@ impl Runner {
         attempts.list_attempt_ids()
     }
 
-    /// Whether `id` exists in the relational attempt store (or as a legacy `state.json`).
+    /// Whether `id` exists in the relational attempt store.
     pub fn has_attempt(&self, id: &str) -> Result<bool> {
         valid_id(id)?;
         let (attempts, _) = self.stores()?;
-        if attempts.attempt_exists(id)? {
-            return Ok(true);
-        }
-        Ok(self.directory(id).join("state.json").is_file())
+        attempts.attempt_exists(id)
     }
 
     pub(crate) fn delete_attempt_db(&self, id: &str) {
@@ -1533,33 +1530,19 @@ impl Runner {
         self.save(attempt)
     }
 
-    /// Read one saved attempt from the configured stores (falling back to legacy `state.json`).
+    /// Read one saved attempt from the configured stores.
     pub fn attempt(&self, id: &str) -> Result<Attempt> {
         valid_id(id)?;
         let (attempts, logs) = self.stores()?;
-        if let Some(mut attempt) = attempts.load_attempt(id)? {
-            if let Some(lines) = logs.read_logs(id)? {
-                attempt.log = lines;
-            }
-            attempt.usage.running_container_ids = None;
-            return Ok(attempt);
+        let Some(mut attempt) = attempts.load_attempt(id)? else {
+            return Err(Error::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("read attempt state {id}: not found in attempts.sqlite"),
+            )));
+        };
+        if let Some(lines) = logs.read_logs(id)? {
+            attempt.log = lines;
         }
-        let path = self.directory(id).join("state.json");
-        let mut attempt: Attempt = serde_json::from_slice(
-            &fs::read(&path).at("read attempt state", &path)?,
-        )
-        .map_err(|error| {
-            Error::Json(serde_json::Error::io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("parse attempt state {}: {error}", path.display()),
-            )))
-        })?;
-        if attempt.log.is_empty() {
-            if let Ok(Some(lines)) = logs.read_logs(id) {
-                attempt.log = lines;
-            }
-        }
-        // Only a successful live inspection can supply the roster to admission.
         attempt.usage.running_container_ids = None;
         Ok(attempt)
     }
@@ -1573,8 +1556,7 @@ impl Runner {
         };
         attempts.save_attempt(attempt, now())?;
         logs.save_logs(&attempt.id, meta, &attempt.log)?;
-        let path = self.directory(&attempt.id).join("state.json");
-        attempt.publish_log(&path);
+        attempt.publish_log(&self.directory(&attempt.id));
         Ok(())
     }
 

@@ -6,7 +6,7 @@
 //! mount history without deleting reusable volumes whose ownership cannot be proved.
 use crate::{
     docker, logs,
-    model::{Attempt, CiTaskCleanup, CiTaskVolume},
+    model::{Attempt, CiTaskVolume},
     runner::{now, Result, Runner},
     EndReason, Outcome, Stream,
 };
@@ -23,15 +23,6 @@ impl Runner {
         };
         if !state.prepared {
             self.prepare_ci_task_cleanup(attempt)?;
-        } else if state.no_task_reported.is_none() {
-            // Preserve any contrary evidence before resuming removal of the listed containers.
-            let reported = legacy_no_task_report(attempt, state);
-            attempt
-                .forgejo_cleanup
-                .as_mut()
-                .expect("cleanup exists")
-                .no_task_reported = Some(reported);
-            self.save(attempt)?;
         }
         self.remove_ci_task_containers(attempt)?;
         // The saved mount, name and CreatedAt cannot distinguish a replacement volume.
@@ -272,32 +263,6 @@ fn unclaimed_exit(attempt: &Attempt) -> bool {
         && attempt.forgejo_task().is_none()
         && attempt.omitted == 0
         && attempt.truncated_lines == Some(0)
-}
-
-pub(crate) fn legacy_no_task_report(attempt: &Attempt, state: &CiTaskCleanup) -> bool {
-    if !state.prepared
-        || !state.containers.is_empty()
-        || !state.volumes.is_empty()
-        || !unclaimed_exit(attempt)
-    {
-        return false;
-    }
-    // The cleanup list can be empty because removal already ran. Only the retained
-    // transcript supports local settlement; it cannot confirm a claim refusal.
-    let log = match attempt.log.split_last() {
-        Some((last, prior))
-            if state.reported
-                && one_job_stderr(last)
-                && last
-                    .text
-                    .strip_prefix("wrq: ")
-                    .is_some_and(|text| text.starts_with(CLAIM_WARNING)) =>
-        {
-            prior
-        }
-        _ => &attempt.log,
-    };
-    info_only_no_task(log)
 }
 
 fn info_only_no_task(log: &[logs::LogLine]) -> bool {

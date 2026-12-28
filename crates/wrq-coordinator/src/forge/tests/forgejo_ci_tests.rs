@@ -2890,80 +2890,24 @@ fn forgejo_switch_adopts_the_started_one_job_despite_a_stale_waiting_list() {
     one_job_across_switch(
         "echo 'task 7 repo is owner/repo' >&2; until test -f release; do sleep 0.02; done",
         &wrq_runner::Outcome::Passed,
-        None,
     );
 }
 
 #[test]
 fn forgejo_info_only_no_task_ends_locally_without_contacting_the_run() {
-    no_task_across_switch(None);
-}
-
-#[test]
-fn forgejo_switch_recovers_an_old_cleaned_no_task_attempt() {
-    no_task_across_switch(Some(true));
-}
-
-#[test]
-fn forgejo_switch_recovers_an_old_prepared_no_task_attempt() {
-    no_task_across_switch(Some(false));
-}
-
-fn no_task_across_switch(legacy_cleaned: Option<bool>) {
     one_job_across_switch(
         r#"printf '%s\n' 'level=info msg="single task poller launched"' \
             'level=info msg="single task poller is shutting down"' 'Error: no task received' >&2
 exit 2"#,
         &wrq_runner::Outcome::Cancelled,
-        legacy_cleaned,
     );
-}
-
-fn legacy_no_task_state(runner: &wrq_runner::Runner, id: &str, cleaned: bool) {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let attempt = loop {
-        let attempt = runner.poll(id).unwrap();
-        if attempt.cleaned {
-            break attempt;
-        }
-        assert!(Instant::now() < deadline, "attempt {id} was not cleaned");
-        wrq_runner::clock::sleep_blocking(Duration::from_millis(10));
-    };
-    let path = runner.directory(id).join("state.json");
-    let mut state: serde_json::Value = serde_json::to_value(&attempt).unwrap();
-    if state["log"].as_array().is_some_and(Vec::is_empty) {
-        state["log"] = serde_json::to_value(runner.logs(id).unwrap()).unwrap();
-    }
-    state["cleaned"] = cleaned.into();
-    state["forgejo_cleanup"]
-        .as_object_mut()
-        .unwrap()
-        .remove("no_task_reported");
-    for line in state["log"].as_array_mut().unwrap() {
-        let text = line["text"].as_str().unwrap();
-        if let Some(suffix) =
-            text.strip_prefix("wrq: one-job reported no task received; ending this wrq job only; ")
-        {
-            line["text"] = format!("wrq: {suffix}").into();
-        }
-    }
-    std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
-    let attempt_dir = runner.directory(id);
-    let dir = attempt_dir.parent().unwrap();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(dir.join(format!("attempts.sqlite{suffix}")));
-    }
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "exercise admission through settlement across one service switch"
 )]
-fn one_job_across_switch(
-    command: &str,
-    expected: &wrq_runner::Outcome,
-    legacy_cleaned: Option<bool>,
-) {
+fn one_job_across_switch(command: &str, expected: &wrq_runner::Outcome) {
     use crate::service::{advance_startup, tick, PassTiming, Recovery};
     use std::collections::BTreeMap;
     use wrq_runner::{Runner, RunnerConfig};
@@ -3032,9 +2976,6 @@ fn one_job_across_switch(
             container = runner.resources(&id).unwrap().into_iter().next();
             assert!(container.is_some());
             runner.note_runner_stop(&id).unwrap();
-        } else if let Some(cleaned) = legacy_cleaned {
-            runner.note_runner_stop(&id).unwrap();
-            legacy_no_task_state(&runner, &id, cleaned);
         } else {
             runner.note_runner_stop(&id).unwrap();
         }
@@ -3109,15 +3050,9 @@ fn one_job_across_switch(
         let attempt = runner.attempt(&id).unwrap();
         assert!(attempt.forgejo_no_task_reported());
         assert!(!attempt.forgejo_claim_refused());
-        let warning = if legacy_cleaned.is_some() {
-            "Forgejo task may remain claimed"
-        } else {
-            "ending this wrq job only; Forgejo task may remain claimed"
-        };
-        assert!(attempt
-            .log_lines()
-            .iter()
-            .any(|line| line.text.contains(warning)));
+        assert!(runner.logs(&id).unwrap().iter().any(|line| line
+            .text
+            .contains("ending this wrq job only; Forgejo task may remain claimed")));
     }
     assert_eq!(docker.docker(&["volume", "rm", "wrq-tools"]).code, 0);
     assert_eq!(docker.docker(&["image", "rm", "runner:1"]).code, 0);

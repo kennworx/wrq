@@ -129,11 +129,9 @@ fn engine_log_reserve_counts_six_services_and_releases_after_teardown() {
     // Retry cleanup with only the saved snapshot left, as after an interruption.
     let mut saved = serde_json::to_value(&settled).unwrap();
     saved["cleaned"] = false.into();
-    std::fs::write(
-        runner.directory(&submission.id).join("state.json"),
-        serde_json::to_vec(&saved).unwrap(),
-    )
-    .unwrap();
+    let updated: wrq_runner::Attempt = serde_json::from_value(saved).unwrap();
+    wrq_runner::save_attempt_to_db(runner.directory(&submission.id).parent().unwrap(), &updated)
+        .unwrap();
     let retried = runner.poll(&submission.id).unwrap();
     assert!(retried.cleaned);
     assert_eq!(retried.log_bytes, Some(8));

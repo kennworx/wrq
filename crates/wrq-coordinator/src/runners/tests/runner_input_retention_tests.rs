@@ -38,9 +38,9 @@ fn record(
     attempt.phase = phase;
     attempt.outcome = outcome;
     attempt.cleaned = true;
-    let state = runner.directory(id).join("state.json");
-    fs::create_dir_all(state.parent().unwrap()).unwrap();
-    fs::write(state, serde_json::to_vec(&attempt).unwrap()).unwrap();
+    fs::create_dir_all(runner.directory(id)).unwrap();
+    let attempts = runner.directory(id).parent().unwrap().to_path_buf();
+    wrq_runner::save_attempt_to_db(&attempts, &attempt).unwrap();
     attempt
 }
 
@@ -52,8 +52,12 @@ fn with_checkpoint(runner: &Runner, attempt: &mut Attempt) {
             fingerprint: None,
         },
     });
-    let state = runner.directory(&attempt.id).join("state.json");
-    fs::write(state, serde_json::to_vec(&attempt).unwrap()).unwrap();
+    let attempts = runner
+        .directory(&attempt.id)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    wrq_runner::save_attempt_to_db(&attempts, attempt).unwrap();
 }
 
 fn pass(root: &std::path::Path, runner: &Runner) {
@@ -74,7 +78,7 @@ fn an_ended_attempts_input_is_gone_at_the_next_pass_though_its_record_stays() {
     pass(&root, &runner);
     assert!(!tree.exists(), "the input outlived its attempt");
     assert!(!tree.with_extension("tar.gz").exists());
-    assert!(runner.directory("job-1").join("state.json").is_file());
+    assert!(runner.has_attempt("job-1").unwrap());
 }
 
 #[test]

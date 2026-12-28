@@ -3,7 +3,7 @@
 // `wrq_core::recordless_safe_to_release`, `runner_service.rs`, and
 // `wrq_runner::Runner::cleanup_recordless`).
 //
-// Models a job whose attempt record (`attempts.sqlite` / `state.json`) is lost
+// Models a job whose attempt record (`attempts.sqlite`) is lost
 // (e.g. volume switch or crash before state save) or corrupted while owned
 // containers and non-persistent volumes still exist on the runner.
 //

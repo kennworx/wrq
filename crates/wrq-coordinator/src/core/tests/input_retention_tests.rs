@@ -48,9 +48,11 @@ fn control(coordinator: &mut Coordinator<SqliteStore>, verb: &str, id: &str) {
 fn run(coordinator: &mut Coordinator<SqliteStore>, root: &std::path::Path, id: &str) {
     coordinator.state.ledger.admit_all();
     coordinator.state.jobs.get_mut(id).unwrap().phase = Phase::Running;
-    let directory = root.join("attempts").join(id);
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join("state.json"), "{}").unwrap();
+    let mut active = crate::pool_service_tests::ended_attempt();
+    active.id = id.into();
+    active.phase = Phase::Running;
+    std::fs::create_dir_all(root.join("attempts").join(id)).unwrap();
+    wrq_runner::save_attempt_to_db(&root.join("attempts"), &active).unwrap();
 }
 
 fn cleaned_attempt(id: &str, outcome: wrq_runner::Outcome) -> wrq_runner::Attempt {
@@ -133,11 +135,7 @@ fn attempt_sweep_requires_live_coordinator_confirmation_for_the_exact_attempt() 
     for attempt in [&old, &latest] {
         let directory = runner.directory(&attempt.id);
         std::fs::create_dir(&directory).unwrap();
-        std::fs::write(
-            directory.join("state.json"),
-            serde_json::to_vec(attempt).unwrap(),
-        )
-        .unwrap();
+        wrq_runner::save_attempt_to_db(&root.path().join("attempts"), attempt).unwrap();
     }
     let job = coordinator.state.jobs.get_mut("job-1").unwrap();
     job.attempt_number = 1;
@@ -180,11 +178,16 @@ fn attempt_sweep_requires_live_coordinator_confirmation_for_the_exact_attempt() 
     );
     assert!(!wrq_runner::log_retained(&root.path().join("attempts"), &old.id).unwrap());
     coordinator.state.jobs.get_mut("job-1").unwrap().attempt = Some((&latest).into());
-    let state = runner.directory(&latest.id).join("state.json");
-    std::fs::write(&state, b"unreadable").unwrap();
+    let attempts = root.path().join("attempts");
+    let conn = rusqlite::Connection::open(attempts.join("attempts.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE attempts SET record = 'unreadable' WHERE id = ?1",
+        [&latest.id],
+    )
+    .unwrap();
     assert_eq!(coordinator.retain_local_attempts(12_000).0.entries, 0);
-    assert!(state.is_file());
-    std::fs::write(&state, serde_json::to_vec(&latest).unwrap()).unwrap();
+    assert!(wrq_runner::attempt_version_readonly(&attempts, &latest.id).is_some());
+    wrq_runner::save_attempt_to_db(&attempts, &latest).unwrap();
     assert_eq!(coordinator.retain_local_attempts(12_000).0.entries, 1);
     assert_eq!(coordinator.retain_local_attempts(12_000).0.entries, 0);
     assert_eq!(
@@ -208,7 +211,7 @@ fn a_job_that_ends_keeps_recent_input_within_the_retention_window() {
         present(&tree),
         "recent input survives both settlement and the sweep"
     );
-    assert!(root.path().join("attempts/job-1/state.json").is_file());
+    assert!(wrq_runner::attempt_version_readonly(&root.path().join("attempts"), "job-1").is_some());
 }
 
 #[test]
@@ -296,11 +299,21 @@ fn an_ended_jobs_page_log_and_history_read_without_its_input() {
         coordinator.observed("job-1", Ok(attempt), true).unwrap();
         assert!(!tree.exists());
     });
-    let directory = fixture.root.path().join("attempts/job-1");
-    std::fs::create_dir_all(&directory).unwrap();
-    let record = serde_json::json!({"phase":"Ended","log":[{
-        "sequence":1,"stream":"Stdout","text":"kept","newline":true,"timestamp_ms":1000,"service":"job"}]});
-    std::fs::write(directory.join("state.json"), record.to_string()).unwrap();
+    let mut kept = crate::pool_service_tests::ended_attempt();
+    kept.id = "job-1".into();
+    wrq_runner::save_attempt_with_logs_to_db(
+        &fixture.root.path().join("attempts"),
+        &kept,
+        &[wrq_runner::LogLine {
+            sequence: 1,
+            stream: wrq_runner::Stream::Stdout,
+            text: "kept".into(),
+            newline: true,
+            timestamp_ms: 1000,
+            service: "job".into(),
+        }],
+    )
+    .unwrap();
     let (status, job) = fixture.get("/api/v1/jobs/job-1");
     assert_eq!((status, job["state"].as_str()), (200, Some("ended")));
     assert_eq!(fixture.get("/api/v1/jobs/job-1/log?from=0").0, 200);

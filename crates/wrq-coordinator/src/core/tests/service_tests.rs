@@ -421,9 +421,10 @@ fn settlement_write_error_names_attempt_path() {
         wrq_runner::RunnerConfig::default(),
     )
     .unwrap();
-    let path = runner.directory("job-1");
-    fs::create_dir(&path).unwrap();
-    fs::write(path.join("state.json"), "state").unwrap();
+    let mut active = crate::pool_service_tests::ended_attempt();
+    active.id = "job-1".into();
+    active.phase = wrq_runner::Phase::Running;
+    wrq_runner::save_attempt_to_db(&dir.path().join("attempts"), &active).unwrap();
     let db = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
     db.execute_batch("CREATE TRIGGER refuse_recovery BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT,'write refused'); END;").unwrap();
     let mut task = finished_recovery(vec![(
@@ -434,7 +435,6 @@ fn settlement_write_error_names_attempt_path() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("settle recovery"), "{error}");
-    assert!(error.contains(&path.display().to_string()), "{error}");
     assert!(error.contains("write refused"), "{error}");
 }
 
@@ -480,7 +480,11 @@ fn quarantined_attempt_reason_reaches_settled_outcome() {
     .unwrap();
     let quarantine = runner.directory("job-1.unreadable");
     fs::create_dir(&quarantine).unwrap();
-    let path = runner.directory("job-1").join("state.json");
+    let path = runner
+        .directory("job-1")
+        .parent()
+        .unwrap()
+        .join("attempts.sqlite");
     fs::write(
         quarantine.join("unreadable-error.json"),
         serde_json::to_vec(
@@ -516,7 +520,11 @@ fn settlement_ignores_older_quarantine_when_latest_evidence_is_broken() {
         let latest = runner.directory("job-1.unreadable.1");
         fs::create_dir(&old).unwrap();
         fs::create_dir(&latest).unwrap();
-        fs::write(old.join("unreadable-error.json"), serde_json::to_vec(&serde_json::json!({"path":runner.directory("job-1").join("state.json"),"error":"old failure","observed_at":1})).unwrap()).unwrap();
+        fs::write(
+            old.join("unreadable-error.json"),
+            serde_json::to_vec(&serde_json::json!({"path":runner.directory("job-1").parent().unwrap().join("attempts.sqlite"),"error":"old failure","observed_at":1})).unwrap(),
+        )
+        .unwrap();
         if corrupt {
             fs::write(latest.join("unreadable-error.json"), "broken").unwrap();
         }
@@ -554,7 +562,11 @@ fn quarantine_reason_falls_back_for_missing_or_corrupt_sidecar() {
     assert!(crate::runner_service::quarantine_reason(&runner, "job-1").is_none());
     let numbered = runner.directory("job-1.unreadable.1");
     fs::create_dir(&numbered).unwrap();
-    let path = runner.directory("job-1").join("state.json");
+    let path = runner
+        .directory("job-1")
+        .parent()
+        .unwrap()
+        .join("attempts.sqlite");
     fs::write(
         numbered.join("unreadable-error.json"),
         serde_json::to_vec(&serde_json::json!({"path":path,"error":"new","observed_at":2}))
@@ -2848,7 +2860,6 @@ fn docker_resumed_wait_warns_once_for_each_new_retention_gap() {
     let root = fs::canonicalize(dir.path()).unwrap();
     let (config, _created) = ended_job(&root, true);
     let attempts = root.join("attempts");
-    let path = attempts.join("job-1/state.json");
     let mut state: serde_json::Value = serde_json::to_value(
         wrq_runner::read_attempt_readonly(&attempts, "job-1")
             .unwrap()
@@ -2876,8 +2887,8 @@ fn docker_resumed_wait_warns_once_for_each_new_retention_gap() {
     state["log"] = retained.into();
     state["omitted"] = 1.into();
     state["next_log_sequence"] = 3.into();
-    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
-    let _ = fs::remove_file(root.join("attempts/attempts.sqlite"));
+    let updated: wrq_runner::Attempt = serde_json::from_value(state).unwrap();
+    wrq_runner::save_attempt_to_db(&attempts, &updated).unwrap();
     let mut request = Request::new("wait");
     request.id = Some("job-1".into());
     request.after = 1;

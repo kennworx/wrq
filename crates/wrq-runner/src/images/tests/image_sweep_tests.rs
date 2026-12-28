@@ -571,11 +571,10 @@ fn image_sweep_removes_a_dangling_ci_derivative_but_keeps_the_configured_base() 
 fn image_sweep_resolves_all_dangling_provenance_before_removal() {
     let f = Fixture::new();
     let ids = [f.dangling_job("job:one"), f.dangling_job("job:two")];
-    let record = f.runner.directory("j").join("state.json");
-    let record_clone = record.clone();
+    let attempts = f.runner.directory("j").parent().unwrap().to_path_buf();
     f.fake.on_call(move |_, op| {
         if op.starts_with("delete_image ") {
-            let _ = fs::remove_file(&record_clone);
+            let _ = crate::attempt_db::delete_attempt_from_db(&attempts, "j");
         }
         None
     });

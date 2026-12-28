@@ -174,6 +174,7 @@ pub(crate) fn settle_lost_cpu_hold<S: Store>(
 pub(crate) fn release_lost_cpu_hold<S: Store>(coordinator: &mut Coordinator<S>, id: &str) {
     let job = coordinator.state.jobs.get_mut(id).expect("held job");
     job.host_lost_cpu_hold = false;
+    job.cleaning_up = false;
     job.fault = None;
     coordinator.state.finish(&JobId::new(id));
     coordinator.urgent_unsaved = true;

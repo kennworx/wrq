@@ -469,7 +469,7 @@ fn fail_start_and_claim_release() {
                 if file == &compose && source.kind() == std::io::ErrorKind::NotFound),
         "{error:#}"
     );
-    assert!(!runner.directory(&job.id).join("state.json").exists());
+    assert!(!runner.has_attempt(&job.id).unwrap());
 
     // Recovery retires the abandoned claim once storage is available again.
     fs::remove_dir(&claims).unwrap();

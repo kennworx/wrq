@@ -156,13 +156,8 @@ fn seed(root: &std::path::Path, config: &wrq_core::HostConfig, ended: usize) -> 
         attempt["cleaned"] = true.into();
         attempt["log"] = log.clone().into();
         attempt["next_log_sequence"] = (number(LOG_LINES, 100) + 1).into();
-        let directory = root.join("attempts").join(id);
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(
-            directory.join("state.json"),
-            serde_json::to_vec(&attempt).unwrap(),
-        )
-        .unwrap();
+        let parsed: wrq_runner::Attempt = serde_json::from_value(attempt).unwrap();
+        wrq_runner::save_attempt_to_db(&root.join("attempts"), &parsed).unwrap();
     }
     coordinator.store.save(&coordinator.state).unwrap();
     running

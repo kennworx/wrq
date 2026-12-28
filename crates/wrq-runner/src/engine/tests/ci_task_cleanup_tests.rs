@@ -98,24 +98,3 @@ fn info_only_no_task_does_not_hide_a_fetch_fault() {
     attempt.log.insert(1, fault);
     assert!(!info_only_no_task(&attempt.log));
 }
-
-#[test]
-fn legacy_no_task_recovery_preserves_contrary_evidence() {
-    let mut attempt = refusal();
-    attempt.log.remove(3);
-    attempt.log.remove(1);
-    attempt.log[0].text = "level=info msg=\"single task poller launched\"".into();
-    let mut state = CiTaskCleanup::default();
-    assert!(!legacy_no_task_report(&attempt, &state));
-    state.prepared = true;
-    assert!(legacy_no_task_report(&attempt, &state));
-    state.containers.push("task-container".into());
-    assert!(!legacy_no_task_report(&attempt, &state));
-    state.containers.clear();
-    attempt.forgejo_task = Some((7, "owner/repo".into()));
-    assert!(!legacy_no_task_report(&attempt, &state));
-    attempt.forgejo_task = None;
-    state.no_task_reported = Some(false);
-    attempt.forgejo_cleanup = Some(state);
-    assert!(!attempt.forgejo_no_task_reported());
-}

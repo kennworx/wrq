@@ -156,11 +156,11 @@ fn failed_deadline_read_still_accounts_for_the_parked_time() {
         let reply = scope.spawn(|| fixture.raw("GET", EOF));
         wait_for(|| clock.replay_parked.load(Ordering::Acquire) == 1);
         std::fs::write(
-            fixture.root.path().join("attempts/job-1/state.json"),
+            fixture.root.path().join("attempts/attempts.sqlite"),
             b"broken",
         )
         .unwrap();
-        assert_eq!(reply.join().unwrap().0, 400);
+        assert_eq!(reply.join().unwrap().0, 500);
     });
     assert!(
         fixture
@@ -297,7 +297,7 @@ fn replay_empty_and_published_replies_preserve_legacy_bytes() {
             wrq_runner::clock::sleep_blocking(Duration::from_millis(1));
         }
         // Publishing another attempt or rewriting only metadata must not trigger a recheck.
-        wrq_runner::publish_log(&fixture.root.path().join("attempts/job-2/state.json"), 2);
+        wrq_runner::publish_log(&fixture.root.path().join("attempts/job-2"), 2);
         log(&fixture, &[(1, "Stdout", "old", true)], false);
         wrq_runner::clock::sleep_blocking(Duration::from_millis(30));
         assert_eq!(clock.replay_checks.load(Ordering::Relaxed) - before, 1);

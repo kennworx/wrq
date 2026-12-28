@@ -185,7 +185,7 @@ impl Runner {
             match entry {
                 ListedAttempt::Readable(attempt) => attempts.push(*attempt),
                 ListedAttempt::Unreadable { id, path, error } => {
-                    if path != self.directory(&id).join("state.json") {
+                    if path != self.root.join("attempts.sqlite") {
                         unreadable = true;
                         continue;
                     }
@@ -243,7 +243,7 @@ impl Runner {
             return Ok(None);
         };
         let directory = self.directory(id);
-        let Some(mut facts) = self.prunable_attempt(id, &directory, now_ms)? else {
+        let Some(mut facts) = self.prunable_attempt(id, now_ms)? else {
             return Ok(None);
         };
         let bytes = crate::disk::storage_bytes(&directory)?;
@@ -281,18 +281,8 @@ impl Runner {
         Ok(Some(bytes))
     }
 
-    fn prunable_attempt(
-        &self,
-        id: &str,
-        directory: &std::path::Path,
-        now_ms: u64,
-    ) -> Result<Option<Attempt>> {
-        let state = directory.join("state.json");
-        let in_db = self.has_attempt(id).unwrap_or(false);
-        if !in_db
-            && (!fs::symlink_metadata(directory).is_ok_and(|meta| meta.is_dir())
-                || !fs::symlink_metadata(&state).is_ok_and(|meta| meta.is_file()))
-        {
+    fn prunable_attempt(&self, id: &str, now_ms: u64) -> Result<Option<Attempt>> {
+        if !self.has_attempt(id).unwrap_or(false) {
             return Ok(None);
         }
         let facts = self.attempt(id)?;
@@ -315,9 +305,17 @@ impl Runner {
         let identity = self.attempt_locks.get(id)?;
         let _attempt = lock(&identity)?;
         let directory = self.directory(id);
-        let metadata =
-            fs::symlink_metadata(&directory).at("inspect unreadable attempt", &directory)?;
-        if metadata.file_type().is_symlink() || self.attempt(id).is_ok() {
+        let dir_exists = match fs::symlink_metadata(&directory) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Ok(false);
+                }
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error).at("inspect unreadable attempt", &directory)?,
+        };
+        if self.attempt(id).is_ok() {
             return Ok(false);
         }
         let present = self.resources(id).map(|ids| !ids.is_empty());
@@ -326,6 +324,9 @@ impl Runner {
             UnreadableAttemptAction::SettleError { .. }
         ) {
             return Ok(false);
+        }
+        if !dir_exists {
+            fs::create_dir(&directory).at("create unreadable attempt directory", &directory)?;
         }
         let sidecar = directory.join("unreadable-error.json");
         if fs::symlink_metadata(&sidecar).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
@@ -355,6 +356,7 @@ impl Runner {
             }
         }
         fs::rename(&directory, &target).at("quarantine unreadable attempt", &directory)?;
+        self.delete_attempt_db(id);
         fs::File::open(&self.root)
             .at("open runner directory", &self.root)?
             .sync_all()
@@ -531,7 +533,7 @@ impl Runner {
                     || matches!(error, crate::Error::Io(_) | crate::Error::Json(_)) =>
             {
                 let path = if state_unreadable && !matches!(error, crate::Error::Invalid(_)) {
-                    directory.join("state.json")
+                    self.root.join("attempts.sqlite")
                 } else {
                     directory
                 };
@@ -817,24 +819,25 @@ impl Runner {
     // The caller holds this attempt's lock. Never act on a path or a record for another ID.
     fn checked_attempt(&self, id: &str) -> Result<Attempt> {
         let directory = self.directory(id);
-        let state = directory.join("state.json");
-        if fs::symlink_metadata(&directory).is_ok_and(|meta| meta.is_symlink()) {
-            return Err(crate::Error::Invalid(format!(
-                "{} is a symlink",
-                directory.display()
-            )));
-        }
-        if fs::symlink_metadata(&state).is_ok_and(|meta| meta.is_symlink()) {
-            return Err(crate::Error::Invalid(format!(
-                "{} is a symlink",
-                state.display()
-            )));
+        if let Ok(meta) = fs::symlink_metadata(&directory) {
+            if meta.is_symlink() {
+                return Err(crate::Error::Invalid(format!(
+                    "{} is a symlink",
+                    directory.display()
+                )));
+            }
+            if !meta.is_dir() {
+                return Err(crate::Error::Invalid(format!(
+                    "read attempt state {}: not a directory",
+                    directory.display()
+                )));
+            }
         }
         let attempt = self.attempt(id)?;
         if attempt.id != id {
             return Err(crate::Error::Invalid(format!(
                 "{}: mismatched attempt id",
-                state.display()
+                directory.display()
             )));
         }
         Ok(attempt)

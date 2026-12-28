@@ -574,22 +574,21 @@ fn omission(sequence: u64, count: u64) -> LogLine {
 /// Older runners can also accept it: no output record can follow this cursor.
 pub const CHECK_LOG_RETENTION: u64 = u64::MAX;
 
-/// Check the attempt's regular state file without reading log records. A published expiry marker
-/// wins even while retention is still removing the attempt directory.
+/// Check whether the attempt is retained in `attempts.sqlite` without reading log records. A
+/// published expiry marker wins even while retention is still removing the attempt directory.
 pub fn log_retained(attempts: &std::path::Path, id: &str) -> Result<bool> {
     crate::runner::valid_id(id)?;
     if attempts.join("expired").join(id).try_exists()? {
         return Ok(false);
     }
     if crate::attempt_db::attempt_version_readonly(attempts, id).is_some() {
-        return Ok(true);
-    }
-    let state =
-        std::fs::File::open(attempts.join(id).join("state.json")).and_then(|file| file.metadata());
-    if state?.is_file() {
         Ok(true)
     } else {
-        Err(std::io::Error::other("retained log is not a regular file").into())
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("attempt {id} not found in attempts.sqlite"),
+        )
+        .into())
     }
 }
 

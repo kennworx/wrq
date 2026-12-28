@@ -2720,13 +2720,9 @@ fn observe<S: Store>(
             false,
         );
     }
-    let missing_state = result.is_err()
-        && !runner
-            .directory(&attempt_id)
-            .join("state.json")
-            .try_exists()?;
+    let missing_state = result.is_err() && !runner.has_attempt(&attempt_id).unwrap_or(false);
     // Periodic maintenance can settle and expire an attempt between poll rounds. It publishes
-    // the final facts before removing state.json, just as during startup recovery.
+    // the final facts before removing the attempt record, just as during startup recovery.
     let result = if missing_state {
         runner.recover_attempt(&attempt_id).or(result)
     } else {

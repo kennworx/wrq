@@ -330,8 +330,8 @@ pub use cluster::elastic_sizing::{
     ElasticSizingDecision, ElasticSizingReason,
 };
 pub use cluster::recordless_cancel::{
-    decide_recordless_cancel, recordless_safe_to_release, AttemptRecordPresence,
-    RecordlessCancelAction,
+    decide_recordless_cancel, host_lost_requires_start_refusal, recordless_safe_to_release,
+    AttemptRecordPresence, RecordlessCancelAction,
 };
 pub use cluster::runner_accept::{AcceptAction, AcceptEvent, RunnerAcceptState};
 pub use compose::{AnonymousMount, Compose, ComposeError, MountProblem};

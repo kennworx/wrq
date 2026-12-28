@@ -896,21 +896,27 @@ fn recovery_checks_the_saved_identity_before_polling() {
     saved.cleaned = true;
     fs::create_dir(runner.directory(&saved.id)).unwrap();
     runner.save(&saved).unwrap();
-    fs::create_dir(runner.directory("old")).unwrap();
-    let path = runner.directory("old").join("state.json");
-    let source = runner.directory(&saved.id).join("state.json");
-    fs::write(&source, serde_json::to_vec(&saved).unwrap()).unwrap();
-    symlink(&source, &path).unwrap();
-    for expected in ["is a symlink", "mismatched attempt id"] {
-        let entries = runner
-            .list_attempts_from(vec!["old".into()], None, |_| {}, |_, _, _| {})
-            .unwrap();
-        assert!(
-            matches!(&entries[..], [crate::retention::ListedAttempt::Unreadable { error, .. }] if error.contains(expected))
-        );
-        fs::remove_file(&path).unwrap();
-        fs::copy(&source, &path).unwrap();
-    }
+    let old_dir = runner.directory("old");
+    symlink(runner.directory(&saved.id), &old_dir).unwrap();
+    let entries = runner
+        .list_attempts_from(vec!["old".into()], None, |_| {}, |_, _, _| {})
+        .unwrap();
+    assert!(
+        matches!(&entries[..], [crate::retention::ListedAttempt::Unreadable { error, .. }] if error.contains("is a symlink"))
+    );
+    fs::remove_file(&old_dir).unwrap();
+    let conn = rusqlite::Connection::open(root.path().join("attempts.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('old', 'Ended', 1, 0, 0, 1, ?1)",
+        [serde_json::to_string(&saved).unwrap()],
+    )
+    .unwrap();
+    let entries = runner
+        .list_attempts_from(vec!["old".into()], None, |_| {}, |_, _, _| {})
+        .unwrap();
+    assert!(
+        matches!(&entries[..], [crate::retention::ListedAttempt::Unreadable { error, .. }] if error.contains("mismatched attempt id"))
+    );
     assert!(docker.calls().is_empty());
 }
 
@@ -1015,7 +1021,12 @@ fn orphan_sweep_rejects_unsafe_attempt_state_found_after_inventory() {
     assert!(error.to_string().contains("read attempt state"));
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    fs::write(path.join("state.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(root.path().join("attempts.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('old', 'Ended', 1, 0, 0, 1, ?1)",
+        [serde_json::to_string(&saved).unwrap()],
+    )
+    .unwrap();
     let error = runner.sweep_with(&daemon, &[]).unwrap_err();
     assert!(error.to_string().contains("mismatched attempt id"));
     assert_eq!(daemon.removed(), Vec::<String>::new());
@@ -1756,8 +1767,9 @@ fn accepted_fixture(root: &tempfile::TempDir) -> Vec<Object> {
         r#"["kept"]"#,
     )
     .unwrap();
-    std::fs::create_dir(root.path().join("stateful")).unwrap();
-    std::fs::write(root.path().join("stateful/state.json"), "{}").unwrap();
+    let mut stateful = attempt();
+    stateful.id = "stateful".into();
+    crate::attempt_db::save_attempt_to_db(root.path(), &stateful).unwrap();
     let mut objects: Vec<Object> = JOBS
         .iter()
         .map(|job| {
@@ -1907,4 +1919,27 @@ fn a_maintenance_pass_keeps_no_attempts_output_and_expiry_keeps_its_facts() {
     assert_eq!(expired.steps.len(), 1, "the facts it keeps");
     assert!(expired.log.is_empty(), "the log it drops");
     assert!(!root.path().join("old").exists());
+}
+
+#[test]
+fn quarantine_unreadable_handles_db_only_corrupt_row_without_directory() {
+    let _fake = crate::MockEngine::install();
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner = Runner::open(root.path().to_path_buf(), RunnerConfig::default()).unwrap();
+    let _ = crate::SqliteAttemptDb::open(root.path()).unwrap();
+    let conn = rusqlite::Connection::open(root.path().join("attempts.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, log_count, record)
+         VALUES ('db-only', 'Running', 0, 0, 0, 0, 0, 'not-json')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(!runner.directory("db-only").exists());
+    runner.maintain_with(|| {}).unwrap();
+    assert!(!runner.has_attempt("db-only").unwrap());
+    assert!(runner
+        .directory("db-only.unreadable")
+        .join("unreadable-error.json")
+        .is_file());
 }

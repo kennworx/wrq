@@ -3120,3 +3120,95 @@ fn stalled_engine_replies_do_not_count_as_host_answers() {
         Some(HostState::Silent { since_ms: 30_000 })
     );
 }
+
+#[test]
+fn started_host_lost_job_releases_hold_when_runner_loses_attempt_record() {
+    let mut rig = Rig::new(&["linux/amd64"]);
+    rig.submit(container("started-lost"));
+    rig.step(1);
+    assert_eq!(rig.job("started-lost").phase, Phase::Running);
+    assert!(rig.job("started-lost").attempt.is_some());
+
+    rig.silence("0");
+    rig.step(631_000);
+    assert_eq!(rig.job("started-lost").phase, Phase::Ended);
+    assert!(rig.job("started-lost").host_lost_cpu_hold);
+    assert!(!rig.pool().hosts["0"].ledger.running().is_empty());
+
+    // A wrong-instance fault for a bound model job must NOT escalate cleaning_up.
+    rig.coordinator
+        .state
+        .jobs
+        .get_mut("started-lost")
+        .unwrap()
+        .model_dispatch_instance = Some("owner".into());
+    let wrong_instance_fault = RunnerReply {
+        host: Some("0".into()),
+        instance: Some("replacement".into()),
+        error: Some("read attempt state: No such file or directory".into()),
+        safe_to_release: false,
+        ..Default::default()
+    };
+    crate::pool_service::settle_task(
+        &mut rig.coordinator,
+        "started-lost",
+        crate::runner_transport::runner_result("runner-recover", wrong_instance_fault),
+        631_000,
+    )
+    .unwrap();
+    assert!(!rig.job("started-lost").cleaning_up);
+    rig.coordinator
+        .state
+        .jobs
+        .get_mut("started-lost")
+        .unwrap()
+        .model_dispatch_instance = None;
+
+    // First runner-recover fails with safe_to_release = false (surviving containers, missing record):
+    // manager escalates to runner-cancel on the next tick.
+    let unsafe_fault = RunnerReply {
+        host: Some("0".into()),
+        error: Some("read attempt state: No such file or directory".into()),
+        safe_to_release: false,
+        ..Default::default()
+    };
+    crate::pool_service::settle_task(
+        &mut rig.coordinator,
+        "started-lost",
+        crate::runner_transport::runner_result("runner-recover", unsafe_fault),
+        631_001,
+    )
+    .unwrap();
+    assert!(rig.job("started-lost").host_lost_cpu_hold);
+    assert!(rig.job("started-lost").cleaning_up);
+
+    // Step dispatch_observations while cleaning_up == true and verify it dispatches runner-cancel.
+    let cancel_dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_flag = Arc::clone(&cancel_dispatched);
+    rig.remotes.insert(
+        "0".into(),
+        Arc::new(Scripted(Box::new(move |request| {
+            if request.verb == "runner-cancel" {
+                cancel_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                return crate::runner_transport::runner_result(
+                    "runner-cancel",
+                    RunnerReply {
+                        host: Some("0".into()),
+                        error: Some("read attempt state: No such file or directory".into()),
+                        safe_to_release: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            Ok(RunnerReply {
+                host: Some("0".into()),
+                ..Default::default()
+            })
+        }))),
+    );
+    rig.step(631_002);
+    assert!(cancel_dispatched.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!rig.job("started-lost").host_lost_cpu_hold);
+    assert!(!rig.job("started-lost").cleaning_up);
+    assert!(rig.pool().hosts["0"].ledger.running().is_empty());
+}

@@ -8,3 +8,12 @@ invariants = ["inv_safety"]
 engine = "tlx"
 size = "small"
 timeout = "10m"
+
+[jobs.model-recordless-cancel-tla]
+kind = "tla"
+model_dir = "tla"
+spec = "RecordlessCancel"
+cfgs = ["RecordlessCancel.cfg", "RecordlessCancel_bug_host_lost.cfg", "RecordlessCancel_reach_host_lost.cfg", "RecordlessCancel_reach_unstarted_guarded.cfg"]
+engine = "tlc"
+size = "small"
+timeout = "10m"

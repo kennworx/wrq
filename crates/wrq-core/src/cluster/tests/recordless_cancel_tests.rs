@@ -1,6 +1,6 @@
 use crate::{
-    decide_recordless_cancel, recordless_safe_to_release, AttemptRecordPresence,
-    RecordlessCancelAction,
+    decide_recordless_cancel, host_lost_requires_start_refusal, recordless_safe_to_release,
+    AttemptRecordPresence, RecordlessCancelAction,
 };
 
 #[test]
@@ -54,4 +54,10 @@ fn recordless_release_requires_missing_complete_teardown_and_no_resources() {
         true,
         true
     ));
+}
+
+#[test]
+fn host_lost_absence_requires_refusal_only_before_start_observed() {
+    assert!(host_lost_requires_start_refusal(false));
+    assert!(!host_lost_requires_start_refusal(true));
 }

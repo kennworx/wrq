@@ -36,12 +36,6 @@ impl HistoricalLogSource for NoHistory {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct LocalIdentity {
-    id: String,
-    host: String,
-}
-
 pub(crate) struct LocalHistory {
     root: PathBuf,
     host: String,
@@ -77,17 +71,17 @@ impl HistoricalLogSource for LocalHistory {
             .map_err(|_error| AttemptLogState::Unreachable)?
         {
             crate::historical_cache::Remote::Kept => {
-                let path = self.root.join("attempts").join(&id).join("state.json");
-                let file = std::fs::File::open(&path).map_err(|_error| AttemptLogState::Missing)?;
-                let identity: LocalIdentity =
-                    serde_json::from_reader(std::io::BufReader::new(file))
-                        .map_err(|_error| AttemptLogState::Missing)?;
-                if identity.id != id || identity.host != self.host {
+                let attempts = self.root.join("attempts");
+                let attempt = wrq_runner::read_attempt_readonly(&attempts, &id)
+                    .map_err(|_error| AttemptLogState::Missing)?
+                    .ok_or(AttemptLogState::Missing)?;
+                if attempt.id != id || attempt.host != self.host {
                     return Err(AttemptLogState::Missing);
                 }
                 Ok(HistoricalLog {
                     lease: None,
-                    path,
+                    attempts_root: attempts,
+                    attempt_id: id,
                     stale_as_of: None,
                 })
             }
@@ -122,7 +116,7 @@ impl RemoteHistory {
     }
 }
 
-// The isolated cache never shares the coordinator's state.new or state.json. Reserve space
+// The isolated cache never shares the manager's working ledger. Reserve space
 // for one complete replacement plus metadata before fetching; an oversized reply is refused.
 static HTTP_CACHE_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -322,7 +316,8 @@ impl HistoricalLogSource for RemoteHistory {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AttemptLogAnswer {
     Window {
-        path: PathBuf,
+        attempts_root: PathBuf,
+        attempt_id: String,
         stale_as_of: Option<u64>,
         lease: Option<CacheLease>,
     },
@@ -359,7 +354,8 @@ pub(crate) fn answer(
     }
     match historical(job.attempt_id_at(number)) {
         Ok(snapshot) => AttemptLogAnswer::Window {
-            path: snapshot.path,
+            attempts_root: snapshot.attempts_root,
+            attempt_id: snapshot.attempt_id,
             stale_as_of: snapshot.stale_as_of,
             lease: snapshot.lease,
         },

@@ -4,7 +4,7 @@
 //! missing (`NotFound`) during `runner-cancel` and no start is in flight, the runner tears
 //! down owned non-persistent resources before proving `safe_to_release`.
 
-/// Presence of an attempt's durable record (`attempts.sqlite` or `state.json`).
+/// Presence of an attempt's durable record (`attempts.sqlite`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptRecordPresence {
     /// A readable durable record exists for the attempt.
@@ -46,4 +46,14 @@ pub const fn recordless_safe_to_release(
     teardown_complete: bool,
 ) -> bool {
     matches!(record, AttemptRecordPresence::Missing) && teardown_complete && resources_empty
+}
+
+/// Whether releasing a `host_lost_cpu_hold` on absence requires an explicit start refusal.
+///
+/// Unstarted jobs (`attempt_observed == false`) must keep requiring refusal because a delayed
+/// `runner-start` may still arrive; already-started jobs (`attempt_observed == true`) cannot
+/// receive a fresh start and may release on proven absence.
+#[must_use]
+pub const fn host_lost_requires_start_refusal(attempt_observed: bool) -> bool {
+    !attempt_observed
 }

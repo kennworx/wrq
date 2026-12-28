@@ -22,35 +22,30 @@ fn local_source_selects_the_recorded_attempt_and_retention() {
     let job = coordinator.state.jobs.get_mut("job-1").unwrap();
     job.host = Some("fixture".into());
     crate::fixtures::long_log(root.path(), "Ended", 10).unwrap();
-    let path = root.path().join("attempts/job-1/state.json");
-    let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    state["id"] = serde_json::json!("job-1");
-    state["host"] = serde_json::json!("fixture");
-    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let attempts = root.path().join("attempts");
     let config = wrq_runner::RunnerConfig::default();
     let source = LocalHistory::new(root.path().to_owned(), "fixture".into(), (&config).into());
     let snapshot = source.historical(job, 1).unwrap();
-    assert_eq!(snapshot.path, root.path().join("attempts/job-1/state.json"));
+    assert_eq!(snapshot.attempts_root, attempts);
+    assert_eq!(snapshot.attempt_id, "job-1");
     assert_eq!(
         source.retention("fixture").unwrap().retention_age_secs,
         config.retention_age.as_secs()
     );
     assert!(source.retention("other").is_none());
-    state["host"] = serde_json::json!("other");
-    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut stored = wrq_runner::read_attempt_readonly(&attempts, "job-1")
+        .unwrap()
+        .unwrap();
+    stored.host = "other".into();
+    wrq_runner::save_attempt_to_db(&attempts, &stored).unwrap();
     assert!(matches!(
         source.historical(job, 1),
         Err(AttemptLogState::Missing)
     ));
-    state["host"] = serde_json::json!("fixture");
-    state["id"] = serde_json::json!("different");
-    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
-    assert!(matches!(
-        source.historical(job, 1),
-        Err(AttemptLogState::Missing)
-    ));
-    std::fs::write(&path, "not JSON").unwrap();
+    stored.host = "fixture".into();
+    stored.id = "different".into();
+    wrq_runner::save_attempt_to_db(&attempts, &stored).unwrap();
+    wrq_runner::delete_attempt_from_db(&attempts, "job-1").unwrap();
     assert!(matches!(
         source.historical(job, 1),
         Err(AttemptLogState::Missing)
@@ -61,11 +56,6 @@ fn local_source_selects_the_recorded_attempt_and_retention() {
     ));
     assert!(matches!(
         source.historical(job, 2),
-        Err(AttemptLogState::Missing)
-    ));
-    std::fs::remove_file(&snapshot.path).unwrap();
-    assert!(matches!(
-        source.historical(job, 1),
         Err(AttemptLogState::Missing)
     ));
     std::fs::create_dir_all(root.path().join("attempts/expired")).unwrap();
@@ -160,7 +150,10 @@ fn remote_source_fetches_verified_snapshot_and_publishes_known_policy() {
     let snapshot = source
         .historical(&coordinator.state.jobs["job-1"], 1)
         .unwrap();
-    assert!(snapshot.path.is_file());
+    assert!(
+        wrq_runner::attempt_version_readonly(&snapshot.attempts_root, &snapshot.attempt_id)
+            .is_some()
+    );
     assert_eq!(snapshot.stale_as_of, None);
     drop(snapshot);
     let cached = source
@@ -169,7 +162,9 @@ fn remote_source_fetches_verified_snapshot_and_publishes_known_policy() {
     assert!(cached.stale_as_of.is_some());
     let cache = root.path().join("http-log-cache");
     crate::http_attempt_log::maintain_http_cache(&cache, u64::MAX, 0, &|_| true).unwrap();
-    assert!(cached.path.exists());
+    assert!(
+        wrq_runner::attempt_version_readonly(&cached.attempts_root, &cached.attempt_id).is_some()
+    );
     drop(cached);
     crate::http_attempt_log::maintain_http_cache(&cache, u64::MAX, 0, &|_| true).unwrap();
     assert!(!cache.join("job-1").exists());
@@ -239,7 +234,11 @@ fn concurrent_current_log_fetch_cannot_replace_the_coordinators_newer_snapshot()
     );
     let other = source.clone();
     let other_job = job.clone();
-    let reader = std::thread::spawn(move || source.historical(&job, 1).map(|log| log.path.clone()));
+    let reader = std::thread::spawn(move || {
+        source
+            .historical(&job, 1)
+            .map(|log| (log.attempts_root, log.attempt_id))
+    });
     ready
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
@@ -251,15 +250,15 @@ fn concurrent_current_log_fetch_cannot_replace_the_coordinators_newer_snapshot()
     newer.started_ms = 200;
     crate::pool_service::cache(root.path(), &newer, false).unwrap();
     release.send(()).unwrap();
-    let history = reader.join().unwrap().unwrap();
-    let stable: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(root.path().join("attempts/job-1/state.json")).unwrap(),
-    )
-    .unwrap();
-    let historical: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(history).unwrap()).unwrap();
-    assert_eq!(stable["started_ms"], 200);
-    assert_eq!(historical["started_ms"], 100);
+    let (hist_root, hist_id) = reader.join().unwrap().unwrap();
+    let stable = wrq_runner::read_attempt_readonly(&root.path().join("attempts"), "job-1")
+        .unwrap()
+        .unwrap();
+    let historical = wrq_runner::read_attempt_readonly(&hist_root, &hist_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stable.started_ms, 200);
+    assert_eq!(historical.started_ms, 100);
 }
 
 #[test]
@@ -460,14 +459,15 @@ fn an_expired_attempt_carries_the_retention_age() {
 fn a_stale_cached_snapshot_is_a_window_marked_stale_as_of() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let coordinator = crate::fixtures::basic(root.path()).unwrap();
-    let path = root.path().join("state.json");
+    let attempts_root = root.path().join("attempts");
     let result = answer(
         &coordinator.state.jobs["job-1"],
         1,
         |_| {
             Ok(crate::historical_cache::HistoricalLog {
                 lease: None,
-                path: path.clone(),
+                attempts_root: attempts_root.clone(),
+                attempt_id: "job-1".into(),
                 stale_as_of: Some(42),
             })
         },
@@ -476,7 +476,8 @@ fn a_stale_cached_snapshot_is_a_window_marked_stale_as_of() {
     assert_eq!(
         result,
         AttemptLogAnswer::Window {
-            path,
+            attempts_root,
+            attempt_id: "job-1".into(),
             stale_as_of: Some(42),
             lease: None,
         }
@@ -487,14 +488,15 @@ fn a_stale_cached_snapshot_is_a_window_marked_stale_as_of() {
 fn a_kept_snapshot_is_a_window() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let coordinator = crate::fixtures::basic(root.path()).unwrap();
-    let path = root.path().join("state.json");
+    let attempts_root = root.path().join("attempts");
     let result = answer(
         &coordinator.state.jobs["job-1"],
         1,
         |_| {
             Ok(crate::historical_cache::HistoricalLog {
                 lease: None,
-                path: path.clone(),
+                attempts_root: attempts_root.clone(),
+                attempt_id: "job-1".into(),
                 stale_as_of: None,
             })
         },
@@ -503,7 +505,8 @@ fn a_kept_snapshot_is_a_window() {
     assert_eq!(
         result,
         AttemptLogAnswer::Window {
-            path,
+            attempts_root,
+            attempt_id: "job-1".into(),
             stale_as_of: None,
             lease: None,
         }

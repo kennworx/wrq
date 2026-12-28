@@ -522,8 +522,8 @@ fn refused_placement_offer(number: u64, archive: String, expected: &str) {
 fn poll_fault_logging_is_rate_limited_per_path_and_resets() {
     let mut faults = crate::runner_service::PollFaults::default();
     let now = Instant::now();
-    let a = std::path::Path::new("/a/state.json");
-    let b = std::path::Path::new("/b/state.json");
+    let a = std::path::Path::new("/a");
+    let b = std::path::Path::new("/b");
     assert!(faults.observe(a, true, now));
     assert!(!faults.observe(a, true, now + Duration::from_secs(1)));
     assert!(!faults.observe(a, true, now + Duration::from_secs(59)));
@@ -540,9 +540,15 @@ fn standalone_poll_records_corrupt_state_fault() {
     let runner = Arc::new(
         wrq_runner::Runner::open(root.path().join("attempts"), Default::default()).unwrap(),
     );
-    let path = runner.directory("broken").join("state.json");
-    fs::create_dir(runner.directory("broken")).unwrap();
-    fs::write(&path, "invalid json").unwrap();
+    let path = runner.directory("broken");
+    fs::create_dir(&path).unwrap();
+    let _ = wrq_runner::SqliteAttemptDb::open(&root.path().join("attempts")).unwrap();
+    let conn = rusqlite::Connection::open(root.path().join("attempts/attempts.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
+        [],
+    )
+    .unwrap();
     let locks = Arc::new(AttemptLocks::default());
     let maintenance = Arc::new(std::sync::RwLock::new(()));
     let faults = Arc::new(std::sync::Mutex::new(
@@ -577,7 +583,11 @@ fn recover_reply_names_quarantined_failure_and_falls_back() {
         wrq_runner::Runner::open(root.path().join("attempts"), Default::default()).unwrap();
     let quarantine = runner.directory("broken.unreadable");
     fs::create_dir(&quarantine).unwrap();
-    let path = runner.directory("broken").join("state.json");
+    let path = runner
+        .directory("broken")
+        .parent()
+        .unwrap()
+        .join("attempts.sqlite");
     let sidecar = quarantine.join("unreadable-error.json");
     fs::write(
         &sidecar,
@@ -1051,11 +1061,7 @@ fn pool_fence_holds_accepted_work_until_runner_cleanup() {
     ] {
         attempt.phase = phase;
         attempt.cleaned = cleaned;
-        fs::write(
-            path.join("state.json"),
-            serde_json::to_vec(&attempt).unwrap(),
-        )
-        .unwrap();
+        wrq_runner::save_attempt_to_db(path.parent().unwrap(), &attempt).unwrap();
         assert_eq!(call("runner-images-release").is_ok(), releases);
     }
     assert!(call("runner-images-reserve").is_err());
@@ -1575,9 +1581,8 @@ fn docker_runner_pruning_protects_active_and_expired_checkpoint_references() {
     attempt.tree = root.join("archives/input");
     fs::create_dir_all(&attempt.tree).unwrap();
     fs::write(attempt.tree.with_extension("tar.gz"), "kept input archive").unwrap();
-    let state = runner.directory(&attempt.id).join("state.json");
-    fs::create_dir_all(state.parent().unwrap()).unwrap();
-    fs::write(&state, serde_json::to_vec(&attempt).unwrap()).unwrap();
+    fs::create_dir_all(runner.directory(&attempt.id)).unwrap();
+    wrq_runner::save_attempt_to_db(&root.join("attempts"), &attempt).unwrap();
     let pending = root.join("attempts/checkpoints").join(&attempt.id);
     fs::create_dir_all(&pending).unwrap();
     let orphan = root.join("attempts/checkpoints/orphan");
@@ -1597,12 +1602,15 @@ fn docker_runner_pruning_protects_active_and_expired_checkpoint_references() {
             fingerprint: None,
         },
     });
-    fs::write(&state, serde_json::to_vec(&attempt).unwrap()).unwrap();
     // Older runners could expire the attempt log before the paused job was observed.
     let expired = root.join("attempts/expired");
     fs::create_dir_all(&expired).unwrap();
-    fs::rename(&state, expired.join(&attempt.id)).unwrap();
-    fs::remove_dir(state.parent().unwrap()).unwrap();
+    fs::write(
+        expired.join(&attempt.id),
+        serde_json::to_vec(&attempt).unwrap(),
+    )
+    .unwrap();
+    wrq_runner::delete_attempt_from_db(&root.join("attempts"), &attempt.id).unwrap();
     fs::write(expired.join("interrupted.new"), "incomplete publication").unwrap();
     crate::runner_service::retain_archives(&root, &runner).unwrap();
     assert!(
@@ -1947,11 +1955,9 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
     fs::write(&staging, serde_json::to_vec(&facts).unwrap()).unwrap();
     fs::rename(&staging, &marker).unwrap();
     crate::pool_service::cache(&coordinator_root, &expired, true).unwrap();
-    assert!(!coordinator_root
-        .join("attempts")
-        .join(&job.id)
-        .join("state.json")
-        .exists());
+    assert!(
+        wrq_runner::attempt_version_readonly(&coordinator_root.join("attempts"), &job.id).is_none()
+    );
     assert!(crate::http_logs::open(&coordinator_root, &job.id)
         .unwrap_err()
         .is::<crate::http_logs::Expired>());
@@ -2234,12 +2240,7 @@ fn docker_runner_reply_holds_only_facts_after_the_acknowledgement() {
         .map(|depth| crate::level_facts_tests::record("level", depth))
         .collect();
     let saved = crate::level_facts_tests::attempt_after("job-1", 0, &records);
-    fs::create_dir(runner.directory("job-1")).unwrap();
-    fs::write(
-        runner.directory("job-1").join("state.json"),
-        serde_json::to_vec(&saved).unwrap(),
-    )
-    .unwrap();
+    wrq_runner::save_attempt_to_db(&root.path().join("attempts"), &saved).unwrap();
     let maintenance = RwLock::new(());
     let locks = AttemptLocks::default();
     for (acknowledged, sequences) in [(0, vec![1, 2, 3, 4]), (3, vec![4]), (4, vec![])] {
@@ -2357,9 +2358,8 @@ fn docker_runner_pruning_drops_the_checkpoint_of_an_ended_attempt_the_coordinato
         },
     });
     attempt.tree = root.join("archives/input");
-    let state = runner.directory(&attempt.id).join("state.json");
-    fs::create_dir_all(state.parent().unwrap()).unwrap();
-    fs::write(&state, serde_json::to_vec(&attempt).unwrap()).unwrap();
+    fs::create_dir_all(runner.directory(&attempt.id)).unwrap();
+    wrq_runner::save_attempt_to_db(&root.join("attempts"), &attempt).unwrap();
     let snapshot = root.join("attempts/checkpoints").join(&attempt.id);
     fs::create_dir_all(&snapshot).unwrap();
     // Before the coordinator ever named references, the attempt's own record keeps it.
@@ -2375,7 +2375,10 @@ fn docker_runner_pruning_drops_the_checkpoint_of_an_ended_attempt_the_coordinato
     .unwrap();
     crate::runner_service::retain_archives(&root, &runner).unwrap();
     assert!(!snapshot.exists(), "an ended job's checkpoint is removed");
-    assert!(state.is_file(), "its outcome record stays within retention");
+    assert!(
+        runner.has_attempt(&attempt.id).unwrap(),
+        "its outcome record stays within retention"
+    );
 }
 
 /// Send one request to the runner service over a socket pair and read its reply.
@@ -2785,13 +2788,7 @@ fn runner_model_non_start_is_durable_and_refuses_delayed_start() {
     attempt.id = start.id.clone();
     attempt.host = runner.config().host.clone();
     attempt.phase = wrq_runner::Phase::Running;
-    let dir = runner.directory(&start.id);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("state.json"),
-        serde_json::to_vec(&attempt).unwrap(),
-    )
-    .unwrap();
+    wrq_runner::save_attempt_to_db(&root.path().join("attempts"), &attempt).unwrap();
     for request in [&close, &start] {
         let reply = respond_to(root.path(), &runner, request);
         assert!(reply.model_never_started.is_none());
@@ -3508,9 +3505,13 @@ fn runner_cancel_with_missing_record_cleans_up_orphaned_containers_and_proves_sa
 
     // Corrupt attempt record (non-NotFound) fails closed and never triggers recordless teardown.
     let corrupt_id = "corrupt-cancel-job";
-    let corrupt_dir = root.path().join("attempts").join(corrupt_id);
-    fs::create_dir_all(&corrupt_dir).unwrap();
-    fs::write(corrupt_dir.join("state.json"), "{not-json").unwrap();
+    let _ = wrq_runner::SqliteAttemptDb::open(&root.path().join("attempts")).unwrap();
+    let conn = rusqlite::Connection::open(root.path().join("attempts/attempts.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES (?1, 'Running', 0, 0, 0, 1, '{not-json')",
+        [corrupt_id],
+    )
+    .unwrap();
     assert_eq!(
         fake.docker(&[
             "create",
@@ -3538,13 +3539,11 @@ fn runner_cancel_with_missing_record_cleans_up_orphaned_containers_and_proves_sa
     assert!(!corrupt_cancel.safe_to_release);
     assert_eq!(fake.docker(&["inspect", "corrupt-sidecar"]).code, 0);
 
-    // Corrupt state.json directory with zero containers still fails closed on runner-cancel.
+    // Corrupt DB record with zero containers still fails closed on runner-cancel.
     let dir_corrupt_id = "dir-corrupt-cancel-job";
-    fs::create_dir_all(
-        root.path()
-            .join("attempts")
-            .join(dir_corrupt_id)
-            .join("state.json"),
+    conn.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES (?1, 'Running', 0, 0, 0, 1, '{not-json')",
+        [dir_corrupt_id],
     )
     .unwrap();
     let dir_corrupt = respond_to(

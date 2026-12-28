@@ -1433,7 +1433,7 @@ impl Runner {
     }
 
     /// Tear down owned containers, networks, and non-persistent volumes for a missing attempt
-    /// record (`runner-cancel` when `attempts.sqlite` / `state.json` is absent). Never removes
+    /// record (`runner-cancel` when `attempts.sqlite` has no row). Never removes
     /// persistent volumes (`wrq.persistent=true`) or images. Returns `Ok(false)` when a volume
     /// removal is deferred and must be retried.
     pub fn cleanup_recordless(&self, id: &str) -> Result<bool> {

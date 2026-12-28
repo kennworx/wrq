@@ -1067,18 +1067,18 @@ fn pool_cache_expiration_is_repeatable_and_preserves_logs_if_publication_fails()
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let attempt = ended_attempt();
     crate::pool_service::cache(root.path(), &attempt, false).unwrap();
-    let live = root.path().join("attempts/job-1/state.json");
-    let expired = root.path().join("attempts/expired/job-1");
+    let attempts = root.path().join("attempts");
+    let expired = attempts.join("expired/job-1");
     std::fs::create_dir_all(&expired).unwrap();
     crate::pool_service::cache(root.path(), &attempt, true).unwrap_err();
     assert!(
-        live.exists(),
+        wrq_runner::attempt_version_readonly(&attempts, "job-1").is_some(),
         "failed expiration must preserve the previous log snapshot"
     );
     std::fs::remove_dir(&expired).unwrap();
     crate::pool_service::cache(root.path(), &attempt, true).unwrap();
     crate::pool_service::cache(root.path(), &attempt, true).unwrap();
-    assert!(!live.exists());
+    assert!(wrq_runner::attempt_version_readonly(&attempts, "job-1").is_none());
     let saved: wrq_runner::Attempt =
         serde_json::from_slice(&std::fs::read(expired).unwrap()).unwrap();
     assert_eq!(saved.outcome, Some(wrq_runner::Outcome::Passed));

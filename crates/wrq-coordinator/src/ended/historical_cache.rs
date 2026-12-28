@@ -93,7 +93,8 @@ pub(crate) fn read_meta(dir: &Path, id: &str) -> Option<CacheMeta> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct HistoricalLog {
     pub(crate) lease: Option<crate::http_attempt_log::CacheLease>,
-    pub(crate) path: std::path::PathBuf,
+    pub(crate) attempts_root: std::path::PathBuf,
+    pub(crate) attempt_id: String,
     pub(crate) stale_as_of: Option<u64>,
 }
 
@@ -118,25 +119,22 @@ fn attempt_lock(dir: &Path, id: &str) -> &'static std::sync::Mutex<()> {
 }
 
 fn invalidate(dir: &Path, id: &str) -> Result<(), AttemptLogState> {
-    remove_if_present(&dir.join("attempts").join(id).join("state.json"))
+    wrq_runner::delete_attempt_from_db(&dir.join("attempts"), id)
         .map_err(|_error| AttemptLogState::Unreachable)?;
     remove_if_present(&dir.join("attempts").join(format!("{id}.meta.json")))
         .map_err(|_error| AttemptLogState::Unreachable)
 }
 
-fn offline_result(
-    dir: &Path,
-    id: &str,
-    host: &str,
-    path: std::path::PathBuf,
-) -> Result<HistoricalLog, AttemptLogState> {
-    let meta = read_meta(&dir.join("attempts"), id)
+fn offline_result(dir: &Path, id: &str, host: &str) -> Result<HistoricalLog, AttemptLogState> {
+    let attempts = dir.join("attempts");
+    let meta = read_meta(&attempts, id)
         .filter(|meta| meta.host == host && matches!(meta.state, AttemptLogState::Kept { .. }))
-        .filter(|_| path.is_file())
+        .filter(|_| wrq_runner::attempt_version_readonly(&attempts, id).is_some())
         .ok_or(AttemptLogState::Unreachable)?;
     Ok(HistoricalLog {
         lease: None,
-        path,
+        attempts_root: attempts,
+        attempt_id: id.to_owned(),
         stale_as_of: Some(meta.verified_at_ms),
     })
 }
@@ -211,29 +209,30 @@ pub(crate) fn historical_log_limited(
         .lock()
         .map_err(|_poison| AttemptLogState::Unreachable)?;
     let host = job.host.as_deref().ok_or(AttemptLogState::Unreachable)?;
-    let path = dir.join("attempts").join(&id).join("state.json");
-    if let Some(meta) = read_meta(&dir.join("attempts"), &id).filter(|meta| {
+    let attempts = dir.join("attempts");
+    if let Some(meta) = read_meta(&attempts, &id).filter(|meta| {
         meta.host == host
             && matches!(meta.state, AttemptLogState::Kept { .. })
             && now >= meta.verified_at_ms
             && now - meta.verified_at_ms < 60_000
-            && path.is_file()
+            && wrq_runner::attempt_version_readonly(&attempts, &id).is_some()
     }) {
         return Ok(HistoricalLog {
             lease: None,
-            path,
+            attempts_root: attempts,
+            attempt_id: id,
             stale_as_of: Some(meta.verified_at_ms),
         });
     }
     let offline_id = format!("{id}.offline");
-    if read_meta(&dir.join("attempts"), &offline_id).is_some_and(|meta| {
+    if read_meta(&attempts, &offline_id).is_some_and(|meta| {
         meta.host == host && now >= meta.verified_at_ms && now - meta.verified_at_ms < 60_000
     }) {
-        return offline_result(dir, &id, host, path);
+        return offline_result(dir, &id, host);
     }
     let check_result = check.check(host, &id);
     if check_result.is_ok() {
-        remove_if_present(&dir.join("attempts").join(format!("{offline_id}.meta.json")))
+        remove_if_present(&attempts.join(format!("{offline_id}.meta.json")))
             .map_err(|_error| AttemptLogState::Unreachable)?;
     }
     match check_result {
@@ -249,7 +248,7 @@ pub(crate) fn historical_log_limited(
         }
         Err(_) => {
             write_meta(
-                &dir.join("attempts"),
+                &attempts,
                 &offline_id,
                 &CacheMeta {
                     verified_at_ms: now,
@@ -258,12 +257,12 @@ pub(crate) fn historical_log_limited(
                 },
             )
             .map_err(|_error| AttemptLogState::Unreachable)?;
-            return offline_result(dir, &id, host, path);
+            return offline_result(dir, &id, host);
         }
     }
     let attempt = match fetch_snapshot(dir, check, host, &id, now) {
         Ok(attempt) => attempt,
-        Err(AttemptLogState::Unreachable) => return offline_result(dir, &id, host, path),
+        Err(AttemptLogState::Unreachable) => return offline_result(dir, &id, host),
         Err(state) => return Err(state),
     };
     let size = serde_json::to_vec(&attempt)
@@ -276,7 +275,7 @@ pub(crate) fn historical_log_limited(
     let state = crate::historical_log::classify(dir, job, number, true)
         .map_err(|_error| AttemptLogState::Missing)?;
     write_meta(
-        &dir.join("attempts"),
+        &attempts,
         &id,
         &CacheMeta {
             verified_at_ms: now,
@@ -287,7 +286,8 @@ pub(crate) fn historical_log_limited(
     .map_err(|_error| AttemptLogState::Missing)?;
     Ok(HistoricalLog {
         lease: None,
-        path,
+        attempts_root: attempts,
+        attempt_id: id,
         stale_as_of: None,
     })
 }

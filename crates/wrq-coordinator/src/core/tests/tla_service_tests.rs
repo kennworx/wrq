@@ -450,11 +450,7 @@ fn resubmission_after_restart(expired: bool, previous: Option<Outcome>) {
         // Restore old timeout/cancelled records too: their next submission must execute a
         // fresh attempt rather than observe the retained terminal result after restart.
         first.outcome = Some(previous);
-        fs::write(
-            runner.directory(&id).join("state.json"),
-            serde_json::to_vec(&first).unwrap(),
-        )
-        .unwrap();
+        wrq_runner::save_attempt_to_db(runner.directory(&id).parent().unwrap(), &first).unwrap();
     }
     coordinator.observed(&id, Ok(first.clone()), false).unwrap();
     runner.maintain().unwrap();

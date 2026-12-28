@@ -632,7 +632,7 @@ pub(crate) fn poll_attempts(
         }
         if let Ok(attempt) = runner.attempt(&id) {
             if let Ok(mut faults) = faults.lock() {
-                faults.observe(&entry.path().join("state.json"), false, Instant::now());
+                faults.observe(&entry.path(), false, Instant::now());
             }
             if attempt.phase == Phase::Ended && attempt.cleaned {
                 continue;
@@ -650,7 +650,7 @@ pub(crate) fn poll_attempts(
                     (lock.try_lock(), maintenance.try_read())
                 {
                     let result = runner.poll(&poll_id);
-                    let path = runner.directory(&poll_id).join("state.json");
+                    let path = runner.directory(&poll_id);
                     let unreadable = result.is_err() && runner.attempt(&poll_id).is_err();
                     let log = faults.lock().map_or(true, |mut faults| {
                         faults.observe(&path, unreadable, Instant::now())
@@ -1396,7 +1396,7 @@ pub(crate) fn quarantine_reason(runner: &Runner, id: &str) -> Option<String> {
     }
     let parent = directory.parent()?;
     let prefix = format!("{id}.unreadable");
-    let expected = directory.join("state.json");
+    let expected = parent.join("attempts.sqlite");
     let entry = fs::read_dir(parent)
         .ok()?
         .filter_map(|entry| {
@@ -1492,9 +1492,7 @@ pub(crate) fn check_log_with(
     if exists(&attempts.join("expired").join(id))? {
         return Ok(crate::historical_cache::Remote::Expired);
     }
-    if wrq_runner::attempt_version_readonly(&attempts, id).is_some()
-        || exists(&attempts.join(id).join("state.json"))?
-    {
+    if wrq_runner::attempt_version_readonly(&attempts, id).is_some() {
         Ok(crate::historical_cache::Remote::Kept)
     } else if exists(&attempts.join("expired").join(id))? {
         Ok(crate::historical_cache::Remote::Expired)
@@ -2384,21 +2382,15 @@ pub(crate) fn recorded_attempt(attempts: &Path, id: &str) -> Result<bool> {
     if wrq_runner::attempt_version_readonly(attempts, id).is_some() {
         return Ok(true);
     }
-    for path in [
-        attempts.join(id).join("state.json"),
-        attempts.join("expired").join(id),
-    ] {
-        // A broken symlink is a record we cannot read, not proof of absence.
-        match fs::symlink_metadata(&path) {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("check attempt record {}", path.display()))
-            }
+    let path = attempts.join("expired").join(id);
+    // A broken symlink is a record we cannot read, not proof of absence.
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => {
+            Err(error).with_context(|| format!("check attempt record {}", path.display()))
         }
     }
-    Ok(false)
 }
 
 fn validate_claimed_dispatch(
