@@ -1,0 +1,141 @@
+//! Refreshes remote image preparation and reservation state.
+//! Probes selected runners and clears readiness when host contact changes.
+
+use super::{
+    fs, thread, Context, Duration, Engine, JoinHandle, Manager, Result, RunnerRequest, Runners,
+    Store, STANDARD,
+};
+
+pub(crate) fn image_probe(
+    remotes: &Runners,
+    host: Option<&str>,
+    job: &crate::Job,
+    images: Option<wrq_runner::PreparedImages>,
+    cursors: crate::build_log::Cursors,
+    reservation: Option<String>,
+) -> JoinHandle<Result<crate::image_admission::Probe>> {
+    use crate::image_admission::Check;
+    let remote = host.and_then(|host| remotes.get(host)).cloned();
+    let mut request = RunnerRequest::new("runner-image-check", &job.attempt_id());
+    request.bind_image_reservation(reservation);
+    request.expected_host = host.map(str::to_owned);
+    request.images = images;
+    request.build_cursors = cursors;
+    let tree = job.tree.clone();
+    if request.images.is_none() {
+        let mut execution = job.clone();
+        execution.lease = None;
+        // B1 requires both IDs to match for image checks. Keep the claim and
+        // project keyed by the attempt, without changing the coordinator's job ID.
+        execution.id.clone_from(&request.id);
+        request.job = Some(execution);
+    }
+    wrq_runner::spawn_named("pool-prepare", move || {
+        if request.images.is_none() {
+            request.archive = Some(STANDARD.encode(fs::read(tree.with_extension("tar.gz"))?));
+        } else {
+            thread::sleep(Duration::from_millis(250));
+        }
+        let result = remote.context("missing image build runner")?.call(&request);
+        if !crate::pool_contact::replied(
+            request.expected_host.as_deref().unwrap_or_default(),
+            &result,
+        ) {
+            return Ok((Check::Miss(request.images), Vec::new(), None));
+        }
+        let reply = result?;
+        let mut check = reply
+            .image_check
+            .context("runner omitted image readiness")?;
+        if let Check::Ready(images) = &mut check {
+            images.prepared_by = reply.instance.filter(|_| !images.keys.is_empty());
+        }
+        Ok((check, reply.build_records, reply.build_retention_age_secs))
+    })
+}
+
+pub(super) fn refresh_images<S: Store>(
+    coordinator: &mut Manager<S>,
+    remotes: &Runners,
+    now: u64,
+) -> Result<bool> {
+    let binding = coordinator.pool_fence.bindings();
+    crate::image_admission::refresh(
+        coordinator,
+        |host, job, images, cursors| {
+            let token = host.and_then(|host| binding(&job.attempt_id(), host));
+            image_probe(remotes, host, job, Some(images), cursors, token)
+        },
+        now,
+    )?;
+    coordinator.contact_tick(now)?;
+    let pool = coordinator.state.pool.as_mut().context("missing pool")?;
+    let released = pool.clear_direct_container_pins();
+    let unavailable_hosts: Vec<String> = pool
+        .hosts
+        .keys()
+        .filter(|name| {
+            !pool
+                .host_state(name)
+                .is_some_and(wrq_core::HostState::is_up)
+                || pool.is_draining(name)
+        })
+        .cloned()
+        .collect();
+    if !released.is_empty() {
+        coordinator.unsaved = true;
+        coordinator.urgent_unsaved = true;
+    }
+    let mut cleared_ids: Vec<String> = released.iter().map(ToString::to_string).collect();
+    for host in &unavailable_hosts {
+        cleared_ids.extend(coordinator.image_checks.release_host(host));
+    }
+    cleared_ids.extend(
+        coordinator
+            .image_checks
+            .release_ineligible_probes(|id, host| {
+                pool.host_accepts_waiting(host, &wrq_core::JobId::new(id))
+            }),
+    );
+    for id in &released {
+        coordinator.image_checks.release_placement(&id.to_string());
+    }
+    for id in &cleared_ids {
+        if let Some(job) = coordinator.state.jobs.get_mut(id) {
+            job.progress = None;
+        }
+    }
+    Ok(!released.is_empty())
+}
+
+pub(super) fn clear_host_image_checks<S: Store>(
+    coordinator: &mut Manager<S>,
+    host: &str,
+    released: &[wrq_core::JobId],
+) {
+    let mut cleared: Vec<String> = released.iter().map(ToString::to_string).collect();
+    for id in released {
+        coordinator.image_checks.release_placement(&id.to_string());
+    }
+    cleared.extend(coordinator.image_checks.release_host(host));
+    for id in &cleared {
+        if let Some(job) = coordinator.state.jobs.get_mut(id) {
+            job.progress = None;
+        }
+    }
+}
+
+pub(crate) fn refresh_reservations(
+    pool: &mut wrq_core::Pool,
+    jobs: &crate::jobs::Jobs,
+    checks: &crate::image_admission::Checks,
+    eligible: impl Fn(&wrq_core::JobId, &str) -> bool,
+    now: u64,
+) -> bool {
+    pool.refresh_reservation_ages(
+        now,
+        eligible,
+        |id, _| checks.cpu_queue_age_start(jobs.get(&id.to_string())?),
+        |id, host| checks.ready_queue_age_start_on(jobs.get(&id.to_string())?, Some(host)),
+    )
+}

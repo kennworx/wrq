@@ -1,4 +1,5 @@
 //! Durable queue, per-host placement, storage and versioned client/runner interfaces.
+//! Declares domain modules and preserves the public and crate-local re-export interfaces.
 mod cluster;
 mod core;
 mod db;
@@ -14,1154 +15,222 @@ mod web;
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use cluster::cloud_provider;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::deploy_hold;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::drain;
+pub(crate) use cluster::{
+    cloud_provider, deploy_hold, drain, drain_view, elastic_dry_run, elastic_reconciler,
+    enrollment, gce_provider, lend_reclaim, mgr_key, openbao, peer_blob, peer_executor, peer_link,
+    peer_owner, peer_queue_sync, planner_bridge, pool_config, pool_contact, pool_growth,
+    pool_image_fence, pool_placement_lease, pool_reclaim, pool_service, replacement,
+};
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use cluster::drain_tests;
+pub(crate) use cluster::{
+    drain_tests, drain_view_tests, lend_reclaim_tests, openbao_tests, planner_bridge_tests,
+    pool_config_tests, pool_contact_tests, pool_service_tests,
+};
+
+pub(crate) use cluster::{peer_restricted, peer_runtime};
+
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use cluster::drain_view;
+pub(crate) use core::{
+    admission_cpu, admission_memory, client_waiting, controls, fallback_pins, jobs, manager, model,
+    original_selection, overload_freeze, reload, resume, service, start_confirmation, startup,
+    submit,
+};
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use cluster::drain_view_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::elastic_dry_run;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::elastic_reconciler;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::enrollment;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::gce_provider;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::lend_reclaim;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::lend_reclaim_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::mgr_key;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::openbao;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::openbao_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::peer_blob;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::peer_executor;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::peer_link;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::peer_owner;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::peer_queue_sync;
-pub(crate) use cluster::peer_restricted;
-pub(crate) use cluster::peer_runtime;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::planner_bridge;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::planner_bridge_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_config;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_config_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_contact;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_contact_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_growth;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_image_fence;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_placement_lease;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_reclaim;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_service;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::pool_service_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use cluster::replacement;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::admission_cpu;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::admission_cpu_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::admission_memory;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::admission_memory_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::client_waiting;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::client_waiting_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::controls;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::controls_tests;
+pub(crate) use core::{
+    admission_cpu_tests, admission_memory_tests, client_waiting_tests, controls_tests,
+    cpu_discovery_tests, cpu_host_tests, docker_fixture_tests, fixture_tests,
+    input_retention_tests, jobs_tests, latency_tests, local_admission_tests, manager_tests,
+    overload_freeze_tests, poll_load_tests, privileged_tests, reload_tests, resume_tests,
+    save_metrics_tests, service_tests, submit_tests, tla_series_docker_tests, tla_service_tests,
+};
+
 pub use core::cpu_discovery;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::cpu_discovery_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::cpu_host_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::docker_fixture_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::fallback_pins;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::fixture_tests;
+
 #[cfg(any(test, feature = "fixtures"))]
 pub use core::fixtures;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::input_retention_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::jobs;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::jobs_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::latency_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::local_admission_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::manager;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::manager_tests;
+
 #[cfg(all(test, target_os = "linux"))]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
 pub(crate) use core::memory_tests;
+
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use core::model;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::original_selection;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::overload_freeze;
+pub(crate) use db::{
+    archive, clickhouse_store, postgres_store, sample_store, split_state, storage, store,
+    store_history, store_metrics, upkeep_journal,
+};
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use core::overload_freeze_tests;
+pub(crate) use db::{
+    archive_tests, clickhouse_store_tests, postgres_store_tests, split_state_tests, store_tests,
+};
+
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
+pub(crate) use ended::{
+    duration_history, ended_client_list, ended_exec_list, ended_jobs, ended_list, ended_projection,
+    ended_read, historical_cache, history, history_query, history_retention, level_facts,
+    run_figures, stats, stats_metrics,
+};
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use core::poll_load_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::privileged_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::reload;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::reload_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::resume;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::resume_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::save_metrics_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::service;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::service_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::start_confirmation;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::startup;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::submit;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::submit_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::tla_series_docker_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use core::tla_service_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::archive;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::archive_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::clickhouse_store;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::clickhouse_store_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::postgres_store;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::postgres_store_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::sample_store;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::split_state;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::split_state_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::storage;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::store;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::store_history;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::store_metrics;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::store_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use db::upkeep_journal;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::duration_history;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::ended_client_list;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::ended_exec_list;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::ended_jobs;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::ended_list;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::ended_projection;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::ended_read;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::historical_cache;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::historical_cache_tests;
+pub(crate) use ended::{
+    historical_cache_tests, historical_log_tests, history_query_tests, history_retention_tests,
+    history_tests, level_facts_tests, run_figures_tests, stats_tests,
+};
+
 pub use ended::historical_log;
+
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
+pub(crate) use forge::{
+    forge_adapter, forge_token, forgejo_ci, forgejo_conclusion, github_launch, gitlab_launch,
+};
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use ended::historical_log_tests;
+pub(crate) use forge::{
+    forge_adapter_tests, forgejo_check_tests, forgejo_ci_docker_tests, forgejo_ci_tests,
+    forgejo_job_tests, forgejo_registration_tests, forgejo_tests,
+};
+
+pub use forge::{forgejo, forgejo_check, forgejo_job, forgejo_registration, gitea, github, gitlab};
+
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use ended::history;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::history_query;
+pub(crate) use images::{
+    base_prune, build_log, build_retention, image_admission, image_build_stop, image_fence,
+    image_retention, image_sweep, queued_image_sweep,
+};
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use ended::history_query_tests;
+pub(crate) use images::{
+    base_prune_tests, build_retention_service_tests, build_retention_tests, image_fence_tests,
+    image_retention_tests,
+};
+
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use ended::history_retention;
+pub(crate) use runners::{
+    docker_retry, runner_events, runner_image_fence, runner_iroh, runner_quic, runner_service,
+    runner_transport, runner_usage, runner_usage_read,
+};
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use ended::history_retention_tests;
+pub(crate) use runners::{
+    runner_input_retention_tests, runner_quic_tests, runner_service_tests, runner_use_tests,
+};
+
+#[allow(
+    unused_imports,
+    reason = "re-exported at crate root for sibling modules"
+)]
+pub(crate) use telemetry::{
+    allocation_recorder, allocation_snapshot, live_readings, meter, paused_report, progress,
+    progress_runs, thread_cpu, usage, usage_profile,
+};
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use ended::history_tests;
+pub(crate) use telemetry::{
+    allocation_snapshot_tests, meter_tests, progress_runs_tests, progress_tests,
+    usage_profile_tests, usage_tests,
+};
+
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use ended::level_facts;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::level_facts_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::run_figures;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::run_figures_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::stats;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::stats_metrics;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use ended::stats_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forge_adapter;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forge_adapter_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forge_token;
-pub use forge::forgejo;
-pub use forge::forgejo_check;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forgejo_check_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forgejo_ci;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forgejo_ci_docker_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forgejo_ci_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forgejo_conclusion;
-pub use forge::forgejo_job;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forgejo_job_tests;
-pub use forge::forgejo_registration;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forgejo_registration_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::forgejo_tests;
-pub use forge::gitea;
-pub use forge::github;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::github_launch;
-pub use forge::gitlab;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use forge::gitlab_launch;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::base_prune;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::base_prune_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::build_log;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::build_retention;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::build_retention_service_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::build_retention_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::image_admission;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::image_build_stop;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::image_fence;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::image_fence_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::image_retention;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::image_retention_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::image_sweep;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use images::queued_image_sweep;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::docker_retry;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_events;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_image_fence;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_input_retention_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_iroh;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_quic;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_quic_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_service;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_service_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_transport;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_usage;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_usage_read;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use runners::runner_use_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::allocation_recorder;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::allocation_snapshot;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::allocation_snapshot_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::live_readings;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::meter;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::meter_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::paused_report;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::progress;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::progress_runs;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::progress_runs_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::progress_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::thread_cpu;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::usage;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::usage_profile;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::usage_profile_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use telemetry::usage_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::autoupdate;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::fleet_restart;
+pub(crate) use updates::{
+    autoupdate, fleet_restart, handover, switch, switch_check, switch_guard, update, update_apply,
+    update_check, update_startup, update_status, version_build, version_build_service,
+    version_history, version_inventory,
+};
+
 pub(crate) use updates::github_release;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::handover;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::switch;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::switch_check;
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use updates::switch_check_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::switch_guard;
+pub(crate) use updates::{
+    switch_check_tests, switch_guard_tests, switch_tests, version_build_tests,
+    version_history_tests,
+};
+
 #[cfg(test)]
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use updates::switch_guard_tests;
-#[cfg(test)]
+pub(crate) use web::{
+    allocation_tests, download_tests, fixture_server_tests, http_attempt_log_tests, http_tests,
+    http_tls_cache_tests, http_tls_tests, http_views_tests,
+};
+
 #[allow(
     unused_imports,
     reason = "re-exported at crate root for sibling modules"
 )]
-pub(crate) use updates::switch_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::update;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::update_apply;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::update_check;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::update_startup;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::update_status;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::version_build;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::version_build_service;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::version_build_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::version_history;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::version_history_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use updates::version_inventory;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::allocation_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::auth;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::download;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::download_tests;
+pub(crate) use web::{
+    auth, download, http, http_adapter, http_attempt_log, http_figures, http_logs, http_replay,
+    http_route_costs, http_tls_cache, http_usage_profile, http_views, mcp, replay_http,
+    replay_index, replay_listener,
+};
+
 #[cfg(any(test, feature = "fixtures"))]
 pub use web::fixture_server;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::fixture_server_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_adapter;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_attempt_log;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_attempt_log_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_figures;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_logs;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_replay;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_route_costs;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_tests;
+
 pub use web::http_tls;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_tls_cache;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_tls_cache_tests;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_tls_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_usage_profile;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_views;
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::http_views_tests;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::mcp;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::replay_http;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::replay_index;
-#[allow(
-    unused_imports,
-    reason = "re-exported at crate root for sibling modules"
-)]
-pub(crate) use web::replay_listener;
 
 #[cfg(test)]
 #[path = "core/tests/memory_e2e_tests.rs"]

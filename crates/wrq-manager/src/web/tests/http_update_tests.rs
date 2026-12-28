@@ -1,6 +1,7 @@
 use super::*;
+use crate::Manager;
 use crate::SqliteStore;
-use std::thread;
+use std::{sync::atomic::Ordering, thread, time::Duration};
 
 fn fixture() -> (tempfile::TempDir, HttpServer, Manager<SqliteStore>) {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

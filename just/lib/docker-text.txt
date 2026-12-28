@@ -2,16 +2,23 @@
 # command without reaching a real Docker, for the reason after its path. A new entry says why in the same way.
 crates/wrq-cli/src/commands/tests/config_tests.rs # a context's endpoint, as text of a message
 crates/wrq-cli/src/wire/tests/transport_tests.rs # the command line the transport builds, never run
-crates/wrq-cli/tests/cli.rs # the fake's endpoint, as text of a message
+crates/wrq-cli/tests/cli.rs # the stub prints its fake endpoint
+crates/wrq-cli/tests/cli/config.rs # the fake's endpoint, as text of a message
+crates/wrq-cli/tests/client/retained_logs.rs # the shared fixture's Docker fallback; gate callers use the fake
 crates/wrq-cli/tests/runner_up.rs # its own `docker` script; the unit file's socket mount as text
 crates/wrq-cli/tests/support/owned.rs # runs the `docker` on PATH: the fake, for client.rs and pool.rs
-crates/wrq-manager/src/forge/tests/forgejo_ci_docker_tests.rs # the fake one-job's socket and DOCKER_HOST, on the fake
-crates/wrq-manager/src/forge/tests/forgejo_job_tests.rs # the one-job's compose file, as text
-crates/wrq-manager/src/forge/tests/gitea_tests.rs # the ephemeral runner's filtering socket and DOCKER_HOST, on the fake
-crates/wrq-runner/src/engine/tests/container_api_proxy_tests.rs # private test Unix sockets, no engine
+crates/wrq-manager/src/forge/tests/forgejo_ci_docker_tests/fake_service.rs # the fake one-job's socket and DOCKER_HOST, on the fake
+crates/wrq-manager/src/forge/tests/forgejo_ci_docker_tests/placement_and_deduplication.rs # the fake one-job's socket and DOCKER_HOST, on the fake
+crates/wrq-manager/src/forge/tests/forgejo_job_tests/compose_and_registration.rs # the one-job's compose file, as text
+crates/wrq-manager/src/forge/tests/forgejo_job_tests/network_and_ca.rs # the one-job's compose file, as text
+crates/wrq-manager/src/forge/tests/forgejo_job_tests/profiles_and_requests.rs # the one-job's compose file, as text
+crates/wrq-manager/src/forge/tests/gitea_tests/launch_and_claim.rs # the ephemeral runner's filtering socket and DOCKER_HOST, on the fake
+crates/wrq-runner/src/engine/tests/container_api_proxy_tests/create_policy.rs # private test Unix socket, no engine
+crates/wrq-runner/src/engine/tests/container_api_proxy_tests/socket_forwarding.rs # private test Unix sockets, no engine
+crates/wrq-runner/src/engine/tests/container_api_proxy_tests/upgrades.rs # private test Unix socket, no engine
 crates/wrq-core/src/jobs/tests/compose_override_tests.rs # a socket mount in a compose file, parsed
 crates/wrq-core/src/jobs/tests/compose_tests.rs # a socket mount, parsed
 crates/wrq-core/src/jobs/tests/job_file_tests.rs # `DOCKER_HOST` in a job file, refused
 crates/wrq-core/tests/wrq_ci.rs # clippy.yml mounts no socket and names an unreachable DOCKER_HOST
-crates/wrq-runner/src/core/tests/runner_tests.rs # `DOCKER_HOST` in a saved environment, refused
+crates/wrq-runner/src/core/tests/runner_tests/compose_environment.rs # `DOCKER_HOST` in a saved environment, refused
 crates/wrq-runner/tests/image_build_tests.rs # fake Docker checks TLS paths for an unreachable fixture endpoint

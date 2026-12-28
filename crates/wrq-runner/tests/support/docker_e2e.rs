@@ -1,9 +1,8 @@
 //! The `e2e` set of the runner's acceptance checks: they need a real Docker, so only `just e2e`
 //! runs them, against a local one. A memory kill by the kernel, and wrq's own gate as a job.
-use super::{
-    assert_clean, cancel_patiently, docker, finish, fixture, kernel_oom_source, poll_patiently,
-    scratch, start,
-};
+use super::{assert_clean, cancel_patiently, poll_patiently, scratch};
+#[cfg(target_os = "linux")]
+use super::{docker, finish, fixture, kernel_oom_source, start};
 #[path = "e2e_guard.rs"]
 mod guard;
 use std::{fs, time::Duration};

@@ -322,16 +322,17 @@ coverage:
     fi
     echo "Coverage floor PASSED: every function ≥{{ cov_floor }}% line coverage"
 
-# List source files over 30k.
+# Fail when any hand-written Rust source file exceeds 30k.
 large-files:
     #!/usr/bin/env bash
     set -euo pipefail
-    found=$(find crates -type f -name '*.rs' -not -path '*/target/*' -size +30k || true)
+    found=$(find crates -type f -name '*.rs' -not -path '*/target/*' -not -path '*/generated/*' -size +30k || true)
     if [ -z "$found" ]; then
         echo "(no source files over 30k)"
     else
         echo "$found" | xargs wc -lc | grep -v ' total$' | sort -rnk2 \
             | awk '{printf "  %6s lines  %7.1f KB  %s\n",$1,$2/1024,$3}'
+        exit 1
     fi
 
 # Validate architecture/*.c4 with LikeC4 and update Mermaid blocks in mdbook/reference/architecture.md.

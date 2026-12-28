@@ -44,6 +44,20 @@ test("copy after build is too late", () => {
   });
 });
 
+test("test fragments do not require fixtures in the release build", () => {
+  withFixture(({ root, source, check }) => {
+    fs.writeFileSync(path.join(root, "DESIGN.md"), "");
+    const testDir = path.join(path.dirname(source), "tests", "split");
+    fs.mkdirSync(testDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(testDir, "fixture.rs"),
+      'const INPUT: &str = include_str!("../../../../../DESIGN.md");\n',
+    );
+    const result = check();
+    assert.equal(result.status, 0, result.stderr);
+  });
+});
+
 test("missing input is reported with each macro delimiter", () => {
   withFixture(({ root, source, check }) => {
     fs.writeFileSync(path.join(root, "DESIGN.md"), "");

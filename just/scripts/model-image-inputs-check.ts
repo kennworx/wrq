@@ -72,7 +72,8 @@ function walkRs(dir: string, out: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      walkRs(full, out);
+      // Test fragments under tests/ are not compiled into the release binary.
+      if (entry.name !== "tests") walkRs(full, out);
     } else if (entry.name.endsWith(".rs")) {
       out.push(full);
     }
