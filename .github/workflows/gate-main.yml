@@ -46,7 +46,8 @@ jobs:
             '{context:"gate/main", state:$state, description:$description, target_url:$target}')
         # Keep the credential off the command line and discard the response body.
         if ! code=$(printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" | env -u GITHUB_TOKEN curl -q \
-            --silent --show-error --proto '=https' --connect-timeout 5 --max-time 15 \
+            --silent --show-error --proto '=https' --connect-timeout 10 --max-time 20 \
+            --retry 2 --retry-max-time 45 \
             --header @- --header 'Accept: application/vnd.github+json' \
             --header 'Content-Type: application/json' --data "$body" \
             --output /dev/null --write-out '%{http_code}' \
