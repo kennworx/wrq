@@ -3,7 +3,6 @@ name: Main gate
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,13 +14,9 @@ concurrency:
 
 jobs:
   gate:
+    # wrq starts a disposable GitHub listener built on the pinned job image.
     runs-on: [wrq-ci, cpu-4, mem-8, priority-low]
     timeout-minutes: 60
-    container:
-      image: wrq-job:current
-      volumes:
-        - cargo-registry:/opt/wrq/tools/projects/wrq/cargo/registry
-        - sccache:/var/cache/sccache
     env:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
       WRQ_CI_RUN: ${{ github.run_id }}
@@ -76,7 +71,6 @@ jobs:
           CHECKOUT_TOKEN: ${{ github.token }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
-          # The runner can own the bind-mounted workspace, not the job user.
           config_count=${GIT_CONFIG_COUNT:-0}
           export "GIT_CONFIG_KEY_${config_count}=safe.directory" "GIT_CONFIG_VALUE_${config_count}=$GITHUB_WORKSPACE"
           export GIT_CONFIG_COUNT=$((config_count + 1))
