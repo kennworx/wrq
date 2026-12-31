@@ -75,7 +75,7 @@ fn tla_check_packages_standalone_spec_cfg_extra_file_env_and_no_cache() {
     );
 
     // Also cover --engine tlx, --size medium/big, --summary --json, and non-git cwd fallback.
-    let non_git = tempfile::tempdir().unwrap();
+    let non_git = tempfile::tempdir_in(fixture.root()).unwrap();
     fs::write(
         non_git.path().join("Spec.tla"),
         "---- MODULE Spec ----\n====\n",
@@ -94,6 +94,8 @@ fn tla_check_packages_standalone_spec_cfg_extra_file_env_and_no_cache() {
             "medium",
         ])
         .current_dir(non_git.path())
+        // CI can put temporary directories inside the checkout.
+        .env("GIT_CEILING_DIRECTORIES", fixture.root())
         .output()
         .unwrap();
     assert!(
@@ -101,6 +103,14 @@ fn tla_check_packages_standalone_spec_cfg_extra_file_env_and_no_cache() {
         "stderr: {}",
         String::from_utf8_lossy(&tlx_out.stderr)
     );
+    let request: Request =
+        serde_json::from_slice(&fs::read(fixture.root().join("submit.json")).unwrap()).unwrap();
+    let source = request.submission.unwrap().source;
+    assert_eq!(source.worktree, non_git.path().to_string_lossy());
+    assert_eq!(source.project, non_git.path().file_name().unwrap().to_string_lossy());
+    assert_eq!(source.branch, None);
+    assert_eq!(source.repository, None);
+
     let big_job = serde_json::json!({
         "id": "j-check-wait",
         "name": "check",
