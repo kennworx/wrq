@@ -20,7 +20,7 @@ EOF
 chmod +x "$scratch/curl"
 
 # Use the exact publisher shared by the workflow's pending and result steps.
-awk '/^      PUBLISH_GATE_STATUS: \|$/ { block = 1; next }
+awk '/^      PUBLISH_GATE_STATUS: &publish \|$/ { block = 1; next }
      block && /^        / { print substr($0, 9); next }
      block { exit }' .github/workflows/gate-main.yml >"$scratch/publisher.sh"
 [[ -s "$scratch/publisher.sh" ]]
@@ -60,11 +60,12 @@ if GITHUB_SHA=main publish pending >"$scratch/error" 2>&1; then exit 1; fi
 grep -Fq 'expected a full pushed commit SHA' "$scratch/error"
 [[ ! -e "$scratch/args" ]]
 
-# Run the workflow's checkout and gate step against a local Git repository.
-awk '/^        id: gate$/ { gate = 1 }
+# Run the shared checkout against a local Git repository.
+awk '/^        id: checkout$/ { gate = 1 }
      gate && /^        run: \|$/ { block = 1; next }
      block && /^          / { print substr($0, 11); next }
      block { exit }' .github/workflows/gate-main.yml >"$scratch/gate.sh"
+printf '%s\n' 'bash just/scripts/clippy-entry.sh gate' >>"$scratch/gate.sh"
 [[ -s "$scratch/gate.sh" ]]
 export GIT_CONFIG_GLOBAL="$scratch/gitconfig" GIT_CONFIG_NOSYSTEM=1
 remote="$scratch/example/project.git"

@@ -22,6 +22,8 @@ pub(crate) fn write_tar_for_cp_to_container<W: io::Write>(
     dest_path: &str,
 ) -> io::Result<()> {
     let mut builder = tar::Builder::new(writer);
+    // Docker's PUT /archive rejects GNU sparse entries, even for an executable with holes.
+    builder.sparse(false);
     if let Some(dir_str) = src.strip_suffix("/.") {
         builder.append_dir_all(".", dir_str)?;
         return builder.finish();

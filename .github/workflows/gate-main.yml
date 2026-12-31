@@ -28,7 +28,7 @@ jobs:
       SCCACHE_CACHE_SIZE: 40G
       DOCKER_HOST: tcp://127.0.0.1:1
       # Both status steps must work without a checkout.
-      PUBLISH_GATE_STATUS: |
+      PUBLISH_GATE_STATUS: &publish |
         state=${1:?expected pending, success or failure}
         case "$state" in
             pending) description='Gate running on the pushed main head' ;;
@@ -66,8 +66,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: exec bash -euo pipefail -c "$PUBLISH_GATE_STATUS" -- pending
 
-      - name: Run the gate on the pushed commit
-        id: gate
+      - &checkout
+        name: Check out the pushed commit
+        id: checkout
         env:
           CHECKOUT_TOKEN: ${{ github.token }}
           GIT_TERMINAL_PROMPT: '0'
@@ -88,17 +89,43 @@ jobs:
           git checkout --detach FETCH_HEAD
           CHECKOUT
           unset CHECKOUT_TOKEN
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || exit 1
-          exec timeout --kill-after=15s 50m bash just/scripts/clippy-entry.sh gate
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
+      - name: Run the gate on the pushed commit
+        run: exec timeout --kill-after=15s 50m bash just/scripts/clippy-entry.sh gate
+
+  e2e:
+    # Only the client runs here. The manager admits the VM as a separate job.
+    runs-on: [wrq-ci, cpu-1, mem-2, priority-high]
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - name: Run isolated engine and extended checks
+        run: wrq run --no-cache e2e -- ci
+
+  result:
+    needs: [gate, e2e]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
       - name: Publish the gate result
-        if: ${{ always() && !cancelled() && steps.pending.outcome == 'success' }}
         env:
+          PUBLISH_GATE_STATUS: *publish
           GITHUB_TOKEN: ${{ github.token }}
-          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          GATE_OUTCOME: ${{ needs.gate.result }}
+          E2E_OUTCOME: ${{ needs.e2e.result }}
+        shell: bash
         run: |
           state=failure
-          if [[ "$GATE_OUTCOME" == success ]]; then
+          if [[ "$GATE_OUTCOME" == success && "$E2E_OUTCOME" == success ]]; then
             state=success
           fi
           exec bash -euo pipefail -c "$PUBLISH_GATE_STATUS" -- "$state"

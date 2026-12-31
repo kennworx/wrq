@@ -111,8 +111,10 @@ The following rules apply to GitHub Actions.
    `mem-N`, `priority-high` or `priority-low`, and `freeze-ready` when requested.
    Never combine candidates' labels or add an extra per-job label. The
    [Main gate](https://github.com/martynovs/wrq/blob/main/.github/workflows/gate-main.yml)
-   requests `wrq-ci`, `cpu-4`, `mem-8`, `priority-high`. It queues at priority
-   `200`, ahead of ordinary submissions. Do not add `freeze-ready` or freeze it
+   uses `wrq-ci` and `priority-high` for both jobs. The gate requests `cpu-4`,
+   `mem-8`; the E2E client requests `cpu-1`, `mem-2` and submits a separate
+   [VM job](../development/acceptance.md#what-blocks-a-main-build) to the manager.
+   Both queue at priority `200`. Do not add `freeze-ready` or freeze either job
    by default. Priority and freezing are wrq policies, not GitHub ordering or
    pause controls. Check the effective label set. The API
    describes the input as *custom* labels and makes no guarantee about built-in labels.

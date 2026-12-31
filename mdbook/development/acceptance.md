@@ -53,6 +53,20 @@ The book build uses Python 3 to match Rust module names to source files in a
 temporary copy of the reports. The original reports stay unchanged. A missing
 result is not a pass. Real-engine tests need a separate run.
 
+## What blocks a main build
+
+The [main workflow](https://github.com/martynovs/wrq/blob/main/.github/workflows/gate-main.yml)
+runs the ordinary gate and `wrq run --no-cache e2e -- ci` in parallel.
+The manager admits the VM job separately at priority `200`. The `gate/main`
+status requires both jobs to pass. A missing, failed or skipped job cannot
+publish success.
+
+The extended job compares the Linux gate's exclusions with `just/deps/e2e-tests`.
+It runs the outage, memory, latency and replay checks before booting the guest.
+The guest runs the Docker and rootless Podman tests, including a nested ordinary
+gate. The memory test starts `scenario` itself. The real GCE check needs a
+separate cloud project and credentials and is **not** counted as a CI pass.
+
 ## Tests on a real engine
 
 Run `wrq run e2e` to boot a disposable Linux VM with cgroup v2. The job

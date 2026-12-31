@@ -514,6 +514,30 @@ fn engine_docker_helpers_cover_missing_and_edge_paths() {
 }
 
 #[test]
+fn docker_upload_sends_sparse_executables_as_regular_files() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    std::fs::create_dir_all("../../tmp").unwrap();
+    let mut file = tempfile::NamedTempFile::new_in("../../tmp").unwrap();
+    file.write_all(b"head").unwrap();
+    file.seek(SeekFrom::Start(65536)).unwrap();
+    file.write_all(b"tail").unwrap();
+
+    let (bytes, _) = crate::docker::tar_for_cp_to_container(
+        file.path().to_str().unwrap(),
+        "c:/usr/local/bin/wrq",
+        "/usr/local/bin/wrq",
+    )
+    .unwrap();
+    let mut archive = tar::Archive::new(bytes.as_slice());
+    let mut entry = archive.entries().unwrap().next().unwrap().unwrap();
+    assert!(entry.header().entry_type().is_file());
+    let mut uploaded = Vec::new();
+    entry.read_to_end(&mut uploaded).unwrap();
+    assert_eq!(uploaded, std::fs::read(file.path()).unwrap());
+}
+
+#[test]
 fn engine_cp_from_container_unpacks_into_existing_dir_and_propagates_timeout() {
     use crate::docker::{command, words};
     let fake = crate::MockEngine::install();

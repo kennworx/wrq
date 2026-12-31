@@ -7,15 +7,19 @@ export TMPDIR=/work/tmp
 install -d /guest/work
 if (( $# > 1 )); then echo 'e2e: expected at most one proof name' >&2; exit 64; fi
 case "${1:-all}" in
-    all|quota|writes|privileged|oom|gate) printf '%s\n' "${1:-all}" >/guest/proof ;;
-    *) echo 'usage: wrq run e2e [-- quota|writes|privileged|oom|gate]' >&2; exit 64 ;;
+    all|ci|quota|writes|privileged|oom|gate) printf '%s\n' "${1:-all}" >/guest/proof ;;
+    *) echo 'usage: wrq run e2e [-- ci|quota|writes|privileged|oom|gate]' >&2; exit 64 ;;
 esac
-if [[ ${1:-all} == all || $1 == gate ]]; then
+if [[ ${1:-all} == all || $1 == gate || $1 == ci ]]; then
     tar -C /base -cf /guest/gate.tar .
 fi
 tar --exclude=./target --exclude=./tmp -cf - . | tar -xf - -C /guest/work
-cargo nextest archive -p wrq-runner -p wrq-cli --lib --test docker --test client --test e2e_cpu_quota \
-    --archive-file /guest/tests.tar.zst
+targets=(-p wrq-runner -p wrq-cli --lib --test docker --test client --test e2e_cpu_quota)
+if [[ ${1:-all} == ci ]]; then
+    bash just/scripts/e2e-ci.sh native
+    targets+=(-p wrq-manager --test docker_quint --test docker_tests_pool)
+fi
+cargo nextest archive "${targets[@]}" --archive-file /guest/tests.tar.zst
 install "$(command -v cargo-nextest)" /guest/usr/local/bin/cargo-nextest
 
 # The sparse disk and the success channel disappear with the job's tmp volume.

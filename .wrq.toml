@@ -55,9 +55,10 @@ command = ["gate"]
 volumes = ["cargo-registry", "sccache", "pnpm-store"]
 tools = true
 
-# Disposable VM for real engines. The regular gate never invokes this job.
+# Separate from the daemon-free gate so the guest can test the gate itself.
 [jobs.e2e]
 kind = "container"
+priority = 200
 platforms = ["linux/amd64"]
 cpus = 8
 memory = "8GiB"

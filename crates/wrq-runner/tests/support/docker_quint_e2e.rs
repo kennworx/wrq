@@ -87,7 +87,7 @@ fn check(
         },
     )
     .unwrap();
-    runner
+    let started = runner
         .start_tla(
             RunRequest {
                 id: "quint",
@@ -105,12 +105,17 @@ fn check(
             &job.checker_expectation(),
         )
         .unwrap();
+    assert!(
+        started.outcome.is_none(),
+        "Quint start: {:?}",
+        started.outcome
+    );
     let waited = std::process::Command::new("timeout")
         .args(["300", "docker", "wait"])
         .args(runner.resources("quint").unwrap())
         .output()
         .unwrap();
-    assert!(waited.status.success());
+    assert!(waited.status.success(), "docker wait: {waited:?}");
     let attempt = runner.poll("quint").unwrap();
     assert_eq!(
         attempt.outcome,

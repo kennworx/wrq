@@ -18,10 +18,10 @@ EOF
 chmod +x "$scratch/curl"
 # Read the literal shell blocks exercised by the workflow, without starting a runner.
 workflow=.github/workflows/gate-main.yml
-awk '/^      PUBLISH_GATE_STATUS: \|$/ { block = "publisher"; spaces = 8; next }
+awk '/^      PUBLISH_GATE_STATUS: &publish \|$/ { block = "publisher"; spaces = 8; next }
      /^        id: pending$/ { step = "pending"; pending = NR }
      /^      - uses:/ { external_action = 1 }
-     /^        id: gate$/ { step = "gate"; gate = NR }
+     /^        id: checkout$/ { step = "gate"; gate = NR }
      /^      - name: Publish the gate result$/ { step = "result" }
      /^        run: \|$/ && step { block = step; spaces = 10; next }
      /^        run: / && step == "pending" { print substr($0, 14) > (dir "/pending.sh"); next }
@@ -70,8 +70,12 @@ posted() { grep '^{.*}$' "$scratch/args" | jq -e --arg state "$1" '.context == "
     if env -u GITHUB_TOKEN LC_ALL=C CHECKOUT_TOKEN=fake GITHUB_SERVER_URL="file://$scratch/missing" \
         bash -e ../gate.sh >../checkout-error 2>&1; then exit 1; fi
     grep -Fq 'does not appear to be a git repository' ../checkout-error
-    GATE_OUTCOME=failure bash -e ../result.sh
+    GATE_OUTCOME=failure E2E_OUTCOME=success bash -e ../result.sh
     posted failure
-    GATE_OUTCOME=success bash -e ../result.sh
+    for result in failure cancelled skipped; do
+        GATE_OUTCOME=success E2E_OUTCOME=$result bash -e ../result.sh
+        posted failure
+    done
+    GATE_OUTCOME=success E2E_OUTCOME=success bash -e ../result.sh
     posted success
 )
