@@ -64,8 +64,10 @@ jobs:
             RUST_IMAGE=${{ steps.pins.outputs.rust_image }}
             DOCKER_IMAGE=${{ steps.pins.outputs.docker_image }}
             RUNTIME_IMAGE=${{ steps.pins.outputs.runtime_image }}
-            WRQ_REVISION=${{ github.sha }}
-            WRQ_VERSION=${{ github.ref_type == 'tag' && github.ref_name || format('0.1.0-{0}', github.sha) }}
+            WRQ_BUILD_COMMIT=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
           cache-from: type=gha,scope=runner-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=runner-${{ matrix.arch }}
 

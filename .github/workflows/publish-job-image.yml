@@ -55,7 +55,7 @@ jobs:
       - id: build
         uses: docker/build-push-action@v6
         with:
-          context: docker/job-image
+          context: .
           file: docker/job.Dockerfile
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=ghcr.io/${{ github.repository }}-job,push-by-digest=true,name-canonical=true,push=true

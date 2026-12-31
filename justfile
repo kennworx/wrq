@@ -449,7 +449,7 @@ mdbook dest="tmp/mdbook" junit="": mdbook-lint
         MDBOOK_PREPROCESSOR__ANCHR__COMMAND="$anchr_cmd" \
             mdbook build mdbook --dest-dir "$dest"
     }
-    if anchr --version >/dev/null 2>&1 && mdbook-pele --version >/dev/null 2>&1 && mdbook-termlink --version >/dev/null 2>&1; then
+    if anchr --version >/dev/null 2>&1 && mdbook-pele --version >/dev/null 2>&1 && mdbook-termlink supports html >/dev/null 2>&1; then
         run_build
     else
         mise x github:martynovs/anchr@0.3.0 github:ld3z/mdbook-pele@0.1.2 "cargo:https://github.com/martynovs/mdbook-termlink@rev:5f789905e739c3321a42b08c469e5eb01d67caef" -- bash -c '
@@ -466,7 +466,7 @@ mdbook-serve junit="": mdbook-lint
     set -euo pipefail
     junit={{ quote(junit) }}
     {{ book_evidence }}
-    if anchr --version >/dev/null 2>&1 && mdbook-pele --version >/dev/null 2>&1 && mdbook-termlink --version >/dev/null 2>&1; then
+    if anchr --version >/dev/null 2>&1 && mdbook-pele --version >/dev/null 2>&1 && mdbook-termlink supports html >/dev/null 2>&1; then
         [ -f mdbook/pele.global.js ] || mdbook-pele install mdbook
         MDBOOK_PREPROCESSOR__ANCHR__COMMAND="$anchr_cmd" \
             mdbook serve mdbook --open
