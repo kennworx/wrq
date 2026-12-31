@@ -107,13 +107,14 @@ The following rules apply to GitHub Actions.
    runner name before the create request; persist the returned numeric runner
    ID before starting the listener. The launch ID remains the local attempt,
    log and filtered socket owner even if a different job takes the grant.
-5. Offer exactly the admitted job's validated custom labels from `wrq-ci`,
-   `cpu-N`, `mem-N`, `priority-low`, `freeze-ready`, with the job's numbers and
-   optional flags, never a union of candidates or an extra per-job label. The
+5. Offer only the admitted job's validated custom labels: `wrq-ci`, `cpu-N`,
+   `mem-N`, `priority-high` or `priority-low`, and `freeze-ready` when requested.
+   Never combine candidates' labels or add an extra per-job label. The
    [Main gate](https://github.com/martynovs/wrq/blob/main/.github/workflows/gate-main.yml)
-   requests `wrq-ci`, `cpu-4`, `mem-8`, `priority-low`. Do not add `freeze-ready`
-   or freeze it by default. `priority-low` and `freeze-ready` are wrq policy,
-   not GitHub ordering or pause controls. Check the effective label set. The API
+   requests `wrq-ci`, `cpu-4`, `mem-8`, `priority-high`. It queues at priority
+   `200`, ahead of ordinary submissions. Do not add `freeze-ready` or freeze it
+   by default. Priority and freezing are wrq policies, not GitHub ordering or
+   pause controls. Check the effective label set. The API
    describes the input as *custom* labels and makes no guarantee about built-in labels.
 6. Create **one** just-in-time registration and use its configuration once in a
    fresh, capacity-one GitHub Actions runner container. GitHub [documents][jit-start]

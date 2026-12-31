@@ -88,7 +88,7 @@ This repository's [CI](./.github/workflows/gate-main.yml) uses runner labels to 
 ```yaml
 jobs:
   gate:
-    runs-on: [wrq-ci, cpu-4, mem-8, priority-low]
+    runs-on: [wrq-ci, cpu-4, mem-8, priority-high]
     container:
       image: ghcr.io/martynovs/wrq-job:current
 ```

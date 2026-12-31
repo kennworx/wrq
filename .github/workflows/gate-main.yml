@@ -15,7 +15,7 @@ concurrency:
 jobs:
   gate:
     # wrq starts a disposable GitHub listener built on the pinned job image.
-    runs-on: [wrq-ci, cpu-4, mem-8, priority-low]
+    runs-on: [wrq-ci, cpu-4, mem-8, priority-high]
     timeout-minutes: 60
     env:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}

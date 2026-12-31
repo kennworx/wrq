@@ -83,7 +83,7 @@ workflow through the same queue. For example, with the default `wrq-ci` label:
 ```yaml
 jobs:
   gate:
-    runs-on: [wrq-ci, cpu-4, mem-8, priority-low]
+    runs-on: [wrq-ci, cpu-4, mem-8, priority-high]
     container:
       image: ghcr.io/martynovs/wrq-job:current
 ```
