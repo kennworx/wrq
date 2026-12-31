@@ -324,9 +324,7 @@ fn page_reads_share_one_copy_of_the_state_for_a_second_until_the_revision_moves(
     assert_eq!(clones, 3);
 }
 
-/// On the fake Docker: a service whose two jobs run for 300 s polls them together about once a
-/// second, with one inspection for both, where it polled each as often as the loop turns (ten
-/// times a second) before.
+/// Each shared poll round lists once and inspects each of the two containers once.
 #[test]
 fn running_jobs_are_polled_together_about_once_a_second() {
     let docker = wrq_runner::MockEngine::install();
@@ -373,7 +371,7 @@ fn running_jobs_are_polled_together_about_once_a_second() {
             .filter(|call| call.starts_with("inspect"))
             .count()
     };
-    let (running, counted) = std::thread::scope(|scope| {
+    let counted = std::thread::scope(|scope| {
         let service = scope.spawn(|| {
             crate::service::serve_inner(
                 &root,
@@ -389,11 +387,13 @@ fn running_jobs_are_polled_together_about_once_a_second() {
         });
         crate::service_tests::wait_recovered(&root);
         let started = Instant::now();
-        while !job_runs(&root) {
-            assert!(
-                started.elapsed() < Duration::from_secs(60),
-                "the job never ran"
-            );
+        // Running can be visible before the startup inspections finish. Log
+        // capture follows the shared inspection, so wait for both containers.
+        while !job_runs(&root) || !both_logs_read(&docker) {
+            if started.elapsed() >= Duration::from_secs(5) {
+                stop.store(true, Ordering::Relaxed);
+                panic!("both jobs did not reach log capture");
+            }
             wrq_runner::clock::sleep_blocking(Duration::from_millis(20));
         }
         let before = inspections(&docker);
@@ -401,16 +401,22 @@ fn running_jobs_are_polled_together_about_once_a_second() {
         let counted = inspections(&docker) - before;
         stop.store(true, Ordering::Relaxed);
         service.join().unwrap().unwrap();
-        (true, counted)
+        counted
     });
-    assert!(running);
-    // Two and a half seconds at one round a second: about three inspections. A loop that polls
-    // whenever a poll has ended would make many more.
-    assert!((1..=6).contains(&counted), "{counted} inspections in 2.5 s");
+    // One to three shared rounds, each inspecting two containers.
+    assert!((2..=6).contains(&counted), "{counted} inspections in 2.5 s");
     let runner = wrq_runner::Runner::new(root.join("attempts"), runner_config).unwrap();
     for job in jobs {
         runner.cancel(&job.attempt_id()).unwrap();
     }
+}
+
+fn both_logs_read(docker: &wrq_runner::MockEngine) -> bool {
+    let calls = docker.calls();
+    let mut ids = calls
+        .iter()
+        .filter_map(|call| call.strip_prefix("logs ")?.split_whitespace().next());
+    ids.next().is_some_and(|first| ids.any(|id| id != first))
 }
 
 fn job_runs(root: &std::path::Path) -> bool {
