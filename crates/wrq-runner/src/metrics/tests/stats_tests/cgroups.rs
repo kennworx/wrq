@@ -51,7 +51,7 @@ fn cpu_is_the_growth_of_usage_usec_over_the_time_between_two_readings_in_thousan
     let start = Instant::now();
     let first = cgroups.read_at(&ids(&["b"]), start);
     fs::remove_file(pressure).unwrap();
-    assert_eq!(first[0].1.cpu_sampled_at_ms, None);
+    assert_eq!(first[0].1.cpu_sampled_at, None);
     assert_eq!(first[0].1.cpu_usage_usec, Some(1_000_000));
     assert_eq!(first[0].1.cpu_throttled_usec, Some(123));
     assert_eq!(first[0].1.cpu_pressure_usec, Some(600));
@@ -62,13 +62,13 @@ fn cpu_is_the_growth_of_usage_usec_over_the_time_between_two_readings_in_thousan
     // 1.5 CPU-seconds in 2 s of wall time: three quarters of one CPU.
     group(root.path(), scope, MIB, 0, 2_500_000);
     let second = cgroups.read_at(&ids(&["b"]), start + Duration::from_secs(2));
-    assert!(second[0].1.cpu_sampled_at_ms.is_some());
+    assert!(second[0].1.cpu_sampled_at.is_some());
     assert_eq!(
         second[0].1,
         Reading {
             written: None,
             cpu_millis: 750,
-            cpu_sampled_at_ms: second[0].1.cpu_sampled_at_ms,
+            cpu_sampled_at: second[0].1.cpu_sampled_at,
             cpu_usage_usec: Some(2_500_000),
             cpu_throttled_usec: None,
             cpu_pressure_usec: None,
@@ -105,7 +105,7 @@ fn a_container_with_no_group_is_looked_for_at_once_then_only_every_few_seconds()
             "late".into(),
             Reading {
                 cpu_millis: 0,
-                cpu_sampled_at_ms: None,
+                cpu_sampled_at: None,
                 cpu_usage_usec: Some(0),
                 cpu_throttled_usec: None,
                 cpu_pressure_usec: None,
@@ -164,7 +164,7 @@ fn without_memory_stat_or_cpu_stat_memory_is_the_current_and_cpu_is_nothing() {
         read[0].1,
         Reading {
             cpu_millis: 0,
-            cpu_sampled_at_ms: None,
+            cpu_sampled_at: None,
             cpu_usage_usec: None,
             cpu_throttled_usec: None,
             cpu_pressure_usec: None,
@@ -267,7 +267,7 @@ fn usage_sums_the_readings() {
             Reading {
                 written: None,
                 cpu_millis: 125,
-                cpu_sampled_at_ms: None,
+                cpu_sampled_at: None,
                 cpu_usage_usec: None,
                 cpu_throttled_usec: None,
                 cpu_pressure_usec: None,
@@ -283,7 +283,7 @@ fn usage_sums_the_readings() {
             Reading {
                 written: None,
                 cpu_millis: 75,
-                cpu_sampled_at_ms: None,
+                cpu_sampled_at: None,
                 cpu_usage_usec: None,
                 cpu_throttled_usec: None,
                 cpu_pressure_usec: None,

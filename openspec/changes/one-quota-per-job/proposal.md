@@ -1,6 +1,6 @@
 ## Why
 
-A container job declares `cpus`, `memory` and a timeout, and every sidecar declared its own `cpus` and `memory` too; the job's resources were the sum. Every compose project with a database or a cache had to split its budget by hand, and the split was wrong most of the time: the history shows jobs declaring 5 to 8 times the memory they use. The owner decided on 2026-11-18 that a job has one quota that all its containers share, and a sidecar declares nothing (#315). ruex #1353 waits for it.
+A container job declares `cpus`, `memory` and a timeout, and every sidecar declared its own `cpus` and `memory` too; the job's resources were the sum. Every compose project with a database or a cache had to split its budget by hand, and the split was wrong most of the time: the history shows jobs declaring 5 to 8 times the memory they use. The owner decided on 2026-11-18 that a job has one quota that all its containers share, and a sidecar declares nothing (#315). Issue #1353 in the external project waits for it.
 
 ## What Changes
 
@@ -20,4 +20,4 @@ A container job declares `cpus`, `memory` and a timeout, and every sidecar decla
 
 ## Impact
 
-`wrq-core` (`ContainerJob`, `SidecarCap`, `compose_override`), `wrq-runner` (the sum watch, `Attempt.oom_reason`), `wrq-coordinator` (reservation from the quota; the attempt status carries the reason), `wrq-cli` (the explanation), `wrq-fake-docker` (`set_memory_use`), `examples/ruex-shaped`, `GLOSSARY.md` (**Job quota**, **Sidecar**), `DESIGN.md`. An old job file with per-sidecar values still runs: they become caps. The new `oom_reason` field defaults to absent, so old state and old peers read and write as before.
+`wrq-core` (`ContainerJob`, `SidecarCap`, `compose_override`), `wrq-runner` (the sum watch, `Attempt.oom_reason`), `wrq-coordinator` (reservation from the quota; the attempt status carries the reason), `wrq-cli` (the explanation), `wrq-fake-docker` (`set_memory_use`), `examples/compose-db`, `GLOSSARY.md` (**Job quota**, **Sidecar**), `DESIGN.md`. An old job file with per-sidecar values still runs: they become caps. The new `oom_reason` field defaults to absent, so old state and old peers read and write as before.

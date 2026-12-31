@@ -44,13 +44,20 @@ pub struct GiteaConfig {
     /// Allowed named volumes.
     pub valid_volumes: Vec<String>,
     /// Maximum job run time in seconds.
+    #[serde(rename = "ci_cap", with = "crate::duration_text::seconds")]
     pub ci_cap_secs: u64,
     /// Extra seconds allowed for the runner to finish after the CI cap.
+    #[serde(rename = "grace", with = "crate::duration_text::seconds")]
     pub grace_secs: u64,
     /// Cumulative load-freeze cap in seconds per attempt.
+    #[serde(rename = "freeze_cap", with = "crate::duration_text::nonzero_seconds")]
     pub freeze_cap_secs: NonZeroU32,
     /// Seconds between Gitea Actions polls (default 5).
-    #[serde(default = "default_gitea_poll_interval_secs")]
+    #[serde(
+        default = "default_gitea_poll_interval_secs",
+        rename = "poll_interval",
+        with = "crate::duration_text::seconds"
+    )]
     pub poll_interval_secs: u64,
 }
 
@@ -217,13 +224,15 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GiteaConfig, Confi
     let valid_volumes = raw.words("valid_volumes")?;
     let grace_secs = raw.seconds("grace", default_grace_secs())?;
     let freeze_cap_secs = raw
-        .take("freeze_cap_secs")?
+        .take::<crate::duration_text::nonzero_seconds::Text>("freeze_cap")?
+        .map(|value| value.0)
         .unwrap_or_else(default_ci_freeze_cap_secs);
     let poll_interval_secs = raw
-        .take("poll_interval_secs")?
+        .take::<crate::duration_text::seconds::Text>("poll_interval")?
+        .map(|value| value.0)
         .unwrap_or_else(default_gitea_poll_interval_secs);
     if poll_interval_secs == 0 {
-        return Err(raw.error("poll_interval_secs", "must be above zero"));
+        return Err(raw.error("poll_interval", "must be above zero"));
     }
     if let Some(key) = raw.table.keys().next() {
         return Err(raw.error(key, "is not valid for this kind"));

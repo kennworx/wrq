@@ -1,7 +1,7 @@
 //! What the runner costs while it sits nearly idle with a long ledger: the job list is
 //! answered from 2,000 ended jobs without the cost growing past stated bounds, and a service with
-//! 1,337 ended jobs and 3 running ones stays under 100 MiB and 3 percent CPU (25 percent in a
-//! debug build). Both use fake Docker; the real CPU window is in the e2e set. Linux only: they read `/proc`.
+//! 1,337 ended jobs and 3 running ones stays under 100 MiB of anonymous RSS and 3 percent CPU
+//! (25 percent in a debug build). Both use fake Docker and read Linux `/proc`.
 use crate::{level_facts_tests::attempt_after, Manager, SqliteStore};
 #[cfg(target_os = "linux")]
 use crate::{Request, Store};
@@ -127,10 +127,11 @@ fn queue_publication_with_6900_ended_jobs() {
     drop(pending_poll);
     poller.finish();
 
-    assert_eq!(before.drain.as_ref().unwrap().at(0).jobs[0].id, "job-1");
+    let epoch = wrq_core::UnixMillis::default();
+    assert_eq!(before.drain.as_ref().unwrap().at(epoch).jobs[0].id, "job-1");
     assert_eq!(after.jobs.len(), 6_901);
     assert_eq!(count - initial_count, 1, "settlement must publish once");
-    assert!(after.drain.as_ref().unwrap().at(0).jobs.is_empty());
+    assert!(after.drain.as_ref().unwrap().at(epoch).jobs.is_empty());
     let client_job = after
         .client_jobs
         .iter()
@@ -259,10 +260,8 @@ fn the_job_list_of_2000_ended_jobs_is_answered_within_its_bounds() {
     assert_eq!(retained, 0, "list replies must not accumulate");
 }
 
-/// A service with 1,337 ended jobs in its ledger and 3 running ones, 15 s at rest: under 100 MiB
-/// resident and under 3 percent of a CPU averaged over those seconds (the `docker` and fake-docker
-/// processes it starts count; 25 percent in a debug build). The profile found 130 MiB and 52 to
-/// 60 percent before the fixes.
+/// Measure anonymous RSS separately: the test executable's resident pages vary with the
+/// filesystem cache. CPU includes child processes the service has waited for over 15 seconds.
 #[cfg(target_os = "linux")]
 fn idle_service_window() {
     let docker = wrq_runner::MockEngine::install();
@@ -307,7 +306,7 @@ fn idle_service_window() {
         ..Default::default()
     };
     let stop = std::sync::Arc::new(AtomicBool::new(false));
-    let (usage, calls) = std::thread::scope(|scope| {
+    let (status, cpu_tenths, calls) = std::thread::scope(|scope| {
         let service = scope.spawn(|| {
             crate::service::serve_inner(
                 &root,
@@ -331,24 +330,25 @@ fn idle_service_window() {
         let (cpu_then, at) = (own_cpu_millis(), Instant::now());
         wrq_runner::clock::sleep_blocking(Duration::from_secs(15));
         let used = own_cpu_millis() - cpu_then;
-        let usage = (
-            crate::own_usage().unwrap().rss_bytes,
-            used * 1000 / u64::try_from(at.elapsed().as_millis()).unwrap(),
-        );
+        let cpu_tenths = used * 1000 / u64::try_from(at.elapsed().as_millis()).unwrap();
+        let status = std::fs::read_to_string("/proc/self/status");
         let calls = docker.calls().len();
         stop.store(true, Ordering::Relaxed);
         service.join().unwrap().unwrap();
-        (usage, calls)
+        (status, cpu_tenths, calls)
     });
-    let (rss, cpu_tenths) = usage;
+    let status = status.unwrap();
+    let rss = crate::usage::kib_field(&status, "VmRSS:").unwrap();
+    let anon = crate::usage::kib_field(&status, "RssAnon:").unwrap();
+    let file = crate::usage::kib_field(&status, "RssFile:").unwrap();
     eprintln!(
-        "idle runner: {} KiB resident, {cpu_tenths} tenths of a percent CPU",
-        rss / 1024
+        "idle runner: {} KiB resident, {} KiB anonymous, {} KiB file-backed, {cpu_tenths} tenths of a percent CPU",
+        rss / 1024, anon / 1024, file / 1024
     );
     assert!(
-        rss < 100 * MIB,
-        "resident {} MiB ({calls} docker calls)",
-        rss / MIB
+        anon < 100 * MIB,
+        "anonymous RSS {} MiB ({calls} docker calls)",
+        anon / MIB
     );
     // A debug build (and the gate's instrumented one) does the same work some ten times slower: its
     // bound still fails the 10 Hz save loop of the profile, which used 12 to 60 percent optimised.

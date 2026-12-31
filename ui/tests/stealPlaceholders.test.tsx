@@ -5,6 +5,7 @@ import { StealPlaceholders } from "../src/components/StealPlaceholders";
 
 afterEach(cleanup);
 
+// r[verify ui.steal-progress]
 test("renders nothing when absent or empty", () => {
   const { container } = render(<StealPlaceholders placeholders={undefined} />);
   expect(container.firstChild).toBeNull();
@@ -12,7 +13,7 @@ test("renders nothing when absent or empty", () => {
   expect(empty.firstChild).toBeNull();
 });
 
-// r[verify ui.peer-views]
+// r[verify ui.steal-progress]
 test("renders project, job, branch, capacity, host, and stage for active placeholders", () => {
   render(
     <StealPlaceholders
@@ -25,7 +26,7 @@ test("renders project, job, branch, capacity, host, and stage for active placeho
           job_name: "gate",
           branch: "main",
           kind: "container",
-          host: "pve1",
+          host: "host1",
           cpus: 4,
           memory_mib: 4096,
           stage: "running",
@@ -37,6 +38,6 @@ test("renders project, job, branch, capacity, host, and stage for active placeho
   expect(section.textContent).toContain("stealing from friend-lab:");
   expect(section.textContent).toContain("https://github.com/martynovs/wrq / gate");
   expect(section.textContent).toContain("main");
-  expect(section.textContent).toContain("4c, 4096 MiB on pve1");
+  expect(section.textContent).toContain("4c, 4096 MiB on host1");
   expect(section.textContent).toContain("running");
 });

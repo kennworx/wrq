@@ -100,6 +100,7 @@ fn stopped_requires_valid_completed_timestamps_and_not_running() {
     );
 }
 
+// r[verify jobs.container-exit]
 #[test]
 fn stopped_preserves_exited_outcomes_and_precedence() {
     for status in ["stopped", "exited", "dead"] {
@@ -141,6 +142,7 @@ fn stopped_preserves_exited_outcomes_and_precedence() {
     }
 }
 
+// r[verify jobs.container-oom]
 #[test]
 fn retained_kernel_evidence_and_plain_137() {
     let mut a = attempt();
@@ -171,6 +173,8 @@ fn retained_kernel_evidence_and_plain_137() {
     );
 }
 
+// r[verify jobs.container-oom]
+// r[verify jobs.container-exit]
 #[test]
 fn settle_precedence_and_sidecar_facts() {
     let mut a = attempt();
@@ -211,6 +215,7 @@ fn settle_precedence_and_sidecar_facts() {
     assert_eq!(decide(&a, &[], false), Some(Outcome::Cancelled));
 }
 
+// r[verify jobs.container-exit]
 #[test]
 fn late_observation_uses_finish_time_and_created_is_not_passed() {
     let a = attempt();
@@ -261,6 +266,7 @@ fn a_job_the_runner_stopped_on_is_interrupted_when_its_containers_are_gone() {
     assert_eq!(decide(&a, &[main], false), None);
 }
 
+// r[verify jobs.interrupted-container]
 #[test]
 fn a_container_job_with_no_container_ends_70_naming_the_restart() {
     use crate::{lifecycle::HOST_RESTART, Phase};

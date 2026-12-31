@@ -2,6 +2,8 @@
 //! Aggregates readings and flushes final intervals when containers or attempts end.
 
 use super::{docker, HashMap, Mutex, PoisonError, Reading, SamplePool};
+use std::time::Duration;
+use wrq_core::UnixMillis;
 
 /// Per-container cadence and the latest reading for a final sample.
 #[derive(Default)]
@@ -34,7 +36,7 @@ impl SampleClock {
             if let Some(last) = self
                 .host_intervals
                 .last_mut()
-                .filter(|last| last.end_ms == next.start_ms)
+                .filter(|last| last.end == next.start)
             {
                 last.append(next);
             } else {
@@ -53,7 +55,7 @@ impl SampleClock {
             sample.cpu_max = Some(self.cpu_max);
             sample.memory_max = Some(self.memory_max);
             sample.reading_count = Some(count);
-            sample.interval_ms = Some(count * 1000);
+            sample.interval_ms = Some(crate::runner::millis(Duration::from_secs(count)));
         } else {
             // Preserve the final cumulative counter without counting the interval twice.
             sample.reading_count = Some(0);
@@ -106,7 +108,7 @@ impl SampleOutbox {
         &self,
         container: &docker::RunningJob,
         reading: &Reading,
-        ts_ms: u64,
+        at: UnixMillis,
         host: Option<crate::cpu_pressure::HostInterval>,
         placement: Option<SamplePool>,
     ) {
@@ -125,7 +127,7 @@ impl SampleOutbox {
             service: container.service.clone(),
             kind: container.kind.clone(),
             pool: pool.map(|pool| pool.name().to_owned()),
-            ts_ms,
+            ts_ms: at.as_millis(),
             cpu_usage: reading.cpu_millis,
             memory_usage: reading.memory,
             usage_usec: reading.cpu_usage_usec,

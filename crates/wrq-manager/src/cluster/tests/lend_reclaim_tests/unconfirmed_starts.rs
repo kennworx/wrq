@@ -1,3 +1,4 @@
+// r[verify sched.reclaim-failure]
 #[test]
 fn a_failed_move_keeps_the_model_job_waiting_with_the_reason_and_is_retried() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -66,16 +67,19 @@ fn a_borrower_whose_start_never_returns_does_not_hold_up_reclaim() {
     assert!(!grow(&mut coordinator, &mut unused));
 }
 
+// r[verify sched.direct-start]
 #[test]
 fn direct_lent_start_fences_reclaim_until_compose_returns() {
     check_direct_lent_start(false, false, false, false);
 }
 
+// r[verify sched.lent-uncertainty]
 #[test]
 fn ambiguous_lent_create_blocks_reclaim_and_reload_across_recovery() {
     check_direct_lent_start(true, false, false, true);
 }
 
+// r[verify sched.lent-uncertainty]
 #[test]
 fn ambiguous_lent_create_with_intact_state_settles_after_reboot() {
     check_direct_lent_start(true, false, false, false);
@@ -86,6 +90,7 @@ fn ambiguous_lent_create_refuses_predecessor_rollback() {
     check_direct_lent_start(true, false, true, false);
 }
 
+// r[verify sched.direct-start]
 #[test]
 fn model_thaw_waits_for_direct_start_and_reclaim() {
     check_direct_lent_start(false, true, false, false);

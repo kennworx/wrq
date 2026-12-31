@@ -1,5 +1,6 @@
 use crate::tla_result::{settle_tla, summarize};
 
+// r[verify jobs.model-progress]
 #[test]
 fn progress_lines_report_depth_and_counters() {
     let line = "Progress(12) at 2026-11-15 12:00:00: 1,200 states generated, 900 distinct states found, 300 states left on queue.";
@@ -54,6 +55,7 @@ fn tla_final_probe_reports_queue_ratio_and_growth() {
     assert!(grew.expanding);
 }
 
+// r[verify jobs.model-verdict]
 #[test]
 fn tla_must_fail_matches_only_the_diagnostic_property_field() {
     for message in [
@@ -106,6 +108,7 @@ fn tla_must_fail_matches_only_the_diagnostic_property_field() {
     );
 }
 
+// r[verify jobs.model-verdict]
 #[test]
 fn tla_expected_property_must_be_the_one_reported() {
     let facts = summarize("Error: Invariant Safety is violated.\n1,024 states generated, 512 distinct states found, 3 states left on queue.\nThe depth of the complete state graph search is 9.\n");
@@ -125,6 +128,8 @@ fn tla_expected_property_must_be_the_one_reported() {
     );
 }
 
+// r[verify jobs.model-verdict]
+// r[verify jobs.checker-exit]
 #[test]
 fn tla_verdicts_follow_tlcq_exit_classes_and_word_boundaries() {
     let pass = summarize("Progress(7) at now: 1,000 states generated (1 s/min), 400 distinct states found (1 ds/min), 200 states left on queue.\n");
@@ -206,6 +211,7 @@ fn tla_verdicts_follow_tlcq_exit_classes_and_word_boundaries() {
     }
     assert_eq!(Outcome::Unexpected.exit_code(), 1);
 }
+// r[verify jobs.quint-invariants]
 #[test]
 fn quint_named_expectation_matches_only_its_checker_invariant() {
     use wrq_core::Expectation;
@@ -230,6 +236,7 @@ fn quint_named_expectation_matches_only_its_checker_invariant() {
     );
 }
 
+// r[verify jobs.quint-invariants]
 #[test]
 fn quint_current_pin_reports_combined_invariants_and_temporal_properties() {
     let invariant = summarize("Error: Invariant q_inv is violated.\n");

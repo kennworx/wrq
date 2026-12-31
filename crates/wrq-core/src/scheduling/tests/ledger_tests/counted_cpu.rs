@@ -4,6 +4,7 @@ fn loads(avg10: f64, avg60: f64) -> crate::CpuLoads {
     (0..32).map(|cpu| (cpu, [avg10, avg60])).collect()
 }
 
+// r[verify sched.counted-cpu]
 #[test]
 fn measured_pool_cpu_counts_live_use_and_can_be_switched_off() {
     let mut state = pooled("limit");
@@ -57,6 +58,7 @@ fn two_eight_cpu_jobs(cpu_profile: bool) -> Ledger {
     state
 }
 
+// r[verify sched.counted-cpu]
 #[test]
 fn pool_admission_caps_stored_counted_cpu_at_declaration() {
     let mut state = two_eight_cpu_jobs(false);
@@ -76,13 +78,14 @@ fn profile_admission_caps_live_peak_at_declaration() {
     assert_eq!(admitted_ids(&mut state), ids(&["waiting"]));
 }
 
+// r[verify sched.profile-fit]
 #[test]
 fn profile_admission_checks_phases_and_switching() {
     let mut state = pooled("limit");
     let mut config = state.config().clone();
     config.admit_by_history.cpu = true;
     config.admit_by_history.cpu_profile = true;
-    config.admit_by_history.cpu_profile_horizon_secs = 20;
+    config.admit_by_history.cpu_profile_horizon = std::time::Duration::from_secs(20);
     state.reload(config.clone());
     start(&mut state, container("running", 6, 1));
     submit(&mut state, container("waiting", 6, 1));
@@ -167,7 +170,7 @@ fn waiting_pool_job_shows_counted_cpus_when_memory_or_a_hold_keeps_it_waiting() 
         "#1 of 1, behind 0 jobs of higher priority; needs 1.9 CPUs measured (4 declared); 7.0 free of 8 in pool; needs 2.0 GiB; 1.0 GiB free of 100.0 GiB; memory held by 1 job"
     );
     state.hold_queue(QueueHold {
-        since_ms: 0,
+        since: crate::UnixMillis::from_millis(0),
         reason: "deploy".into(),
     });
     assert_eq!(

@@ -9,6 +9,8 @@ use super::{
     MAX_PEER_GRANT_AHEAD_MS, PEER_CLOCK_STOP_BOUND_MS, PEER_RENEW_INTERVAL_MS,
     PEER_TAKE_BACK_GRACE_MS,
 };
+use std::time::Duration;
+use wrq_core::UnixMillis;
 
 impl PeerOwnerState {
     /// Serialize competing claims on a pushed entry: grants at most one claim while `Queued` and
@@ -64,8 +66,8 @@ impl PeerOwnerState {
             }
         }
 
-        let timeout_ms = meta.candidate.timeout_secs.saturating_mul(1000);
-        let horizon = MAX_PEER_GRANT_AHEAD_MS.min(timeout_ms);
+        let timeout = Duration::from_secs(meta.candidate.timeout_secs);
+        let horizon = Duration::from_millis(MAX_PEER_GRANT_AHEAD_MS).min(timeout);
         let checkpoint_pin = self
             .jobs
             .get(job_id)
@@ -81,7 +83,7 @@ impl PeerOwnerState {
             || meta.candidate.pinned
             || meta.candidate.privileged
             || meta.candidate.requires_host_local
-            || horizon <= PEER_CLOCK_STOP_BOUND_MS
+            || horizon <= Duration::from_millis(PEER_CLOCK_STOP_BOUND_MS)
         {
             return Ok((
                 ClaimReply {
@@ -103,10 +105,13 @@ impl PeerOwnerState {
             attempt_id: format!("peer-att-{}-{next_epoch}", req.entry_id),
             lease_id: format!("lease-{next_epoch}"),
         };
-        let expires_at_ms = now_ms.saturating_add(horizon);
+        let now = UnixMillis::from_millis(now_ms);
+        let expires_at = now.saturating_add(horizon);
         let grant = Grant {
             sequence: 1,
-            expires_at_ms,
+            expires_at: expires_at
+                .to_utc_text()
+                .ok_or_else(|| anyhow::anyhow!("peer grant deadline is outside the UTC range"))?,
         };
         let offer = Offer {
             attempt: attempt.clone(),
@@ -131,7 +136,7 @@ impl PeerOwnerState {
             &attempt.attempt_id,
             &meta.archive_hash,
             meta.archive_path.clone(),
-            expires_at_ms,
+            expires_at.as_millis(),
         )?;
 
         let record = self
@@ -152,12 +157,12 @@ impl PeerOwnerState {
             host_id: None,
             offer: offer.clone(),
             archive_path: meta.archive_path.clone(),
-            max_expires_at_ms: now_ms.saturating_add(timeout_ms),
+            max_expires_at_ms: now.saturating_add(timeout),
             issued_grants: vec![grant],
-            last_issued_deadline_ms: expires_at_ms,
+            last_issued_deadline_ms: expires_at,
             acked_deadline_ms: None,
             cancelling: false,
-            next_renew_ms: now_ms.saturating_add(PEER_RENEW_INTERVAL_MS),
+            next_renew_ms: now.saturating_add(Duration::from_millis(PEER_RENEW_INTERVAL_MS)),
         }));
 
         Ok((
@@ -185,14 +190,15 @@ impl PeerOwnerState {
         let OwnerJobSyncPhase::Offered(active) = &mut record.phase else {
             return false;
         };
+        let now = UnixMillis::from_millis(now_ms);
         match reply {
             Ok(accepted) => {
-                if !grant_issued_and_fresh(&active.issued_grants, &accepted.grant, now_ms) {
+                if !grant_issued_and_fresh(&active.issued_grants, &accepted.grant, now) {
                     return false;
                 }
                 let mut stolen = active.clone();
                 stolen.host_id = Some(accepted.host_id.clone());
-                stolen.acked_deadline_ms = Some(accepted.grant.expires_at_ms);
+                stolen.acked_deadline_ms = UnixMillis::from_utc_text(&accepted.grant.expires_at);
                 record.phase = OwnerJobSyncPhase::Stolen(stolen);
                 true
             }
@@ -200,7 +206,7 @@ impl PeerOwnerState {
                 let Some(decision_grant) = &refusal.decision_grant else {
                     return false;
                 };
-                if !grant_issued_and_fresh(&active.issued_grants, decision_grant, now_ms) {
+                if !grant_issued_and_fresh(&active.issued_grants, decision_grant, now) {
                     return false;
                 }
                 blob_registry.revoke_archive(&active.attempt.attempt_id);
@@ -228,10 +234,13 @@ impl PeerOwnerState {
         if !active.issued_grants.contains(grant) {
             return false;
         }
+        let Some(acknowledged) = UnixMillis::from_utc_text(&grant.expires_at) else {
+            return false;
+        };
         active.acked_deadline_ms = Some(
             active
                 .acked_deadline_ms
-                .map_or(grant.expires_at_ms, |prev| prev.max(grant.expires_at_ms)),
+                .map_or(acknowledged, |prev| prev.max(acknowledged)),
         );
         true
     }
@@ -259,6 +268,8 @@ impl PeerOwnerState {
         blob_registry: &PeerBlobRegistry,
         now_ms: u64,
     ) -> Result<Vec<OwnerRenewalAction>> {
+        let now = UnixMillis::from_millis(now_ms);
+        let renew_at = now.saturating_add(Duration::from_millis(PEER_RENEW_INTERVAL_MS));
         let mut actions = Vec::new();
         for record in self.jobs.values_mut() {
             let (is_offered, active) = match &mut record.phase {
@@ -269,16 +280,16 @@ impl PeerOwnerState {
                 | OwnerJobSyncPhase::Finished { .. } => continue,
             };
             if active.cancelling
-                || now_ms < active.next_renew_ms
-                || now_ms >= active.last_issued_deadline_ms
+                || now < active.next_renew_ms
+                || now >= active.last_issued_deadline_ms
             {
                 continue;
             }
             let Ok(peer_id) = active.peer_id.parse::<EndpointId>() else {
                 continue;
             };
-            let next_deadline = now_ms
-                .saturating_add(MAX_PEER_GRANT_AHEAD_MS)
+            let next_deadline = now
+                .saturating_add(Duration::from_millis(MAX_PEER_GRANT_AHEAD_MS))
                 .min(active.max_expires_at_ms);
             let grant = if next_deadline > active.last_issued_deadline_ms {
                 let next_seq = active
@@ -287,24 +298,26 @@ impl PeerOwnerState {
                     .map_or(1, |g| g.sequence.saturating_add(1));
                 let grant = Grant {
                     sequence: next_seq,
-                    expires_at_ms: next_deadline,
+                    expires_at: next_deadline.to_utc_text().ok_or_else(|| {
+                        anyhow::anyhow!("peer grant deadline is outside the UTC range")
+                    })?,
                 };
                 blob_registry.authorize_archive(
                     peer_id,
                     &active.attempt.attempt_id,
                     &active.offer.archive_hash,
                     active.archive_path.clone(),
-                    next_deadline,
+                    next_deadline.as_millis(),
                 )?;
                 active.issued_grants.push(grant.clone());
                 active.last_issued_deadline_ms = next_deadline;
-                active.next_renew_ms = now_ms.saturating_add(PEER_RENEW_INTERVAL_MS);
+                active.next_renew_ms = renew_at;
                 grant
             } else if is_offered {
                 let Some(last) = active.issued_grants.last().cloned() else {
                     continue;
                 };
-                active.next_renew_ms = now_ms.saturating_add(PEER_RENEW_INTERVAL_MS);
+                active.next_renew_ms = renew_at;
                 last
             } else {
                 active.next_renew_ms = active.last_issued_deadline_ms;
@@ -341,6 +354,7 @@ impl PeerOwnerState {
         blob_registry: &PeerBlobRegistry,
         now_ms: u64,
     ) -> Vec<String> {
+        let now = UnixMillis::from_millis(now_ms);
         let mut timed_out = Vec::new();
         for record in self.jobs.values_mut() {
             let active = match &record.phase {
@@ -351,8 +365,8 @@ impl PeerOwnerState {
             };
             let take_back_at = active
                 .last_issued_deadline_ms
-                .saturating_add(PEER_TAKE_BACK_GRACE_MS);
-            if now_ms < take_back_at {
+                .saturating_add(Duration::from_millis(PEER_TAKE_BACK_GRACE_MS));
+            if now < take_back_at {
                 continue;
             }
             blob_registry.revoke_archive(&active.attempt.attempt_id);

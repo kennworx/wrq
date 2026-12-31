@@ -66,7 +66,7 @@ fn ledger_host_waiting_numbers_and_contract_round_trip() {
         assert_eq!(serde_json::to_value(numbers).unwrap(), wait["numbers"]);
     }
     coordinator.state.ledger.hold_queue(wrq_core::QueueHold {
-        since_ms: 75_104_000,
+        since: wrq_core::UnixMillis::from_millis(75_104_000),
         reason: "deploy".into(),
     });
     let record = crate::http_views::host(&coordinator.state.host_view_input(), "fixture");
@@ -279,7 +279,7 @@ fn pool_host_records_explain_pin_and_memory_obstacles_per_host() {
             .as_mut()
             .unwrap()
             .hold_queue(wrq_core::QueueHold {
-                since_ms: 75_104_000,
+                since: wrq_core::UnixMillis::from_millis(75_104_000),
                 reason: "deploy".into(),
             });
         let held = crate::http_views::host(&coordinator.state.host_view_input(), "0");

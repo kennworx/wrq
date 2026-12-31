@@ -2,7 +2,7 @@
 
 Issue #167, step 2 of the dogfood chain (#166, #167, #168): `just ci <recipe>` should be admitted by
 wrq's own queue and its CPU and memory ledger instead of the interim per-machine slots
-(`WRQ_CI_SLOTS`), so wrq's CI uses pve's capacity up to the host config and ruex's later migration is a
+(`WRQ_CI_SLOTS`), so wrq's CI uses the job host's capacity up to the host config and the external project's later migration is a
 proof, not a first try.
 
 ## What Changes
@@ -29,4 +29,4 @@ removes it.
 
 ## Non-goals
 
-Deploying the coordinator and runner on pve and the real check (#168). Changing the ruex repository.
+Deploying the coordinator and runner on the job host and the real check (#168). Changing the external repository.

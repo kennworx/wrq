@@ -207,7 +207,7 @@ fn exclusive_loan_waits_when_all_matching_cores_are_held() {
 fn pool_keeps_the_job_name_for_host_policy_and_wait_reasons() {
     use crate::{Pool, PoolHost, PoolJob};
     let host = PoolHost {
-        name: "pve".into(),
+        name: "host1".into(),
         context: "default".into(),
         container: "runner".into(),
         platform: "linux/amd64".into(),
@@ -241,7 +241,7 @@ fn pool_keeps_the_job_name_for_host_policy_and_wait_reasons() {
     pool.restore_waiting_name(&JobId::new("next"), "gate");
     let pool: Pool = serde_norway::from_str(&serde_norway::to_string(&pool).unwrap()).unwrap();
     assert_eq!(
-        pool.waiting_reason("pve", &JobId::new("next")).as_deref(),
+        pool.waiting_reason("host1", &JobId::new("next")).as_deref(),
         Some("the tests pool (0 of 0 CPUs admitted)")
     );
 }

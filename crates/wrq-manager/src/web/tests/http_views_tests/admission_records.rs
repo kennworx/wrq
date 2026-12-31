@@ -99,9 +99,9 @@ fn http_detail_carries_why_the_containers_together_passed_the_memory_quota() {
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.attempt = Some(
             serde_json::from_value(json!({
-                "host":"fixture", "started_ms":1000, "ended_ms":null, "memory_limit":0,
+                "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0,
                 "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-                "last_output_ms":1000,"steps":[],"diagnostics":[], "oom_reason":reason
+                "last_output_at":"1970-01-01T00:00:01.000Z","steps":[],"diagnostics":[], "oom_reason":reason
             }))
             .unwrap(),
         );
@@ -171,14 +171,15 @@ fn big_check_after_a_reload(
 fn with_attempt(job: &mut crate::Job) {
     job.attempt = Some(
         serde_json::from_value(json!({
-            "host":"fixture", "started_ms":1000, "ended_ms":null, "memory_limit":0,
+            "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0,
             "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-            "last_output_ms":1000,"steps":[],"diagnostics":[]
+            "last_output_at":"1970-01-01T00:00:01.000Z","steps":[],"diagnostics":[]
         }))
         .unwrap(),
     );
 }
 
+// r[verify api.model-size]
 #[test]
 fn a_running_check_shows_the_values_it_was_admitted_with_after_its_size_is_lowered() {
     let (fixture, id) = big_check_after_a_reload(true, |_, _| {});
@@ -270,6 +271,7 @@ fn a_check_shows_the_enforced_cap_when_it_differs_from_its_size() {
     }
 }
 
+// r[verify api.model-size]
 #[test]
 fn a_queued_check_shows_the_current_size_marked_if_started_now() {
     let (fixture, id) = big_check_after_a_reload(false, |_, _| {});
@@ -343,6 +345,7 @@ fn the_shown_memory_of_the_running_jobs_and_the_free_memory_add_up_after_a_size_
 
 /// TLC recovers only with the threads that wrote its checkpoint: the page shows the engine's
 /// workers against the CPUs the job holds, so a resumed job running fewer workers than CPUs shows.
+// r[verify api.model-size]
 #[test]
 fn a_model_check_shows_its_workers_against_its_cpus() {
     const TLC: &str = "[jobs.model]\nkind='tla'\nspec='Spec'\nengine='tlc'\ncfgs=['Spec.cfg']";
@@ -420,6 +423,7 @@ fn http_tla_detail_names_the_run_and_carries_level_size_memory_and_disk() {
     assert!(run["spec_hash"].is_string() && run["config_hash"].is_string());
 }
 
+// r[verify api.model-comparison]
 #[test]
 fn http_comparison_route_compares_a_running_job_with_its_earlier_runs() {
     let fixture = Fixture::with_state(|coordinator| {

@@ -8,7 +8,7 @@ use crate::{Job, State};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::fmt::Write as _;
-use wrq_core::{JobFile, JobId, JobKind, Size};
+use wrq_core::{JobFile, JobId, JobKind, Size, UnixMillis};
 use wrq_runner::{PauseKind, Phase};
 
 #[path = "../ended/ended_page_list.rs"]
@@ -68,7 +68,9 @@ pub(crate) struct CommonListRecord {
     exit_code: Option<i32>,
     expected: Option<String>,
     note: Option<String>,
-    submitted_ms: u64,
+    #[serde(with = "wrq_core::utc_text")]
+    pub(crate) submitted_at: UnixMillis,
+    #[serde(default, rename = "ended_at", with = "wrq_core::utc_millis::optional")]
     ended_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archive_sha256: Option<String>,
@@ -77,7 +79,7 @@ pub(crate) struct CommonListRecord {
     #[serde(flatten)]
     pub(crate) model: Option<ModelListFields>,
     #[serde(skip)]
-    pub(crate) attempt_times: Option<(u64, Option<u64>)>,
+    pub(crate) attempt_times: Option<(UnixMillis, Option<UnixMillis>)>,
     #[serde(skip)]
     pub(crate) unstarted_container_memory: Option<u64>,
     #[serde(skip)]
@@ -87,9 +89,9 @@ pub(crate) struct CommonListRecord {
     #[serde(skip)]
     pub(crate) model_config: Option<crate::jobs::ModelConfig>,
     #[serde(skip)]
-    pub(crate) stopping_ms: Option<u64>,
+    pub(crate) stopping_at: Option<UnixMillis>,
     #[serde(skip)]
-    pub(crate) cap_running: Option<(u64, u64)>,
+    pub(crate) cap_running: Option<(std::time::Duration, std::time::Duration)>,
     #[serde(skip)]
     pub(crate) log: Option<(u64, bool)>,
     #[serde(skip)]
@@ -109,7 +111,7 @@ fn add_cpu_rounding(value: &mut Value, job: &crate::Job) {
 pub(crate) struct DetailFields {
     pub(crate) figures: crate::http_figures::Input,
     pub(crate) value: Value,
-    pub(crate) last_output_ms: Option<u64>,
+    pub(crate) last_output_at: Option<UnixMillis>,
     pub(crate) timeout_secs: Option<u64>,
 }
 
@@ -264,7 +266,7 @@ pub(crate) fn job_at(
     detail: bool,
     now: u64,
 ) -> Result<Value> {
-    let mut value = job_fields_at(state, job, host, detail, now)?;
+    let mut value = job_fields_at(state, job, host, detail, UnixMillis::from_millis(now))?;
     hide_build_wait(&mut value, &state.service_waits, &job.id);
     Ok(value)
 }
@@ -275,7 +277,7 @@ pub(crate) fn job_fields_at(
     job: &Job,
     host: &str,
     detail: bool,
-    now: u64,
+    now: UnixMillis,
 ) -> Result<Value> {
     let file = JobFile::parse_saved(&job.job_file)?;
     let kind = file.kind(&job.name)?;
@@ -339,22 +341,24 @@ pub(crate) fn job_fields_at(
         .iter()
         .position(|id| id == &JobId::new(&job.id))
         .map(|index| index + 1);
-    let elapsed = job.active_times().map_or(0, |(start, end)| {
-        end.unwrap_or(now).saturating_sub(start) / 1000
+    let elapsed = job.active_timestamps().map_or(0, |(start, end)| {
+        end.unwrap_or(now)
+            .saturating_duration_since(start)
+            .as_secs()
     });
     let mut value = json!({
         "id":job.id, "name":job.name, "kind":kind.as_str(), "state":job_state(job), "hold":job.held, "pause_requested":job.pause_requested,
-        "stopping_s":job.stopping_ms.filter(|_| job.phase == Phase::Stopping).map(|since| now.saturating_sub(since) / 1000),
+        "stopping_s":job.stopping_ms.filter(|_| job.phase == Phase::Stopping).map(|since| now.saturating_duration_since(UnixMillis::from_millis(since)).as_secs()),
         "pause":Value::Null, "outcome":job.outcome.as_ref().map(outcome), "priority":job.priority.or_else(|| priority.and_then(|priority| i32::try_from(priority).ok())).unwrap_or(job_kind.default_priority()),
         "source":job.source, "forgejo":job.forgejo.as_ref().map(forge_view), "host":attempt.map_or(job.host.as_deref().unwrap_or(host), |attempt| &attempt.host), "cpus":cpus, "platforms":job.platforms,
-        "cpu_ids":job.cpu_ids, "pool_size":job.admitted.as_ref().and_then(|admitted| admitted.pool_size), "mem_gib":memory_gib, "memory_note":note, "queued_s_ago":now.saturating_sub(job.submitted_ms)/1000,
+        "cpu_ids":job.cpu_ids, "pool_size":job.admitted.as_ref().and_then(|admitted| admitted.pool_size), "mem_gib":memory_gib, "memory_note":note, "queued_s_ago":now.saturating_duration_since(UnixMillis::from_millis(job.submitted_ms)).as_secs(),
         "elapsed_s":elapsed, "cap_s":cap_s, "position":position, "lines":0, "live":job.phase != Phase::Ended,
         "container_count":attempt.and_then(|attempt| attempt.usage.container_count),
         "exit_code":match job.outcome { Some(wrq_runner::Outcome::Failed(code)) => Some(code), _ => None },
         "expected":expected_text(job, quint),
-        "note":job_note(job, load_freeze_note(state, job, now).as_deref()), "submitted_ms":job.submitted_ms, "ended_ms":job.ended_ms.or_else(|| attempt.and_then(|attempt| attempt.ended_ms)),
+        "note":job_note(job, load_freeze_note(state, job, now.as_millis()).as_deref()), "submitted_at":UnixMillis::from_millis(job.submitted_ms).to_utc_text(), "ended_at":job.ended_ms.or_else(|| attempt.and_then(|attempt| attempt.ended_ms)).map(UnixMillis::from_millis).and_then(UnixMillis::to_utc_text),
     });
-    add_live_cpu_view(&mut value, job, detail, now);
+    add_live_cpu_view(&mut value, job, detail, now.as_millis());
     if let Some(source) = &job.forgejo {
         let names = crate::forge_adapter::ForgeNames::capture(state);
         set_forge_name(
@@ -518,13 +522,15 @@ fn cpu_point(
     cpu_millis: u64,
 ) -> wrq_api::types::CpuSample {
     wrq_api::types::CpuSample {
-        t: timestamp_ms.saturating_sub(attempt.started_ms) / 1000,
+        t: UnixMillis::from_millis(timestamp_ms)
+            .saturating_duration_since(UnixMillis::from_millis(attempt.started_ms))
+            .as_secs(),
         cpu: cpu(cpu_millis),
     }
 }
 
 /// Why a paused job is paused: its kind and text, and for a stop at the cap the facts the owner decides by.
-fn pause_value(job: &Job, cap_s: Option<u64>, now: u64) -> Option<(Value, [String; 4])> {
+fn pause_value(job: &Job, cap_s: Option<u64>, now: UnixMillis) -> Option<(Value, [String; 4])> {
     let (Some(kind), Some(wrq_runner::Outcome::Paused(pause))) =
         (job.pause_kind(), job.outcome.as_ref())
     else {

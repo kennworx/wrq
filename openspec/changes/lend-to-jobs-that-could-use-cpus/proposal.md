@@ -1,8 +1,8 @@
 ## Why
 
-On 2026-11-18 four TLA-affined CPUs sat idle on pve while two `gate` jobs waited with "home CPUs;
+On 2026-11-18 four TLA-affined CPUs sat idle on the job host while two `gate` jobs waited with "home CPUs;
 lending blocked by the other side's queue". Every queued Quint job waited for memory, not CPUs, so
-none could have used the idle CPUs ([#296](https://git.pve.local/sergey/wrq/issues/296)). The ledger
+none could have used the idle CPUs ([#296](https://github.com/martynovs/wrq/issues/296)). The ledger
 counted any waiting job of the owning side as a reason not to lend.
 
 ## What Changes

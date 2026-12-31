@@ -204,7 +204,7 @@ fn http_intake_refusal(address: &str, input: crate::Submission) -> crate::Respon
             size: None,
             identity: None,
             x_wrq_lease: None,
-            x_wrq_lease_window_ms: None,
+            x_wrq_lease_window: None,
             x_wrq_rerun_on_loss: None,
             x_wrq_critical: None,
             x_wrq_no_cache: None,

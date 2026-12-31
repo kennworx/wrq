@@ -1,3 +1,5 @@
+use crate::*;
+
 fn log_fixture(script: &str) -> (scratch::Scratch, Runner, wrq_core::ContainerJob) {
     let (dir, runner, mut job) = fixture(script);
     let mount = dir.path().join("job-logs");
@@ -36,6 +38,7 @@ fn log_configs(runner: &Runner) -> Vec<(String, serde_json::Value)> {
         .collect()
 }
 
+// r[verify jobs.engine-logs]
 #[test]
 fn docker_logging_tmpfs_keeps_streams_observable_and_cleans_up() {
     let _docker = wrq_runner::MockEngine::install();
@@ -117,6 +120,7 @@ fn docker_logging_tmpfs_sampling_error_does_not_block_cleanup() {
     assert_clean(&runner);
 }
 
+// r[verify jobs.engine-logs]
 #[test]
 fn docker_logging_tmpfs_rollover_replays_both_streams_at_exit() {
     let fake = wrq_runner::MockEngine::install();
@@ -174,6 +178,7 @@ fn docker_logging_tmpfs_rollover_replays_both_streams_at_exit() {
     assert_clean(&runner);
 }
 
+// r[verify jobs.engine-logs]
 #[test]
 fn docker_logging_tmpfs_cancel_and_restart_sweep() {
     let _docker = wrq_runner::MockEngine::install();

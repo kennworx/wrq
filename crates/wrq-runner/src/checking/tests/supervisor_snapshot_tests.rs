@@ -1,6 +1,41 @@
 use super::*;
 use std::os::unix::fs::symlink;
 
+#[test]
+fn checkpoint_age_keeps_millisecond_floor_and_saturation() {
+    let snapshot = Snapshot::decode(br#"{"format":2,"generation":1,"elapsed_ms":2}"#)
+        .unwrap()
+        .unwrap();
+    assert!(snapshot
+        .reason(Duration::from_micros(1_999))
+        .ends_with("(0ms old)"));
+    assert!(snapshot
+        .reason(Duration::from_micros(3_999))
+        .ends_with("(1ms old)"));
+    assert!(snapshot
+        .reason(Duration::MAX)
+        .ends_with(&format!("({}ms old)", u64::MAX - 2)));
+    assert_eq!(
+        serde_json::to_value(snapshot).unwrap(),
+        serde_json::json!({"format":2,"generation":1,"elapsed_ms":2})
+    );
+}
+
+#[test]
+fn checkpoint_pointer_reads_null_and_rejects_an_unknown_format() {
+    assert!(Snapshot::decode(b"null").unwrap().is_none());
+    assert!(Snapshot::decode(br#"{"format":null,"generation":1,"elapsed_ms":2}"#).is_err());
+    let legacy = Snapshot::decode(br#"{"generation":1,"elapsed_ms":2}"#)
+        .unwrap()
+        .unwrap();
+    assert_eq!(legacy.directory(), Path::new("snapshot-1"));
+    let future = br#"{"format":99,"generation":1,"elapsed_ms":2}"#;
+    assert_eq!(
+        Snapshot::decode(future).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
 fn checkpoint(state: &Path, content: &str) {
     let directory = state.join("scratch/checkpoint");
     if directory.exists() {
@@ -188,6 +223,7 @@ fn a_run_whose_scratch_is_emptied_between_two_attempts_resumes_from_the_retained
     assert_eq!(facts.exit_status, Some(0));
 }
 
+// r[verify jobs.checkpoint-retention]
 #[test]
 fn snapshot_survives_deletion_and_only_verified_replacement_wins() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();

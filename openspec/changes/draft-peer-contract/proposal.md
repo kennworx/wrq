@@ -1,6 +1,6 @@
 ## Why
 
-[#1366](https://git.pve.local/sergey/wrq/issues/1366) needs a reviewable mgr-to-mgr wire contract before peer transport and archive transfer are selected.
+[#1366](https://github.com/martynovs/wrq/issues/1366) needs a reviewable mgr-to-mgr wire contract before peer transport and archive transfer are selected.
 
 ## What Changes
 

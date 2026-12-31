@@ -68,11 +68,13 @@ fn pool_intake_reserves_only_the_forgejo_pin_and_records_only_success() {
     );
 }
 
+// r[verify ci.intake-rollback]
 #[test]
 fn pool_intake_forgejo_handle_withdrawn_before_reserve_completes() {
     forgejo_intake_refused(true);
 }
 
+// r[verify ci.intake-rollback]
 #[test]
 fn pool_intake_forgejo_save_failure_rolls_back_handle() {
     forgejo_intake_refused(false);
@@ -106,7 +108,7 @@ fn forgejo_intake_refused(withdrawn: bool) {
         coordinator.place_ci_jobs(&[], 1, FORGET_AFTER_MS).unwrap();
     } else {
         rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap()
-            .execute_batch("CREATE TRIGGER fail_save BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'failed enqueue'); END;").unwrap();
+            .execute_batch("CREATE TRIGGER fail_save BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'failed enqueue'); END;").unwrap();
     }
     let mut tasks = crate::pool_service::Tasks::new();
     let start = Instant::now();
@@ -207,6 +209,7 @@ fn a_ci_job_is_queued_in_a_pool_pinned_to_the_platform_of_the_host_that_has_the_
     assert_eq!(job.ci.as_ref().unwrap().image, "runner:b");
 }
 
+// r[verify ci.settings-pin]
 #[test]
 fn a_ci_job_never_runs_on_another_host_than_the_one_whose_settings_it_froze() {
     let dir = root();
@@ -261,6 +264,84 @@ fn a_ci_job_never_runs_on_another_host_than_the_one_whose_settings_it_froze() {
     );
 }
 
+// r[verify ci.registration-snapshot]
+// r[verify ci.pool-placement]
+#[test]
+fn pooled_forgejo_registration_survives_restart_without_inline_ledger_data() {
+    use crate::runner_transport::{RunnerClient, RunnerReply, RunnerRequest};
+
+    struct StartRunner(Vec<u8>);
+    impl RunnerClient for StartRunner {
+        fn call(&self, request: &RunnerRequest) -> anyhow::Result<RunnerReply> {
+            assert_eq!(request.verb, "runner-start");
+            let job = request.job.as_ref().unwrap();
+            assert_eq!(job.host.as_deref(), Some("1"));
+            let wire = serde_json::to_value(request)?;
+            let ci = &wire["job"]["ci"];
+            assert_eq!(ci["registration_bytes"], serde_json::json!(self.0));
+            assert!(ci.get("registration_snapshot").is_none());
+            let ledger = crate::db_records::to_value(job)?;
+            assert!(ledger["ci"].get("registration_bytes").is_none());
+            Ok(RunnerReply {
+                host: Some("1".into()),
+                ..RunnerReply::default()
+            })
+        }
+    }
+
+    let dir = root();
+    let source = dir.path().join("registration");
+    let json = runner_json();
+    let frozen = format!(
+        "  {{\n \"future_extension\": {{ \"kept\": [true, null] }},\n{}\n",
+        json.trim().strip_prefix('{').unwrap()
+    );
+    private_file(&source, 0o600, &frozen);
+
+    let mut pool = pool_with_ci(&["linux/amd64", "linux/amd64"], &[("0", "runner:a")]);
+    let settings = &mut pool.hosts.get_mut("0").unwrap().ledger;
+    let mut config = settings.config().clone();
+    let forge = config.forgejo_mut("forgejo").unwrap();
+    forge.registration_file = source.display().to_string();
+    forge.config_dir = dir.path().join("config").display().to_string();
+    settings.reload(config);
+
+    let id = ci_job_id("frozen");
+    let mut coordinator = open_pool(dir.path(), pool.clone());
+    assert!(coordinator
+        .place_ci_jobs(&waiting(&["frozen"]), 1, FORGET_AFTER_MS)
+        .unwrap()
+        .is_none());
+    drop(coordinator);
+    std::fs::remove_file(source).unwrap();
+
+    let mut coordinator = open_pool(dir.path(), pool);
+    let job = &coordinator.state.jobs[&id];
+    assert!(job.host.is_none());
+    let ci = job.ci.as_ref().unwrap();
+    assert!(ci.registration_bytes.is_none());
+    let snapshot = ci.registration_snapshot_path(dir.path()).unwrap().unwrap();
+    assert_eq!(mode(snapshot.parent().unwrap()), 0o700);
+    assert_eq!(mode(&snapshot), 0o600);
+    let mut local = ci.clone();
+    crate::forgejo_ci::resolve_registration(&mut local, &job.tree).unwrap();
+    assert_eq!(local.registration_file, snapshot);
+    assert_eq!(std::fs::read(&snapshot).unwrap(), frozen.as_bytes());
+
+    let hosts = &mut coordinator.state.pool.as_mut().unwrap().hosts;
+    hosts.get_mut("0").unwrap().accept = Some(wrq_core::PoolAccept {
+        kinds: Some(vec![]),
+        ..Default::default()
+    });
+    coordinator
+        .runners
+        .insert("1".into(), Arc::new(StartRunner(frozen.into_bytes())));
+    let remotes = coordinator.runners.clone();
+    let mut tasks = crate::pool_service::Tasks::new();
+    crate::pool_service::tick(&mut coordinator, &remotes, &mut tasks, 2).unwrap();
+    tasks.remove(&id).unwrap().join().unwrap().unwrap();
+}
+
 #[test]
 fn pooled_ci_rejects_profiles_that_need_forbidden_lent_cpus() {
     for opt_in in [false, true] {
@@ -287,6 +368,7 @@ fn pooled_ci_rejects_profiles_that_need_forbidden_lent_cpus() {
     }
 }
 
+// r[verify ci.pool-lending]
 #[test]
 fn pooled_ci_lending_requires_host_opt_in_after_restart() {
     for opt_in in [false, true] {

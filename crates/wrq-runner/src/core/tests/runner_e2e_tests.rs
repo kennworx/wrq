@@ -1,5 +1,5 @@
 //! The `e2e` set of the runner's unit tests: what the real `docker compose config` prints for
-//! wrq's own CI file and for a ruex-shaped one. On the fake Docker they would check the fake against
+//! wrq's own CI file and a multi-file project. On the fake Docker they would check the fake against
 //! itself, so only `just e2e` runs them, against a local Docker.
 
 /// The final cgroup write count must be within 10% of the 100 MiB payload.
@@ -163,8 +163,11 @@ fn docker_wrq_ci_config_runs_the_gate_command_with_no_docker_socket() {
     assert!(config["services"].get("docker-job").is_none());
 }
 
+// r[verify jobs.compose-directory]
+// r[verify jobs.env-scope]
+// r[verify jobs.env-redaction]
 #[test]
-fn docker_ruex_config_uses_the_compose_directory_and_generated_override() {
+fn docker_demo_config_uses_the_compose_directory_and_generated_override() {
     use crate::{retention_tests::attempt, Runner, RunnerConfig};
     use std::{fs, path::Path};
     use wrq_core::{compose_override, Compose, JobFile, OverrideRequest};
@@ -178,17 +181,17 @@ fn docker_ruex_config_uses_the_compose_directory_and_generated_override() {
     for (name, text) in [
         (
             "ci.yml",
-            include_str!("../../../../wrq-core/tests/fixtures/ruex-ci.yml"),
+            include_str!("../../../../wrq-core/tests/fixtures/demo-ci.yml"),
         ),
         (
             "db.yml",
-            include_str!("../../../../wrq-core/tests/fixtures/ruex-db.yml"),
+            include_str!("../../../../wrq-core/tests/fixtures/demo-db.yml"),
         ),
     ] {
         fs::write(tree.join("docker.compose").join(name), text).unwrap();
     }
-    fs::write(tree.join("docker.compose/.env"), "RUEX_CI_TAG=wrong\n").unwrap();
-    let file = JobFile::parse("[jobs.gate]\nkind='container'\ncompose='docker.compose/ci.yml'\nservice='job-pg'\ncpus=2\nmemory='1g'\ntimeout='1m'\ncommand=['gate']\n[jobs.gate.sidecars.db]\ncpus=1\nmemory='256m'\n[jobs.gate.env]\nRUEX_CI_TAG='private-tag'\nRUEX_CI_RUN='${WRQ_JOB_ID}'\nRUEX_CI_CHECKOUT='wrq-regression'\nRUEX_CI_CPUS='8'\nRUEX_CI_MEMORY='8g'\nRUEX_CI_DB_CPUS='4'\nRUEX_CI_DB_MEMORY='4g'\nRUEX_CI_CPU_SHARES='1024'\n").unwrap();
+    fs::write(tree.join("docker.compose/.env"), "DEMO_CI_TAG=wrong\n").unwrap();
+    let file = JobFile::parse("[jobs.gate]\nkind='container'\ncompose='docker.compose/ci.yml'\nservice='job-pg'\ncpus=2\nmemory='1g'\ntimeout='1m'\ncommand=['gate']\n[jobs.gate.sidecars.db]\ncpus=1\nmemory='256m'\n[jobs.gate.env]\nDEMO_CI_TAG='private-tag'\nDEMO_CI_RUN='${WRQ_JOB_ID}'\nDEMO_CI_CHECKOUT='wrq-regression'\nDEMO_CI_CPUS='8'\nDEMO_CI_MEMORY='8g'\nDEMO_CI_DB_CPUS='4'\nDEMO_CI_DB_MEMORY='4g'\nDEMO_CI_CPU_SHARES='1024'\n").unwrap();
     let job = file.job("gate").unwrap();
     let compose = Compose::load(&tree, &job.compose, &|p| fs::read_to_string(p)).unwrap();
     let doc = compose_override(&OverrideRequest {
@@ -279,13 +282,13 @@ fn docker_ruex_config_uses_the_compose_directory_and_generated_override() {
     );
     assert_eq!(
         config["volumes"]["target"]["name"],
-        "ruex-target-wrq-regression"
+        "demo-target-wrq-regression"
     );
     assert_eq!(config["volumes"]["wrq-anon-db-0"]["labels"]["wrq.job"], "j");
     let failure = runner
         .compose(&a, &["invalid-action"])
         .unwrap_err()
         .to_string();
-    assert!(failure.contains("RUEX_CI_TAG"), "{failure}");
+    assert!(failure.contains("DEMO_CI_TAG"), "{failure}");
     assert!(!failure.contains("private-tag"), "{failure}");
 }

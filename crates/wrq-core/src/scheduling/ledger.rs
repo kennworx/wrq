@@ -1,5 +1,5 @@
 //! The ledger: the queue of a host and the rules that admit its jobs, as functions over a state
-//! value with no Docker (`DESIGN.md`, section 4).
+//! value with no Docker (book: `operating/scheduling.md`).
 //!
 //! - Container jobs use the tests pool of general CPUs with a hard quota. Model checks use
 //!   exclusive TLA ids. Jobs count memory against the host's usable memory.
@@ -34,6 +34,7 @@ mod waiting;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 mod cpu_reservation;
 mod memory_aging;
@@ -45,15 +46,54 @@ use crate::host_config::{CpuId, HostConfig};
 use crate::job::{JobId, JobKind, JobRequest, Side, Size};
 use crate::pinning::pick_dedicated;
 use crate::tests_pool::TestsShare;
+use crate::UnixMillis;
 
 /// A hold of the whole queue: while it is in force nothing new starts. Running, frozen and paused
 /// jobs are untouched and the queue keeps its order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueueHold {
-    /// When it was set, in Unix milliseconds.
-    pub since_ms: u64,
+    /// When it was set, as a UTC timestamp.
+    #[serde(with = "crate::policy::unix_millis::utc_text")]
+    pub since: UnixMillis,
     /// Why, as the operator said; empty when no reason was given.
     pub reason: String,
+}
+
+// The same hold is exposed as UTC text in replies and as Unix milliseconds in saved state.
+pub(crate) mod saved_queue_hold {
+    use super::{Deserialize, QueueHold, Serialize, UnixMillis};
+    use serde::{Deserializer, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Saved<Reason> {
+        since_ms: UnixMillis,
+        reason: Reason,
+    }
+
+    #[expect(clippy::ref_option, reason = "Serde passes the field by reference")]
+    pub(crate) fn serialize<S: Serializer>(
+        hold: &Option<QueueHold>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        hold.as_ref()
+            .map(|hold| Saved {
+                since_ms: hold.since,
+                reason: &hold.reason,
+            })
+            .serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<QueueHold>, D::Error> {
+        Ok(
+            Option::<Saved<String>>::deserialize(deserializer)?.map(|hold| QueueHold {
+                since: hold.since_ms,
+                reason: hold.reason,
+            }),
+        )
+    }
 }
 
 /// A job admitted to run: what it holds on the host until it is finished.
@@ -336,7 +376,8 @@ struct Waiting {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StartConfirmation {
     waiting: Waiting,
-    deadline_ms: u64,
+    deadline_ms: UnixMillis,
+    // Keep the saved confirmation interval and recovery reports in whole seconds.
     secs: u32,
 }
 
@@ -423,8 +464,12 @@ struct Frozen {
     overload: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     load_pct: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    load_hold_since_ms: Option<u64>,
+    #[serde(
+        default,
+        rename = "load_hold_since_ms",
+        skip_serializing_if = "Option::is_none"
+    )]
+    load_hold_since: Option<UnixMillis>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     load_thaw_requested: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,18 +493,22 @@ pub struct Ledger {
     next_seq: u64,
     // An expired deadline stays until the entry leaves the queue, so it cannot renew.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    memory_holds: BTreeMap<JobId, u64>,
+    memory_holds: BTreeMap<JobId, UnixMillis>,
     #[serde(skip)]
-    reservation_now: u64,
+    reservation_now: UnixMillis,
     #[serde(skip)]
-    cpu_queue_since: BTreeMap<JobId, u64>,
+    cpu_queue_since: BTreeMap<JobId, UnixMillis>,
     // Host-local pool choice for the current ready head; rebuilt after restart.
     #[serde(skip)]
     cpu_reserved: Option<(JobId, bool)>,
     /// The hold of the whole queue, when this ledger is the queue (a pool keeps its own).
-    #[serde(default)]
+    #[serde(default, with = "saved_queue_hold")]
     queue_hold: Option<QueueHold>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "saved_queue_hold"
+    )]
     deploy_hold: Option<QueueHold>,
     /// Deploy drain limit, retained after expiration so queue status can explain the release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -476,32 +525,32 @@ pub struct Ledger {
     pub image_report: Option<crate::ImageReport>,
     /// The last runner device-write observation, not persisted.
     #[serde(skip)]
-    disk_writes: Option<(u64, crate::DiskWriteReading)>,
+    disk_writes: Option<(UnixMillis, crate::DiskWriteReading)>,
     /// Latest live pressure reported by this host's runner, not persisted.
     #[serde(skip)]
     pub cpu_pressure: Option<crate::CpuPressure>,
-    /// Last known per-CPU busy averages and their coordinator receipt time; not persisted.
+    /// Last known per-CPU busy averages with their Unix timestamp; not persisted.
     #[serde(skip)]
-    pub cpu_loads: Option<(u64, crate::CpuLoads)>,
+    pub cpu_loads: Option<(UnixMillis, crate::CpuLoads)>,
     #[serde(skip)]
     brake_holding: bool,
     #[serde(skip)]
     lent_brake_holding: bool,
     #[serde(skip)]
-    load_at_ms: u64,
+    load_at: UnixMillis,
     // None until observed; the flag marks an overbooked reservation.
     #[serde(default)]
-    pool_starts: std::collections::BTreeMap<JobId, (Option<u64>, bool)>,
+    pool_starts: BTreeMap<JobId, (Option<UnixMillis>, bool)>,
     // Manager grant time, independent of the receipt and preserved across reclaim.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pool_granted_at: BTreeMap<JobId, u64>,
+    pool_granted_at: BTreeMap<JobId, UnixMillis>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     start_confirm_deadlines: BTreeMap<JobId, StartConfirmation>,
     // Reclaim can reset placement confirmation without restarting the attempt.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    ramp_starts_before_reclaim: BTreeMap<JobId, u64>,
+    ramp_starts_before_reclaim: BTreeMap<JobId, UnixMillis>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    tests_reclaimed_at: BTreeMap<JobId, u64>,
+    tests_reclaimed_at: BTreeMap<JobId, UnixMillis>,
     // Legacy eligibility and order: only overbooked tests admissions and confirmed reclaims.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     load_freeze_order: std::collections::BTreeMap<JobId, u64>,
@@ -523,20 +572,28 @@ pub struct Ledger {
     load_profiles: std::collections::BTreeMap<JobId, LoadProfile>,
     #[serde(skip)]
     brake_seen: std::collections::BTreeSet<JobId>,
-    #[serde(default)]
-    brake_held_ms: u64,
+    #[serde(
+        default,
+        rename = "brake_held_ms",
+        with = "load_accounting::duration_millis"
+    )]
+    brake_held: Duration,
     #[serde(default)]
     brake_held_admissions: u64,
     #[serde(default)]
-    last_overbooked_ms: Option<u64>,
+    last_overbooked_ms: Option<UnixMillis>,
     #[serde(default)]
-    last_lent_overbooked_ms: Option<u64>,
+    last_lent_overbooked_ms: Option<UnixMillis>,
     #[serde(default)]
     overbooked_admissions: u64,
-    #[serde(default)]
-    overbooked_ms: u64,
+    #[serde(
+        default,
+        rename = "overbooked_ms",
+        with = "load_accounting::duration_millis"
+    )]
+    overbooked: Duration,
     #[serde(skip)]
-    overbooked_since_ms: Option<u64>,
+    overbooked_since: Option<UnixMillis>,
     /// The topology last reported by this host's runner.
     #[serde(default)]
     topology: Option<crate::CpuTopology>,
@@ -567,7 +624,7 @@ pub struct Ledger {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CpuProfileObservation {
     profile: Option<Vec<Option<u64>>>,
-    elapsed_secs: u64,
+    elapsed: Duration,
     live: u64,
 }
 
@@ -608,9 +665,9 @@ impl PoolMemory {
 #[derive(Debug, Clone, PartialEq)]
 struct LoadProfile {
     name: String,
-    started_ms: Option<u64>,
+    started_at: Option<UnixMillis>,
     buckets: Option<Vec<Option<u64>>>,
-    duration: Option<u32>,
+    duration: Option<Duration>,
     measured_millis: Option<u64>,
     recent_peak: Option<u64>,
     quiet_ramp_ended: bool,

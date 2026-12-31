@@ -229,7 +229,7 @@ pub(crate) async fn accept_iroh_runner(
     if hello.protocol_version != PROTOCOL_VERSION {
         connection.close(1u32.into(), b"unsupported protocol version");
         bail!(
-            "runner `{}` offered unsupported protocol version {}",
+            "runner `{}` offered unsupported protocol version {}; manager requires {PROTOCOL_VERSION}",
             hello.host,
             hello.protocol_version
         );

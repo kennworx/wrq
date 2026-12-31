@@ -1,5 +1,5 @@
 //! Restricted peer job intake, one-way receiver cutover, and data-only Compose validator (P6)
-//! implementing `docs/guest-job-sandbox.md`.
+//! implementing `mdbook/reference/guest-job-sandbox.md`.
 
 use serde::{
     de::{self, Deserializer, MapAccess, SeqAccess, Visitor},
@@ -33,7 +33,7 @@ pub enum PeerIntakeMode {
     /// Initial trusted-peer intake (P4/P5).
     #[default]
     Ordinary,
-    /// Post-cutover restricted guest intake (`docs/guest-job-sandbox.md`); never falls back.
+    /// Post-cutover restricted guest intake (`mdbook/reference/guest-job-sandbox.md`); never falls back.
     Restricted,
 }
 

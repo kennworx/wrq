@@ -2,7 +2,7 @@ fn running(id: &str, running_s: u64, cap_s: u64) -> wrq_manager::DrainJob {
     wrq_manager::DrainJob {
         id: id.into(),
         name: "gate".into(),
-        host: "pve".into(),
+        host: "host".into(),
         running_s,
         cap_s,
         left_s: cap_s.saturating_sub(running_s),
@@ -14,7 +14,7 @@ fn queue_status_prints_the_complete_head_reason_from_http() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
     let _config = http_config(&format!("http://{}", server.server_addr()));
     let reason = format!(
-        "#1 test on pve: needs 8; tests pool: actual room 4.3 of 16 {}; lent pool: target 10.2 CPUs - busy 6.9 CPUs - ramp 0.0 CPUs - staged borrowers 0.0 CPUs",
+        "#1 test on host: needs 8; tests pool: actual room 4.3 of 16 {}; lent pool: target 10.2 CPUs - busy 6.9 CPUs - ramp 0.0 CPUs - staged borrowers 0.0 CPUs",
         "long ramp detail ".repeat(30).trim_end(),
     );
     let body = serde_json::to_string(&wrq_manager::Response {
@@ -54,7 +54,7 @@ fn queue_status_prints_the_complete_head_reason_from_http() {
 #[test]
 fn queue_status_says_when_the_hosts_are_idle_and_what_they_wait_for() {
     let hold = wrq_core::QueueHold {
-        since_ms: 0,
+        since: wrq_core::UnixMillis::from_millis(0),
         reason: "deploying".into(),
     };
     let view = wrq_manager::DrainView {
@@ -62,28 +62,29 @@ fn queue_status_says_when_the_hosts_are_idle_and_what_they_wait_for() {
         idle_in_s: 2400,
     };
     assert_eq!(
-        queue_status_text(Some(&hold), &view, 190_000),
+        queue_status_text(Some(&hold), &view, UnixMillis::from_millis(190_000)),
         "queue held since 00:00:00 UTC (3m ago): deploying\n\
          2 running; the hosts are idle within 40m00s\n\
-         job-1 gate on pve: ran 5m00s of 45m00s, 40m00s left\n\
-         job-2 gate on pve: ran 55m00s of 1h00m, 5m00s left\n"
+         job-1 gate on host: ran 5m00s of 45m00s, 40m00s left\n\
+         job-2 gate on host: ran 55m00s of 1h00m, 5m00s left\n"
     );
     let untimed = wrq_manager::DrainView {
         jobs: vec![running("build", 300, 0)],
         idle_in_s: 0,
     };
-    assert_eq!(queue_status_text(None, &untimed, 0), "queue not held\n1 running; no finite idle bound\nbuild gate on pve: ran 5m00s, no time cap\n");
+    let epoch = UnixMillis::from_millis(0);
+    assert_eq!(queue_status_text(None, &untimed, epoch), "queue not held\n1 running; no finite idle bound\nbuild gate on host: ran 5m00s, no time cap\n");
     // Past its cap a job is about to be stopped; a free queue says so, and nothing running is safe.
     let late = wrq_manager::DrainView {
         jobs: vec![running("job-3", 90, 60)],
         idle_in_s: 0,
     };
     assert_eq!(
-        queue_status_text(None, &late, 0),
-        "queue not held\n1 running; the hosts are idle within 0s\njob-3 gate on pve: ran 1m30s of 1m00s, 0s left\n"
+        queue_status_text(None, &late, epoch),
+        "queue not held\n1 running; the hosts are idle within 0s\njob-3 gate on host: ran 1m30s of 1m00s, 0s left\n"
     );
     assert_eq!(
-        queue_status_text(None, &wrq_manager::DrainView::default(), 0),
+        queue_status_text(None, &wrq_manager::DrainView::default(), epoch),
         "queue not held\nnothing is running: a restart loses no job\n"
     );
 }
@@ -159,6 +160,7 @@ fn replayed(main: Option<&str>) -> (String, String) {
     )
 }
 
+// r[verify client.output-streams]
 #[test]
 fn replay_keeps_the_main_services_lines_on_their_own_streams_and_drops_the_sidecars() {
     let (out, err) = replayed(Some("job"));
@@ -166,6 +168,7 @@ fn replay_keeps_the_main_services_lines_on_their_own_streams_and_drops_the_sidec
     assert_eq!(err, "running 1 test\nwrq: note\nno newline\n");
 }
 
+// r[verify client.output-streams]
 #[test]
 fn replay_with_sidecars_prints_every_line_on_its_stream() {
     let (out, err) = replayed(None);

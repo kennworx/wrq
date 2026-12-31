@@ -251,15 +251,18 @@ impl PeerExecutorState {
         claim_timeout_secs: u64,
         now_ms: u64,
     ) -> Vec<String> {
-        let limit_ms = claim_timeout_secs.saturating_mul(1000);
+        let limit = std::time::Duration::from_secs(claim_timeout_secs)
+            .min(std::time::Duration::from_millis(u64::MAX));
+        let now = wrq_core::UnixMillis::from_millis(now_ms);
         let expired: Vec<String> = self
             .placeholders
             .values()
             .filter(|ph| {
                 ph.stage == StealPlaceholderStage::Claimed
-                    && ph
-                        .claimed_at_ms
-                        .is_some_and(|at| now_ms.saturating_sub(at) >= limit_ms)
+                    && ph.claimed_at_ms.is_some_and(|at| {
+                        now.saturating_duration_since(wrq_core::UnixMillis::from_millis(at))
+                            >= limit
+                    })
             })
             .map(|ph| ph.placeholder_id.clone())
             .collect();

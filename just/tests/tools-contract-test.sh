@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-doc=docs/tools-volume-isolation.md
+doc=mdbook/operating/tools-volume-isolation.md
 [[ -f $doc ]] || { echo "missing tools contract: $doc" >&2; exit 1; }
 mkdir -p tmp
 work=$(mktemp -d "$PWD/tmp/tools-contract-XXXXXX")

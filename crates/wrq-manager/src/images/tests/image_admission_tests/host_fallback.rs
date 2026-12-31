@@ -181,7 +181,7 @@ fn refresh_images_clears_legacy_direct_container_pins_and_progress() {
     // Hold the queue so tick runs refresh_images without needing a remote runner to start the job.
     pool.hold_queue(wrq_core::QueueHold {
         reason: "test".into(),
-        since_ms: 0,
+        since: wrq_core::UnixMillis::from_millis(0),
     });
     coordinator.state.jobs.get_mut(&id).unwrap().progress = Some(crate::Progress {
         waiting_for: Some("building image (1 s)".into()),

@@ -3,7 +3,7 @@ use crate::sample_store::{Sample, SampleStore, StoreError};
 use crate::usage_profile::{self, Attempt};
 use crate::Job;
 use serde_json::{json, Value};
-use wrq_core::AdmitByHistory;
+use wrq_core::{AdmitByHistory, UnixMillis};
 use wrq_runner::Phase;
 
 fn attempt(job: &Job, number: u64, end: u64) -> Option<Attempt> {
@@ -14,7 +14,7 @@ fn attempt(job: &Job, number: u64, end: u64) -> Option<Attempt> {
         .and_then(|a| a.started_at)
         .or_else(|| {
             (job.attempt_number == number)
-                .then(|| job.attempt.as_ref().map(|a| a.started_ms))
+                .then(|| job.attempt.as_ref().map(crate::AttemptStatus::started_at))
                 .flatten()
         })?;
     let cpus = job
@@ -28,7 +28,7 @@ fn attempt(job: &Job, number: u64, end: u64) -> Option<Attempt> {
     Some(Attempt {
         job: job.id.clone(),
         attempt: number,
-        start_ms: i64::try_from(start).ok()?,
+        start_ms: i64::try_from(start.as_millis()).ok()?,
         end_ms: i64::try_from(end).ok()?,
         declared_cpus: f64::from(cpus),
     })
@@ -72,9 +72,11 @@ pub(crate) fn query<'a, S: SampleStore>(
         }
     }
     let elapsed = if job.phase == Phase::Running {
-        job.attempt
-            .as_ref()
-            .map(|a| now.saturating_sub(a.started_ms) / 1000)
+        job.attempt.as_ref().map(|a| {
+            UnixMillis::from_millis(now)
+                .saturating_duration_since(a.started_at())
+                .as_secs()
+        })
     } else {
         None
     };

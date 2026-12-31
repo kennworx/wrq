@@ -12,6 +12,6 @@ The earlier two-handle configuration also passed after resuming. The generated c
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-forge-claim-quint` | passes | 1336320 | 47480324 | 35 | 8 s | `96cf8a7ad18f` |
+| `model-forge-claim-quint` | passes | 1336320 | 47480324 | 35 | 8 s | `f6ffb17254f0` |
 
-<!-- models-results sha256: 2cc9b6979413119c25567475e27850ecff4caed63492775c3515225063e5a55f d8354739e1d21e6439823d63e5fb79dd788c7d28e397324ae9823622a89480ac 96cf8a7ad18fa72fbe3f97750a7aefbf5cfccd899d7401273a04f6b05515c8f4 -->
+<!-- models-results sha256: a54fda7679231e5669e198a06a703c9ed8f7aa9f60ecd2d0776da7b193039a6f bee5aabba0aadf7383b346bd16bc41c07ec143d2c78a8b5f97fb0c7acf8a6ca2 f6ffb17254f0ed9a3d283eba5f98807d0d45fb3832d94c3aaa93f22d14ac66eb -->

@@ -29,7 +29,7 @@ fn submit(
         identity: model.map(|m| m.identity.clone()),
         size: model.and_then(|m| m.size.map(|size| format!("{size:?}").to_lowercase())),
         x_wrq_lease: submission.lease.clone(),
-        x_wrq_lease_window_ms: submission.lease_window_ms.map(|ms| ms.to_string()),
+        x_wrq_lease_window: submission.lease_window_ms.map(|ms| format!("{ms}ms")),
         x_wrq_rerun_on_loss: submission.rerun_on_loss.then(|| "true".into()),
         x_wrq_critical: submission.critical.then(|| "true".into()),
         x_wrq_no_cache: submission.no_cache.then(|| "true".into()),
@@ -104,6 +104,7 @@ fn model_submit_tla_and_quint_match_exec() {
     }
 }
 
+// r[verify api.submit-retry]
 #[test]
 fn model_submit_idempotence_and_worktree_scope() {
     let fixture = model_fixture();
@@ -138,6 +139,7 @@ fn model_submit_lease_header() {
     fixture.call(renewal).unwrap();
 }
 
+// r[verify api.submit-body]
 #[test]
 fn model_submit_limits_and_media() {
     let fixture = Fixture::new();
@@ -154,6 +156,7 @@ fn model_submit_limits_and_media() {
     assert_eq!(fixture.raw("POST", "/api/v1/client/submit").0, 415);
 }
 
+// r[verify api.submit-model]
 #[test]
 fn container_submit_without_model_metadata_is_unchanged() {
     let fixture = Fixture::new();

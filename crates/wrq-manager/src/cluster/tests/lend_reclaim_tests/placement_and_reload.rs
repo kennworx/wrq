@@ -26,7 +26,7 @@ fn published_pool_membership_is_invalid_between_container_updates() {
     let (mut c, _) = lent(dir.path(), false);
     let now = crate::service::now();
     c.state.ledger.cpu_loads = Some((
-        now,
+        wrq_core::UnixMillis::from_millis(now),
         [0, 1, 8, 9, 10, 11]
             .map(|id| (id, [if id < 2 { 5.0 } else { 95.0 }; 2]))
             .into(),
@@ -70,7 +70,7 @@ fn staged_borrower_settles_using_tests_load_without_container_pressure() {
     let (mut c, _) = lent(dir.path(), false);
     stage(&mut c);
     c.state.ledger.cpu_loads = Some((
-        5_000,
+        wrq_core::UnixMillis::from_millis(5_000),
         [0, 1, 8, 9, 10, 11]
             .map(|id| (id, [if id < 2 { 95.0 } else { 5.0 }; 2]))
             .into(),

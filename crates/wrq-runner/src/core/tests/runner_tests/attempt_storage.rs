@@ -31,6 +31,43 @@ fn saving_attempt_state_coalesces_small_json_writes() {
 }
 
 #[test]
+fn poll_snapshot_uses_only_the_matching_start_identity() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner =
+        crate::Runner::open(root.path().to_owned(), crate::RunnerConfig::default()).unwrap();
+    let mut attempt = crate::retention_tests::attempt();
+    attempt.started_ms = 0;
+    runner.save_attempt(&attempt).unwrap();
+    runner.sampled.poll_inventory.lock().unwrap().insert(
+        attempt.id.clone(),
+        crate::runner::PollInventory {
+            started: attempt.started_at(),
+            observed: std::time::Instant::now(),
+            ids: vec!["same-start".into()],
+        },
+    );
+    assert_eq!(
+        runner
+            .poll_snapshot(&attempt.id)
+            .unwrap()
+            .usage
+            .running_container_ids,
+        Some(vec!["same-start".into()])
+    );
+
+    attempt.started_ms = 1;
+    runner.save_attempt(&attempt).unwrap();
+    assert_eq!(
+        runner
+            .poll_snapshot(&attempt.id)
+            .unwrap()
+            .usage
+            .running_container_ids,
+        None
+    );
+}
+
+#[test]
 fn saving_attempt_state_reports_buffered_write_failure() {
     use std::io::{self, Write};
 

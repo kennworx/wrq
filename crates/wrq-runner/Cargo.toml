@@ -21,7 +21,7 @@ wrq-core = { path = "../wrq-core" }
 serde = { workspace = true }
 serde_derive = { version = "1", features = ["deserialize_in_place"] }
 serde_json = "1"
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
 serde_norway = "0.9.42"
 thiserror = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["std"] }

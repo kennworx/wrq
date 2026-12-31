@@ -1,5 +1,5 @@
 //! The core of wrq: the job model and the ledger. Pure code over state values, with no Docker, so
-//! its rules are testable without containers (see `DESIGN.md`, sections 2 and 4).
+//! its rules are testable without containers (book: `using/jobs.md` and `operating/scheduling.md`).
 
 mod checking;
 mod cluster;
@@ -346,7 +346,9 @@ pub use cpu_topology::{
 };
 pub use disk_guard::{DiskPolicy, DiskSpace, DiskWriteReading, StateVolumeSize, StorageMount};
 pub use history_policy::HistoryPolicy;
-pub use host_config::{default_image_count_warn, default_image_inspect_batch, BuildQuota};
+pub use host_config::{
+    default_image_count_warn, default_image_inspect_batch, stored_host_config, BuildQuota,
+};
 pub use host_config::{
     validate_update, AdmitByHistory, AdmitByLoad, ConfigError, CpuId, CpuPercentile, CpuPolicy,
     CriticalPolicy, ForgeConfig, ForgejoConfig, ForgejoScope, GiteaConfig, GithubAuth,
@@ -376,13 +378,17 @@ pub use placement::{
     PlacementSnapshot, PlacementStrategy,
 };
 pub use planner::{plan, MachineState, PlacementTarget, Plan, PlanAction, RunningJob, WaitingJob};
+pub use policy::{
+    duration_text,
+    unix_millis::{format_utc_millis, optional_utc_text, utc_millis, utc_text, UnixMillis},
+};
 pub use pool::{
     Outlook, PlacementLeasePolicy, Pool, PoolAdmission, PoolError, PoolForgeSource, PoolHost,
     PoolJob, PoolJobSource, PoolWaitingView, RetiredPlacement,
 };
 pub use pool_accept::{matches_glob, PoolAccept};
 pub use pool_load::{CpuLoads, PoolLoad};
-pub use protocol::{accepts, accepts_from, INTAKE_REPLY_SECS, OLDEST_SERVED, PROTOCOL_VERSION};
+pub use protocol::{accepts, accepts_from, INTAKE_REPLY_SECS, PROTOCOL_VERSION};
 pub use start_estimate::{
     estimate_start, render_start_estimate, EstimateHolder, EstimateInput, EstimateTiming,
     StartEstimate,

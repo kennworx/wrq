@@ -1,7 +1,7 @@
 ## Why
 
 Issue #234 (a follow-up of #211): a sweep or cleanup must never remove an object that does not carry its
-own owner's label. The owner treats the removal of a ruex object, or any other tenant's, on the shared
+own owner's label. The owner treats the removal of another tenant's object on the shared
 Docker host as an incident. #211 bounded the sweep; the audit on the issue found the job cleanup listing by
 `wrq.host` and `wrq.job` alone (no runner id), the container lookups of a running job doing the same, and
 several scripts removing by a listing filter or a name without looking at the object's own labels.

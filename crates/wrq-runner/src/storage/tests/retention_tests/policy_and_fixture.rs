@@ -131,76 +131,119 @@ fn the_new_fields_round_trip() {
     assert_eq!(restored.main_container_name, original.main_container_name);
 }
 
+// r[verify storage.log-expiry]
 #[test]
 fn only_old_cleaned_finished_attempts_are_eligible() {
     use crate::{retention::evict, Phase};
+    let eligible = |attempt: &crate::Attempt, now, age| {
+        evict(
+            attempt,
+            wrq_core::UnixMillis::from_millis(now),
+            std::time::Duration::from_millis(age),
+        )
+    };
     let mut a = attempt();
-    assert!(!evict(&a, 1000, 100));
+    assert!(!eligible(&a, 1000, 100));
     a.phase = Phase::Ended;
     a.ended_ms = Some(900);
-    assert!(!evict(&a, 1000, 100));
+    assert!(!eligible(&a, 1000, 100));
     a.cleaned = true;
     a.built_images.push("sha256:pending".into());
-    assert!(!evict(&a, 1000, 100));
+    assert!(!eligible(&a, 1000, 100));
     a.built_images.clear();
-    assert!(evict(&a, 1000, 100));
-    assert!(!evict(&a, 1000, 101));
-    assert!(!evict(&a, 899, 0));
+    assert!(eligible(&a, 1000, 100));
+    assert!(!eligible(&a, 1000, 101));
+    assert!(!eligible(&a, 899, 0));
     a.ended_ms = None;
-    assert!(!evict(&a, 1000, 100));
+    assert!(!eligible(&a, 1000, 100));
 }
 
+// r[verify jobs.orphan-grace]
 #[test]
 fn orphan_grace_active_and_persistent_exclusions() {
+    let ms = wrq_core::UnixMillis::from_millis;
+    let grace = std::time::Duration::from_millis(100);
     let labels = serde_json::json!({"wrq.job":"j", "wrq.created":"100"});
     assert!(orphan(
         Some(&labels),
         &BTreeSet::new(),
         &BTreeMap::new(),
-        200,
-        100
+        ms(200),
+        grace
     ));
     assert!(!orphan(
         Some(&labels),
         &BTreeSet::new(),
         &BTreeMap::new(),
-        199,
-        100
+        ms(199),
+        grace
     ));
     assert!(!orphan(
         Some(&labels),
         &BTreeSet::from(["j"]),
         &BTreeMap::new(),
-        200,
-        100
+        ms(200),
+        grace
     ));
-    assert!(!orphan(None, &BTreeSet::new(), &BTreeMap::new(), 200, 100));
+    assert!(!orphan(
+        None,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        ms(200),
+        grace
+    ));
     // An ended job's grace counts from its end when that is later than the object's creation.
-    let ended = BTreeMap::from([("j", 150)]);
-    assert!(!orphan(Some(&labels), &BTreeSet::new(), &ended, 249, 100));
-    assert!(orphan(Some(&labels), &BTreeSet::new(), &ended, 250, 100));
-    let before = BTreeMap::from([("j", 50)]);
-    assert!(orphan(Some(&labels), &BTreeSet::new(), &before, 200, 100));
+    let ended = BTreeMap::from([("j", ms(150))]);
+    assert!(!orphan(
+        Some(&labels),
+        &BTreeSet::new(),
+        &ended,
+        ms(249),
+        grace
+    ));
+    assert!(orphan(
+        Some(&labels),
+        &BTreeSet::new(),
+        &ended,
+        ms(250),
+        grace
+    ));
+    // Unlike attempt eviction, orphan age saturates to zero for a future creation time.
+    assert!(orphan(
+        Some(&labels),
+        &BTreeSet::new(),
+        &ended,
+        ms(99),
+        std::time::Duration::ZERO
+    ));
+    let before = BTreeMap::from([("j", ms(50))]);
+    assert!(orphan(
+        Some(&labels),
+        &BTreeSet::new(),
+        &before,
+        ms(200),
+        grace
+    ));
     assert!(!orphan(
         Some(&serde_json::json!({})),
         &BTreeSet::new(),
         &BTreeMap::new(),
-        200,
-        100
+        ms(200),
+        grace
     ));
     assert!(!orphan(
         Some(&serde_json::json!({"wrq.job":"j"})),
         &BTreeSet::new(),
         &BTreeMap::new(),
-        200,
-        100
+        ms(200),
+        grace
     ));
     assert!(!orphan(
         Some(&serde_json::json!({"wrq.persistent":"true"})),
         &BTreeSet::new(),
         &BTreeMap::new(),
-        200,
-        100
+        ms(200),
+        grace
     ));
 }
 
@@ -457,7 +500,7 @@ fn image_labels(runner: Option<&str>, host: &str, job: &str) -> Value {
     labels
 }
 
-/// The resources of two runners that share the host name `pve`, all old enough to be orphans.
+/// The resources of two runners that share the host name `host1`, all old enough to be orphans.
 fn two_runners() -> Vec<Object> {
     let mut objects = Vec::new();
     for (runner, suffix) in [(ME, "mine"), (OTHER, "theirs")] {
@@ -470,7 +513,7 @@ fn two_runners() -> Vec<Object> {
             objects.push(Object {
                 kind,
                 id,
-                labels: labels(Some(runner), "pve", suffix),
+                labels: labels(Some(runner), "host1", suffix),
             });
         }
     }
@@ -483,7 +526,7 @@ fn runner_of(root: &tempfile::TempDir, instance: &str) -> Runner {
         builds: crate::Builds::new(root.path(), instance, 512),
         root: root.path().into(),
         config: RunnerConfig {
-            host: "pve".into(),
+            host: "host1".into(),
             ..RunnerConfig::default()
         },
         instance: instance.into(),

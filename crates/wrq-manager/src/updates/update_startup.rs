@@ -95,7 +95,14 @@ pub(crate) fn open_at(
     claimed: Option<Claim>,
     working: Option<&Path>,
 ) -> Result<Startup> {
-    let (lock, listener, path) = claimed.map_or_else(|| service::claim(root), Ok)?;
+    let (lock, listener, path) = match claimed {
+        Some(preflighted) => preflighted,
+        None => {
+            let claim = service::claim(root)?;
+            service::check_coordinator_storage(root, working)?;
+            claim
+        }
+    };
     let apply = if working.is_some() {
         // The launcher has already settled unrelated intents. Do not write through a
         // recovery connection to the original while its outside-write fence is active.
@@ -161,7 +168,7 @@ impl ImageRecording {
         now: Instant,
     ) -> Self {
         match task {
-            Ok(task) => Self::Recording(task, progress, now + SWITCH_WAIT),
+            Ok(task) => Self::Recording(task, progress, now),
             Err(error) => {
                 crate::Startup::report_image_recording(
                     root,
@@ -228,7 +235,9 @@ impl ImageRecording {
                     crate::Startup::report_image_recording(root, status);
                 }
             }
-            Self::Recording(_, _, deadline) if switching && now >= *deadline => {
+            Self::Recording(_, _, started)
+                if switching && now.saturating_duration_since(*started) >= SWITCH_WAIT =>
+            {
                 // Bound the wait for a switch, not the duration of recording.
                 *self = Self::SwitchWaitExpired;
                 crate::Startup::report_image_recording(

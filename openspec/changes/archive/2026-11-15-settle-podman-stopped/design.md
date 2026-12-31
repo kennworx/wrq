@@ -15,4 +15,4 @@ Use the three partial inspect states recorded in #44 comment 65322, supplying a 
 synthetic start time and the normal inspect envelope. Add a synthetic created response and
 invalid/incomplete stopped cases. Assert passed, failed, OOM and timeout outcomes and unchanged
 stop-reason precedence. Run a failing regression first, then targeted nextest, clippy, gate and
-format. No pve access; #44 owns that verification after this merges.
+format. No access to the CI host; #44 owns that verification after this merges.

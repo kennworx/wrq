@@ -2,7 +2,7 @@
 
 - **Pure code over text.** The parser takes the file's text, the compose reader takes a function that
   reads a file, and the generator takes the CPU ids. Nothing touches the disk or Docker, so unit tests
-  run on ruex's real `docker.compose/ci.yml` and `db.yml` (kept as fixtures).
+  run on the external project's `docker.compose/ci.yml` and `db.yml` (kept as fixtures).
 - **One job file shape.** `[jobs.<name>]` tables, so the file can grow other top-level tables. The job's
   `cpus` and `memory` are those of its own service; each other service it starts is a sidecar with its
   own `[jobs.<name>.sidecars.<service>]`. The job's demand on the ledger is the sum. A service the job
@@ -12,7 +12,7 @@
   sidecars the next ones by name. Each service gets `cpuset`, `cpus` and `mem_limit` (bytes).
 - **The services limited are those started.** The job's service and what it needs, as Compose's own model
   adds it: `depends_on`, and the services named in `links`, `volumes_from` and a `service:` value of
-  `network_mode`, `ipc` or `pid`. `extends` is followed within the file and into other files. ruex's `job`
+  `network_mode`, `ipc` or `pid`. `extends` is followed within the file and into other files. The fixture's `job`
   alone is one service; `job-pg` starts `db` too, and `job-dtest` (privileged) extends `job-pg`.
 - **A sidecar is never the job's own service**, refused when the file is read and again when the override is made.
 - **Command.** The job's `command` has the arguments after `--` appended. Arguments with no command to
@@ -37,5 +37,5 @@
 
 ## Not here
 
-The runner (project name, env for compose interpolation such as ci.yml's `${RUEX_CI_CPUS:?}`, creating
+The runner (project name, env for compose interpolation such as ci.yml's `${DEMO_CI_CPUS:?}`, creating
 the declared volumes, copying outputs), the CLI wiring of `-f` and `--`, and the TLA and Quint kinds.

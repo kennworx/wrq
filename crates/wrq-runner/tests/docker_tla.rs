@@ -14,6 +14,7 @@ use wrq_runner::{expand_tla, Outcome, Phase, RunRequest, Runner, RunnerConfig};
 #[path = "support/supervisor.rs"]
 mod supervisor;
 
+// r[verify jobs.model-time-cap]
 #[test]
 #[expect(
     clippy::too_many_lines,

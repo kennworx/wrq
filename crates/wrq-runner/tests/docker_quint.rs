@@ -20,6 +20,7 @@ mod scratch;
 #[path = "support/supervisor.rs"]
 mod supervisor;
 
+// r[verify jobs.resume-state]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -162,6 +163,8 @@ fn records(attempt: &wrq_runner::Attempt) -> Vec<wrq_runner::LevelRecord> {
 /// with states appear while it runs, the pause carries the probe, and a resume continues the
 /// series. The job runs the supervisor the runner installs, as on a host, on the fake
 /// Docker's Quint image, whose engine runs on and checkpoints with `TLX_CHECKPOINT_SECS` set.
+// r[verify jobs.model-progress]
+// r[verify jobs.model-time-cap]
 #[test]
 fn docker_quint_slow_model_records_rows_pauses_with_a_probe_and_resumes_its_series() {
     quint_rows_pause_and_resume(false);

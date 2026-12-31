@@ -12,7 +12,7 @@ async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_r
     let root = tmp.path().join("root");
     std::fs::create_dir_all(&root).unwrap();
 
-    let host_tpl = HostConfig::parse(
+    let mut host_tpl = HostConfig::parse(
         "[cpus]\ntla = [0]\ngeneral = [1]\n[memory]\ntotal = \"4GiB\"\nreserve = \"1GiB\"\n",
     )
     .unwrap();
@@ -37,6 +37,9 @@ async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_r
     .unwrap();
 
     // Enroll elastic host `vm-drain` into both pool and enrolled_hosts.
+    host_tpl.admit_by_load.start_confirm_secs = 0;
+    host_tpl.admit_by_load.reserve_after_secs = 47;
+    host_tpl.admit_by_load.warmup_secs = 23;
     let ep_id = SecretKey::generate().public();
     let elastic_pool_host = PoolHost {
         name: "vm-drain".into(),
@@ -171,12 +174,12 @@ async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_r
             "tree": root,
             "phase": phase,
             "outcome": null,
-            "submitted_ms": 1,
+            "submitted_at":"1970-01-01T00:00:00.001Z",
             "cpu_ids": [],
             "attempt": null,
             "fault": null,
             "host": "vm-drain",
-            "lease_until": 0
+            "lease_until":"1970-01-01T00:00:00.000Z"
         }))
         .unwrap()
     };
@@ -254,7 +257,7 @@ async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_r
         serde_json::from_value(serde_json::json!({
             "grant": {
                 "instance": "inst-1",
-                "deadline_ms": 500
+                "deadline": "1970-01-01T00:00:00.500Z"
             },
             "renew_at": 250
         }))
@@ -303,8 +306,28 @@ async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_r
     assert!(coord.start_drain_host(Some(&hub), "vm-drain").is_err());
     assert!(coord.cancel_drain_host(Some(&hub), "vm-drain").is_err());
 
-    // Restart coordinator: Removable phase and pool.draining survive restart!
+    // Restart with a contact policy read from typed numeric columns.
     drop(coord);
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    let silent_after: i64 = db
+        .query_row(
+            "SELECT value__host_config__contact__silent_after_secs
+             FROM ledger_state__value__enrolled_hosts__hosts WHERE item_key='vm-drain'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(silent_after, 30);
+    db.execute(
+        "UPDATE ledger_state__value__enrolled_hosts__hosts
+         SET value__host_config__contact__silent_after_secs=17,
+             value__host_config__contact__down_after_secs=55,
+             value__host_config__contact__lost_grace_secs=83
+         WHERE item_key='vm-drain'",
+        [],
+    )
+    .unwrap();
+    drop(db);
     let reopen = SqliteStore::open(&db_path).unwrap();
     let mut restarted = Manager::open_pool(
         reopen,
@@ -316,6 +339,17 @@ async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_r
     assert_eq!(
         restarted.state.enrolled_hosts.hosts["vm-drain"].effective_phase(),
         ElasticHostPhase::Removable
+    );
+    let restored = &restarted.state.enrolled_hosts.hosts["vm-drain"].host_config;
+    assert_eq!(restored.admit_by_load, host_tpl.admit_by_load);
+    let contact = &restored.contact;
+    assert_eq!(
+        (
+            contact.silent_after.as_secs(),
+            contact.down_after.as_secs(),
+            contact.lost_grace.as_secs()
+        ),
+        (17, 55, 83)
     );
     assert!(restarted
         .state
@@ -474,17 +508,11 @@ async fn elastic_host_drain_blocks_placements_and_refuses_removable_while_work_r
         .enrolled_hosts
         .mark_removable("vm-spot-serving")
         .is_err());
-    let legacy: EnrolledHost = serde_json::from_value(serde_json::json!({
-        "host": "vm-legacy",
-        "group": "gcp-small",
-        "endpoint_id": SecretKey::generate().public().to_string(),
-        "platform": "linux/amd64",
-        "kinds": ["Container"],
-        "host_config": restarted.state.enrolled_hosts.hosts["vm-spot-serving"].host_config,
-        "enrolled_at_secs": 1,
-        "departed": true
-    }))
-    .unwrap();
+    let mut legacy =
+        serde_json::to_value(&restarted.state.enrolled_hosts.hosts["vm-spot-serving"]).unwrap();
+    legacy.as_object_mut().unwrap().remove("phase");
+    legacy["departed"] = true.into();
+    let legacy: EnrolledHost = serde_json::from_value(legacy).unwrap();
     assert_eq!(legacy.effective_phase(), ElasticHostPhase::Departed);
 
     // EnrollmentAuthority::set_phase refuses to un-depart an already departed host.

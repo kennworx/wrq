@@ -1,3 +1,4 @@
+// r[verify cluster.placement-readiness]
 #[test]
 fn placement_lease_start_refuses_without_a_ready_enforcer() {
     let fake = wrq_runner::MockEngine::install();
@@ -14,7 +15,7 @@ fn placement_lease_start_refuses_without_a_ready_enforcer() {
         serde_json::json!({
             "expected_host": runner.config().host,
             "placement_prepare_instance": runner.instance(),
-            "placement_prepare_until_ms": crate::service::now() + 60_000
+            "placement_prepare_until": wire_time(crate::service::now() + 60_000)
         }),
     );
     assert_eq!(fake.calls(), calls);
@@ -99,7 +100,7 @@ fn placement_history_stays_readable_after_expiry_without_a_live_report() {
     attempt.cleaned = true;
     let mut snapshot = serde_json::to_value(attempt).unwrap();
     snapshot["log"] = serde_json::json!([
-        {"sequence":1,"newline":true,"timestamp_ms":1,"stream":"Stdout","service":"job","text":"retained"}
+        {"sequence":1,"newline":true,"timestamp":"1970-01-01T00:00:00.001Z","stream":"Stdout","service":"job","text":"retained"}
     ]);
     crate::pool_service::cache(
         root.path(),
@@ -119,7 +120,7 @@ fn placement_history_stays_readable_after_expiry_without_a_live_report() {
     assert_eq!(call("runner-logs", true)["logs"][0]["text"], "retained");
     let reply = call("runner-recover", true);
     assert_eq!(reply["attempt"]["log"][0]["text"], "retained");
-    assert!(reply["placement_deadline_ms"].is_null());
+    assert!(reply["placement_deadline"].is_null());
     assert!(call("runner-poll", true)["error"]
         .as_str()
         .unwrap()
@@ -146,7 +147,7 @@ fn placement_cleanup_proves_absence_without_an_expired_report() {
             "runner-recover",
             serde_json::json!({
                 "expected_host": runner.config().host,
-                "placement_cleanup": {"instance": runner.instance(), "deadline_ms": deadline}
+                "placement_cleanup": {"instance": runner.instance(), "deadline": wire_time(deadline)}
             }),
         )
     };
@@ -166,7 +167,7 @@ fn placement_cleanup_proves_absence_without_an_expired_report() {
     fs::write(&record, lease.to_string()).unwrap();
     let reply = call(1);
     assert_eq!(reply["placement_cleaned"], true, "{reply}");
-    assert!(reply["attempt"].is_null() && reply["placement_deadline_ms"].is_null());
+    assert!(reply["attempt"].is_null() && reply["placement_deadline"].is_null());
 }
 
 #[test]
@@ -174,6 +175,7 @@ fn placement_lease_ready_enforcer_accepts_start_and_renewal() {
     placement_start_and_renewal(false, false);
 }
 
+// r[verify cluster.placement-successor-runner]
 #[test]
 fn placement_lease_ready_enforcer_accepts_fenced_successor() {
     placement_start_and_renewal(true, false);

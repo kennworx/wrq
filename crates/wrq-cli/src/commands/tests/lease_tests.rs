@@ -64,6 +64,7 @@ fn dropping_guard_stops_renewal() {
     thread.join().unwrap();
 }
 
+// r[verify client.foreground-lease]
 #[test]
 fn renewal_repeats_and_stops_on_completion() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();

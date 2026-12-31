@@ -9,7 +9,7 @@ fn status_shape_and_document_match_the_contract() {
     let status = Status {
         recovering: Some(2),
         queue_hold: Some(QueueHold {
-            since_ms: 5,
+            since: "1970-01-01T00:00:00.005Z".into(),
             reason: "deploying".into(),
         }),
         version: "1".into(),
@@ -21,7 +21,7 @@ fn status_shape_and_document_match_the_contract() {
     };
     assert_eq!(
         serde_json::to_value(status).unwrap(),
-        serde_json::json!({"recovering":2,"queue_hold":{"since_ms":5,"reason":"deploying"},"version":"1","usage":null,"startup_fallback":"falling back to 1.0.0"})
+        serde_json::json!({"recovering":2,"queue_hold":{"since":"1970-01-01T00:00:00.005Z","reason":"deploying"},"version":"1","usage":null,"startup_fallback":"falling back to 1.0.0"})
     );
     let doc = wrq::document();
     assert_eq!(

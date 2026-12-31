@@ -97,6 +97,7 @@ fn prepared_readiness_is_reprobed_after_a_held_pool_cutover() {
     assert_eq!(coordinator.state.jobs["job-1"].phase, Phase::Queued);
 }
 
+// r[verify jobs.queue-hold]
 #[test]
 fn a_held_pool_queue_starts_nothing_until_released() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -126,7 +127,7 @@ fn a_held_pool_queue_starts_nothing_until_released() {
     crate::pool_service::tick(&mut restarted, &remotes, &mut tasks, 13).unwrap();
     assert_eq!(restarted.state.jobs["job-1"].phase, Phase::Queued);
     let status = restarted.handle(&Request::new("ls"), 14).unwrap();
-    assert_eq!(status.queue_hold.map(|hold| hold.since_ms), Some(10));
+    assert_eq!(status.queue_hold.map(|hold| hold.since.as_millis()), Some(10));
     restarted
         .handle(&Request::new("queue-release"), 15)
         .unwrap();

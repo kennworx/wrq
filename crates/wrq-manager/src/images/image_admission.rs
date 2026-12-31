@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use std::{collections::BTreeMap, fs, sync::Arc, thread::JoinHandle, time::Duration};
-use wrq_core::{JobFile, JobId};
+use wrq_core::{JobFile, JobId, UnixMillis};
 use wrq_runner::{BuildFailure, BuildProgress, BuildReadiness, PreparedImages, Runner};
 
 use crate::{
@@ -8,7 +8,9 @@ use crate::{
     Job, Manager, Store,
 };
 
+// The runner reply and existing probe callers carry retention ages in whole seconds.
 pub(crate) type Probe = (Check, Batches, Option<u64>);
+type CompletedProbe = (Check, Batches, Option<Duration>);
 
 #[cfg(test)]
 #[path = "tests/image_admission_tests.rs"]
@@ -131,7 +133,7 @@ fn readiness(runner: &Runner, job: &str, mut images: PreparedImages) -> Result<C
 pub(crate) struct Checks {
     probes: BTreeMap<String, JoinHandle<Result<Probe>>>,
     probe_hosts: BTreeMap<String, String>,
-    publishing: BTreeMap<String, (Probe, usize)>,
+    publishing: BTreeMap<String, (CompletedProbe, usize)>,
     ready: BTreeMap<(String, Option<String>), PreparedImages>,
     inputs: BTreeMap<String, std::path::PathBuf>,
     waiting: BTreeMap<String, Vec<String>>,
@@ -603,13 +605,13 @@ pub(crate) fn refresh<S: Store>(
         // Leave the completed probes and previous protection intact for the next tick.
         return Ok(());
     };
-    refresh_probes(coordinator, retry, now, &mut keys)
+    refresh_probes(coordinator, retry, UnixMillis::from_millis(now), &mut keys)
 }
 
 fn refresh_probes<S: Store>(
     coordinator: &mut Manager<S>,
     retry: impl Fn(Option<&str>, &Job, PreparedImages, Cursors) -> JoinHandle<Result<Probe>>,
-    now: u64,
+    now: UnixMillis,
     keys: &mut Option<std::collections::BTreeSet<String>>,
 ) -> Result<()> {
     let checks = &mut coordinator.image_checks;
@@ -646,7 +648,8 @@ fn refresh_probes<S: Store>(
                     .remove(&id)
                     .context("missing image probe")?
                     .join()
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("image check panicked"))),
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("image check panicked")))
+                    .map(|(check, batches, age)| (check, batches, age.map(Duration::from_secs))),
                 None,
             )
         };
@@ -655,7 +658,7 @@ fn refresh_probes<S: Store>(
             .as_deref()
             .filter(|host| fresh && probe_answered(host, &result))
         {
-            coordinator.host_answered(host, now);
+            coordinator.host_answered(host, now.as_millis());
         }
         let Some(job) = coordinator
             .state
@@ -672,7 +675,7 @@ fn refresh_probes<S: Store>(
         forget_build_wait(job);
         let mut feed = BuildLog::read(&coordinator.root, &id).unwrap_or_default();
         if matches!(result, Ok(Check::Failed(_))) {
-            feed.retention_age_secs = age;
+            feed.retention_age_secs = age.as_ref().map(Duration::as_secs);
         }
         let cap = pending_cap.unwrap_or_else(|| {
             coordinator
@@ -764,7 +767,7 @@ pub(crate) fn cursors(root: &std::path::Path, job: &Job) -> Cursors {
         .resume_cursors()
 }
 
-fn probe_answered(host: &str, result: &Result<Probe>) -> bool {
+fn probe_answered(host: &str, result: &Result<CompletedProbe>) -> bool {
     match result {
         Ok((check, _, _)) => !matches!(check, Check::Miss(_)),
         Err(error) => crate::pool_contact::fault_replied(host, error),
@@ -835,7 +838,7 @@ fn reason(progress: &BuildProgress) -> String {
         return RESERVED_BUILD_WAIT.into();
     }
     let age = elapsed(progress.elapsed);
-    if progress.idle.as_secs() >= 60 {
+    if progress.idle >= Duration::from_secs(60) {
         format!(
             "building image ({age}, no output for {})",
             elapsed(progress.idle)
@@ -845,7 +848,12 @@ fn reason(progress: &BuildProgress) -> String {
     }
 }
 
-fn save_tail(root: &std::path::Path, job: &Job, tail: Vec<String>, age: Option<u64>) -> Result<()> {
+fn save_tail(
+    root: &std::path::Path,
+    job: &Job,
+    tail: Vec<String>,
+    age: Option<Duration>,
+) -> Result<()> {
     let dir = root.join("attempts/image-builds");
     fs::create_dir_all(&dir)?;
     let log: Vec<_> = (1..)
@@ -859,10 +867,11 @@ fn save_tail(root: &std::path::Path, job: &Job, tail: Vec<String>, age: Option<u
             stream: wrq_runner::Stream::Stdout,
         })
         .collect();
+    let retention_age_secs = age.as_ref().map(Duration::as_secs);
     fs::write(
         dir.join(format!("{}.job-tail-new", job.id)),
         serde_json::to_vec(
-            &serde_json::json!({"phase":"Ended", "log":log, "retention_age_secs":age}),
+            &serde_json::json!({"phase":"Ended", "log":log, "retention_age_secs":retention_age_secs}),
         )?,
     )?;
     Ok(fs::rename(

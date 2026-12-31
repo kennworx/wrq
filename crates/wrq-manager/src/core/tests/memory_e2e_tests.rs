@@ -139,7 +139,7 @@ fn seed(root: &std::path::Path, config: &wrq_core::HostConfig, ended: usize) -> 
     let log: Vec<_> = (1..=number(LOG_LINES, 100))
         .map(|sequence| {
             serde_json::json!({
-                "sequence": sequence, "newline": true, "timestamp_ms": sequence, "service": "job",
+                "sequence": sequence, "newline": true, "timestamp": wrq_core::UnixMillis::from_millis(sequence).to_utc_text().unwrap(), "service": "job",
                 "stream": "Stdout",
                 "text": "test result line of a typical cargo test output, with some words in it"
             })

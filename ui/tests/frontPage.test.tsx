@@ -6,7 +6,7 @@ import { Front } from "../src/pages/Front";
 import { api, type Host, type Job, type JobDetail } from "../src/api/api";
 
 const job = (over: Partial<Job>): Job => ({
-  id: "j", name: "check", kind: "container", state: "running", outcome: null, priority: over.kind && over.kind !== "container" ? 50 : 100, source: { project: "wrq", worktree: "/w/one" }, host: "pve",
+  id: "j", name: "check", kind: "container", state: "running", outcome: null, priority: over.kind && over.kind !== "container" ? 50 : 100, source: { project: "wrq", worktree: "/w/one" }, host: "host",
   cpus: 2, cpu_ids: [], mem_gib: 1, queued_s_ago: 0, elapsed_s: 0, position: null, lines: 0, live: true, note: null, hold: null, pause_requested: false, ...over,
 });
 
@@ -18,7 +18,7 @@ const HELD = job({ id: "held", name: "parked", kind: "tla", state: "held", posit
 const PAUSED = job({ id: "paus", name: "stopped", kind: "tla", state: "paused", elapsed_s: 90 });
 const ENDED = job({ id: "done", name: "old", state: "ended", outcome: "failed", live: false, elapsed_s: 30 });
 const FIXTURE = [ENDED, QUEUED, HELD, FROZEN, PAUSED, RUNNING_TLA, RUNNING_CONTAINER];
-const HOSTS = [{ host: "pve", waiting: [{ id: "queu", waiting_for: "memory" }, { id: "held", waiting_for: null }] }] as unknown as Host[];
+const HOSTS = [{ host: "host", waiting: [{ id: "queu", waiting_for: "memory" }, { id: "held", waiting_for: null }] }] as unknown as Host[];
 
 /** 12.4M distinct states two minutes in, so 6.2M a minute over the whole window. */
 const TLA_DETAIL = {
@@ -93,22 +93,23 @@ test("the_job_cell_has_the_title_short_path_id_tooltip_and_badges", () => {
 
 test("the_slot_badge_has_the_host_and_cpu_ids_and_the_memory_under_it", () => {
   render(front(FIXTURE));
-  expect(within(row(TLA)).getByTitle("pve · 0–3").textContent).toBe("pve");
+  expect(within(row(TLA)).getByTitle("host · 0–3").textContent).toBe("host");
   expect(within(row(TLA)).getByText(/mem 8 GiB/)).toBeTruthy();
-  expect(within(row("run-c")).getByTitle("pve · 4–5").textContent).toBe("pve");
+  expect(within(row("run-c")).getByTitle("host · 4–5").textContent).toBe("host");
 });
 
 test.each([
-  [8, false, "pve:general 8 CPUs"],
-  [1, false, "pve:general 1 CPU"],
-  [8, true, "pve:tla 8 CPUs"],
+  [8, false, "host:general 8 CPUs"],
+  [1, false, "host:general 1 CPU"],
+  [8, true, "host:tla 8 CPUs"],
 ] as const)("a pool job with %i CPUs (lent=%s) shows %s", (cpus, pool_lent, label) => {
   const pooled = job({ id: "run-p", name: "pooled", cpus, pool_size: 16, pool_lent, mem_gib: 2 });
   render(front([pooled]));
-  expect(within(row("run-p")).getByTitle(label).textContent).toBe("pve");
+  expect(within(row("run-p")).getByTitle(label).textContent).toBe("host");
   expect(within(row("run-p")).getByText(/mem 2 GiB/)).toBeTruthy();
 });
 
+// r[verify ui.model-progress]
 test("running_shows_the_tla_job_time_cap_states_rate_and_eta_with_the_level", async () => {
   render(front(FIXTURE));
   const tla = row(TLA);
@@ -127,11 +128,13 @@ test("a_container_only_running_table_shows_cpu_instead_of_model_columns", () => 
   const card = within(screen.getByRole("region", { name: "Running" }));
   expect(card.getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Job", "CPU", ""]);
   expect(card.getByText("1.7 of 2 CPUs")).toBeTruthy();
+  expect(card.getByRole("button", { name: "Container job" })).toBeTruthy();
   const graph = card.getByRole("img", { name: /CPU use over time/ });
   expect(graph.querySelector("line[stroke-dasharray]")).toBeTruthy();
   expect(graph.querySelector("polyline")?.getAttribute("points")?.split(" ")).toHaveLength(3);
 });
 
+// r[verify ui.sample-freshness]
 test("a running container without samples does not report zero CPU use", () => {
   render(front([job({ id: "new" })]));
   const container = within(row("new"));
@@ -139,6 +142,7 @@ test("a running container without samples does not report zero CPU use", () => {
   expect(container.queryByRole("img", { name: /CPU use over time/ })).toBeNull();
 });
 
+// r[verify ui.sample-freshness]
 test("a stale CPU reading shows its age instead of a zero", () => {
   render(front([
     job({ id: "stale", elapsed_s: 51, cpu_series: [{ t: 7, cpu: 0 }], cpu_reading_reason: "read timed out" }),
@@ -200,6 +204,7 @@ test("a_job_that_ends_leaves_running", () => {
 const listed = (name: string) => [...screen.getByRole("region", { name }).querySelectorAll("[data-job]")].map((r) => r.getAttribute("data-job"));
 const cardRow = (name: string, id: string) => screen.getByRole("region", { name }).querySelector(`[data-job="${id}"]`) as HTMLElement;
 
+// r[verify ui.queue-snapshot]
 test("the_queue_card_lists_only_waiting_jobs_with_position_and_wait_reason", () => {
   render(front(FIXTURE));
   const queue = screen.getByRole("region", { name: "Queue" });
@@ -265,23 +270,23 @@ test("the_cards_are_in_order_running_frozen_at_its_cap_paused_then_queue", () =>
 
 test("a_pool_combines_the_reasons_of_its_hosts_and_a_later_blank_does_not_erase_one", () => {
   const pool = [
-    { host: "pve", waiting: [{ id: "queu", waiting_for: "memory" }, { id: "held", waiting_for: "kind not supported" }] },
-    { host: "mac", waiting: [{ id: "queu", waiting_for: null }, { id: "held", waiting_for: "pinned to pve" }] },
+    { host: "host", waiting: [{ id: "queu", waiting_for: "memory" }, { id: "held", waiting_for: "kind not supported" }] },
+    { host: "mac", waiting: [{ id: "queu", waiting_for: null }, { id: "held", waiting_for: "pinned to host" }] },
   ] as unknown as Host[];
   render(
     <QueryClientProvider client={new QueryClient()}>
       <Front jobs={[QUEUED, job({ id: "third", state: "queued", position: 3 })]} hosts={pool} pending={false} onChanged={() => {}} />
     </QueryClientProvider>,
   );
-  expect(within(cardRow("Queue", "queu")).getByText("for memory").title).toBe("memory on pve"); // a later blank does not erase it
-  expect(within(cardRow("Queue", "third")).queryByText(/on pve|on mac/)).toBeNull(); // no reason at all
+  expect(within(cardRow("Queue", "queu")).getByText("for memory").title).toBe("memory on host"); // a later blank does not erase it
+  expect(within(cardRow("Queue", "third")).queryByText(/on host|on mac/)).toBeNull(); // no reason at all
   cleanup();
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <Front jobs={[job({ id: "both", state: "queued", position: 1 })]} hosts={[{ host: "pve", waiting: [{ id: "both", waiting_for: "memory" }] }, { host: "mac", waiting: [{ id: "both", waiting_for: "pinned to pve" }] }] as unknown as Host[]} pending={false} onChanged={() => {}} />
+      <Front jobs={[job({ id: "both", state: "queued", position: 1 })]} hosts={[{ host: "host", waiting: [{ id: "both", waiting_for: "memory" }] }, { host: "mac", waiting: [{ id: "both", waiting_for: "pinned to host" }] }] as unknown as Host[]} pending={false} onChanged={() => {}} />
     </QueryClientProvider>,
   );
-  expect(within(cardRow("Queue", "both")).getByText("for memory").title).toBe("memory on pve; pinned to pve on mac");
+  expect(within(cardRow("Queue", "both")).getByText("for memory").title).toBe("memory on host; pinned to host on mac");
 });
 
 test("a_running_job_the_host_capped_says_so_in_words_under_its_memory", () => {

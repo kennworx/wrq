@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     time::Duration,
 };
+use wrq_core::UnixMillis;
 
 /// An inspected container in an observation.
 #[derive(Clone, Debug)]
@@ -33,7 +34,8 @@ impl Observation {
     /// Time elapsed since the last successful read, saturating on a backwards clock.
     #[must_use]
     pub fn age(&self, now: u64) -> Duration {
-        Duration::from_millis(now.saturating_sub(self.taken_at))
+        UnixMillis::from_millis(now)
+            .saturating_duration_since(UnixMillis::from_millis(self.taken_at))
     }
 }
 
@@ -81,7 +83,8 @@ pub struct ObservationThread;
 
 impl ObservationThread {
     /// Start reading immediately, then at most once per cadence. The injected clock returns
-    /// milliseconds; the injected Docker read lists and inspects the runner's containers.
+    /// Unix milliseconds for both the snapshot stamp and the elapsed part of the cadence;
+    /// the injected Docker read lists and inspects the runner's containers.
     pub fn spawn(
         mut docker: impl FnMut() -> Result<Vec<ContainerView>, String> + Send + 'static,
         clock: impl Fn() -> u64 + Send + 'static,
@@ -100,13 +103,14 @@ impl ObservationThread {
             signal: Arc::clone(&signal),
         });
         let weak = Arc::downgrade(&shared);
+        let clock = move || UnixMillis::from_millis(clock());
         crate::spawn_named("docker-observe", move || loop {
             let started = clock();
             let result = docker();
             if !publish(&weak, result, &clock) {
                 break;
             }
-            let elapsed = Duration::from_millis(clock().saturating_sub(started));
+            let elapsed = clock().saturating_duration_since(started);
             let stopped = signal
                 .stopped
                 .lock()
@@ -128,7 +132,7 @@ impl ObservationThread {
 fn publish(
     weak: &Weak<Shared>,
     result: Result<Vec<ContainerView>, String>,
-    clock: &impl Fn() -> u64,
+    clock: &impl Fn() -> UnixMillis,
 ) -> bool {
     let Some(shared) = weak.upgrade() else {
         return false;
@@ -142,7 +146,7 @@ fn publish(
     let next = match result {
         Ok(containers) => Observation {
             containers,
-            taken_at: clock(),
+            taken_at: clock().as_millis(),
             stale: false,
         },
         Err(_) => Observation {

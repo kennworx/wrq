@@ -246,7 +246,7 @@ fn scratch_storage_round_trips_the_config_contract() {
 
 #[test]
 fn admission_switches_round_trip_the_config_contract() {
-    let config = wrq_core::HostConfig::parse("lend_tla_as_pool=true\nfreeze_on_overload=true\n[overload_freeze]\nwindow_secs=20\n[admit_by_history]\ncpu=true\nmemory=true\n[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n").unwrap();
+    let config = wrq_core::HostConfig::parse("lend_tla_as_pool=true\nfreeze_on_overload=true\n[overload_freeze]\nwindow='20s'\n[admit_by_history]\ncpu=true\nmemory=true\n[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n").unwrap();
     assert_host_config_contract(crate::http::page_config(&config));
 }
 
@@ -361,7 +361,7 @@ fn config_contract_matches_http_answers() {
     let (_, value) = rich.get("/api/v1/config");
     let config = &value["hosts"][0]["config"];
     assert!(config["tests_pool"].is_object());
-    assert_eq!(config["forgejo"]["freeze_cap_secs"], 30);
+    assert_eq!(config["forgejo"]["freeze_cap"], "30s");
     assert_eq!(config["container_memory_cap_mib"], 512);
     assert_eq!(
         config["tools"]["max_size_bytes"],
@@ -373,7 +373,7 @@ fn config_contract_matches_http_answers() {
     older_answer["hosts"][0]["config"]["forgejo"]
         .as_object_mut()
         .unwrap()
-        .remove("freeze_cap_secs");
+        .remove("freeze_cap");
     assert_config_response_contract(older_answer);
     for fixture in [rich, Fixture::new()] {
         let (status, value) = fixture.get("/api/v1/config");
@@ -393,10 +393,10 @@ fn hosts_contract_reports_the_local_disk_write_reading() {
         ledger.observe_disk_writes(
             Some(wrq_core::DiskWriteReading {
                 device: "nvme0n1".into(),
-                sampled_at_ms: Some(crate::service::now()),
+                sampled_at: Some(crate::service::now_unix()),
                 written_today_bytes: Some(1_200_000_000_000),
                 written_24h_bytes: Some(3_400_000_000_000),
-                window_secs: Some(86_401),
+                window: Some(std::time::Duration::from_secs(86_401)),
                 approximate: Some(true),
             }),
             crate::service::now(),
@@ -405,7 +405,7 @@ fn hosts_contract_reports_the_local_disk_write_reading() {
     let (status, hosts) = fixture.get("/api/v1/hosts");
     assert_eq!(status, 200);
     assert_eq!(hosts[0]["disk_writes"]["level"], "ok");
-    assert_eq!(hosts[0]["disk_writes"]["window_secs"], 86_401);
+    assert_eq!(hosts[0]["disk_writes"]["window"], "86401s");
     assert_eq!(
         hosts[0]["disk_writes"]["text"],
         "disk nvme0n1: written today 1.2 TB (approx., from the sampled hours) (warn at 6 TB), last ~24 h 3.4 TB, level ok"
@@ -424,10 +424,10 @@ fn hosts_contract_never_reports_stale_device_writes_as_ok() {
         ledger.observe_disk_writes(
             Some(wrq_core::DiskWriteReading {
                 device: "nvme0n1".into(),
-                sampled_at_ms: Some(now - 7_200_000),
+                sampled_at: Some(wrq_core::UnixMillis::from_millis(now - 7_200_000)),
                 written_today_bytes: Some(123),
                 written_24h_bytes: None,
-                window_secs: None,
+                window: None,
                 approximate: None,
             }),
             now,

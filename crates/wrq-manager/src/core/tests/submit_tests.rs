@@ -384,6 +384,7 @@ fn open_in(dir: &tempfile::TempDir) -> Manager<SqliteStore> {
     .unwrap()
 }
 
+// r[verify jobs.model-size]
 #[test]
 fn the_start_size_reads_the_last_complete_run_of_the_job_in_its_project() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -415,6 +416,7 @@ fn the_start_size_reads_the_last_complete_run_of_the_job_in_its_project() {
     assert_eq!(coordinator.start_size(&submission).unwrap(), Size::Big);
 }
 
+// r[verify jobs.model-size]
 #[test]
 fn the_start_size_ignores_another_job_or_configuration_of_the_project() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -432,6 +434,7 @@ fn the_start_size_ignores_another_job_or_configuration_of_the_project() {
     assert_eq!(coordinator.start_size(&submission).unwrap(), Size::Small);
 }
 
+// r[verify jobs.model-size]
 #[test]
 fn a_declared_size_and_submit_size_win_over_the_history() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -462,6 +465,7 @@ fn a_declared_size_and_submit_size_win_over_the_history() {
     assert_eq!(size_of(&mut coordinator, &submission), Some(Size::Medium));
 }
 
+// r[verify client.model-submission]
 #[test]
 fn tla_policy_validation_and_capabilities_are_enforced_on_the_host() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -516,192 +520,4 @@ fn tla_policy_validation_and_capabilities_are_enforced_on_the_host() {
     assert_eq!(coordinator.state.ledger.waiting_ids(), []);
 }
 
-#[test]
-fn another_worktree_cannot_acquire_a_live_models_foreground_lease() {
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let mut config = config();
-    config.tla.refuse_run = false;
-    let mut coordinator = Manager::open(
-        SqliteStore::open(&dir.path().join("state.sqlite")).unwrap(),
-        dir.path().into(),
-        config,
-        100,
-    )
-    .unwrap();
-    let mut request = Request::new("submit");
-    request.submission = Some(tla_submission());
-    let id = request.submission.as_ref().unwrap().id.clone();
-    let owner = request.submission.as_ref().unwrap().source.worktree.clone();
-    coordinator.handle(&request, 0).unwrap();
-    let submission = request.submission.as_mut().unwrap();
-    submission.source.worktree = "/other".into();
-    submission.lease = Some("lease".into());
-    let error = coordinator.handle(&request, 1).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        format!("job {id} belongs to worktree {owner}")
-    );
-    assert_eq!(
-        crate::service::error_response(&error, wrq_core::PROTOCOL_VERSION).code,
-        64
-    );
-    assert!(coordinator.state.jobs[&id].lease.is_none());
-    assert_eq!(coordinator.state.jobs[&id].references.len(), 1);
-    request.submission.as_mut().unwrap().lease = None;
-    coordinator.handle(&request, 2).unwrap();
-    request.submission.as_mut().unwrap().lease = Some("lease".into());
-    coordinator.handle(&request, 3).unwrap();
-    assert_eq!(coordinator.state.jobs[&id].lease.as_deref(), Some("lease"));
-    request.submission.as_mut().unwrap().source.worktree = owner;
-    coordinator.handle(&request, 4).unwrap();
-}
-
-#[test]
-fn optional_foreground_model_checking_owns_a_coalesced_job() {
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let mut config = config();
-    config.tla.refuse_run = false;
-    let mut coordinator = Manager::open(
-        SqliteStore::open(&dir.path().join("state.sqlite")).unwrap(),
-        dir.path().into(),
-        config,
-        100,
-    )
-    .unwrap();
-    let mut request = Request::new("submit");
-    request.submission = Some(tla_submission());
-    let id = request.submission.as_ref().unwrap().id.clone();
-    coordinator.handle(&request, 0).unwrap();
-    request.submission.as_mut().unwrap().lease = Some("one".into());
-    coordinator.handle(&request, 1).unwrap();
-    assert_eq!(coordinator.state.jobs[&id].lease.as_deref(), Some("one"));
-    assert_eq!(coordinator.expired(101), [id.as_str()]);
-    coordinator.handle(&request, 2).unwrap();
-    request.submission.as_mut().unwrap().lease = Some("two".into());
-    coordinator.handle(&request, 3).unwrap_err();
-    coordinator.cancel(&id, 3).unwrap();
-    coordinator.state.jobs.get_mut(&id).unwrap().outcome = Some(Outcome::Passed);
-    let reply = coordinator.handle(&request, 4).unwrap();
-    assert_eq!(reply.jobs[0].outcome, Some(Outcome::Passed));
-    let mut wait = Request::new("wait");
-    wait.id = Some(id);
-    assert_eq!(
-        coordinator.handle(&wait, 5).unwrap().jobs[0].outcome,
-        Some(Outcome::Passed)
-    );
-}
-
-#[test]
-fn cached_ended_model_persists_new_reference() {
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = dir.path().join("state.sqlite");
-    let mut coordinator = Manager::open(
-        SqliteStore::open(&path).unwrap(),
-        dir.path().into(),
-        config(),
-        100,
-    )
-    .unwrap();
-    let mut request = Request::new("submit");
-    request.submission = Some(tla_submission());
-    let id = request.submission.as_ref().unwrap().id.clone();
-    coordinator.handle(&request, 0).unwrap();
-    coordinator.cancel(&id, 1).unwrap();
-    coordinator.state.jobs.get_mut(&id).unwrap().outcome = Some(Outcome::Passed);
-    coordinator.save_when_due(true, 2).unwrap();
-    request.submission.as_mut().unwrap().source.worktree = "/other".into();
-    coordinator.handle(&request, 3).unwrap();
-    drop(coordinator);
-    let restored = SqliteStore::open(&path).unwrap().load().unwrap().unwrap();
-    assert!(restored.jobs[&id]
-        .references
-        .iter()
-        .any(|r| r.source.worktree == "/other"));
-}
-
-#[test]
-fn shared_tla_content_preserves_each_scopes_latest_submission() {
-    for repeat in [false, true] {
-        let dir = tempfile::tempdir_in("../../tmp").unwrap();
-        let path = dir.path().join("state.sqlite");
-        let mut coordinator = Manager::open(
-            SqliteStore::open(&path).unwrap(),
-            dir.path().into(),
-            config(),
-            100,
-        )
-        .unwrap();
-        let mut model = Request::new("submit");
-        let mut first = tla_submission();
-        let owner = repeat.then_some("alice");
-        first.source.owner = owner.map(str::to_owned);
-        model.submission = Some(first);
-        let id = model.submission.as_ref().unwrap().id.clone();
-        coordinator.handle(&model, 0).unwrap();
-        let mut container = Request::new("submit");
-        container.submission = Some(crate::manager_tests::submission());
-        container.submission.as_mut().unwrap().source.worktree = "/b".into();
-        coordinator.handle(&container, 10).unwrap();
-        let order = coordinator.state.ledger.waiting_ids();
-        let source = &mut model.submission.as_mut().unwrap().source;
-        source.worktree = "/b".into();
-        source.owner = Some("bob".into());
-        coordinator.handle(&model, 20).unwrap();
-        let mut status = Request::new("status");
-        status.id = Some(id.clone());
-        status.worktree = Some("/b".into());
-        let jobs = coordinator.handle(&status, 21).unwrap().jobs;
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].id, id);
-        assert_eq!(jobs[0].source.worktree, "/b");
-        assert_eq!(jobs[0].source.owner.as_deref(), owner);
-        assert_eq!(coordinator.state.ledger.waiting_ids(), order);
-        assert_eq!(coordinator.state.jobs[&id].submitted_ms, 0);
-        container.submission.as_mut().unwrap().id = "job-a".into();
-        container.submission.as_mut().unwrap().source.worktree = "/a".into();
-        coordinator.handle(&container, 25).unwrap();
-        if repeat {
-            container.submission.as_mut().unwrap().id = "job-2".into();
-            container.submission.as_mut().unwrap().source.worktree = "/b".into();
-            coordinator.handle(&container, 30).unwrap();
-            let order = coordinator.state.ledger.waiting_ids();
-            coordinator.handle(&model, 40).unwrap();
-            assert_eq!(coordinator.state.ledger.waiting_ids(), order);
-        }
-        // Submission order survives restart, including updates to an existing reference.
-        drop(coordinator);
-        let mut coordinator = Manager::open(
-            SqliteStore::open(&path).unwrap(),
-            dir.path().into(),
-            config(),
-            100,
-        )
-        .unwrap();
-        let mut list = Request::new("ls");
-        list.worktree = Some("/b".into());
-        let jobs = coordinator.handle(&list, 50).unwrap().jobs;
-        assert_eq!(jobs.last().unwrap().id, id);
-        assert_eq!(coordinator.state.jobs[&id].references.len(), 2);
-        assert_eq!(coordinator.state.jobs[&id].submitted_ms, 0);
-        list.worktree = None;
-        assert_eq!(
-            coordinator
-                .handle(&list, 50)
-                .unwrap()
-                .jobs
-                .last()
-                .unwrap()
-                .id,
-            if repeat { id.as_str() } else { "job-a" }
-        );
-        let mut cancel = Request::new("cancel");
-        cancel.worktree = Some("/a".into());
-        assert_eq!(coordinator.handle(&cancel, 50).unwrap().jobs[0].id, "job-a");
-        cancel.worktree = Some("/b".into());
-        assert_eq!(coordinator.handle(&cancel, 60).unwrap().jobs[0].id, id);
-        assert_eq!(coordinator.state.jobs["job-1"].phase, Phase::Queued);
-        if repeat {
-            assert_eq!(coordinator.state.jobs["job-2"].phase, Phase::Queued);
-        }
-    }
-}
+include!("submit_tests/foreground_leases.rs");

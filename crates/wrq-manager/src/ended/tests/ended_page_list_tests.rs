@@ -51,9 +51,9 @@ struct OldPageRow {
     expected: Option<String>,
     #[serde(deserialize_with = "nullable")]
     note: Option<String>,
-    submitted_ms: u64,
+    submitted_at: String,
     #[serde(deserialize_with = "nullable")]
-    ended_ms: Option<u64>,
+    ended_at: Option<String>,
 }
 
 fn page(fixture: &Fixture, path: &str) -> (Option<String>, Vec<Value>) {
@@ -65,7 +65,9 @@ fn page(fixture: &Fixture, path: &str) -> (Option<String>, Vec<Value>) {
     });
     let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
     for row in &rows {
-        let submitted = row["submitted_ms"].as_u64().unwrap();
+        let submitted = wrq_core::UnixMillis::from_utc_text(row["submitted_at"].as_str().unwrap())
+            .unwrap()
+            .as_millis();
         let age = PAGE_NOW.saturating_sub(submitted) / 1000;
         assert_eq!(row["queued_s_ago"], age);
         if row["state"] == "ended" {
@@ -135,7 +137,7 @@ fn compare_legacy_pages(start: usize, end: usize) {
             .jobs
             .retain(|_, job| job.phase != Phase::Ended)
     });
-    super::write_jobs(&ledger(&fixture), &jobs, true);
+    super::write_jobs(&ledger(&fixture), &jobs);
     let typed = pages(&fixture, before, count);
     assert_eq!(typed.len(), legacy.len());
     for (left, right) in typed.into_iter().zip(legacy) {
@@ -170,7 +172,7 @@ fn ended_page_list_matches_fourth_quarter_of_7000_legacy_jobs_and_cursors() {
 }
 
 #[test]
-fn ended_page_list_merges_half_backfilled_rows_with_filters() {
+fn ended_page_list_filters_durable_rows() {
     let fixture = seed(128);
     fixture.configure(|coordinator| {
         coordinator.state.ledger.reload(crate::forgejo_ci_tests::host("https://forge.invalid", "token", "config"));
@@ -214,14 +216,7 @@ fn ended_page_list_merges_half_backfilled_rows_with_filters() {
             .unwrap()
             .contains("CI load freeze limited to"));
     }
-    persist(&fixture, 128, false);
-    let mut db = ledger(&fixture);
-    db.execute_batch(
-        "DELETE FROM ended_job_keys WHERE job_id>='history-00064';
-        UPDATE ended_job_scan SET after_id='history-00063',last_id='history-00127'",
-    )
-    .unwrap();
-    assert_eq!(crate::ended_jobs::backfill_batch(&mut db).unwrap(), 64);
+    persist(&fixture, 128);
     for (path, expected) in paths.into_iter().zip(expected) {
         assert_eq!(page(&fixture, path), expected, "{path}");
         let (_, _, raw) = fixture.raw("GET", path);
@@ -258,11 +253,7 @@ fn ended_page_list_keeps_model_figures_and_attempt_end_fallback() {
     fixture.set_page_now(PAGE_NOW);
     let expected = page(&fixture, PAGE);
     assert_eq!(expected.1.len(), 3);
-    persist(&fixture, 2, false);
-    assert_eq!(
-        crate::ended_jobs::backfill_batch(&mut ledger(&fixture)).unwrap(),
-        2
-    );
+    persist(&fixture, 2);
     assert_eq!(page(&fixture, PAGE), expected);
 }
 
@@ -279,32 +270,29 @@ fn ended_page_list_reads_zero_payload_bytes_over_100000_ready_rows() {
     db.pragma_update(None, "synchronous", "OFF").unwrap();
     db.execute_batch("BEGIN;
         WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<100000)
-        INSERT INTO ended_jobs (id,json,name,project,worktree,kind,outcome,submitted_ms,cursor_ms,
+        INSERT INTO ended_jobs (id,name,project,worktree,kind,outcome,submitted_ms,cursor_ms,
             held,pause_requested,has_platforms,lease_expired,is_ci,declared_cpus,declared_memory_bytes,attempt_number)
-        SELECT printf('ended-%06d',n),'not a payload','gate','wrq','/tree','container','passed',n,n,
+        SELECT printf('ended-%06d',n),'gate','wrq','/tree','container','passed',n,n,
             NULL,0,0,0,0,1,134217728,0 FROM ids;
-        UPDATE ended_jobs SET projection_sha256=zeroblob(32); COMMIT;").unwrap();
+        INSERT INTO ended_job_keys SELECT id,cursor_ms,worktree,cursor_ms,outcome FROM ended_jobs; COMMIT;").unwrap();
     assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM ended_job_keys WHERE cursor_ms IS NOT NULL",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
+        db.query_row("SELECT count(*) FROM ended_job_keys", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
         100_000
     );
     let reader = crate::ended_read::open(root.path()).unwrap();
     reader
         .authorizer(Some(|context: AuthContext<'_>| match context.action {
             AuthAction::Read {
-                column_name: "json",
+                table_name: "ledger_job",
                 ..
             } => Authorization::Deny,
             _ => Authorization::Allow,
         }))
         .unwrap();
     let _denied = reader
-        .prepare("SELECT json FROM ended_jobs LIMIT 1")
+        .prepare("SELECT record_id FROM ledger_job LIMIT 1")
         .unwrap_err();
     let mut server = crate::http::HttpServer::bind_shared(
         "127.0.0.1:0",

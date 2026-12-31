@@ -3,7 +3,6 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Reac
 import { createPortal } from "react-dom";
 import { api, type Job, type ResumeBody, type Verb } from "../api/api";
 import { useConfigQuery } from "../api/queries";
-import { dur } from "../lib/format";
 import { atCap, pauseKind, resumeSuggestion } from "./pause";
 import { Button, Muted, inputClass } from "./primitives";
 
@@ -45,7 +44,7 @@ const seconds = (minutes: number) => {
   return s;
 };
 
-type SizeSpec = { cpus: number; memory_mib: number; time_cap_secs: number };
+type SizeSpec = { cpus: number; memory_mib: number; time_cap: string };
 type SizeMap = Partial<Record<"small" | "medium" | "big", SizeSpec>>;
 
 /** Extract the server's configured TLA/Quint sizes for this job's host (or the first host). */
@@ -63,7 +62,7 @@ function hostSizes(config: unknown, host: string | null): SizeMap | undefined {
 function sizeOptionLabel(size: "small" | "medium" | "big", spec: SizeSpec | undefined): string {
   if (!spec) return size;
   const gib = spec.memory_mib % 1024 === 0 ? `${spec.memory_mib / 1024} GiB` : `${(spec.memory_mib / 1024).toFixed(1)} GiB`;
-  return `${size} (${spec.cpus} CPUs, ${gib}, ${dur(spec.time_cap_secs)})`;
+  return `${size} (${spec.cpus} CPUs, ${gib}, ${spec.time_cap})`;
 }
 
 /** Build the `wrq tla resume` CLI command matching the current form fields. */

@@ -7,8 +7,8 @@ fn aging_reservation_waits_for_image_readiness() {
     let ledger = &mut pool.hosts.get_mut("0").unwrap().ledger;
     let mut config = ledger.config().clone();
     config.admission = Some(MemoryAging {
-        after_ms: 1,
-        max_ms: 100,
+        reserve_after: std::time::Duration::from_millis(1),
+        reserve_max: std::time::Duration::from_millis(100),
     });
     ledger.reload(config);
     ledger
@@ -144,7 +144,7 @@ fn reservation_restart_replay(saved_build_message: bool) {
     let at = 660_002;
     submit_reservation_job(
         &mut coordinator,
-        ("ruex-test", "test", "ruex"),
+        ("demo-test", "test", "demo"),
         8,
         1,
         "services: {job: {build: .}}",
@@ -162,7 +162,7 @@ fn reservation_restart_replay(saved_build_message: bool) {
         coordinator
             .state
             .jobs
-            .get_mut("ruex-test")
+            .get_mut("demo-test")
             .unwrap()
             .progress = Some(crate::Progress {
             waiting_for: Some("building image (30 s)".into()),
@@ -185,8 +185,8 @@ fn reservation_restart_replay(saved_build_message: bool) {
     ledger.observe_cpu_loads(loads(100.0 * 4.9 / 16.0, 40.0), at);
     let jobs = &coordinator.state.jobs;
     let checks = &coordinator.image_checks;
-    let head = JobId::new("ruex-test");
-    let job = jobs.get("ruex-test").unwrap();
+    let head = JobId::new("demo-test");
+    let job = jobs.get("demo-test").unwrap();
     assert_eq!(job.submitted_ms, 1);
     assert!(super::waiting(job).is_none());
     assert_eq!(checks.admission(job), None);
@@ -203,7 +203,7 @@ fn reservation_restart_replay(saved_build_message: bool) {
     assert!(why.contains("reserving:"), "{why}");
     for name in ["gate", "clippy", "test"] {
         let why = current.waiting_reason("0", &JobId::new(name)).unwrap();
-        assert!(why.contains("held for ruex-test"), "{why}");
+        assert!(why.contains("held for demo-test"), "{why}");
     }
 
     // Give the head an exact fit in tests. Check its image first, then let
@@ -230,7 +230,7 @@ fn reservation_restart_replay(saved_build_message: bool) {
     let checks = &mut coordinator.image_checks;
     checks
         .waiting
-        .insert("ruex-test".into(), vec!["build-key".into()]);
+        .insert("demo-test".into(), vec!["build-key".into()]);
     crate::pool_service::refresh_reservations(current, jobs, checks, |_, _| true, 960_002);
     assert_eq!(
         current
@@ -241,9 +241,9 @@ fn reservation_restart_replay(saved_build_message: bool) {
             .id,
         JobId::new("gate")
     );
-    checks.waiting.remove("ruex-test");
+    checks.waiting.remove("demo-test");
     checks.ready.insert(
-        ("ruex-test".into(), Some("0".into())),
+        ("demo-test".into(), Some("0".into())),
         wrq_runner::PreparedImages::default(),
     );
     crate::pool_service::refresh_reservations(current, jobs, checks, |_, _| true, 960_002);
@@ -320,6 +320,11 @@ fn failed_image_build_stays_queued_until_its_records_are_published() {
     assert_eq!(saved.lines.len(), 1);
     assert_eq!(saved.lines[0].text, "final build record");
     assert_eq!(saved.retention_age_secs, Some(60));
+    let tail: serde_json::Value = serde_json::from_slice(
+        &fs::read(root.join(format!("attempts/image-builds/{id}.job-tail"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(tail["retention_age_secs"], 60);
     let job = &coordinator.state.jobs[&id];
     assert_eq!(job.phase, Phase::Ended);
     assert_eq!(job.outcome, Some(Outcome::Error(message.into())));
@@ -391,7 +396,7 @@ fn pool_pin_release_keeps_unpublished_build_records() {
                     tail: vec!["old".into()],
                 }),
                 batches("old", 1),
-                Some(1),
+                Some(Duration::from_secs(1)),
             ),
             512,
         ),
@@ -472,16 +477,18 @@ fn only_a_named_image_probe_fault_counts_as_contact() {
     ));
 }
 
+// r[verify jobs.image-idle]
 #[test]
 fn image_wait_reports_idle_at_one_minute() {
     for (idle, expected) in [
-        (59, "building image (12 m 40 s)"),
-        (660, "building image (12 m 40 s, no output for 11 m)"),
+        (59_999, "building image (12 m 40 s)"),
+        (60_000, "building image (12 m 40 s, no output for 1 m)"),
+        (660_000, "building image (12 m 40 s, no output for 11 m)"),
     ] {
         assert_eq!(
             reason(&BuildProgress {
                 elapsed: Duration::from_secs(760),
-                idle: Duration::from_secs(idle),
+                idle: Duration::from_millis(idle),
                 process_running: true,
             }),
             expected

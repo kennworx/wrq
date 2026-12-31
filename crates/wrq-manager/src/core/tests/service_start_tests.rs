@@ -362,12 +362,12 @@ fn numbered_local_retry_uses_its_own_prepared_image_claim() {
         None,
         Some(images.clone()),
         &coordinator.admission_lock,
-        Some(super::now()),
+        Some(super::now_unix()),
     )
     .unwrap_err();
     assert!(expired
         .to_string()
-        .contains("start confirmation budget exhausted"));
+        .contains("start confirmation window elapsed"));
     assert!(runner.resources(&id).unwrap().is_empty());
     let attempt = start_local_job(
         coordinator.forge,
@@ -377,7 +377,7 @@ fn numbered_local_retry_uses_its_own_prepared_image_claim() {
         None,
         Some(images),
         &coordinator.admission_lock,
-        Some(super::now() + 60_000),
+        Some(super::now_unix().saturating_add(std::time::Duration::from_secs(60))),
     )
     .unwrap();
     assert_eq!(attempt.id, id);

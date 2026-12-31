@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use wrq_api::client::{ByteStream, Transport, TransportError};
+use wrq_core::UnixMillis;
 
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 
@@ -73,7 +74,7 @@ impl UreqTransport {
 struct CallStats {
     count: u64,
     longest: Duration,
-    job_ms: Option<u64>,
+    job_elapsed: Option<Duration>,
     jobs: u64,
     pending: bool,
 }
@@ -86,21 +87,21 @@ impl CallStats {
 
     fn begin_job(&mut self) {
         if self.jobs == 0 {
-            self.job_ms = Some(0);
+            self.job_elapsed = Some(Duration::ZERO);
         }
         if self.pending {
-            self.job_ms = None;
+            self.job_elapsed = None;
         }
         self.jobs = self.jobs.saturating_add(1);
         self.pending = true;
     }
 
-    fn record_job(&mut self, submitted: u64, ended: Option<u64>) {
-        let elapsed = (submitted != 0)
-            .then_some(submitted)
-            .and_then(|start| ended.and_then(|end| end.checked_sub(start)));
-        self.job_ms = self
-            .job_ms
+    fn record_job(&mut self, submitted: UnixMillis, ended: Option<UnixMillis>) {
+        let elapsed = ended
+            .filter(|&end| submitted.as_millis() != 0 && end >= submitted)
+            .map(|end| end.saturating_duration_since(submitted));
+        self.job_elapsed = self
+            .job_elapsed
             .and_then(|total| elapsed.and_then(|elapsed| total.checked_add(elapsed)));
         self.pending = false;
     }
@@ -111,7 +112,11 @@ impl CallStats {
         } else {
             String::new()
         };
-        let job_ms = if self.pending { None } else { self.job_ms };
+        // Keep the millisecond report unavailable when the total exceeds its original range.
+        let job_ms = self
+            .job_elapsed
+            .filter(|_| !self.pending)
+            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok());
         format!(
             "wrq: timing calls={} longest_ms={}{jobs} job_ms={}",
             self.count,
@@ -160,11 +165,14 @@ pub(crate) fn begin_job_timing() {
     });
 }
 
-pub(crate) fn record_job_timing(submitted: u64, ended: Option<u64>) {
+pub(crate) fn record_job_timing(job: &wrq_manager::Job) {
     ACTIVE_STATS.with(|active| {
         if let Some(stats) = active.borrow().as_ref() {
             if let Ok(mut stats) = stats.lock() {
-                stats.record_job(submitted, ended);
+                stats.record_job(
+                    UnixMillis::from_millis(job.submitted_ms),
+                    job.ended_ms.map(UnixMillis::from_millis),
+                );
             }
         }
     });

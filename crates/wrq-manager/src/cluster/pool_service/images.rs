@@ -3,7 +3,7 @@
 
 use super::{
     fs, thread, Context, Duration, Engine, JoinHandle, Manager, Result, RunnerRequest, Runners,
-    Store, STANDARD,
+    Store, UnixMillis, STANDARD,
 };
 
 pub(crate) fn image_probe(
@@ -57,7 +57,7 @@ pub(crate) fn image_probe(
 pub(super) fn refresh_images<S: Store>(
     coordinator: &mut Manager<S>,
     remotes: &Runners,
-    now: u64,
+    now: UnixMillis,
 ) -> Result<bool> {
     let binding = coordinator.pool_fence.bindings();
     crate::image_admission::refresh(
@@ -66,9 +66,9 @@ pub(super) fn refresh_images<S: Store>(
             let token = host.and_then(|host| binding(&job.attempt_id(), host));
             image_probe(remotes, host, job, Some(images), cursors, token)
         },
-        now,
+        now.as_millis(),
     )?;
-    coordinator.contact_tick(now)?;
+    coordinator.contact_tick_at(now)?;
     let pool = coordinator.state.pool.as_mut().context("missing pool")?;
     let released = pool.clear_direct_container_pins();
     let unavailable_hosts: Vec<String> = pool
@@ -125,6 +125,7 @@ pub(super) fn clear_host_image_checks<S: Store>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn refresh_reservations(
     pool: &mut wrq_core::Pool,
     jobs: &crate::jobs::Jobs,
@@ -132,8 +133,18 @@ pub(crate) fn refresh_reservations(
     eligible: impl Fn(&wrq_core::JobId, &str) -> bool,
     now: u64,
 ) -> bool {
+    refresh_reservations_at(pool, jobs, checks, eligible, UnixMillis::from_millis(now))
+}
+
+pub(super) fn refresh_reservations_at(
+    pool: &mut wrq_core::Pool,
+    jobs: &crate::jobs::Jobs,
+    checks: &crate::image_admission::Checks,
+    eligible: impl Fn(&wrq_core::JobId, &str) -> bool,
+    now: UnixMillis,
+) -> bool {
     pool.refresh_reservation_ages(
-        now,
+        now.as_millis(),
         eligible,
         |id, _| checks.cpu_queue_age_start(jobs.get(&id.to_string())?),
         |id, host| checks.ready_queue_age_start_on(jobs.get(&id.to_string())?, Some(host)),

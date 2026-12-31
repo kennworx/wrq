@@ -1,3 +1,5 @@
+// r[verify ci.shared-ledger]
+// r[verify ci.runner-limits]
 #[test]
 #[expect(
     clippy::too_many_lines,

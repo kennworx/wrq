@@ -1,6 +1,6 @@
 ## Why
 
-#272 (cases C and D of #269). When only the runner restarts, the job containers keep running and the start must adopt them and go on: #154's reconcile already does, and nothing showed that a job ending on its own meanwhile ends with its true outcome. But the service answered nothing until the whole reconcile was done (20 s on pve with 132 jobs): the page hung, and `wrq status`, `ls` and `cancel` ended exit 69 on the first fault, with no word that it was starting.
+#272 (cases C and D of #269). When only the runner restarts, the job containers keep running and the start must adopt them and go on: #154's reconcile already does, and nothing showed that a job ending on its own meanwhile ends with its true outcome. But the service answered nothing until the whole reconcile was done (20 s on the job host with 132 jobs): the page hung, and `wrq status`, `ls` and `cancel` ended exit 69 on the first fault, with no word that it was starting.
 
 ## What Changes
 

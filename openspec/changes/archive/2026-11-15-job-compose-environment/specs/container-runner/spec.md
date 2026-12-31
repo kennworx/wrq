@@ -14,8 +14,8 @@ Compose failure diagnostics SHALL identify the action and environment names with
 output or values. Volume-creation errors SHALL likewise omit resolved names that may contain values.
 Programs' own stdout/stderr SHALL remain unchanged.
 
-#### Scenario: Ruex fixture uses declared variables
-- **WHEN** a job declares the `RUEX_CI_*` variables needed by ruex's real `ci.yml`
+#### Scenario: CI fixture uses declared variables
+- **WHEN** a job declares the `DEMO_CI_*` variables needed by the `ci.yml` fixture
 - **THEN** Compose resolves its build args and external volume names using them
 - **AND** the generated override still enforces the admitted resources for the service and sidecars
 

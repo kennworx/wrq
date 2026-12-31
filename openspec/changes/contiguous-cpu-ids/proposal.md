@@ -2,11 +2,11 @@
 
 On 2026-11-21 the Hosts page showed two running 8-CPU Quint jobs holding their CPUs in scattered
 pieces (`6-9, 16, 19-20, 22` and `4-5, 10-15`), each piece repeating "8 CPUs 30.0 GiB", so it read as
-five jobs holding 40 CPUs ([#414](https://git.pve.local/sergey/wrq/issues/414)). A model checker
+five jobs holding 40 CPUs ([#414](https://github.com/martynovs/wrq/issues/414)). A model checker
 whose workers sit in different caches loses speed. The ledger already preferred one contiguous run,
 but with no run big enough it took the largest runs whole and cut the last one from its start, using
 more runs than needed. The owner then decided that TLA and Quint run on dedicated cores and tests
-share the general cores as a pool ([#416](https://git.pve.local/sergey/wrq/issues/416)), so this
+share the general cores as a pool ([#416](https://github.com/martynovs/wrq/issues/416)), so this
 change is limited to the TLA set: test placement and lending stay as they are.
 
 ## What Changes

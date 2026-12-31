@@ -2,9 +2,11 @@
 //! Preserves scope, pagination, progress and attempt details across transports.
 
 use super::{
-    now_ms, queue_hold_note, runner_usage, source, span, transport, Cow, LsArgs, Outcome,
-    PauseKind, Request, Result, Write,
+    now, queue_hold_note, runner_usage, source, span, transport, Cow, Duration, LsArgs, Outcome,
+    PauseKind, Request, Result, UnixMillis, Write,
 };
+
+const CPU_READING_STALE: Duration = Duration::from_secs(40);
 
 /// `wrq status`: the jobs, or with `--runner` what the runner uses of its own.
 pub(super) fn status(args: &crate::cli::StatusArgs, out: &mut impl Write) -> Result<u8> {
@@ -104,7 +106,7 @@ pub(super) fn list(
             eprintln!("{}", forgejo_note(status));
         }
         if let Some(hold) = &reply.queue_hold {
-            eprintln!("wrq: {}", queue_hold_note(hold, now_ms()));
+            eprintln!("wrq: {}", queue_hold_note(hold, now()));
         }
         if let Some(omitted) = reply.omitted {
             let prefix = if scope.all { "wrq ls --all" } else { "wrq ls" };
@@ -127,7 +129,7 @@ pub(super) fn list(
         }
     }
     let all_pages = filter.is_some_and(|args| args.all_pages);
-    let mut snapshot_age_ms = reply.snapshot_age_ms;
+    let mut snapshot_age = reply.snapshot_age_ms.map(Duration::from_millis);
     let mut jobs = std::mem::take(&mut reply.jobs);
     let mut seen = std::collections::HashSet::new();
     while all_pages && reply.next.is_some() {
@@ -138,11 +140,11 @@ pub(super) fn list(
         );
         request.before = Some(next);
         reply = transport::call(&request)?;
-        snapshot_age_ms = snapshot_age_ms.max(reply.snapshot_age_ms);
+        snapshot_age = snapshot_age.max(reply.snapshot_age_ms.map(Duration::from_millis));
         jobs.append(&mut reply.jobs);
     }
-    if let ("ls", Some(age)) = (verb, snapshot_age_ms) {
-        eprintln!("wrq: queue snapshot: {}s old", age / 1000);
+    if let ("ls", Some(age)) = (verb, snapshot_age) {
+        eprintln!("wrq: queue snapshot: {}s old", age.as_secs());
     }
     let jobs: Vec<_> = jobs
         .into_iter()
@@ -326,31 +328,37 @@ fn write_listed_jobs(
 }
 
 pub(crate) fn write_attempt_waits(job: &wrq_manager::Job, out: &mut impl Write) -> Result<()> {
+    let mut write_wait =
+        |end: Option<UnixMillis>, start: Option<UnixMillis>| -> std::io::Result<()> {
+            if let (Some(end), Some(start)) = (end, start) {
+                if start >= end {
+                    writeln!(
+                        out,
+                        "  waited {}",
+                        span(start.saturating_duration_since(end))
+                    )?;
+                }
+            }
+            Ok(())
+        };
     for pair in job.attempts.windows(2) {
         let [first, second] = pair else { continue };
-        if first.attempt.checked_add(1) != Some(second.attempt) {
-            continue;
-        }
-        if let (Some(end), Some(start)) = (first.ended_at, second.started_at) {
-            if let Some(ms) = start.checked_sub(end) {
-                writeln!(out, "  waited {}", span(ms / 1000))?;
-            }
+        if first.attempt.checked_add(1) == Some(second.attempt) {
+            write_wait(first.ended_at, second.started_at)?;
         }
     }
     if let (Some(last), Some(current)) = (job.attempts.last(), job.attempt.as_ref()) {
         if u64::from(last.attempt) + 1 == job.attempt_number {
-            if let Some(ms) = last
-                .ended_at
-                .and_then(|end| current.started_ms.checked_sub(end))
-            {
-                writeln!(out, "  waited {}", span(ms / 1000))?;
-            }
+            write_wait(
+                last.ended_at,
+                Some(UnixMillis::from_millis(current.started_ms)),
+            )?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn attempt_timing(job: &wrq_manager::Job, now: u64) -> Option<String> {
+pub(crate) fn attempt_timing(job: &wrq_manager::Job, now: UnixMillis) -> Option<String> {
     if job.attempt_number == 0 {
         return None;
     }
@@ -358,39 +366,38 @@ pub(crate) fn attempt_timing(job: &wrq_manager::Job, now: u64) -> Option<String>
         .attempts
         .iter()
         .find(|row| u64::from(row.attempt) == job.attempt_number);
-    let current_s = current
-        .map(|row| row.ran_s)
+    let running = current
+        .map(|row| Duration::from_secs(row.ran_s))
         .or_else(|| {
             job.attempt.as_ref().map(|attempt| {
                 attempt
                     .ended_ms
-                    .unwrap_or(now)
-                    .saturating_sub(attempt.started_ms)
-                    / 1000
+                    .map_or(now, UnixMillis::from_millis)
+                    .saturating_duration_since(UnixMillis::from_millis(attempt.started_ms))
             })
         })
-        .or_else(|| (job.phase == wrq_runner::Phase::Queued).then_some(0))?;
+        .or_else(|| (job.phase == wrq_runner::Phase::Queued).then_some(Duration::ZERO))?;
     let prior = job
         .attempts
         .iter()
         .filter(|row| u64::from(row.attempt) < job.attempt_number);
     let mut count = 0_u64;
-    let mut prior_s = 0_u64;
+    let mut prior_running = Duration::ZERO;
     let mut complete = true;
     for row in prior {
         complete &= u64::from(row.attempt) == count;
         count += 1;
-        prior_s = prior_s.saturating_add(row.ran_s);
+        prior_running = prior_running.saturating_add(Duration::from_secs(row.ran_s));
     }
     let total = if complete && count == job.attempt_number {
-        span(prior_s.saturating_add(current_s))
+        span(prior_running.saturating_add(running))
     } else {
         "unknown".to_owned()
     };
     Some(format!(
         "attempt {}, running {} (total {})",
         job.attempt_number + 1,
-        span(current_s),
+        span(running),
         total
     ))
 }
@@ -440,7 +447,7 @@ pub(crate) fn write_jobs_detail(
 ) -> Result<()> {
     if json {
         if full {
-            status_json(jobs, now_ms(), out)?;
+            status_json(jobs, now(), out)?;
         } else {
             serde_json::to_writer(&mut *out, jobs)?;
         }
@@ -559,7 +566,7 @@ pub(crate) fn write_jobs_detail(
                     }
                     text
                 },
-                attempt_timing(job, now_ms()).map_or_else(String::new, |text| {
+                attempt_timing(job, now()).map_or_else(String::new, |text| {
                     job.attempt_lines.map_or_else(
                         || format!(" - {text}"),
                         |lines| format!(" - {text}, {lines} lines"),
@@ -575,17 +582,17 @@ pub(crate) fn write_jobs_detail(
 }
 
 fn write_status_cpu_note(job: &wrq_manager::Job, out: &mut impl Write) -> Result<()> {
-    let now = now_ms();
+    let now = now().as_millis();
     if let Some(reason) = job.cpu_reading_reason(now) {
         if job.cpu_reading_partial(now) {
             writeln!(out, "  CPU: partial reading: {reason}")?;
-        } else if let Some(ms) = job.cpu_reading_age_ms(now) {
-            let label = if ms > 40_000 {
+        } else if let Some(age) = job.cpu_reading_age_ms(now).map(Duration::from_millis) {
+            let label = if age > CPU_READING_STALE {
                 "no reading, last"
             } else {
                 "last reading"
             };
-            writeln!(out, "  CPU: {label} {} s ago: {reason}", ms / 1000)?;
+            writeln!(out, "  CPU: {label} {} s ago: {reason}", age.as_secs())?;
         } else {
             writeln!(out, "  CPU: no reading: {reason}")?;
         }
@@ -593,23 +600,24 @@ fn write_status_cpu_note(job: &wrq_manager::Job, out: &mut impl Write) -> Result
     Ok(())
 }
 
-fn status_json(jobs: &[wrq_manager::Job], now: u64, out: &mut impl Write) -> Result<()> {
+fn status_json(jobs: &[wrq_manager::Job], now: UnixMillis, out: &mut impl Write) -> Result<()> {
     use serde::ser::SerializeSeq as _;
+    let now = now.as_millis();
     let mut serializer = serde_json::Serializer::new(out);
     let mut seq = serde::Serializer::serialize_seq(&mut serializer, Some(jobs.len()))?;
     for job in jobs {
-        let age = job.cpu_reading_age_ms(now);
+        let age = job.cpu_reading_age_ms(now).map(Duration::from_millis);
         if let Some(reason) = job.cpu_reading_reason(now) {
             let mut value = serde_json::to_value(job)?;
             let fields = value.as_object_mut().expect("job is an object");
             if job.cpu_reading_partial(now) {
                 fields.insert("cpu_reading_partial".into(), true.into());
-            } else if age.is_none_or(|ms| ms > 40_000) {
+            } else if age.is_none_or(|age| age > CPU_READING_STALE) {
                 fields.remove("meter"); // Older clients default a missing meter.
             }
             fields.insert("cpu_reading_reason".into(), reason.into());
-            if let Some(ms) = age {
-                fields.insert("cpu_reading_age_s".into(), (ms / 1000).into());
+            if let Some(age) = age {
+                fields.insert("cpu_reading_age_s".into(), age.as_secs().into());
             }
             seq.serialize_element(&value)?;
         } else {

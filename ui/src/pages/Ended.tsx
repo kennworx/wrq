@@ -34,10 +34,10 @@ function EndedRow({ job, narrow }: { job: HistoryJob; narrow: boolean }) {
   const tla = useModelDetail(job);
   const p = tla?.progress;
   const why = explain(job);
-  const endedAt = job.ended_ms == null ? null : (
+  const endedAt = job.ended_at == null ? null : (
     <>
-      <div>{new Date(job.ended_ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</div>
-      <Muted>{ago(job.ended_ms)}</Muted>
+      <div>{new Date(job.ended_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</div>
+      <Muted>{ago(Date.parse(job.ended_at))}</Muted>
     </>
   );
   return (

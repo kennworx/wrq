@@ -1,3 +1,4 @@
+// r[verify api.submit-retry]
 #[test]
 fn version_scope_idempotence_lease_and_queued_cancel() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -127,14 +128,14 @@ fn rejected_submit_and_failed_commit_leave_queue_unchanged() {
     assert_eq!(coordinator.state.ledger.waiting_ids(), []);
     request.submission = Some(submission());
     coordinator.handle(&request, 0).unwrap();
-    rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TRIGGER refuse_update BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
+    rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TRIGGER refuse_update BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
     request.submission.as_mut().unwrap().id = "job-2".into();
     coordinator.handle(&request, 1).unwrap_err();
     assert_eq!(coordinator.state.jobs.len(), 1);
     assert_eq!(coordinator.state.ledger.waiting_ids().len(), 1);
 }
 
-/// ruex's `test` entry: 8 CPUs and 8 GiB, and two sidecars with caps of 2 CPUs and 3 GiB.
+/// The job requests 8 CPUs and 8 GiB. Each of its two sidecars is capped at 2 CPUs and 3 GiB.
 const SIDECAR_CAPS_JOB: &str = "[jobs.test]\nkind='container'\ncpus=8\nmemory='8g'\ntimeout='5m'\ncompose='compose.yml'\nservice='job'\n[jobs.test.sidecars.db]\ncpus=2\nmemory='3g'\n[jobs.test.sidecars.ch]\ncpus=2\nmemory='3g'\n";
 
 #[test]

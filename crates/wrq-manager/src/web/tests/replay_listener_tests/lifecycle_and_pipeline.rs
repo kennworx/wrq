@@ -71,6 +71,7 @@ fn direct_replay_disconnect_returns_shared_slot_before_deadline() {
     assert!(started.elapsed() < Duration::from_millis(700));
 }
 
+// r[verify api.replay-pressure]
 #[test]
 fn direct_replay_overflow_closes_a_persistent_pipeline_without_blocking_ordinary() {
     let (fixture, address) = fixture();

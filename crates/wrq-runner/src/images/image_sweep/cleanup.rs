@@ -2,10 +2,10 @@
 //! Rechecks protected images and claims before reserving and removing each candidate.
 
 use super::{
-    check_cleanup_stop, creation_ms, docker, eligible, keep_reason, label, managed,
+    check_cleanup_stop, creation_time, docker, eligible, keep_reason, label, managed,
     protected_image, remove_by_id, remove_ids, runner_image, sweep_inventory, Arc, AtomicBool,
     BTreeMap, BTreeSet, Docker, Duration, ImageInfo, ImagePrunePreview, ImageSweepAges, Instant,
-    Ordering, Result, Runner,
+    Ordering, Result, Runner, UnixMillis,
 };
 use std::fmt::Write as _;
 
@@ -20,15 +20,20 @@ impl Runner {
     ) -> Result<ImagePrunePreview> {
         let names = self.configured_images()?;
         let configured = self.resolve_sweep_protection(&names, stop)?;
-        let (candidates, kept) =
-            self.job_image_candidates(now, min_age, stop, ages, &configured)?;
+        let (candidates, kept) = self.job_image_candidates(
+            UnixMillis::from_millis(now),
+            min_age.map(Duration::from_secs),
+            stop,
+            ages,
+            &configured,
+        )?;
         Ok(preview(&candidates, &kept))
     }
 
-    pub(super) fn job_image_candidates(
+    fn job_image_candidates(
         &self,
-        now: u64,
-        min_age: Option<u64>,
+        now: UnixMillis,
+        min_age: Option<Duration>,
         stop: &Arc<AtomicBool>,
         ages: ImageSweepAges,
         configured: &[String],
@@ -111,8 +116,13 @@ impl Runner {
         })?;
         let names = self.configured_images()?;
         let configured = self.resolve_sweep_protection(&names, stop)?;
-        let (candidates, kept) =
-            self.job_image_candidates(now, min_age, stop, ages, &configured)?;
+        let (candidates, kept) = self.job_image_candidates(
+            UnixMillis::from_millis(now),
+            min_age.map(Duration::from_secs),
+            stop,
+            ages,
+            &configured,
+        )?;
         progress(&preview(&candidates, &kept).text);
         let mut changed = 0;
         let batches = candidates.chunks(32);
@@ -289,8 +299,8 @@ impl Runner {
     }
 }
 
-pub(super) fn newest_first(image: &ImageInfo) -> std::cmp::Reverse<Option<u64>> {
-    std::cmp::Reverse(creation_ms(image).or_else(|| crate::image_inventory::created(image)))
+pub(super) fn newest_first(image: &ImageInfo) -> std::cmp::Reverse<Option<UnixMillis>> {
+    std::cmp::Reverse(creation_time(image).or_else(|| crate::image_inventory::created(image)))
 }
 
 pub(super) fn image_bytes<'a>(images: impl IntoIterator<Item = &'a ImageInfo>) -> u64 {

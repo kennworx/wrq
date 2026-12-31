@@ -442,7 +442,11 @@ fn live_cpu_advances_while_the_coordinator_tick_is_stalled() {
             .iter()
             .find(|job| job["id"] == id)
             .unwrap();
-        let at = reading["meter"]["used_at_ms"].as_u64().unwrap();
+        let at = reading["meter"]["used_at"]
+            .as_str()
+            .and_then(wrq_core::UnixMillis::from_utc_text)
+            .unwrap()
+            .as_millis();
         assert!(crate::service::now().saturating_sub(at) <= 2_000);
     }
 }

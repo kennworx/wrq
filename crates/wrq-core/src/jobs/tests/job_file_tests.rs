@@ -195,12 +195,14 @@ fn a_job_accepts_a_string_environment_without_printing_values() {
     assert!(gate_file().job("gate").unwrap().env.values().is_empty());
 }
 
+// r[verify jobs.image-declaration]
 #[test]
 fn the_generic_job_image_name_is_reserved() {
     let file = without("") + "[images.wrq-job]\ndockerfile = 'Dockerfile'\n";
     assert!(error_of(&file).contains("invalid image name `wrq-job`"));
 }
 
+// r[verify jobs.env-validation]
 #[test]
 fn environment_refusals_name_fields_without_values() {
     for name in ["", "WRQ_JOB_ID", "WRQ_PRIVATE", "9NAME", "A-B", "A=B", "é"] {
@@ -240,6 +242,7 @@ fn environment_refusals_name_fields_without_values() {
     );
 }
 
+// r[verify jobs.env-validation]
 #[test]
 fn environment_cannot_change_docker_daemon_or_client_selection() {
     for name in [
@@ -260,6 +263,7 @@ fn environment_cannot_change_docker_daemon_or_client_selection() {
     }
 }
 
+// r[verify jobs.sidecar-caps]
 #[test]
 fn a_jobs_resources_are_its_quota_and_sidecars_do_not_add_to_it() {
     let file = gate_file();
@@ -283,6 +287,7 @@ fn a_sidecar_that_declares_nothing_is_valid_and_one_that_declares_a_cap_keeps_it
     assert_eq!(job.resources.cpus, 2);
 }
 
+// r[verify jobs.sidecar-caps]
 #[test]
 fn a_sidecar_cpu_cap_above_the_job_quota_is_refused() {
     let text = GATE.replace("cpus = 2\nmemory = \"4g\"", "cpus = 5\nmemory = \"4g\"");
@@ -292,6 +297,7 @@ fn a_sidecar_cpu_cap_above_the_job_quota_is_refused() {
     );
 }
 
+// r[verify jobs.sidecar-caps]
 #[test]
 fn a_sidecar_memory_cap_above_the_job_quota_is_refused() {
     let text = GATE.replace("memory = \"4g\"", "memory = \"9g\"");
@@ -315,6 +321,7 @@ fn a_sidecar_cap_of_no_cpu_is_refused_and_a_jobs_own_fields_are_still_required()
     );
 }
 
+// r[verify jobs.container-request]
 #[test]
 fn a_job_without_cpus_memory_or_a_timeout_is_refused_naming_the_field() {
     for field in ["cpus", "memory", "timeout"] {
@@ -326,6 +333,7 @@ fn a_job_without_cpus_memory_or_a_timeout_is_refused_naming_the_field() {
     }
 }
 
+// r[verify jobs.container-request]
 #[test]
 fn a_job_without_its_compose_file_or_service_or_kind_is_refused_naming_the_field() {
     for field in ["compose", "service", "kind"] {
@@ -469,6 +477,7 @@ fn clamp(declared: Duration, cap: Duration) -> Duration {
     job.timeout_under(cap)
 }
 
+// r[verify jobs.container-request]
 #[test]
 fn a_host_cap_clamps_a_longer_timeout_and_leaves_a_shorter_one() {
     let hour = Duration::from_hours(1);
@@ -535,6 +544,7 @@ fn tla_fields_are_checked_instead_of_ignored() {
             .unwrap_err();
     assert!(error.to_string().contains("engine"), "{error}");
 }
+// r[verify jobs.privilege-consent]
 #[test]
 fn privileged_is_declared_for_each_service_and_defaults_to_false() {
     let text = "[jobs.test]\nkind='container'\ncpus=1\nmemory='128m'\ntimeout='1m'\ncompose='compose.yml'\nservice='job'\nprivileged=true\n[jobs.test.sidecars.db]\ncpus=1\nmemory='128m'\nprivileged=true\n";

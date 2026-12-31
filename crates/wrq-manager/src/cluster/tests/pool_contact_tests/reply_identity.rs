@@ -27,6 +27,7 @@ fn fault_of(host: Option<&str>) -> anyhow::Error {
     .into()
 }
 
+// r[verify cluster.host-answer]
 #[test]
 fn only_the_hosts_own_runner_has_answered() {
     use crate::pool_contact::answer_of;

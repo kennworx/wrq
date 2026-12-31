@@ -381,8 +381,8 @@ fn the_queue_commands_take_no_host_and_hold_takes_a_reason() {
             command: QueueCommand::Status
         }
     );
-    parse(["wrq", "queue", "status", "pve"]).unwrap_err();
-    parse(["wrq", "queue", "hold", "pve"]).unwrap_err();
+    parse(["wrq", "queue", "status", "host"]).unwrap_err();
+    parse(["wrq", "queue", "hold", "host"]).unwrap_err();
     parse(["wrq", "queue"]).unwrap_err();
 }
 

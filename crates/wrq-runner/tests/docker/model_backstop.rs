@@ -1,3 +1,5 @@
+use crate::*;
+
 fn model_check_backstop(
     engine: wrq_core::Engine,
     elapsed_ms: u64,
@@ -57,7 +59,10 @@ fn model_check_backstop(
         .unwrap();
     // Move the saved start relative to the real clock: no three-hour wait is needed.
     edit_state(&runner, |state| {
-        state["started_ms"] = (started.started_ms - elapsed_ms).into()
+        state["started_at"] = wrq_core::UnixMillis::from_millis(started.started_ms - elapsed_ms)
+            .to_utc_text()
+            .unwrap()
+            .into()
     });
     let runner = if restart {
         runner.note_runner_stop("acceptance").unwrap();
@@ -120,7 +125,12 @@ fn a_restarted_runner_keeps_the_attempts_original_start() {
         )
         .unwrap();
     let original = started.started_ms - 7_200_000;
-    edit_state(&runner, |state| state["started_ms"] = original.into());
+    edit_state(&runner, |state| {
+        state["started_at"] = wrq_core::UnixMillis::from_millis(original)
+            .to_utc_text()
+            .unwrap()
+            .into()
+    });
     runner.note_runner_stop("acceptance").unwrap();
     let runner = Runner::new(dir.path().join("attempts"), runner.config().clone()).unwrap();
     let recovered = runner.attempt("acceptance").unwrap();
@@ -146,6 +156,7 @@ fn a_recovered_attempt_past_its_cap_is_stopped_at_recovery() {
     );
 }
 
+// r[verify jobs.model-backstop]
 #[test]
 fn a_model_check_still_running_a_minute_past_cap_plus_grace_is_stopped_by_the_backstop() {
     let (result, calls) = model_check_backstop(wrq_core::Engine::Tlc, 10_861_000, false, 0, false);
@@ -158,6 +169,7 @@ fn a_model_check_still_running_a_minute_past_cap_plus_grace_is_stopped_by_the_ba
     );
 }
 
+// r[verify jobs.model-backstop]
 #[test]
 fn a_model_check_inside_its_grace_is_not_stopped_by_the_backstop() {
     // Three hours plus tlx's eleven-minute checkpoint grace, but not the extra minute.
@@ -174,6 +186,8 @@ fn quint_tlx_backstop_stops_within_a_minute_of_cap() {
     assert_eq!(outside.end.unwrap().reason, wrq_runner::EndReason::Cap);
 }
 
+// r[verify jobs.resume-state]
+// r[verify jobs.model-backstop]
 #[test]
 fn recovered_model_backstop_counts_prior_attempt_time() {
     let (inside, _) =
@@ -193,7 +207,10 @@ fn a_normal_job_is_unchanged() {
     start(&dir, &runner, &job);
     let started = runner.attempt("acceptance").unwrap().started_ms;
     edit_state(&runner, |state| {
-        state["started_ms"] = (started - 301_000).into()
+        state["started_at"] = wrq_core::UnixMillis::from_millis(started - 301_000)
+            .to_utc_text()
+            .unwrap()
+            .into()
     });
     let result = runner.poll("acceptance").unwrap();
     if result.phase != Phase::Ended {

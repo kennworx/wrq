@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ruex's compact report, using its shared nextest completeness parser.
+# Build the compact CI report using the shared nextest completeness parser.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 recipe="$1" log="$2" status="$3" seconds="$4"

@@ -25,7 +25,7 @@ for tool in "$work/wrq-tools-exec" "$work/wrq-tools-install"; do
     args=(); [[ $tool != *-exec ]] || args=(true)
     printf '[env]\nCARGO_HOME = false\n' > mise.toml
     refuses CARGO_HOME "$tool" "${args[@]}"
-    printf '[env]\n_.path = ["%s/projects/ruex/cargo/bin"]\n' "$TEST_VOLUME" > mise.toml
+    printf '[env]\n_.path = ["%s/projects/demo/cargo/bin"]\n' "$TEST_VOLUME" > mise.toml
     refuses PATH "$tool" "${args[@]}"
     for home in cargo rustup; do
         printf '[settings.rust]\n%s_home = "%s/%s"\n' "$home" "$TEST_VOLUME" "$home" > mise.toml

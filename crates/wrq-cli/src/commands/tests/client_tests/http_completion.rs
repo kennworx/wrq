@@ -265,6 +265,7 @@ fn transient_initial_http_failure_is_retried() {
     thread.join().unwrap();
 }
 
+// r[verify client.reconnect]
 #[test]
 fn http_wait_reconnects_at_the_last_cursor_and_reports_gap() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
@@ -329,6 +330,7 @@ fn interrupted_http_wait_stops_before_connecting() {
     assert_eq!(result, Some(130));
 }
 
+// r[verify client.transport]
 #[test]
 fn unavailable_http_wait_requests_exec_fallback() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -346,6 +348,7 @@ fn unavailable_http_wait_requests_exec_fallback() {
     assert_eq!(result, None);
 }
 
+// r[verify client.transport]
 #[test]
 fn wait_dispatches_http_with_configured_url() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();

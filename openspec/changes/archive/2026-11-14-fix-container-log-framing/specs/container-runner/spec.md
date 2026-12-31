@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Preserve output with retention
-Stdout and stderr SHALL remain distinct timestamped records that can be interleaved. Ruex step
+Stdout and stderr SHALL remain distinct timestamped records that can be interleaved. CI step
 markers SHALL be recognized. A capped log SHALL keep its head and tail and an omission marker.
 Retention SHALL evict only finished attempts, oldest first, when their age expires or free disk
 is below the host floor. Docker continuation-message timestamps SHALL NOT become part of the job's

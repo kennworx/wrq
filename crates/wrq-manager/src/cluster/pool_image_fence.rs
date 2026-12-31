@@ -12,7 +12,9 @@ use std::{
     path::Path,
     sync::Arc,
     thread,
+    time::{Duration, Instant},
 };
+use wrq_core::UnixMillis;
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Reservation {
@@ -31,7 +33,7 @@ struct Intake {
 pub(crate) struct PoolFence {
     entries: Arc<BTreeMap<String, Reservation>>,
     last: Option<(String, String)>,
-    retry_at: u64,
+    retry_at: Option<Instant>,
     intake: Option<Intake>,
     call: Option<thread::JoinHandle<bool>>,
 }
@@ -158,9 +160,12 @@ impl PoolFence {
         jobs: &crate::jobs::Jobs,
         remotes: &Runners,
         tasks: &mut crate::pool_service::Tasks,
-        now: u64,
+        now: Instant,
     ) {
-        if self.entries.is_empty() || tasks.contains_key(RELEASE_TASK) || now < self.retry_at {
+        if self.entries.is_empty()
+            || tasks.contains_key(RELEASE_TASK)
+            || self.retry_at.is_some_and(|retry| now < retry)
+        {
             return;
         }
         let live: BTreeSet<_> = jobs
@@ -197,7 +202,7 @@ impl PoolFence {
         request.expected_host = Some(host.clone());
         let remote = Arc::clone(&remotes[host]);
         self.last = Some((attempt.clone(), host.clone()));
-        self.retry_at = now.saturating_add(1_000);
+        self.retry_at = Some(now + Duration::from_secs(1));
         tasks.insert(
             RELEASE_TASK.into(),
             wrq_runner::spawn_named("image-release", move || remote.call(&request)),
@@ -240,7 +245,7 @@ type Reply = Box<dyn FnOnce(Result<crate::Response>) + Send>;
 
 pub(crate) struct Deferred<S> {
     attempt: String,
-    deadline: u64,
+    deadline: UnixMillis,
     commit: Result<Commit<S>>,
     reply: Reply,
     pub(crate) forgejo_handle: Option<String>,
@@ -282,11 +287,20 @@ impl PoolFence {
 }
 
 impl<S: Store> Manager<S> {
-    /// Retain only one pending request. A refused request never creates a ledger row.
     pub(crate) fn defer_intake(
         &mut self,
         error: &mut anyhow::Error,
         now: u64,
+        callbacks: impl FnOnce() -> (Commit<S>, Reply),
+    ) -> bool {
+        self.defer_intake_at(error, UnixMillis::from_millis(now), callbacks)
+    }
+
+    /// Retain only one pending request. A refused request never creates a ledger row.
+    pub(crate) fn defer_intake_at(
+        &mut self,
+        error: &mut anyhow::Error,
+        now: UnixMillis,
         callbacks: impl FnOnce() -> (Commit<S>, Reply),
     ) -> bool {
         let Some(needed) = error.downcast_ref::<NeedsReservation>() else {
@@ -305,7 +319,7 @@ impl<S: Store> Manager<S> {
         let (commit, reply) = callbacks();
         self.deferred_intake = Some(Deferred {
             attempt: needed.attempt.clone(),
-            deadline: now.saturating_add(wrq_core::INTAKE_REPLY_SECS * 1_000),
+            deadline: now.saturating_add(Duration::from_secs(wrq_core::INTAKE_REPLY_SECS)),
             commit: Ok(commit),
             reply,
             forgejo_handle: None,
@@ -320,7 +334,16 @@ impl<S: Store> Manager<S> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn advance_pool_intake(&mut self, remotes: &Runners, now: u64) -> Result<()> {
+        self.advance_pool_intake_at(remotes, UnixMillis::from_millis(now))
+    }
+
+    pub(crate) fn advance_pool_intake_at(
+        &mut self,
+        remotes: &Runners,
+        now: UnixMillis,
+    ) -> Result<()> {
         let Some(mut pending) = self.deferred_intake.take() else {
             return self.pool_fence.progress(&self.root, remotes);
         };
@@ -332,7 +355,7 @@ impl<S: Store> Manager<S> {
         let result = if expired {
             Err(self.pool_fence.deadline_error(attempt))
         } else if self.pool_fence.acknowledged(attempt) && pending.commit.is_ok() {
-            (pending.commit?)(self, now)
+            (pending.commit?)(self, now.as_millis())
         } else if self.pool_fence.intake.is_none() && !self.pool_fence.entries.contains_key(attempt)
         {
             Err(pending.commit.err().unwrap_or_else(|| {

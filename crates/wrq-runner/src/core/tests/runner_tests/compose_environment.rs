@@ -70,6 +70,7 @@ fn old_attempts_without_environment_still_load() {
     assert!(attempt.env.values().is_empty());
 }
 
+// r[verify jobs.env-validation]
 #[test]
 fn saved_environment_cannot_redirect_compose_after_restart() {
     let runner = crate::Runner {

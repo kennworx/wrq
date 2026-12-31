@@ -1,0 +1,8 @@
+extends: existence
+message: 'Use a published ghcr.io image reference, not a local image tag.'
+level: error
+scope: raw
+nonword: true
+tokens:
+  - '\blocalhost(?::[0-9]+)?/[\w./-]+:'
+  - '(?:^|[\s`"''=])wrq(?:-job|-quint|-tla|-runner|-model-check)?:[\w<]'

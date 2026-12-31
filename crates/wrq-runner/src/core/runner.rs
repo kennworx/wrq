@@ -27,7 +27,8 @@ use std::{
     time::{Duration, Instant},
 };
 use wrq_core::{
-    compose_override, Compose, OverrideRequest, COMPONENT_JOB, LABEL_COMPONENT, LABEL_MANAGED,
+    compose_override, Compose, OverrideRequest, UnixMillis, COMPONENT_JOB, LABEL_COMPONENT,
+    LABEL_MANAGED,
 };
 
 type VolumeIdentity<'a> = (&'a str, Arc<RwLock<()>>);
@@ -85,7 +86,7 @@ struct StartReceipt {
 #[derive(Clone, Copy)]
 enum StartMode {
     Launch,
-    PreparePlacement(u64),
+    PreparePlacement(UnixMillis),
 }
 
 pub(crate) trait IoContext<T> {
@@ -101,22 +102,28 @@ impl<T> IoContext<T> for std::io::Result<T> {
 }
 
 // The detailed poll marks are limited to the first 30 seconds of an attempt.
-pub(crate) fn detailed_poll_enabled(started: u64, now: u64) -> bool {
-    now.saturating_sub(started) < 30_000
+pub(crate) fn detailed_poll_enabled(started: UnixMillis, now: UnixMillis) -> bool {
+    now.saturating_duration_since(started) < Duration::from_secs(30)
 }
 
 pub(crate) fn detailed_mark(id: &str, name: &'static str, enabled: bool) {
     if enabled {
-        phase_mark(id, name, now());
+        phase_mark(id, name, crate::clock::now_unix());
     }
 }
 
 // Epoch milliseconds make marks from the coordinator, runner and Docker comparable.
-pub(crate) fn phase_mark(id: &str, name: &'static str, ms: u64) {
-    phase_mark_source(id, name, ms, None);
+pub(crate) fn phase_mark(id: &str, name: &'static str, at: UnixMillis) {
+    phase_mark_source(id, name, at, None);
 }
 
-pub(crate) fn phase_mark_source(id: &str, name: &'static str, ms: u64, source: Option<&str>) {
+pub(crate) fn phase_mark_source(
+    id: &str,
+    name: &'static str,
+    at: UnixMillis,
+    source: Option<&str>,
+) {
+    let ms = at.as_millis();
     let suffix = source.map_or_else(String::new, |value| format!(" source={value}"));
     eprintln!("phase job={id} name={name} ms={ms}{suffix}");
     #[cfg(test)]
@@ -172,12 +179,7 @@ pub struct Runner {
     pub(crate) cleaning_attempts: std::sync::Mutex<BTreeSet<String>>,
     pub(crate) attempt_locks: IdentityLocks,
     pub(crate) volume_locks: IdentityLocks<std::sync::RwLock<()>>,
-    pub(crate) attempt_stores: std::sync::Mutex<Option<RunnerStores>>,
-}
-
-pub(crate) struct RunnerStores {
-    pub(crate) attempts: std::sync::Arc<dyn crate::attempt_db::AttemptStore>,
-    pub(crate) logs: std::sync::Arc<dyn crate::attempt_db::AttemptLogStore>,
+    pub(crate) attempt_stores: std::sync::Mutex<Option<Arc<dyn crate::attempt_db::AttemptStore>>>,
 }
 
 struct ModelStart<'a> {
@@ -207,6 +209,7 @@ impl Runner {
         fs::create_dir_all(&root).at("create runner directory", &root)?;
         let original = root.clone();
         let root = fs::canonicalize(root).at("canonicalize runner directory", &original)?;
+        crate::attempt_db::check_existing_schema(&root)?;
         let restored = crate::volume_reservations::VolumeReservations::restore_names(&root)?;
         let device_writes = config.disk_device.as_deref().and_then(|device| {
             match crate::device_writes::DeviceWrites::open(&root, device) {
@@ -246,7 +249,7 @@ impl Runner {
             configured_images: std::sync::RwLock::new(configured_images),
             config,
             oom: crate::oom::Observer::new(
-                cfg!(target_os = "linux").then(|| PathBuf::from("/sys/fs/cgroup")),
+                cfg!(target_os = "linux").then(crate::stats::cgroup_root),
             ),
             sampled: crate::stats::Sampled::default(),
             waiters: crate::waiters::Waiters::default(),
@@ -266,6 +269,25 @@ impl Runner {
             volume_locks: IdentityLocks::with_restored(restored),
             attempt_stores: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Check existing runner SQLite schemas without creating or migrating either store.
+    ///
+    /// The combined service calls this before opening its own databases for writing.
+    ///
+    /// # Errors
+    /// Returns an error if either existing store cannot be read or uses an unsupported schema.
+    pub fn check_combined_storage(root: &Path) -> Result<()> {
+        let attempts = root.join("attempts");
+        let checked = crate::attempt_db::check_existing_schema(&attempts).and_then(|()| {
+            crate::volume_reservations::VolumeReservations::check_existing_schema(&attempts)
+        });
+        match checked {
+            Err(Error::Io(error)) => Err(error)
+                .at("check runner directory", &attempts)
+                .map_err(Error::from),
+            result => result,
+        }
     }
 
     /// Open `attempts/` under the combined service root and start a fresh image-use coverage window.
@@ -409,7 +431,7 @@ impl Runner {
 pub(crate) const POLL_INVENTORY_AGE: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub(crate) struct PollInventory {
-    pub(crate) started_ms: u64,
+    pub(crate) started: UnixMillis,
     pub(crate) observed: std::time::Instant,
     pub(crate) ids: Vec<String>,
 }

@@ -4,9 +4,9 @@ fn fixture(events: &Value) -> Fixture {
         job.phase = wrq_runner::Phase::Running;
         job.attempt = Some(
             serde_json::from_value(json!({
-                "host":"fixture", "started_ms":1000, "ended_ms":null, "memory_limit":134_217_728,
+                "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(), "ended_at":null, "memory_limit":134_217_728,
                 "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-                "last_output_ms":1000,"steps":events,"diagnostics":[]
+                "last_output_at":"1970-01-01T00:00:01.000Z","steps":events,"diagnostics":[]
             }))
             .unwrap(),
         );
@@ -26,17 +26,18 @@ fn write_log(fixture: &Fixture, records: &Value) {
     .unwrap();
 }
 
+// r[verify api.step-links]
 #[test]
 fn http_step_links_match_exact_retained_start_markers() {
     let fixture = fixture(&json!([
-        {"timestamp_ms":1000,"depth":1,"name":"compile","status":"started"},
-        {"timestamp_ms":1000,"depth":2,"name":"compile","status":"started"},
-        {"timestamp_ms":1000,"depth":3,"name":"omitted","status":"started"},
-        {"timestamp_ms":1000,"depth":3,"name":"omitted","status":"passed in 2s"},
-        {"timestamp_ms":1000,"depth":4,"name":"omitted","status":"started"}
+        {"timestamp":"1970-01-01T00:00:01.000Z","depth":1,"name":"compile","status":"started"},
+        {"timestamp":"1970-01-01T00:00:01.000Z","depth":2,"name":"compile","status":"started"},
+        {"timestamp":"1970-01-01T00:00:01.000Z","depth":3,"name":"omitted","status":"started"},
+        {"timestamp":"1970-01-01T00:00:01.000Z","depth":3,"name":"omitted","status":"passed in 2s"},
+        {"timestamp":"1970-01-01T00:00:01.000Z","depth":4,"name":"omitted","status":"started"}
     ]));
     let records: Vec<_> = ["ordinary compile output", "[step 1 compile: started]", "[step 02 compile: started]", "[step 3 omitted: passed in 2s]", "[step 4 omitted: started]"]
-        .into_iter().enumerate().map(|(index,text)| json!({"sequence":index+1,"timestamp_ms":1000,"stream":"Stdout","text":text,"service":"job","newline":true})).collect();
+        .into_iter().enumerate().map(|(index,text)| json!({"sequence":index+1,"timestamp":"1970-01-01T00:00:01.000Z","stream":"Stdout","text":text,"service":"job","newline":true})).collect();
     write_log(&fixture, &json!(records));
     let (status, detail) = fixture.get("/api/v1/jobs/job-1");
     assert_eq!(status, 200);
@@ -51,14 +52,14 @@ fn http_step_links_match_exact_retained_start_markers() {
 #[test]
 fn http_steps_pair_cross_stream_events_chronologically() {
     let fixture = fixture(&json!([
-        {"timestamp_ms":3000,"depth":1,"name":"compile","status":"passed in 2s"},
-        {"timestamp_ms":4000,"depth":2,"name":"tests","status":"failed (exit 23) in 2s"},
-        {"timestamp_ms":5000,"depth":1,"name":"orphan pass","status":"passed in 1s"},
-        {"timestamp_ms":6000,"depth":1,"name":"orphan fail","status":"failed (exit 1) in 1s"},
-        {"timestamp_ms":7000,"depth":1,"name":"instant","status":"passed in 0s"},
-        {"timestamp_ms":2000,"depth":2,"name":"tests","status":"started"},
-        {"timestamp_ms":1000,"depth":1,"name":"compile","status":"started"},
-        {"timestamp_ms":7000,"depth":1,"name":"instant","status":"started"}
+        {"timestamp":"1970-01-01T00:00:03.000Z","depth":1,"name":"compile","status":"passed in 2s"},
+        {"timestamp":"1970-01-01T00:00:04.000Z","depth":2,"name":"tests","status":"failed (exit 23) in 2s"},
+        {"timestamp":"1970-01-01T00:00:05.000Z","depth":1,"name":"orphan pass","status":"passed in 1s"},
+        {"timestamp":"1970-01-01T00:00:06.000Z","depth":1,"name":"orphan fail","status":"failed (exit 1) in 1s"},
+        {"timestamp":"1970-01-01T00:00:07.000Z","depth":1,"name":"instant","status":"passed in 0s"},
+        {"timestamp":"1970-01-01T00:00:02.000Z","depth":2,"name":"tests","status":"started"},
+        {"timestamp":"1970-01-01T00:00:01.000Z","depth":1,"name":"compile","status":"started"},
+        {"timestamp":"1970-01-01T00:00:07.000Z","depth":1,"name":"instant","status":"started"}
     ]));
     let records: Vec<_> = [
         (1000,"Stderr","[step 1 compile: started]"),
@@ -69,7 +70,7 @@ fn http_steps_pair_cross_stream_events_chronologically() {
         (6000,"Stdout","[step 1 orphan fail: failed (exit 1) in 1s]"),
         (7000,"Stderr","[step 1 instant: started]"),
         (7000,"Stdout","[step 1 instant: passed in 0s]")
-    ].into_iter().enumerate().map(|(index,(timestamp_ms,stream,text))| json!({"sequence":index+1,"timestamp_ms":timestamp_ms,"stream":stream,"text":text,"service":"job","newline":true})).collect();
+    ].into_iter().enumerate().map(|(index,(timestamp_ms,stream,text))| json!({"sequence":index+1,"timestamp":wrq_core::UnixMillis::from_millis(timestamp_ms).to_utc_text().unwrap(),"stream":stream,"text":text,"service":"job","newline":true})).collect();
     write_log(&fixture, &json!(records));
     let (status, detail) = fixture.get("/api/v1/jobs/job-1");
     assert_eq!(status, 200);

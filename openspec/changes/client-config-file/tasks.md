@@ -7,4 +7,4 @@
 ## 2. Scripts and documentation
 
 - [x] `just/scripts/wrq-context.sh` for `just ci`, the image scripts, `docker-clean` and `runner-deploy`; `WRQ_CI_DOCKER_CONTEXT` deprecated.
-- [x] Remove the `WRQ_CONTEXT=pve` prefixes from the operator guides; say to run `wrq config set context pve` once per machine.
+- [x] Remove the `WRQ_CONTEXT=host1` prefixes from the operator guides; say to run `wrq config set context host1` once per machine.

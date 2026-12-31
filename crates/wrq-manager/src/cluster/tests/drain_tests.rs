@@ -41,7 +41,7 @@ fn unchanged_drain_does_not_save() {
     .unwrap();
     assert_eq!(
         coordinator.store.line(None),
-        "saves=0 bytes=na state_json_bytes=0 by=none"
+        "saves=0 bytes=na state_row_bytes=0 by=none"
     );
 }
 
@@ -259,6 +259,8 @@ fn the_ledger_opens_cleanly_after_a_kill() {
 
 /// Two jobs ran (all the host's CPUs) and two wait; the host restarted, so the service opens the
 /// saved ledger and settles the running ones as `interrupted by a host restart`.
+// r[verify jobs.reboot-queue]
+// r[verify jobs.interrupted-container]
 #[test]
 fn queued_jobs_still_run_in_order_after_a_host_restart() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();

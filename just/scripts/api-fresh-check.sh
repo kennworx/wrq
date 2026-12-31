@@ -12,7 +12,8 @@ git add -f crates/wrq-api/src/generated ui/src/api/generated/apiClient.ts
 rm -rf crates/wrq-api/src/generated ui/src/api/generated/apiClient.ts
 just api
 git add -N -f --all crates/wrq-api/src/generated ui/src/api/generated/apiClient.ts
-if ! git diff --exit-code -- crates/wrq-api/src/generated ui/src/api/generated/apiClient.ts; then
+# r[verify client.api-contracts]
+git diff --exit-code -- crates/wrq-api/src/generated ui/src/api/generated/apiClient.ts || {
     echo 'error: generated API is stale; run just api and commit the result' >&2
     exit 1
-fi
+}

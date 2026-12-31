@@ -68,7 +68,7 @@ fn a_silent_host_gets_no_job_and_an_answer_gives_it_back() {
         returned,
         [HostChange::Returned {
             from: HostState::Silent {
-                since_ms: SILENT_AT
+                since: crate::UnixMillis::from_millis(SILENT_AT)
             }
         }]
     );
@@ -92,7 +92,7 @@ fn a_queued_job_moves_to_another_eligible_host_when_its_first_choice_goes_down()
     assert_eq!(
         pool.host_state("a"),
         Some(HostState::Down {
-            since_ms: SILENT_AT
+            since: crate::UnixMillis::from_millis(SILENT_AT)
         })
     );
     assert_eq!(
@@ -149,6 +149,7 @@ fn a_host_that_has_not_answered_yet_is_not_placeable_but_is_not_down() {
     );
 }
 
+// r[verify sched.model-pin]
 #[test]
 fn a_pinned_tla_job_waits_for_its_host_and_is_never_moved() {
     let mut pool = pool_of(&["a", "b"]);
@@ -176,6 +177,7 @@ fn a_pinned_tla_job_waits_for_its_host_and_is_never_moved() {
     assert_eq!(pool.admit_next(|_| true).unwrap().host, "a");
 }
 
+// r[verify sched.capacity]
 #[test]
 fn a_job_that_fits_no_configured_host_says_so() {
     let mut pool = pool_of(&["a"]);
@@ -194,16 +196,30 @@ fn the_contact_state_of_a_saved_pool_survives_and_an_old_snapshot_reads_as_up() 
     let mut pool = pool_of(&["a"]);
     pool.contact("a", HostEvent::Answered, 0);
     pool.tick(SILENT_AT);
-    let saved = serde_norway::to_string(&pool).unwrap();
-    let back: Pool = serde_norway::from_str(&saved).unwrap();
+    let hold = QueueHold {
+        since: crate::UnixMillis::from_millis(12),
+        reason: "maintenance".into(),
+    };
+    pool.hold_for_deploy(hold.clone());
+    let mut saved = serde_json::to_value(&pool).unwrap();
+    assert_eq!(
+        saved["contacts"]["a"],
+        serde_json::json!({"last_seen_ms": 0, "state": {"Silent": {"since_ms": SILENT_AT}}})
+    );
+    assert_eq!(
+        saved["deploy_hold"],
+        serde_json::json!({"since_ms": 12, "reason": "maintenance"})
+    );
+    assert!(saved.get("placement_lease").is_none());
+    let back: Pool = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(back.queue_hold(), Some(&hold));
     assert_eq!(
         back.host_state("a"),
         Some(HostState::Silent {
-            since_ms: SILENT_AT
+            since: crate::UnixMillis::from_millis(SILENT_AT)
         })
     );
-    let mut old = serde_norway::to_value(&pool).unwrap();
-    old.as_mapping_mut().unwrap().remove("contacts");
-    let old: Pool = serde_norway::from_value(old).unwrap();
+    saved.as_object_mut().unwrap().remove("contacts");
+    let old: Pool = serde_json::from_value(saved).unwrap();
     assert_eq!(old.host_state("a"), Some(HostState::Up));
 }

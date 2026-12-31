@@ -14,7 +14,7 @@ BEGIN {
     SKIPPED = "^error: ([Rr]ecipe .|command `|could not compile|aborting due to|test run failed|process didn't exit successfully)"
     STATUS = "^ *(PASS|FAIL|TIMEOUT|SIG[A-Z]+|ABORT|SKIP|LEAK|SLOW|FLAKY|TRY [0-9]+ [A-Z]+) +\\[ *[0-9.]+s\\] "
     BAD = "^ *(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) +\\[ *[0-9.]+s\\] "
-    DOCKER = "^(Error response from daemon|Cannot connect to the Docker daemon|error during connect|failed to (connect|solve|resolve|compute)|docker: |unable to (find|resolve|upgrade)|Error: .*(container|image|podman|docker|OCI|crun|runtime)|no CI image for a docker|localhost/ruex-ci:[^ ]* is not on )"
+    DOCKER = "^(Error response from daemon|Cannot connect to the Docker daemon|error during connect|failed to (connect|solve|resolve|compute)|docker: |unable to (find|resolve|upgrade)|Error: .*(container|image|podman|docker|OCI|crun|runtime)|no CI image for a docker|localhost/[a-z0-9]+([._-][a-z0-9]+)*-ci:[A-Za-z0-9_][A-Za-z0-9_.-]* is not on )"
     nlines = 0
     nerr = 0
 }

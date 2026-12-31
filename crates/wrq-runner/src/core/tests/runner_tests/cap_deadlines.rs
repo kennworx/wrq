@@ -13,6 +13,7 @@ fn cap_inspect_legacy_start_retries() {
     check_cap_inspection_deadline(true, true, 0);
 }
 
+// r[verify jobs.timeout]
 #[test]
 fn cap_stop_full_grace_is_not_timed_out() {
     check_cap_inspection_deadline(false, false, 1);
@@ -347,7 +348,7 @@ fn cap_stop_retry_keeps_first_request_time_after_reopening() {
         .unwrap()
         .cap_stop_requested_ms
         .expect("first request time saved");
-    assert!(first > 0);
+    assert!(first > wrq_core::UnixMillis::from_millis(0));
     drop(runner);
     let runner = Runner::new(root, RunnerConfig::default()).unwrap();
     let reopened = runner.attempt("cap-retry").unwrap();

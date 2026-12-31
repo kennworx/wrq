@@ -32,7 +32,7 @@ fn ledger_expected_start_uses_holder_history_and_respects_holds() {
         "expected start in about 6m20s (estimate from the last 20 runs of gate: median 9m40s); estimate for the first position; assumes interchangeable CPUs; ignores lending, shares and holds"
     );
     state.hold_queue(QueueHold {
-        since_ms: 0,
+        since: crate::UnixMillis::from_millis(0),
         reason: String::new(),
     });
     assert_eq!(
@@ -109,15 +109,26 @@ fn ledger_expected_start_withholds_for_tests_pool_shares() {
 }
 
 #[test]
+fn device_write_observation_uses_utc_text_on_the_wire() {
+    let mut wire = serde_json::json!({"device":"sda", "sampled_at":"1970-01-02T00:00:00.000Z"});
+    let reading: crate::DiskWriteReading = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(reading.sampled_at, Some(crate::UnixMillis::from_millis(86_400_000)));
+    assert_eq!(serde_json::to_value(reading).unwrap()["sampled_at"], wire["sampled_at"]);
+    wire["sampled_at"] = 86_400_000.into();
+    assert!(serde_json::from_value::<crate::DiskWriteReading>(wire).is_err());
+    assert!(serde_json::from_value::<crate::DiskWriteReading>(serde_json::json!({"device":"sda", "sampled_at_ms":86_400_000})).is_err());
+}
+
+#[test]
 fn device_write_observation_expires_and_never_crosses_the_utc_day() {
     let mut ledger = ledger();
     let reading = crate::DiskWriteReading {
         device: "nvme0n1".into(),
         written_today_bytes: Some(1),
         written_24h_bytes: None,
-        window_secs: None,
+        window: None,
         approximate: None,
-        sampled_at_ms: Some(23 * 3_600_000 + 1_800_000),
+        sampled_at: Some(crate::UnixMillis::from_millis(23 * 3_600_000 + 1_800_000)),
     };
     let hour = 3_600_000;
     ledger.observe_disk_writes(Some(reading.clone()), 23 * hour + hour / 2);
@@ -126,14 +137,14 @@ fn device_write_observation_expires_and_never_crosses_the_utc_day() {
     ledger.observe_disk_writes(Some(reading.clone()), 24 * hour);
     assert_eq!(ledger.disk_writes(24 * hour), None);
     let mut earlier = reading.clone();
-    earlier.sampled_at_ms = Some(10 * hour);
+    earlier.sampled_at = Some(crate::UnixMillis::from_millis(10 * hour));
     ledger.observe_disk_writes(Some(earlier.clone()), 10 * hour);
     assert_eq!(ledger.disk_writes(12 * hour - 1), Some(&earlier));
     assert_eq!(ledger.disk_writes(12 * hour), None);
     assert_eq!(ledger.disk_writes(9 * hour), None);
     ledger.observe_disk_writes(Some(earlier.clone()), 12 * hour);
     assert_eq!(ledger.disk_writes(12 * hour), None);
-    earlier.sampled_at_ms = None;
+    earlier.sampled_at = None;
     ledger.observe_disk_writes(Some(earlier), 12 * hour);
     assert_eq!(ledger.disk_writes(12 * hour), None);
     ledger.observe_disk_writes(None, 12 * hour);
@@ -191,7 +202,7 @@ fn waiting_numbers_ledger_memory_both_hold_and_priority() {
         "#1 of 2, behind 0 jobs of higher priority; needs 1 CPU; 0 free of 8 general; 0 of 0 TLA CPUs lent; 8 general CPUs held by 1 job; needs 2.0 GiB; 1.0 GiB free of 100.0 GiB; memory held by 1 job"
     );
     state.hold_queue(QueueHold {
-        since_ms: 75_104_000,
+        since: crate::UnixMillis::from_millis(75_104_000),
         reason: "deploy".into(),
     });
     assert_eq!(

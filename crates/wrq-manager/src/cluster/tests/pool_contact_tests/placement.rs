@@ -1,3 +1,32 @@
+// r[verify storage.startup-preflight]
+#[test]
+fn pool_rejects_legacy_storage_before_creating_the_other_database() {
+    let stores = ["state.sqlite", "samples.sqlite", "attempts/attempts.sqlite"];
+    for legacy in stores {
+        let root = tempfile::tempdir_in("../../tmp").unwrap();
+        std::fs::create_dir(root.path().join("attempts")).unwrap();
+        rusqlite::Connection::open(root.path().join(legacy))
+            .unwrap()
+            .execute_batch("CREATE TABLE legacy (ts_ms INTEGER)")
+            .unwrap();
+        let error = crate::pool_service::serve_pool_with_options(
+            root.path(),
+            crate::pool_config_tests::pool(&["linux/amd64"]),
+            120_000,
+            crate::ArchiveLimits::default(),
+            None,
+            None,
+            &AtomicBool::new(true),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("fresh"), "{error:#}");
+        for absent in stores.into_iter().filter(|path| *path != legacy) {
+            assert!(!root.path().join(absent).exists(), "{absent}");
+        }
+    }
+}
+
+// r[verify jobs.manager-recovery]
 #[test]
 fn pool_places_on_two_runners_and_survives_coordinator_restart() {
     let platforms = ["linux/amd64", "linux/amd64"];
@@ -118,7 +147,7 @@ fn restored_repository_refusal_names_only_an_established_legacy_forge() {
     for (legacy, expected) in [
         (
             crate::forge_adapter::LegacyCi::Named("internal".into()),
-            "not accepted by accept.repositories (forge \"internal\", repository \"sergey/ruex\")",
+            "not accepted by accept.repositories (forge \"internal\", repository \"team/demo\")",
         ),
         (
             crate::forge_adapter::LegacyCi::Disabled,
@@ -198,6 +227,7 @@ fn status_and_ls_report_the_assigned_hosts_current_state() {
     }
 }
 
+// r[verify cluster.host-silence]
 #[test]
 fn a_silent_host_is_marked_down_and_stops_receiving_jobs() {
     let mut rig = Rig::new(&["linux/amd64", "linux/amd64"]);
@@ -208,12 +238,16 @@ fn a_silent_host_is_marked_down_and_stops_receiving_jobs() {
     rig.step(31_000);
     assert_eq!(
         rig.pool().host_state("0"),
-        Some(HostState::Silent { since_ms: 30_000 })
+        Some(HostState::Silent {
+            since: wrq_core::UnixMillis::from_millis(30_000)
+        })
     );
     rig.step(151_000);
     assert_eq!(
         rig.pool().host_state("0"),
-        Some(HostState::Down { since_ms: 30_000 })
+        Some(HostState::Down {
+            since: wrq_core::UnixMillis::from_millis(30_000)
+        })
     );
     assert!(!rig.pool().hosts["0"].available);
     assert_eq!(rig.pool().host_state("1"), Some(HostState::Up));
@@ -224,6 +258,7 @@ fn a_silent_host_is_marked_down_and_stops_receiving_jobs() {
     assert_eq!(rig.job("job-1").phase, Phase::Running);
 }
 
+// r[verify cluster.host-silence]
 #[test]
 fn queued_jobs_on_a_down_host_are_placed_elsewhere() {
     let mut rig = Rig::new(&["linux/amd64", "linux/amd64"]);

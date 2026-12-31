@@ -1,18 +1,22 @@
 //! The issued deadline is durable; an acknowledged deadline only authorizes another renewal.
 use crate::{
+    db_records::Stored,
     runner_transport::{PlacementGrant, RunnerReply, RunnerRequest, PLACEMENT_LAUNCH},
     Job,
 };
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
-use wrq_core::{HostState, JobAction, JobContact, PlacementLeasePolicy};
+use std::time::Duration;
+use wrq_core::{HostState, JobAction, JobContact, PlacementLeasePolicy, UnixMillis};
 
-const CLOCK_ERROR_MS: u64 = 5_000;
+const CLOCK_ERROR: Duration = Duration::from_secs(5);
+// Last millisecond encodable in a runner grant's four-digit UTC year.
+pub(crate) const MAX_GRANT_DEADLINE: UnixMillis = UnixMillis::from_millis(253_402_300_799_999);
 // Execution can cover the normal stop, but not settlement log capture and cleanup.
 pub(crate) const TIMEOUT_STOP_WINDOW_SECS: u64 = 30;
 
 pub(crate) fn timeout_stop_deadline(timeout_at: u64) -> u64 {
-    after(timeout_at, TIMEOUT_STOP_WINDOW_SECS)
+    after(timeout_at, Duration::from_secs(TIMEOUT_STOP_WINDOW_SECS)).as_millis()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -28,13 +32,13 @@ impl Preparation {
         // Allow two transport windows for preparation, independent of the execution lease.
         Self {
             instance,
-            until_ms: after(now, 1_200),
+            until_ms: after(now, Duration::from_secs(1_200)).as_millis(),
             ready: false,
         }
     }
 
     pub(crate) fn expired(&self, now: u64) -> bool {
-        now >= self.until_ms.saturating_add(CLOCK_ERROR_MS)
+        UnixMillis::from_millis(now) >= after(self.until_ms, CLOCK_ERROR)
     }
 }
 
@@ -101,13 +105,33 @@ pub(crate) fn may_report_execution(job: &Job, attempt: &wrq_runner::Attempt) -> 
         || (attempt.phase == wrq_runner::Phase::Ended && attempt.started_ms == 0)
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Issued {
-    pub(crate) grant: PlacementGrant,
-    renew_at: u64,
-    // After restart, first recover the actual deadline from the runner, not from the journal.
-    #[serde(skip)]
-    pub(crate) acknowledged: u64,
+stored_record! {
+    {#[derive(Clone)]}
+    pub(crate) struct Issued as IssuedRecord : "Issued" {
+        ~[serde(with = "crate::db_records")]
+        pub(crate) grant: PlacementGrant,
+        renew_at: UnixMillis,
+        // After restart, first recover the actual deadline from the runner, not from the journal.
+        #[serde(skip)]
+        pub(crate) acknowledged: u64,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PlacementGrant")]
+struct PlacementGrantRecord {
+    instance: String,
+    deadline_ms: u64,
+}
+
+impl Stored for PlacementGrant {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        PlacementGrantRecord::serialize(self, serializer)
+    }
+
+    fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        PlacementGrantRecord::deserialize(deserializer)
+    }
 }
 
 /// Build an authorization only for the prepared owner, replaying a live issued grant as-is.
@@ -125,7 +149,9 @@ pub(crate) fn authorization(
         (preparation.ready && now < preparation.until_ms)
             .then(|| Issued::new(preparation.instance.clone(), policy, now))
     })?;
-    if !issued.can_report(now) {
+    if UnixMillis::from_millis(issued.grant.deadline_ms) > MAX_GRANT_DEADLINE
+        || !issued.can_report(now)
+    {
         return None;
     }
     let mut launch = RunnerRequest::new(PLACEMENT_LAUNCH, &job.attempt_id());
@@ -140,9 +166,9 @@ impl Issued {
         Self {
             grant: PlacementGrant {
                 instance,
-                deadline_ms: after(now, policy.lease_secs),
+                deadline_ms: after(now, Duration::from_secs(policy.lease_secs)).as_millis(),
             },
-            renew_at: after(now, policy.renew_secs),
+            renew_at: after(now, Duration::from_secs(policy.renew_secs)),
             acknowledged: 0,
         }
     }
@@ -168,7 +194,7 @@ impl Issued {
                 .ok_or_else(|| anyhow::anyhow!("placement settlement requires a verified stop"))?;
             ensure!(
                 stop < deadline
-                    && stop <= now.saturating_add(CLOCK_ERROR_MS)
+                    && UnixMillis::from_millis(stop) <= after(now, CLOCK_ERROR)
                     && fresh(
                         stop.saturating_add(wrq_runner::PLACEMENT_SETTLEMENT_MS),
                         now
@@ -192,13 +218,18 @@ impl Issued {
         now: u64,
     ) -> Option<u64> {
         let attempt = job.attempt.as_ref()?;
-        let cap = attempt.started_ms.saturating_add(attempt.timeout_ms?);
-        let deadline = after(now, policy.lease_secs).min(timeout_stop_deadline(cap));
+        let cap = attempt
+            .started_at()
+            .saturating_add(Duration::from_millis(attempt.timeout_ms?));
+        let deadline = after(now, Duration::from_secs(policy.lease_secs))
+            .as_millis()
+            .min(timeout_stop_deadline(cap.as_millis()));
         (instance == Some(&self.grant.instance)
-            && now < cap
-            && now >= self.renew_at
+            && UnixMillis::from_millis(now) < cap
+            && UnixMillis::from_millis(now) >= self.renew_at
             && fresh(self.acknowledged, now)
-            && deadline > self.grant.deadline_ms)
+            && deadline > self.grant.deadline_ms
+            && UnixMillis::from_millis(deadline) <= MAX_GRANT_DEADLINE)
             .then_some(deadline)
     }
 
@@ -210,12 +241,16 @@ impl Issued {
         deadline: u64,
     ) {
         self.grant.deadline_ms = deadline;
-        self.renew_at = after(now, policy.renew_secs);
+        self.renew_at = after(now, Duration::from_secs(policy.renew_secs));
         request.placement_grant = Some(self.grant.clone());
     }
 
     pub(crate) fn take_back_at(&self, policy: PlacementLeasePolicy) -> u64 {
-        after(self.grant.deadline_ms, policy.grace_secs)
+        after(
+            self.grant.deadline_ms,
+            Duration::from_secs(policy.grace_secs),
+        )
+        .as_millis()
     }
 
     pub(crate) fn lost_contact(
@@ -225,7 +260,7 @@ impl Issued {
         now: u64,
     ) -> (JobContact, JobAction) {
         let since_ms = match host {
-            HostState::Silent { since_ms } | HostState::Down { since_ms } => since_ms,
+            HostState::Silent { since } | HostState::Down { since } => since.as_millis(),
             HostState::Up if now >= self.grant.deadline_ms => self.grant.deadline_ms,
             HostState::Up => return (contact, JobAction::Keep),
         };
@@ -268,9 +303,9 @@ fn preflight_or_legacy(job: &Job, compose: &std::path::Path) -> bool {
 }
 
 fn fresh(deadline: u64, now: u64) -> bool {
-    deadline > now.saturating_add(CLOCK_ERROR_MS)
+    UnixMillis::from_millis(deadline) > after(now, CLOCK_ERROR)
 }
 
-fn after(now: u64, secs: u64) -> u64 {
-    now.saturating_add(secs.saturating_mul(1000))
+fn after(now: u64, duration: Duration) -> UnixMillis {
+    UnixMillis::from_millis(now).saturating_add(duration)
 }

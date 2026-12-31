@@ -44,6 +44,27 @@ fn socket_forwards_queue_writes_in_order() {
 }
 
 #[test]
+fn socket_waits_for_the_request_body_after_the_verb() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("coordinator.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut client = UnixStream::connect(&path).unwrap();
+    client.write_all(b"status\n").unwrap();
+    let acceptor = crate::service::SocketAcceptor::new(listener, 1024, Duration::from_secs(2));
+
+    // The proxy writes the verb and JSON separately. A gap must not get an error reply.
+    client.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let error = client.read(&mut [0]).unwrap_err();
+    assert!(matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
+    writeln!(client, "{}", serde_json::to_string(&Request::new("status")).unwrap()).unwrap();
+    let (_, request) = acceptor.receive.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(request.verb, "status");
+}
+
+#[test]
 fn socket_rejects_oversized_silent_and_pending_requests_without_the_loop() {
     use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};

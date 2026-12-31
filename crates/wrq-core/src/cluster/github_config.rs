@@ -38,16 +38,23 @@ pub struct GithubConfig {
     /// Allowed named volumes.
     pub valid_volumes: Vec<String>,
     /// Maximum job run time in seconds.
+    #[serde(rename = "ci_cap", with = "crate::duration_text::seconds")]
     pub ci_cap_secs: u64,
     /// Extra seconds allowed for the runner to finish after the CI cap.
+    #[serde(rename = "grace", with = "crate::duration_text::seconds")]
     pub grace_secs: u64,
     /// Cumulative load-freeze cap in seconds per attempt.
+    #[serde(rename = "freeze_cap", with = "crate::duration_text::nonzero_seconds")]
     pub freeze_cap_secs: NonZeroU32,
     /// GitHub runner group ID for JIT registrations (default 1).
     #[serde(default = "default_github_runner_group_id")]
     pub runner_group_id: NonZeroU64,
     /// Seconds between GitHub Actions polls (default 5).
-    #[serde(default = "default_github_poll_interval_secs")]
+    #[serde(
+        default = "default_github_poll_interval_secs",
+        rename = "poll_interval",
+        with = "crate::duration_text::seconds"
+    )]
     pub poll_interval_secs: u64,
     /// Accepted GitHub actors for single-host launch eligibility (when no pool accept policy is set).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -283,16 +290,18 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GithubConfig, Conf
     let valid_volumes = raw.words("valid_volumes")?;
     let grace_secs = raw.seconds("grace", default_grace_secs())?;
     let freeze_cap_secs = raw
-        .take("freeze_cap_secs")?
+        .take::<crate::duration_text::nonzero_seconds::Text>("freeze_cap")?
+        .map(|value| value.0)
         .unwrap_or_else(default_ci_freeze_cap_secs);
     let runner_group_id = raw
         .take("runner_group_id")?
         .unwrap_or_else(default_github_runner_group_id);
     let poll_interval_secs = raw
-        .take("poll_interval_secs")?
+        .take::<crate::duration_text::seconds::Text>("poll_interval")?
+        .map(|value| value.0)
         .unwrap_or_else(default_github_poll_interval_secs);
     if poll_interval_secs == 0 {
-        return Err(raw.error("poll_interval_secs", "must be above zero"));
+        return Err(raw.error("poll_interval", "must be above zero"));
     }
     let accept_actors = raw.words("accept_actors")?;
     let accept_branches = raw.words("accept_branches")?;

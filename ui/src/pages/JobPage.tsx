@@ -56,7 +56,7 @@ export function JobPage({ id }: { id: string }) {
           <ResourceFigures figures={job.resource_figures} unavailable={job.resource_figures_unavailable} />
           {(job.has_build_log || job.build_waiting || imageBuildFailed(job)) && <BuildLog key={`build:${job.id}`} id={job.id} live={job.state === "queued"} />}
           {Array.from({ length: job.attempt_number }, (_, i) => <EarlierLog key={`${job.id}:${i}`} job={job} number={i} />)}
-          {job.attempt_number > 0 && <h2 className="text-sm font-semibold">Attempt {job.attempt_number + 1} · current log · started {job.attempt_started_ms == null ? "unknown" : new Date(job.attempt_started_ms).toLocaleString()} · duration {job.attempt_started_ms == null ? "unknown" : dur(attemptS)}</h2>}
+          {job.attempt_number > 0 && <h2 className="text-sm font-semibold">Attempt {job.attempt_number + 1} · current log · started {job.attempt_started_at == null ? "unknown" : new Date(job.attempt_started_at).toLocaleString()} · duration {job.attempt_started_at == null ? "unknown" : dur(attemptS)}</h2>}
           <LogViewer key={`${job.id}:${job.attempt_number}`} jobId={job.id} state={job.state} live={live} service={job.service} sidecars={job.sidecars} jumpTo={jumpTo?.jobId === job.id && jumpTo.attempt === job.attempt_number ? jumpTo : null} />
         </>
       )}
@@ -88,7 +88,7 @@ function useNow(active: boolean): number {
 function Header({ job, attemptS }: { job: JobDetail; attemptS: number }) {
   const rows = job.attempts ?? [];
   const current = rows.find((row) => row.attempt === job.attempt_number);
-  const currentS = current?.ran_s ?? (job.state === "queued" ? 0 : job.attempt_started_ms == null ? null : attemptS);
+  const currentS = current?.ran_s ?? (job.state === "queued" ? 0 : job.attempt_started_at == null ? null : attemptS);
   const prior = rows.filter((row) => row.attempt < job.attempt_number);
   const total = currentS != null && prior.length === job.attempt_number && prior.every((row, i) => row.attempt === i)
     ? dur(prior.reduce((sum, row) => sum + row.ran_s, currentS)) : "unknown";

@@ -1,6 +1,6 @@
 ## Why
 
-The acceptance run of #104 found that 8 of 22 ruex Quint specs end `Error: Deadlock reached.`: the models end in a state with no step. The checker treats that as an error unless run with `-deadlock`, and a Quint job could not pass it.
+The acceptance run of #104 found that 8 of the external project's 22 Quint specs end `Error: Deadlock reached.`: the models end in a state with no step. The checker treats that as an error unless run with `-deadlock`, and a Quint job could not pass it.
 
 ## What Changes
 

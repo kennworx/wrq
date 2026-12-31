@@ -6,4 +6,4 @@
 
 Validation on macOS with local Docker Desktop: six lifecycle tests, workspace clippy,
 and all 237 gate tests passed, together with CRAP, per-function coverage and docs.
-One self-review round found no major issue. pve verification remains with #44 after merge.
+One self-review round found no major issue. Verification on the CI host remains with #44 after merge.

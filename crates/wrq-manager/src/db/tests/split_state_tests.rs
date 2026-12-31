@@ -108,7 +108,7 @@ fn build_fixture(
         },
     );
     coordinator.state.ledger.hold_queue(QueueHold {
-        since_ms: 2,
+        since: wrq_core::UnixMillis::from_millis(2),
         reason: "split".into(),
     });
     assert!(coordinator.state.ledger.hold(&JobId::new("queued-second")));
@@ -163,6 +163,8 @@ fn pool_file(root: &Path) -> PathBuf {
     path
 }
 
+// r[verify storage.split-preservation]
+// r[verify storage.split-publication]
 #[test]
 fn split_state_adopts_the_running_attempt_and_preserves_history() {
     let fake = MockEngine::install();
@@ -314,6 +316,7 @@ fn queued_snapshot(root: &Path) -> (Manager<SqliteStore>, PathBuf) {
     (c, file)
 }
 
+// r[verify storage.split-image-fence]
 #[test]
 fn split_state_refuses_to_start_a_stranded_queue_with_image_fencing_enabled() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -437,6 +440,7 @@ fn split_state_pins_queued_ci_and_restores_legacy_model_launch_size() {
     tasks.remove(&id).unwrap().join().unwrap().unwrap();
 }
 
+// r[verify storage.split-publication]
 #[test]
 fn split_state_refuses_corrupt_copies() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -461,6 +465,7 @@ fn split_state_refuses_corrupt_copies() {
     }
 }
 
+// r[verify storage.split-publication]
 #[test]
 fn split_state_refuses_unsafe_paths_and_does_not_publish_an_incomplete_copy() {
     let fixture = tempfile::tempdir_in("../../tmp").unwrap();

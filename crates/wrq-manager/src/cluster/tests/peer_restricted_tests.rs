@@ -77,7 +77,9 @@ fn make_offer(claim_id: &str, attempt_id: &str) -> Offer {
         },
         grant: Grant {
             sequence: 1,
-            expires_at_ms: 60_000,
+            expires_at: wrq_core::UnixMillis::from_millis(60_000)
+                .to_utc_text()
+                .unwrap(),
         },
         claim_id: Some(claim_id.into()),
         kind: PeerKind::Container,

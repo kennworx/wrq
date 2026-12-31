@@ -25,7 +25,7 @@ fn docker_placement_prepare_refuses_a_create_without_a_main_container() {
                 owner: None,
                 tests_pool: None,
             },
-            u64::MAX,
+            253_402_300_799_999,
         )
         .unwrap();
     assert!(

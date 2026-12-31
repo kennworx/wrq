@@ -1,6 +1,6 @@
 ## Why
 
-[#1357](https://git.pve.local/sergey/wrq/issues/1357) establishes where another forge could plug in without changing how Forgejo jobs run today.
+[#1357](https://github.com/martynovs/wrq/issues/1357) establishes where another forge could plug in without changing how Forgejo jobs run today.
 
 ## What Changes
 

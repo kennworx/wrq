@@ -3,14 +3,14 @@
 
 use super::{
     ensure_observed_host_present, fs, load_hold_runner, proves_absence, update_runner_capabilities,
-    Context, Manager, Path, Phase, Result, RunnerReply, Store,
+    Context, Duration, Manager, Path, Phase, Result, RunnerReply, Store, UnixMillis,
 };
 
 pub(super) fn observe_load(
     ledger: &mut wrq_core::Ledger,
     name: &str,
     reply: RunnerReply,
-    now: u64,
+    now: UnixMillis,
     unsaved: &mut bool,
 ) {
     // The runner measured age after we sent the call. Subtracting it from send
@@ -20,19 +20,19 @@ pub(super) fn observe_load(
         .zip(reply.cpu_load_age)
         .and_then(|(started, age)| started.checked_sub(age))
         .filter(|_| reply.host.as_deref() == Some(name));
-    let lag = end.map_or(0, |end| end.elapsed().as_millis());
-    let loads = if reply.host.as_deref() == Some(name) && lag <= 5_000 {
+    // Keep the millisecond resolution for both freshness and backdating.
+    let lag = end.map_or(Duration::ZERO, |end| {
+        Duration::from_millis(u64::try_from(end.elapsed().as_millis()).unwrap_or(u64::MAX))
+    });
+    let loads = if reply.host.as_deref() == Some(name) && lag <= Duration::from_secs(5) {
         reply.cpu_loads
     } else {
         wrq_core::CpuLoads::new()
     };
     ledger.note_load_sample_end(end);
     let before = ledger.brake_totals();
-    ledger.observe_cpu_loads_at(
-        loads,
-        now.saturating_sub(u64::try_from(lag).unwrap_or(u64::MAX)),
-        now,
-    );
+    let sampled = now.saturating_sub(lag);
+    ledger.observe_cpu_loads_at(loads, sampled.as_millis(), now.as_millis());
     *unsaved |= ledger.brake_totals() != before;
 }
 
@@ -40,7 +40,7 @@ pub(super) fn observe<S: Store>(
     coordinator: &mut Manager<S>,
     id: &str,
     result: Result<RunnerReply>,
-    now: u64,
+    now: UnixMillis,
 ) -> Result<()> {
     if let Some(name) = id.strip_prefix('$') {
         match result {
@@ -80,12 +80,12 @@ pub(super) fn observe<S: Store>(
             .filter(|reply| reply.host.as_deref() == Some(name))
             .and_then(|reply| reply.state_volume.clone());
         if let Err(error) = &result {
-            host.ledger.observe_disk_writes(None, now);
+            host.ledger.observe_disk_writes(None, now.as_millis());
             eprintln!("wrq: runner {name}: {error}");
         }
         if let Ok(reply) = &result {
             if reply.host.as_deref() != Some(name) {
-                host.ledger.observe_disk_writes(None, now);
+                host.ledger.observe_disk_writes(None, now.as_millis());
                 eprintln!("wrq: runner {name} reports host {:?}", reply.host);
             }
         }
@@ -101,7 +101,8 @@ pub(super) fn observe<S: Store>(
             host.ledger.observe_disk(reply.disk);
             if reply.host.as_deref() == Some(name) {
                 host.ledger.image_report = reply.image_report;
-                host.ledger.observe_disk_writes(reply.disk_writes, now);
+                host.ledger
+                    .observe_disk_writes(reply.disk_writes, now.as_millis());
                 let topology_changed = host.ledger.topology() != reply.topology.as_ref();
                 coordinator.unsaved |= topology_changed;
                 coordinator.urgent_unsaved |= topology_changed;
@@ -191,7 +192,8 @@ pub(super) fn observe<S: Store>(
         lease.is_none() && proof && result.as_ref().is_ok_and(|reply| reply.attempt.is_none());
     let mut acknowledged = None;
     let result = result.and_then(|reply| {
-        let deadline = crate::pool_placement_lease::observed_deadline(job, &reply, now)?;
+        let deadline =
+            crate::pool_placement_lease::observed_deadline(job, &reply, now.as_millis())?;
         anyhow::ensure!(
             preparation.is_none_or(|pending| reply.instance.as_ref() == Some(&pending.instance)),
             "placement preparation owner mismatch"
@@ -258,7 +260,8 @@ pub(super) fn observe<S: Store>(
             .get_mut(&attempt.host)
             .map(|host| &mut host.ledger)
     }) {
-        coordinator.unsaved |= crate::start_confirmation::confirm_pooled(ledger, id, proof, now);
+        coordinator.unsaved |=
+            crate::start_confirmation::confirm_pooled(ledger, id, proof, now.as_millis());
     }
     coordinator.receive_observation(id, result, safe || missing_after_cleanup)
 }
@@ -307,7 +310,7 @@ pub(crate) fn cache(root: &Path, attempt: &wrq_runner::Attempt, expired: bool) -
         fs::create_dir_all(attempts.join("expired"))?;
         fs::write(
             attempts.join("expired").join(&attempt.id),
-            serde_json::to_vec(attempt)?,
+            wrq_runner::encode_attempt_record(attempt)?,
         )?;
         wrq_runner::delete_attempt_from_db(&attempts, &attempt.id)?;
     } else {

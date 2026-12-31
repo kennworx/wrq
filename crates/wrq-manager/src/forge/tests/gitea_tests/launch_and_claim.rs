@@ -1,3 +1,4 @@
+// r[verify ci.gitea-head]
 #[test]
 fn gitea_launch_refuses_to_skip_an_older_eligible_job() {
     let (_dir, gitea, server) = fake_api([launch_page(
@@ -16,6 +17,7 @@ fn gitea_launch_refuses_to_skip_an_older_eligible_job() {
     server.join().unwrap();
 }
 
+// r[verify ci.gitea-grant]
 #[test]
 fn gitea_launch_reserves_for_subsets_outside_the_visible_queue() {
     let (_dir, gitea, server) = fake_api([
@@ -34,6 +36,7 @@ fn gitea_launch_reserves_for_subsets_outside_the_visible_queue() {
     server.join().unwrap();
 }
 
+// r[verify ci.gitea-withdrawal]
 #[test]
 fn gitea_withdrawal_keeps_a_runner_with_an_unreported_claim() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -84,6 +87,11 @@ fn gitea_withdrawal_keeps_a_runner_with_an_unreported_claim() {
     server.join().unwrap();
 }
 
+// r[verify ci.gitea-grant]
+// r[verify ci.gitea-offer]
+// r[verify ci.gitea-registration]
+// r[verify ci.gitea-withdrawal]
+// r[verify ci.gitea-idle-exit]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -313,6 +321,8 @@ esac
     server.join().unwrap();
 }
 
+// r[verify ci.gitea-claim]
+// r[verify ci.gitea-conflict]
 #[test]
 fn gitea_claim_resolves_the_task_that_started_not_the_launch_target() {
     use wrq_runner::{LogLine, Stream};
@@ -395,6 +405,8 @@ fn gitea_claim_resolves_the_task_that_started_not_the_launch_target() {
     server.join().unwrap();
 }
 
+// r[verify ci.gitea-conflict]
+// r[verify ci.gitea-reconcile]
 #[test]
 #[expect(
     clippy::too_many_lines,

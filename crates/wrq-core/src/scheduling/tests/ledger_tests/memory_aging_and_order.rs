@@ -10,6 +10,7 @@ fn aging_ledger(cpus_held: u32, policy: &str) -> Ledger {
     ledger
 }
 
+// r[verify sched.memory-reservation]
 #[test]
 fn aging_reservation_holds_until_big_job_starts() {
     let mut ledger = aging_ledger(1, "[admission]\n");
@@ -23,6 +24,7 @@ fn aging_reservation_holds_until_big_job_starts() {
     assert_eq!(admitted_ids(&mut ledger), ids(&["big", "new"]));
 }
 
+// r[verify sched.memory-expiry]
 #[test]
 fn aging_reservation_expiry_is_from_activation_and_does_not_renew() {
     let mut ledger = aging_ledger(1, "[admission]\n");
@@ -33,6 +35,26 @@ fn aging_reservation_expiry_is_from_activation_and_does_not_renew() {
     assert!(!ledger.refresh_reservations(151 * MINUTE_MS, |_| Some(0)));
     assert!(!ledger.refresh_reservations(152 * MINUTE_MS, |_| Some(0)));
     assert_eq!(admitted_ids(&mut ledger), ids(&["new"]));
+}
+
+#[test]
+fn aging_reservation_saturates_and_restores_its_numeric_deadline() {
+    let mut ledger = aging_ledger(1, "[admission]\nreserve_after='1s'\nreserve_max='1s'\n");
+    let now = u64::MAX - 1;
+    assert!(!ledger.refresh_reservations(now, |_| Some(u64::MAX)));
+    assert!(!ledger.refresh_reservations(now, |_| Some(now - 1_000)));
+    assert!(ledger.refresh_reservations(now, |_| Some(now - 1_001)));
+    let saved = serde_json::to_value(&ledger).unwrap();
+    assert_eq!(saved["memory_holds"]["big"], u64::MAX);
+    assert!(saved.get("reservation_now").is_none());
+
+    let mut restored: Ledger = serde_json::from_value(saved).unwrap();
+    assert!(restored.admit_next().is_none());
+    assert!(!restored.refresh_reservations(now, |_| Some(0)));
+    assert!(restored.admit_next().is_none());
+    assert!(!restored.refresh_reservations(u64::MAX, |_| Some(0)));
+    assert!(restored.memory_reservation_active(&id("big")));
+    assert_eq!(admitted_ids(&mut restored), ids(&["new"]));
 }
 
 #[test]
@@ -51,6 +73,7 @@ fn aging_reservation_can_activate_when_cpus_first_fit_late() {
     assert!(ledger.admit_next().is_none());
 }
 
+// r[verify sched.memory-reservation]
 #[test]
 fn aging_reservation_protects_needed_memory_across_classes() {
     let mut ledger = Ledger::new(host_with(
@@ -119,6 +142,7 @@ fn aging_reservation_explains_a_held_reclaim() {
     );
 }
 
+// r[verify sched.memory-reservation]
 #[test]
 fn aging_reservation_is_opt_in() {
     let mut ledger = aging_ledger(1, "");
@@ -135,6 +159,7 @@ fn a_smaller_job_skips_a_blocked_bigger_one() {
     assert_eq!(ledger.waiting_ids(), ids(&["big"]));
 }
 
+// r[verify sched.skip-ahead]
 #[test]
 fn a_smaller_job_skips_a_blocked_bigger_one_of_higher_priority() {
     let mut ledger = ledger();
@@ -168,6 +193,7 @@ fn a_job_of_equal_size_never_skips_a_blocked_one() {
     assert_eq!(ledger.admit_all(), []);
 }
 
+// r[verify sched.skip-ahead]
 #[test]
 fn a_job_must_be_smaller_than_every_blocked_job_ahead_of_it() {
     // blocked-big (3 CPUs, 4 GiB) and blocked-small (1 CPU, 4 GiB) both wait on memory; the 2-CPU job
@@ -180,6 +206,7 @@ fn a_job_must_be_smaller_than_every_blocked_job_ahead_of_it() {
     assert_eq!(ledger.admit_all(), []);
 }
 
+// r[verify sched.skip-ahead]
 #[test]
 fn skip_ahead_is_within_a_class_only() {
     // A blocked TLA job does not hold back a bigger test job: they are different classes.

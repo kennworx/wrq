@@ -1,50 +1,11 @@
-#[test]
-fn ended_migration_rolls_back_and_missing_table_is_an_error() {
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = dir.path().join("legacy.sqlite");
-    let mut value = crate::fixtures::basic(dir.path()).unwrap().state;
-    value.jobs.get_mut("job-1").unwrap().phase = wrq_runner::Phase::Ended;
-    let old = serde_json::to_string(&value).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(
-        "CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL);",
-    )
-    .unwrap();
-    db.execute("INSERT INTO state VALUES(1,?1)", [&old])
-        .unwrap();
-    let mut store = SqliteStore::open(&path).unwrap();
-    let loaded = store.load().unwrap().unwrap();
-    db.execute_batch("CREATE TRIGGER fail_migration BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
-    assert!(store.save(&loaded).is_err());
-    let persisted: String = db
-        .query_row("SELECT json FROM state", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(persisted, old);
-    let count: i64 = db
-        .query_row("SELECT COUNT(*) FROM ended_jobs", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(count, 0);
-    db.execute_batch("DROP TRIGGER fail_migration").unwrap();
-    store.save(&loaded).unwrap();
-    assert_eq!(
-        serde_json::to_value(store.load().unwrap().unwrap()).unwrap(),
-        serde_json::to_value(&value).unwrap()
-    );
-    db.execute("UPDATE ended_jobs SET json='not json'", [])
-        .unwrap();
-    store.load().unwrap_err();
-    drop(store);
-    db.execute_batch("DROP TABLE ended_jobs").unwrap();
-    assert!(SqliteStore::open(&path).is_err());
-}
-
+// r[verify storage.ledger-commit]
 #[test]
 fn failed_sqlite_save_preserves_last_commit() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let path = dir.path().join("state.sqlite");
     let mut store = SqliteStore::open(&path).unwrap();
     store.save(&state()).unwrap();
-    rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TRIGGER refuse_update BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
+    rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TRIGGER refuse_insert BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
     let mut next = state();
     next.ledger
         .submit(JobRequest {
@@ -58,6 +19,71 @@ fn failed_sqlite_save_preserves_last_commit() {
         .unwrap();
     store.save(&next).unwrap_err();
     assert_eq!(store.load().unwrap().unwrap().ledger, state().ledger);
+}
+
+#[test]
+fn failed_active_job_delete_rolls_back_before_ended_projection() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("state.sqlite");
+    let mut store = SqliteStore::open(&path).unwrap();
+    let mut value = crate::fixtures::basic(dir.path()).unwrap().state;
+    let active = value.jobs.get_mut("job-1").unwrap();
+    active.phase = wrq_runner::Phase::Running;
+    active.source.project = "projection".into();
+    store.save(&value).unwrap();
+    let ended = value.jobs.get_mut("job-1").unwrap();
+    ended.phase = wrq_runner::Phase::Ended;
+    ended.ended_ms = Some(42);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let filter = crate::EndedJobFilter::Project("projection");
+    for table in ["active_jobs", "ledger_job"] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER refuse_delete BEFORE DELETE ON {table}
+             BEGIN SELECT RAISE(ABORT,'blocked removal'); END;"
+        ))
+        .unwrap();
+        assert!(store.save(&value).is_err());
+        assert!(store.ended_summaries(filter, 0, 1).unwrap().is_empty());
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(loaded.jobs["job-1"].phase, wrq_runner::Phase::Running);
+        db.execute_batch("DROP TRIGGER refuse_delete").unwrap();
+    }
+    store.save(&value).unwrap();
+    let summaries = store.ended_summaries(filter, 42, 1).unwrap();
+    assert_eq!(summaries[0].id, "job-1");
+    assert_eq!(summaries[0].ended_ms, 42);
+    assert!(store.ended_summaries(filter, 43, 1).unwrap().is_empty());
+}
+
+#[test]
+fn enrollment_reader_handles_each_stage_of_database_initialization() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("state.sqlite");
+    let read = || SqliteStore::read_enrolled_hosts(&path).unwrap();
+    assert!(read().is_empty());
+    assert!(!path.exists());
+    drop(rusqlite::Connection::open(&path).unwrap());
+    assert!(read().is_empty());
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert!(read().is_empty());
+    let mut value = state();
+    let host = crate::EnrolledHost {
+        host: "worker".into(),
+        group: "elastic".into(),
+        endpoint_id: "endpoint".into(),
+        platform: "linux/amd64".into(),
+        kinds: vec![JobKind::Container],
+        host_config: HostConfig::parse(
+            "[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'",
+        )
+        .unwrap(),
+        enrolled_at_secs: 123,
+        departed: false,
+        phase: Default::default(),
+    };
+    value.enrolled_hosts.hosts.insert(host.host.clone(), host);
+    store.save(&value).unwrap();
+    assert_eq!(read(), value.enrolled_hosts);
 }
 
 pub(crate) fn run(name: &str, configuration: &str, ended_ms: u64) -> RunEntry {
@@ -183,59 +209,60 @@ fn history_use_conformance(store: &mut impl Store) {
     assert_eq!((end.runs, end.series), (1, 0));
 }
 
+// r[verify storage.run-history]
 #[test]
 fn sqlite_history_conformance() {
-    history_conformance(&mut SqliteStore::open(Path::new(":memory:")).unwrap());
-}
-
-#[test]
-fn the_migration_upgrades_an_existing_store() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let path = dir.path().join("state.sqlite");
-    let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch("PRAGMA journal_mode=WAL;
-        CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL);
-        CREATE TABLE level_seen (run TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(run, sequence));
-        CREATE TABLE levels (run TEXT NOT NULL, sequence INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(run, sequence));").unwrap();
-    old.execute(
-        "INSERT INTO state(id,json) VALUES(1,?1)",
-        [serde_json::to_string(&state()).unwrap()],
-    )
-    .unwrap();
-    old.execute("INSERT INTO level_seen VALUES ('r', 1)", [])
-        .unwrap();
-    let version = |db: &rusqlite::Connection| {
-        db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-            .unwrap()
-    };
-    assert_eq!(version(&old), 0, "an old store has no version");
-    drop(old);
+    history_conformance(&mut SqliteStore::open(&path).unwrap());
     let mut store = SqliteStore::open(&path).unwrap();
-    assert_eq!(
-        store.load().unwrap().unwrap().ledger,
-        state().ledger,
-        "the queue is kept"
-    );
-    assert_eq!(store.acknowledged("r").unwrap(), 1, "so are its level rows");
-    history_conformance(&mut store);
-    drop(store);
+    let entry = run("numeric", "numeric.cfg", 1234);
+    store.record_run(&entry, &[]).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
-    let versions_table: bool = db
+    let (ends_at, running_ms): (i64, i64) = db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'runner_versions')",
+            "SELECT ended_ms, running_ms FROM run_history WHERE run='numeric'",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert!(versions_table, "the migration adds the version history");
-    assert_eq!(version(&db), i64::from(crate::LEDGER_SCHEMA));
-    drop(db);
-    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(ends_at, 1234);
+    assert_eq!(u64::try_from(running_ms).unwrap(), entry.running_ms);
+    drop(store);
     assert_eq!(
-        store.runs(&run("a", "Spec.cfg", 100).key).unwrap().len(),
-        1,
-        "a second open keeps the history"
+        SqliteStore::open(&path).unwrap().runs(&entry.key).unwrap(),
+        vec![entry]
     );
+}
+
+// r[verify storage.fresh-ledger]
+#[test]
+fn rejects_blob_ledgers_without_touching_existing_contents() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    for version in [0, crate::LEDGER_SCHEMA - 1] {
+        let path = dir.path().join(format!("legacy-{version}.sqlite"));
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+        old.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE state (id INTEGER PRIMARY KEY, json TEXT NOT NULL);
+             INSERT INTO state VALUES(1, '{}');",
+        )
+        .unwrap();
+        old.pragma_update(None, "user_version", version).unwrap();
+        drop(old);
+        let wal = dir.path().join(format!("legacy-{version}.sqlite-wal"));
+        let before = std::fs::read(&path).unwrap();
+        let before_wal = std::fs::read(&wal).unwrap();
+        let err = SqliteStore::open(&path).err().unwrap();
+        assert!(format!("{err:#}").contains("use a fresh database"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&wal).unwrap(), before_wal);
+    }
 }
 
 #[test]
@@ -263,18 +290,15 @@ fn version_history_imports_existing_directories_once() {
         .import_versions(root, "0.1.0-200")
         .unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
-    let row: String = db
+    let record: (u32, String, Option<String>) = db
         .query_row(
-            "SELECT json FROM runner_versions WHERE version = '0.1.0-100'",
+            "SELECT ledger_schema, applied_outcome, commit_id
+             FROM runner_versions WHERE version = '0.1.0-100'",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    let record: serde_json::Value = serde_json::from_str(&row).unwrap();
-    assert_eq!(record["version"], "0.1.0-100");
-    assert_eq!(record["ledger_schema"], 3);
-    assert_eq!(record["applied_outcome"], "applied");
-    assert!(record["commit"].is_null());
+    assert_eq!(record, (3, "applied".into(), None));
     let rows: i64 = db
         .query_row("SELECT count(*) FROM runner_versions", [], |row| row.get(0))
         .unwrap();
@@ -291,6 +315,7 @@ fn version_history_imports_existing_directories_once() {
 
 /// A ledger of a schema newer than this build reads is refused before anything in it is touched, so
 /// a version rolled back to never half-reads what a later one wrote.
+// r[verify storage.fresh-ledger]
 #[test]
 fn a_ledger_of_a_newer_schema_is_refused_and_left_alone() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

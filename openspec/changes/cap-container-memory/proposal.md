@@ -1,6 +1,6 @@
 ## Why
 
-A container job declares its own memory, and the ledger reserves that declaration for the job's whole run. Over the last 1,000 finished jobs they declared far more than they used (`test` 8 GiB for a 1.3 GiB peak, `cover` 22 GiB for 5.6 GiB), so the host's 120 GiB usable memory sat idle while seven queued jobs waited for "memory". The owner decided on 2026-11-18 to cap every container job at a host-wide limit, 8 GiB on pve (#304).
+A container job declares its own memory, and the ledger reserves that declaration for the job's whole run. Over the last 1,000 finished jobs they declared far more than they used (`test` 8 GiB for a 1.3 GiB peak, `cover` 22 GiB for 5.6 GiB), so the host's 120 GiB usable memory sat idle while seven queued jobs waited for "memory". The owner decided on 2026-11-18 to cap every container job at a host-wide limit, 8 GiB on the job host (#304).
 
 ## What Changes
 
@@ -20,4 +20,4 @@ A container job declares its own memory, and the ledger reserves that declaratio
 
 ## Impact
 
-`wrq-core` (`HostConfig`, `Ledger`, `ContainerJob::capped_to`, `MemoryCap`), `wrq-coordinator` (`start_job`, `Progress`, the job views), `wrq-cli`, the web page, `examples/pve/host.toml`, `docs/pve-operator.md`. The job record gains the optional `memory_note` and `progress.memory_cap`; no protocol bump, an older client ignores them.
+`wrq-core` (`HostConfig`, `Ledger`, `ContainerJob::capped_to`, `MemoryCap`), `wrq-coordinator` (`start_job`, `Progress`, the job views), `wrq-cli`, the web page, `examples/job-host/host.toml`, the operator guide. The job record gains the optional `memory_note` and `progress.memory_cap`; no protocol bump, an older client ignores them.

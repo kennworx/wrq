@@ -16,7 +16,14 @@ impl Input {
         let mut attempts: Vec<_> = job
             .attempts
             .iter()
-            .map(|a| (u64::from(a.attempt), a.started_at, a.ended_at, false))
+            .map(|a| {
+                (
+                    u64::from(a.attempt),
+                    a.started_at.map(wrq_core::UnixMillis::as_millis),
+                    a.ended_at.map(wrq_core::UnixMillis::as_millis),
+                    false,
+                )
+            })
             .collect();
         if let Some(attempt) = &job.attempt {
             if !attempts

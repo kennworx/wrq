@@ -249,10 +249,13 @@ impl PoolJob {
 #[serde(default, deny_unknown_fields)]
 pub struct PlacementLeasePolicy {
     /// Length of an issued lease in seconds.
+    #[serde(rename = "lease", with = "crate::duration_text::seconds")]
     pub lease_secs: u64,
     /// Time between renewal grants in seconds.
+    #[serde(rename = "renew", with = "crate::duration_text::seconds")]
     pub renew_secs: u64,
     /// Time after the last issued deadline before the coordinator can take the job back.
+    #[serde(rename = "grace", with = "crate::duration_text::seconds")]
     pub grace_secs: u64,
     /// End an opted-in job on this many fenced losses, including its initial loss.
     pub max_losses: u64,
@@ -316,9 +319,13 @@ pub struct Pool {
     #[serde(default)]
     held: BTreeSet<JobId>,
     /// The hold of the whole queue: no host is given a job while it is set, whatever hosts join.
-    #[serde(default)]
+    #[serde(default, with = "crate::ledger::saved_queue_hold")]
     queue_hold: Option<QueueHold>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::ledger::saved_queue_hold"
+    )]
     deploy_hold: Option<QueueHold>,
     /// Contact state per host; a host with no entry has not been observed yet and counts as up.
     #[serde(default)]

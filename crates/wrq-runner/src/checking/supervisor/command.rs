@@ -1,7 +1,7 @@
 //! Immutable supervisor requests and checker commands.
 //! Maps admitted resources, recovery state and typed options to engine arguments.
 
-use super::{checkpoint_interval, Deserialize, Engine, Path, PathBuf, Serialize};
+use super::{checkpoint_interval, Deserialize, Duration, Engine, Path, PathBuf, Serialize};
 
 /// The admitted resources and immutable checking inputs passed to `wrq exec`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,7 +183,7 @@ pub fn engine_command(
     if request.simulate.is_none() {
         args.extend([
             "-checkpoint".into(),
-            (checkpoint_interval(request.cap_secs).as_secs() / 60).to_string(),
+            (checkpoint_interval(Duration::from_secs(request.cap_secs)).as_secs() / 60).to_string(),
         ]);
     }
     if request.engine == Engine::Tlx {

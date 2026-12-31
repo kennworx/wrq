@@ -10,7 +10,7 @@ The poller and the one-job request are built (#63, steps 1 and 3a) but nothing r
 - A poll problem is reported once per change, and polling continues.
 - The `forgejo` host-config table gains `api_url`, the address the poll asks.
 
-Nothing is registered on a real Forgejo, and the pve daemon runner is untouched.
+Nothing is registered on a real Forgejo, and the existing daemon runner is untouched.
 
 ## Capabilities
 

@@ -1,6 +1,6 @@
 //! `wrq self-update` and `wrq install`: fetch the client the runner runs and put it in place, so a
-//! client always speaks the runner's protocol. The route is the runner's HTTP address
-//! (`WRQ_URL`, else `https://wrq.pve.local`), and when that fails the Docker context of the config.
+//! client always speaks the runner's protocol. Try HTTP if `WRQ_URL` is set, then use
+//! the configured Docker context if HTTP is unavailable.
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,9 +13,8 @@ use std::{
 };
 use wrq_manager::Request;
 
-const DEFAULT_URL: &str = "https://wrq.pve.local";
 /// HTTP checksum and binary downloads keep their own deadline for transferring the executable.
-const DOWNLOAD_SECONDS: u64 = 120;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// The client the runner runs: its bytes, the checksum and the version the runner says for them.
 struct Client {
@@ -24,10 +23,9 @@ struct Client {
     version: String,
 }
 
-fn over_http() -> Result<Client> {
-    let url = std::env::var("WRQ_URL").unwrap_or_else(|_| DEFAULT_URL.into());
+fn over_http(url: &str) -> Result<Client> {
     let base = url.trim_end_matches('/');
-    let timeout = Duration::from_secs(DOWNLOAD_SECONDS);
+    let timeout = DOWNLOAD_TIMEOUT;
     #[cfg(test)]
     let timeout = crate::http_transport::deadline_fixture::scale(timeout);
     let agent = wrq_manager::http_tls::agent_builder()
@@ -97,7 +95,11 @@ fn through_docker() -> Result<Client> {
 }
 
 fn fetch() -> Result<Client> {
-    let http = match over_http() {
+    let url = std::env::var("WRQ_URL").unwrap_or_default();
+    if url.is_empty() {
+        return through_docker();
+    }
+    let http = match over_http(&url) {
         Ok(client) => return Ok(client),
         Err(error) => error,
     };

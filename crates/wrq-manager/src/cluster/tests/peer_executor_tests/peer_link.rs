@@ -184,7 +184,9 @@ async fn peer_link_round_trips_self_sufficient_archive_status_endpoint_and_sanit
                 attempt: dummy_att.clone(),
                 grant: Grant {
                     sequence: 1,
-                    expires_at_ms: 60_000
+                    expires_at: wrq_core::UnixMillis::from_millis(60_000)
+                        .to_utc_text()
+                        .unwrap()
                 }
             }
         )
@@ -199,7 +201,9 @@ async fn peer_link_round_trips_self_sufficient_archive_status_endpoint_and_sanit
                 attempt: dummy_att.clone(),
                 grant: Grant {
                     sequence: 1,
-                    expires_at_ms: 60_000
+                    expires_at: wrq_core::UnixMillis::from_millis(60_000)
+                        .to_utc_text()
+                        .unwrap()
                 },
                 outcome: PeerOutcome::Passed,
                 exit_code: Some(0),
@@ -370,7 +374,9 @@ async fn peer_link_round_trips_self_sufficient_archive_status_endpoint_and_sanit
                 attempt: offer.attempt.clone(),
                 grant: Grant {
                     sequence: 2,
-                    expires_at_ms: 65_000,
+                    expires_at: wrq_core::UnixMillis::from_millis(65_000)
+                        .to_utc_text()
+                        .unwrap(),
                 },
             },
         )

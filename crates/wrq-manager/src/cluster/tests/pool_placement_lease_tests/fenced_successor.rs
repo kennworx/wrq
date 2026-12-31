@@ -17,6 +17,8 @@ impl RunnerClient for InventoryOnly {
     }
 }
 
+// r[verify cluster.placement-successor]
+// r[verify cluster.placement-successor-runner]
 #[test]
 fn opted_in_fenced_loss_requeues_with_a_new_attempt_identity() {
     let mut submission = container("job");
@@ -112,6 +114,7 @@ fn opted_in_fenced_loss_requeues_with_a_new_attempt_identity() {
     assert!(rig.job("job").outcome.is_none());
 }
 
+// r[verify cluster.placement-loss-limit]
 #[test]
 fn opted_in_fenced_placement_stops_on_its_third_loss() {
     let mut submission = container("job");
@@ -152,6 +155,8 @@ fn opted_in_fenced_placement_stops_on_its_third_loss() {
     }
 }
 
+// r[verify cluster.placement-lease]
+// r[verify cluster.placement-successor]
 #[test]
 fn opted_in_abandoned_preparation_requeues_without_authorizing_the_old_attempt() {
     let mut submission = container("job");
@@ -173,6 +178,9 @@ fn opted_in_abandoned_preparation_requeues_without_authorizing_the_old_attempt()
         .all(|call| call.id != "job" || call.verb != PLACEMENT_LAUNCH));
 }
 
+// r[verify cluster.placement-lease]
+// r[verify cluster.placement-cleanup]
+// r[verify cluster.placement-renewal]
 #[test]
 fn expired_placement_uses_last_issued_grant_and_holds_cpus_until_cleanup() {
     let (mut rig, peer) = rig(Some("runner"), true);

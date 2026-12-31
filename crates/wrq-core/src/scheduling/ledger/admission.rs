@@ -6,6 +6,8 @@ use super::{
     PinResult, ReservedCpuRoom, SmallestBlocked, StartConfirmation, SubmitError, TestsShare,
     UnstartedAdmission, Waiting,
 };
+use crate::UnixMillis;
+use std::time::Duration;
 
 impl Ledger {
     /// Restore a missing job-file name on an older waiting record.
@@ -172,8 +174,9 @@ impl Ledger {
     /// Admit the first eligible job accepted by `ready`, leaving other jobs queued. Their home
     /// CPUs remain protected by the normal lending rules.
     pub fn admit_matching(&mut self, ready: impl Fn(&JobId) -> bool) -> Option<Admission> {
-        let now_ms = self.load_at_ms;
-        self.admit_if(ready, |_| true, || (None, now_ms))
+        let now = self.load_at;
+        self.admit_for_start_timed(ready, |_| true, || (None, now))
+            .map(|(admission, _)| admission)
     }
 
     /// Check a fitting candidate, then read pool load and time before reserving tests pool CPUs.
@@ -191,8 +194,20 @@ impl Ledger {
     pub fn admit_for_start(
         &mut self,
         ready: impl Fn(&JobId) -> bool,
-        mut selected: impl FnMut(&JobId) -> bool,
+        selected: impl FnMut(&JobId) -> bool,
         observe: impl FnOnce() -> (Option<crate::CpuLoads>, u64),
+    ) -> Option<(Admission, UnstartedAdmission)> {
+        self.admit_for_start_timed(ready, selected, || {
+            let (loads, now_ms) = observe();
+            (loads, UnixMillis::from_millis(now_ms))
+        })
+    }
+
+    fn admit_for_start_timed(
+        &mut self,
+        ready: impl Fn(&JobId) -> bool,
+        mut selected: impl FnMut(&JobId) -> bool,
+        observe: impl FnOnce() -> (Option<crate::CpuLoads>, UnixMillis),
     ) -> Option<(Admission, UnstartedAdmission)> {
         if self.disk_short().is_some() || self.queue_hold().is_some() {
             return None;
@@ -263,16 +278,16 @@ impl Ledger {
             rounding_notice,
         } = result;
         let pool_time = if let Some(share) = admission.tests_pool.as_ref() {
-            let (loads, now_ms) = observe();
+            let (loads, now) = observe();
             if let Some(loads) = loads {
-                self.observe_cpu_loads(loads, now_ms);
+                self.observe_cpu_loads_timed(loads, now, now);
             } else {
-                self.update_load_brake(now_ms);
+                self.update_load_brake_at(now);
             }
             if !self.confirm_pool_load(&admission, share, guard) {
                 return None;
             }
-            Some(now_ms)
+            Some(now)
         } else {
             None
         };
@@ -282,12 +297,12 @@ impl Ledger {
         }
         self.forget_waiting_notes(&admission.id);
         self.running.push(admission.clone());
-        if let Some((now_ms, share)) = pool_time.zip(admission.tests_pool.as_ref()) {
-            self.note_pool_admission(&admission.id, share, now_ms);
-            self.set_start_confirmation(&unstarted.0, now_ms);
+        if let Some((granted_at, share)) = pool_time.zip(admission.tests_pool.as_ref()) {
+            self.note_pool_admission(&admission.id, share, granted_at);
+            self.set_start_confirmation(&unstarted.0, granted_at);
         }
         self.waiting.retain(|job| job.id != admission.id);
-        self.update_load_brake(self.load_at_ms);
+        self.update_load_brake_at(self.load_at);
         Some((admission, unstarted))
     }
 
@@ -307,27 +322,28 @@ impl Ledger {
         fits && !held
     }
 
-    fn set_start_confirmation(&mut self, waiting: &Waiting, now_ms: u64) {
+    fn set_start_confirmation(&mut self, waiting: &Waiting, granted_at: UnixMillis) {
         let secs = self.config.admit_by_load.start_confirm_secs;
         // Forgejo claims an existing grant through a separate protocol.
         if secs != 0 && !waiting.ci {
+            let timeout = Duration::from_secs(u64::from(secs));
             self.start_confirm_deadlines.insert(
                 waiting.id.clone(),
                 StartConfirmation {
                     waiting: waiting.clone(),
-                    deadline_ms: now_ms.saturating_add(u64::from(secs) * 1_000),
+                    deadline_ms: granted_at.saturating_add(timeout),
                     secs,
                 },
             );
         }
     }
 
-    fn note_pool_admission(&mut self, id: &JobId, share: &TestsShare, now_ms: u64) {
-        self.record_overbooking(now_ms);
+    fn note_pool_admission(&mut self, id: &JobId, share: &TestsShare, granted_at: UnixMillis) {
+        self.record_overbooking_at(granted_at);
         let overbooked =
             self.load_overbooking() && self.pool_used_by(share.lent) > pool_size(&share.ids);
         self.pool_starts.insert(id.clone(), (None, overbooked));
-        self.pool_granted_at.insert(id.clone(), now_ms);
+        self.pool_granted_at.insert(id.clone(), granted_at);
         if share.lent {
             self.direct_lent_starts.insert(id.clone());
         }

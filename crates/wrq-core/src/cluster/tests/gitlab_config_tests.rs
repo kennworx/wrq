@@ -37,8 +37,8 @@ default_cpus = 2
 default_memory_gib = 4
 ci_cap = '30m'
 grace = '1m'
-freeze_cap_secs = 90
-poll_interval_secs = 10
+freeze_cap = '90s'
+poll_interval = '10s'
 accept_actors = ['alice']
 accept_branches = ['main', 'features/*']
 accept_events = ['push', 'merge_request_event']
@@ -90,10 +90,15 @@ fn gitlab_config_parses_projects_and_group_and_roundtrips_ledger() {
     assert_eq!(config.forges["corp"].freeze_cap_secs().get(), 90);
     assert_eq!(config.ci_freeze_cap_secs_for(Some("corp")), 90);
 
-    // Ledger JSON snapshot round-trips GitLab forges via saved_github_forges.
+    // Ledger JSON snapshot round-trips GitLab forges via saved_gitlab_forges.
     let ledger = crate::Ledger::new(config.clone());
-    let json = serde_json::to_string(&ledger).unwrap();
-    let restored: crate::Ledger = serde_json::from_str(&json).unwrap();
+    let saved = serde_json::to_value(&ledger).unwrap();
+    let forge = &saved["config"]["saved_gitlab_forges"]["corp"]["gitlab"];
+    assert_eq!(forge["poll_interval_secs"], 10);
+    assert_eq!(forge["ci_cap_secs"], 1800);
+    assert_eq!(forge["grace_secs"], 60);
+    assert_eq!(forge["freeze_cap_secs"], 90);
+    let restored: crate::Ledger = serde_json::from_value(saved).unwrap();
     assert!(matches!(
         restored.config().forges.get("gl"),
         Some(ForgeConfig::Gitlab(_))
@@ -154,8 +159,8 @@ fn gitlab_config_rejects_invalid_fields() {
             "`ca_file` must be an absolute file path",
         ),
         (
-            "\n[forges.g]\nkind='gitlab'\nprojects=['a/b']\ntoken_file='/tok'\njob_label='wrq'\nimage='img'\npoll_interval_secs=0\n",
-            "`poll_interval_secs` must be above zero",
+            "\n[forges.g]\nkind='gitlab'\nprojects=['a/b']\ntoken_file='/tok'\njob_label='wrq'\nimage='img'\npoll_interval='0s'\n",
+            "`poll_interval` must be above zero",
         ),
         (
             "\n[forges.g]\nkind='gitlab'\nprojects=['a/b']\ntoken_file='/tok'\njob_label='wrq'\nimage='img'\nextra_key=1\n",

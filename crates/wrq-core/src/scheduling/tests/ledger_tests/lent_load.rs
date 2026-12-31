@@ -5,7 +5,7 @@ fn load_aware_lending() -> Ledger {
         "[0,1,2,3]",
         "[4,5,6,7,8,9,10,11]",
         100,
-        "[admit_by_load]\nenabled=true\nwarmup_secs=0\n",
+        "[admit_by_load]\nenabled=true\nwarmup='0s'\n",
     );
     config.lend_tla_as_pool = true;
     let mut ledger = Ledger::new(config);
@@ -34,6 +34,7 @@ fn pool_readings(tests: f64, lent: f64) -> crate::CpuLoads {
         .collect()
 }
 
+// r[verify sched.load-routing]
 #[test]
 fn lent_load_admission_uses_its_own_load() {
     let mut state = load_aware_lending();
@@ -50,6 +51,7 @@ fn lent_load_admission_uses_its_own_load() {
     assert!(state.admit_next().unwrap().tests_pool.unwrap().lent);
 }
 
+// r[verify sched.ci-lending]
 #[test]
 fn ci_lending_uses_the_tests_pool_first_and_obeys_lent_load() {
     let mut state = load_aware_lending();
@@ -76,6 +78,7 @@ fn ci_lending_uses_the_tests_pool_first_and_obeys_lent_load() {
     assert!(borrower.tests_pool.unwrap().lent);
 }
 
+// r[verify sched.lend-reclaim]
 #[test]
 fn lent_load_reclaim_ignores_lent_brake_and_leaves_no_capacity_when_all_ids_return() {
     let mut state = load_aware_lending();
@@ -102,6 +105,7 @@ fn lent_load_reclaim_ignores_lent_brake_and_leaves_no_capacity_when_all_ids_retu
     assert!(state.admit_next().is_none());
 }
 
+// r[verify sched.load-brake]
 #[test]
 fn lent_load_brake_holds_declared_capacity_until_both_windows_allow_release() {
     let mut state = load_aware_lending();

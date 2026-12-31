@@ -65,7 +65,7 @@ fn orphan_volume_deletion_excludes_only_starts_reusing_its_name() {
                 vec![Object {
                     kind: "volume",
                     id: NAME,
-                    labels: labels(Some(ME), "pve", "old"),
+                    labels: labels(Some(ME), "host1", "old"),
                 }],
             );
             daemon.remove_volume = Some(Box::new(move |name| {
@@ -159,7 +159,7 @@ fn uncertain_volume_removal_prevents_reuse_for_the_runner_process() {
         vec![Object {
             kind: "volume",
             id: "reused",
-            labels: labels(Some(ME), "pve", "old"),
+            labels: labels(Some(ME), "host1", "old"),
         }],
     );
     daemon.volume_error = Some("volume removal reply lost".into());
@@ -246,7 +246,7 @@ fn reserved_compose_volume_name_is_redacted_from_the_saved_start_error() {
         vec![Object {
             kind: "volume",
             id: PRIVATE,
-            labels: labels(Some(ME), "pve", "old"),
+            labels: labels(Some(ME), "host1", "old"),
         }],
     );
     daemon.volume_error = Some("volume removal reply lost".into());

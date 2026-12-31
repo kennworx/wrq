@@ -23,7 +23,7 @@ COPY ui/package.json ui/package.json
 COPY ui/pnpm-lock.yaml ui/pnpm-lock.yaml
 RUN cd ui && npx --yes "$(node -p 'require("./package.json").packageManager')" install --frozen-lockfile --network-concurrency 4 --fetch-retries 5
 COPY ui/ ui/
-COPY docs/ui-icons.md docs/ui-icons.md
+COPY mdbook/development/ui-requirements.md mdbook/development/ui-requirements.md
 ARG BUILD_ID
 LABEL wrq.runner.build=${BUILD_ID}
 RUN just web-test

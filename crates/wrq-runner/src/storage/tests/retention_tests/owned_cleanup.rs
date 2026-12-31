@@ -12,20 +12,21 @@ fn a_runners_sweep_never_removes_another_runners_resources() {
     }
 }
 
+// r[verify jobs.orphan-scope]
 #[test]
 fn the_sweep_still_removes_this_runners_own_orphans() {
     let root = tempfile::tempdir().unwrap();
     let mut objects = two_runners();
     let fresh = json!({"wrq.job": "fresh", "wrq.created": u64::MAX.to_string()});
     for (id, labels) in [
-        ("container-active", labels(Some(ME), "pve", "active")),
+        ("container-active", labels(Some(ME), "host1", "active")),
         ("container-persistent", {
-            let mut l = labels(Some(ME), "pve", "gone");
+            let mut l = labels(Some(ME), "host1", "gone");
             l["wrq.persistent"] = "true".into();
             l
         }),
         ("container-fresh", {
-            let mut l = labels(Some(ME), "pve", "fresh");
+            let mut l = labels(Some(ME), "host1", "fresh");
             l["wrq.created"] = fresh["wrq.created"].clone();
             l
         }),
@@ -43,17 +44,17 @@ fn the_sweep_still_removes_this_runners_own_orphans() {
     objects.push(Object {
         kind: "image",
         id: "image-mine",
-        labels: image_labels(Some(ME), "pve", "gone"),
+        labels: image_labels(Some(ME), "host1", "gone"),
     });
     objects.push(Object {
         kind: "image",
         id: "image-theirs",
-        labels: image_labels(Some(OTHER), "pve", "gone"),
+        labels: image_labels(Some(OTHER), "host1", "gone"),
     });
     objects.push(Object {
         kind: "image",
         id: "image-legacy",
-        labels: image_labels(None, "pve", "gone"),
+        labels: image_labels(None, "host1", "gone"),
     });
     std::fs::write(root.path().join("live-attempts.json"), r#"["active"]"#).unwrap();
     let daemon = Fake::new(true, objects);
@@ -86,7 +87,7 @@ fn legacy_objects_without_a_runner_label_are_not_swept() {
     .map(|(kind, id)| Object {
         kind,
         id,
-        labels: labels(None, "pve", "gone"),
+        labels: labels(None, "host1", "gone"),
     })
     .collect();
     let daemon = Fake::new(true, legacy);
@@ -96,15 +97,15 @@ fn legacy_objects_without_a_runner_label_are_not_swept() {
 
 #[test]
 fn owned_needs_this_runners_id_and_host() {
-    let own = labels(Some(ME), "pve", "j");
-    assert!(owned(Some(&own), ME, "pve"));
-    assert!(!owned(Some(&own), OTHER, "pve"));
+    let own = labels(Some(ME), "host1", "j");
+    assert!(owned(Some(&own), ME, "host1"));
+    assert!(!owned(Some(&own), OTHER, "host1"));
     assert!(!owned(Some(&own), ME, "elsewhere"));
-    assert!(!owned(Some(&labels(None, "pve", "j")), ME, "pve"));
-    assert!(!owned(None, ME, "pve"));
+    assert!(!owned(Some(&labels(None, "host1", "j")), ME, "host1"));
+    assert!(!owned(None, ME, "host1"));
 }
 
-/// Objects of a Docker host that are not this runner's, whatever their kind: a ruex-like tenant's
+/// Objects of a Docker host that are not this runner's, whatever their kind: another tenant's
 /// with no wrq label at all (and one that borrows only the host and job names), another runner's, and
 /// a legacy wrq object made before the runner id existed.
 fn not_mine(job: &str) -> Vec<Object> {
@@ -113,15 +114,15 @@ fn not_mine(job: &str) -> Vec<Object> {
         for (suffix, labels) in [
             ("bare", json!({})),
             (
-                "ruex",
-                json!({"com.docker.compose.project": "ruex", "org.example.tenant": "ruex"}),
+                "demo",
+                json!({"com.docker.compose.project": "demo", "org.example.tenant": "demo"}),
             ),
             (
                 "names-only",
-                json!({"wrq.host": "pve", "wrq.job": job, "wrq.created": "1"}),
+                json!({"wrq.host": "host1", "wrq.job": job, "wrq.created": "1"}),
             ),
-            ("other-runner", labels(Some(OTHER), "pve", job)),
-            ("legacy", labels(None, "pve", job)),
+            ("other-runner", labels(Some(OTHER), "host1", job)),
+            ("legacy", labels(None, "host1", job)),
         ] {
             let id: &'static str = Box::leak(format!("{kind}-{suffix}").into_boxed_str());
             objects.push(Object { kind, id, labels });
@@ -129,8 +130,8 @@ fn not_mine(job: &str) -> Vec<Object> {
     }
     for (suffix, labels) in [
         ("bare", json!({})),
-        ("other-runner", image_labels(Some(OTHER), "pve", job)),
-        ("legacy", image_labels(None, "pve", job)),
+        ("other-runner", image_labels(Some(OTHER), "host1", job)),
+        ("legacy", image_labels(None, "host1", job)),
     ] {
         let id: &'static str = Box::leak(format!("image-{suffix}").into_boxed_str());
         objects.push(Object {
@@ -142,6 +143,7 @@ fn not_mine(job: &str) -> Vec<Object> {
     objects
 }
 
+// r[verify jobs.orphan-scope]
 #[test]
 fn a_sweep_never_removes_an_object_without_its_own_runner_id() {
     let root = tempfile::tempdir().unwrap();
@@ -151,7 +153,7 @@ fn a_sweep_never_removes_an_object_without_its_own_runner_id() {
         objects.push(Object {
             kind: "container",
             id: "container-mine",
-            labels: labels(Some(ME), "pve", "gone"),
+            labels: labels(Some(ME), "host1", "gone"),
         });
         let daemon = Fake::new(generous, objects);
         runner_of(&root, ME).sweep_with(&daemon, &[]).unwrap();
@@ -165,6 +167,7 @@ fn a_sweep_never_removes_an_object_without_its_own_runner_id() {
     assert!(!root.path().join("sweep.log").exists());
 }
 
+// r[verify jobs.cleanup-ownership]
 #[test]
 fn a_job_cleanup_removes_only_its_own_labelled_objects() {
     let root = tempfile::tempdir().unwrap();
@@ -178,12 +181,12 @@ fn a_job_cleanup_removes_only_its_own_labelled_objects() {
         mine.push(Object {
             kind,
             id,
-            labels: labels(Some(ME), "pve", "j1"),
+            labels: labels(Some(ME), "host1", "j1"),
         });
     }
     // Mine but a persistent volume, mine but another job's, mine but on another host, and an image
     // of mine that this attempt did not build.
-    let mut persistent = labels(Some(ME), "pve", "j1");
+    let mut persistent = labels(Some(ME), "host1", "j1");
     persistent["wrq.persistent"] = "true".into();
     mine.push(Object {
         kind: "volume",
@@ -193,7 +196,7 @@ fn a_job_cleanup_removes_only_its_own_labelled_objects() {
     mine.push(Object {
         kind: "container",
         id: "container-j2",
-        labels: labels(Some(ME), "pve", "j2"),
+        labels: labels(Some(ME), "host1", "j2"),
     });
     mine.push(Object {
         kind: "container",
@@ -203,19 +206,19 @@ fn a_job_cleanup_removes_only_its_own_labelled_objects() {
     mine.push(Object {
         kind: "image",
         id: "image-built",
-        labels: image_labels(Some(ME), "pve", "j1"),
+        labels: image_labels(Some(ME), "host1", "j1"),
     });
     mine.push(Object {
         kind: "image",
         id: "image-not-built",
-        labels: image_labels(Some(ME), "pve", "j1"),
+        labels: image_labels(Some(ME), "host1", "j1"),
     });
     objects.extend(mine);
     let runner = runner_of(&root, ME);
     for generous in [false, true] {
         let mut attempt = attempt();
         attempt.id = "j1".into();
-        attempt.host = "pve".into();
+        attempt.host = "host1".into();
         attempt.built_images = vec!["image-built".into()];
         std::fs::create_dir_all(runner.directory("j1")).unwrap();
         let daemon = Fake::new(
@@ -341,8 +344,8 @@ fn a_job_cleanup_removes_what_its_processes_made_under_its_ci_run_label() {
             },
             Object {
                 kind: "network",
-                id: "ruex-network",
-                labels: json!({"org.example.tenant": "ruex"}),
+                id: "demo-network",
+                labels: json!({"org.example.tenant": "demo"}),
             },
         ]
     };
@@ -350,7 +353,7 @@ fn a_job_cleanup_removes_what_its_processes_made_under_its_ci_run_label() {
     for generous in [false, true] {
         let mut attempt = attempt();
         attempt.id = "j1".into();
-        attempt.host = "pve".into();
+        attempt.host = "host1".into();
         std::fs::create_dir_all(runner.directory("j1")).unwrap();
         let daemon = Fake::new(generous, objects());
         runner.cleanup_with(&daemon, &mut attempt).unwrap();
@@ -416,7 +419,7 @@ fn an_object_that_vanishes_before_its_inspect_is_skipped_not_fatal() {
     let mut objects = vec![Object {
         kind: "container",
         id: "container-mine",
-        labels: labels(Some(ME), "pve", "gone"),
+        labels: labels(Some(ME), "host1", "gone"),
     }];
     objects.extend(not_mine("gone"));
     let daemon = Vanishing(Fake::new(false, objects));

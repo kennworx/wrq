@@ -1,3 +1,5 @@
+// r[verify cluster.runner-enrollment]
+// r[verify cluster.runner-binding]
 #[tokio::test]
 async fn runtime_iroh_enrollment_survives_restart_and_refuses_mismatch_and_departure() {
     let dir = TempDir::new().unwrap();

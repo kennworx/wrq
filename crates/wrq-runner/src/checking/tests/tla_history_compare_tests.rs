@@ -63,6 +63,25 @@ fn a_faster_run_is_behind_by_a_negative_difference() {
 }
 
 #[test]
+fn comparisons_keep_signed_rounding_and_the_legacy_overflow_sentinel() {
+    for (running, previous, difference, percent) in [
+        (199, 200, -1, -1),
+        (201, 200, 1, 1),
+        (1, u64::MAX, i64::MAX, -100),
+        (u64::MAX, 1, i64::MAX, i64::MAX),
+    ] {
+        let before = at(6, previous);
+        let previous = compared(&at(6, running), &[earlier(&before, previous)])
+            .previous
+            .unwrap();
+        assert_eq!(
+            (previous.difference_ms, previous.percent),
+            (difference, percent)
+        );
+    }
+}
+
+#[test]
 fn the_previous_run_is_the_newest_comparable_complete_one_that_reached_the_level() {
     let now = run(41, 12_000);
     let newest_partial = run(50, 1_000);

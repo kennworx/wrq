@@ -3,7 +3,7 @@
 - [x] 1.1 Add failing unit tests for per-service declarations, default-off host policy, all consent combinations and status.
 - [x] 1.2 Follow Compose privilege through extends and validate started services at submission.
 - [x] 1.3 Preserve privileged service names in durable/public status and keep generated resource limits.
-- [x] 1.4 Document declarations, host policy and limits; keep pve disabled.
+- [x] 1.4 Document declarations, host policy and limits; keep it disabled on the job host.
 - [x] 1.5 Run focused unit tests, clippy, the push gate, formatting and strict OpenSpec validation; self-review.
 
 ## 2. Review fixes

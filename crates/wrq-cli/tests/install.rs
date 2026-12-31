@@ -107,6 +107,7 @@ fn install_writes_the_runners_client_and_keeps_the_previous_one_as_wrq_old() {
     assert!(said.contains("0.1.0-1763500000"), "{said}");
 }
 
+// r[verify client.update-checksum]
 #[test]
 fn a_checksum_that_does_not_match_is_refused_and_the_old_client_stays() {
     let (dir, to) = scratch();
@@ -126,6 +127,7 @@ fn a_checksum_that_does_not_match_is_refused_and_the_old_client_stays() {
     assert_eq!(names(&to), ["wrq"], "no wrq.old and no temporary file");
 }
 
+// r[verify client.update-checksum]
 #[test]
 fn an_identified_download_with_wrong_bytes_is_refused() {
     let (dir, to) = scratch();
@@ -162,6 +164,7 @@ fn an_identified_download_with_wrong_bytes_is_refused() {
     assert_eq!(names(&to), ["wrq"]);
 }
 
+// r[verify client.update-checksum]
 #[test]
 fn a_switch_between_http_requests_retries_the_pair_once() {
     let (dir, to) = scratch();
@@ -285,7 +288,7 @@ fn without_an_http_route_the_client_comes_through_the_docker_context() {
 
     let out = Command::new(env!("CARGO_BIN_EXE_wrq"))
         .args(["install", "--to", to.to_str().unwrap()])
-        .env("WRQ_URL", "http://127.0.0.1:1")
+        .env_remove("WRQ_URL")
         .env("HOME", dir.path())
         .env("FAKE_DIR", dir.path())
         .env(

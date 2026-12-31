@@ -2,6 +2,7 @@ struct Rig {
     coordinator: Manager<SqliteStore>,
     remotes: Runners,
     tasks: crate::pool_service::Tasks,
+    last_step: Option<(u64, std::time::Instant)>,
     answering: BTreeMap<String, Arc<AtomicBool>>,
     ended: Arc<Mutex<BTreeSet<String>>>,
     verbs: Arc<Mutex<Vec<String>>>,
@@ -68,6 +69,7 @@ impl Rig {
             coordinator,
             remotes,
             tasks: BTreeMap::new(),
+            last_step: None,
             answering,
             ended,
             verbs,
@@ -92,14 +94,24 @@ impl Rig {
 
     /// One pass of the service loop at `now_ms`: the inventory calls, then the tick.
     fn step(&mut self, now_ms: u64) {
+        // Advance both ticks together, without rewinding retries when wall time goes back.
+        let at = match self.last_step {
+            Some((previous_ms, previous)) => {
+                previous + std::time::Duration::from_millis(now_ms.saturating_sub(previous_ms))
+            }
+            None => wrq_runner::clock::std_instant(),
+        };
+        self.last_step = Some((now_ms, at));
+        let now = wrq_core::UnixMillis::from_millis(now_ms);
         crate::pool_service::refresh(&mut self.coordinator, &self.remotes, &mut self.tasks)
             .unwrap();
         self.settle(now_ms);
-        crate::pool_service::tick(
+        crate::pool_service::tick_at(
             &mut self.coordinator,
             &self.remotes,
             &mut self.tasks,
-            now_ms,
+            now,
+            at,
         )
         .unwrap();
         self.settle(now_ms);
@@ -110,11 +122,12 @@ impl Rig {
                     .as_ref()
                     .is_some_and(|pending| pending.ready)
         }) {
-            crate::pool_service::tick(
+            crate::pool_service::tick_at(
                 &mut self.coordinator,
                 &self.remotes,
                 &mut self.tasks,
-                now_ms,
+                now,
+                at,
             )
             .unwrap();
             self.settle(now_ms);

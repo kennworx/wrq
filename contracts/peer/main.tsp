@@ -7,7 +7,7 @@ using TypeSpec.Http;
 @route("/peer/v1")
 namespace Peer;
 
-// DRAFT: wrq/peer/1 ALPN. See docs/peer-contract.md.
+// DRAFT: wrq/peer/1 ALPN. See mdbook/reference/peer-contract.md.
 enum Kind { Container: "container", Tla: "tla", Quint: "quint" }
 enum Size { Small: "small", Medium: "medium", Big: "big" }
 enum State {
@@ -46,7 +46,7 @@ enum QueueSyncKind {
   Heartbeat: "heartbeat",
 }
 
-// r[verify client.api-contracts]
+// r[verify cluster.peer-privacy]
 model QueueSyncEntry {
   @doc("Opaque per-peer entry identity; never a local path or internal host label.")
   entry_id: string;
@@ -177,8 +177,8 @@ model Attempt {
 }
 model Grant {
   sequence: uint64;
-  @doc("Origin-issued expiry as UTC Unix milliseconds, not time since delivery.")
-  expires_at_ms: uint64;
+  @doc("Origin-issued expiry as UTC text at millisecond precision, not time since delivery.")
+  @format("date-time") expires_at: string;
 }
 model Renew {
   attempt: Attempt;

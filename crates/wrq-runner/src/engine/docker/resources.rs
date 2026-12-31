@@ -62,7 +62,7 @@ pub(crate) fn volume_labels(name: &str, preparation: Option<&str>) -> Result<ser
     let label = format!("docker volume inspect {name}");
     let mut found = None;
     let result = preparation_output(preparation, &label, || {
-        found = engine.inspect_volume(name, Duration::from_secs(READ_BOUND))?;
+        found = engine.inspect_volume(name, READ_BOUND)?;
         Ok(ok_empty_output())
     });
     result.map_err(|error| {
@@ -199,15 +199,16 @@ pub(super) fn ls(kind: &str, filters: &[String]) -> Result<Vec<String>> {
     if matches!(kind, "image" | "network") {
         args.push("--no-trunc".into());
     }
-    let seconds = if cfg!(debug_assertions) && kind == "image" {
+    let bound = if cfg!(debug_assertions) && kind == "image" {
         std::env::var("WRQ_TEST_IMAGE_LIST_SECS")
             .ok()
             .and_then(|value| value.parse().ok())
+            .map(Duration::from_secs)
             .unwrap_or(READ_BOUND)
     } else {
         READ_BOUND
     };
-    let mut ids: Vec<String> = text_within(seconds, &args)?
+    let mut ids: Vec<String> = text_within(bound, &args)?
         .lines()
         .map(str::to_owned)
         .collect();
@@ -233,16 +234,14 @@ pub(crate) fn remove_image(id: &str, claims: &crate::Claims) -> Result<bool> {
     let engine = require_engine()?;
     remove_unused_image(id, || {
         Ok(claims
-            .with_sweep_removal(id, || {
-                match engine.delete_image(id, Duration::from_secs(READ_BOUND)) {
-                    Ok(_) => Ok(true),
-                    Err(error) => {
-                        let err = Error::Docker(error.to_string());
-                        if object_missing("image", id, &err) {
-                            Ok(true)
-                        } else {
-                            image_removal_error(err)
-                        }
+            .with_sweep_removal(id, || match engine.delete_image(id, READ_BOUND) {
+                Ok(_) => Ok(true),
+                Err(error) => {
+                    let err = Error::Docker(error.to_string());
+                    if object_missing("image", id, &err) {
+                        Ok(true)
+                    } else {
+                        image_removal_error(err)
                     }
                 }
             })?
@@ -255,7 +254,7 @@ pub(super) fn remove_unused_image_via_engine(
     id: &str,
     remove: impl FnOnce() -> Result<bool>,
 ) -> Result<bool> {
-    let bound = Duration::from_secs(READ_BOUND);
+    let bound = READ_BOUND;
     let Some(image) = engine
         .inspect_image(id, bound)
         .map_err(|error| Error::Docker(error.to_string()))?

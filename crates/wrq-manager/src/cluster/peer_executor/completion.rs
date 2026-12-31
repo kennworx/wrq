@@ -8,6 +8,14 @@ use super::{
     PeerState, Pool, Result, RetainedCompletion, StealPlaceholderStage, StealPlaceholderView,
     VerifiedBlob, PEER_CLOCK_STOP_BOUND_MS,
 };
+use std::time::Duration;
+use wrq_core::UnixMillis;
+
+fn held_grant_is_live(deadline: &str, now: UnixMillis) -> bool {
+    UnixMillis::from_utc_text(deadline).is_some_and(|deadline| {
+        now.saturating_add(Duration::from_millis(PEER_CLOCK_STOP_BOUND_MS)) < deadline
+    })
+}
 
 impl PeerExecutorState {
     /// Transition an accepted attempt to `Fetching` while its lease is live.
@@ -24,8 +32,10 @@ impl PeerExecutorState {
             .context("unknown peer attempt for archive fetch")?;
         ensure!(
             record.state == PeerState::Leased
-                && now_ms.saturating_add(PEER_CLOCK_STOP_BOUND_MS)
-                    < record.held_grant.expires_at_ms,
+                && held_grant_is_live(
+                    &record.held_grant.expires_at,
+                    UnixMillis::from_millis(now_ms)
+                ),
             "cannot start archive fetch: lease is not live"
         );
         let ph = self
@@ -55,8 +65,10 @@ impl PeerExecutorState {
             .context("unknown peer attempt for execution start")?;
         ensure!(
             record.state == PeerState::Leased
-                && now_ms.saturating_add(PEER_CLOCK_STOP_BOUND_MS)
-                    < record.held_grant.expires_at_ms,
+                && held_grant_is_live(
+                    &record.held_grant.expires_at,
+                    UnixMillis::from_millis(now_ms)
+                ),
             "cannot start execution: lease expired or cancelled"
         );
         let ph = self
@@ -116,8 +128,10 @@ impl PeerExecutorState {
             .context("unknown peer attempt for completion")?;
         ensure!(
             matches!(record.state, PeerState::Running | PeerState::Cancelling)
-                && now_ms.saturating_add(PEER_CLOCK_STOP_BOUND_MS)
-                    < record.held_grant.expires_at_ms,
+                && held_grant_is_live(
+                    &record.held_grant.expires_at,
+                    UnixMillis::from_millis(now_ms)
+                ),
             "cannot record pre-expiry completion after lease expiry"
         );
         let (log_blob_hash, log_blob_bytes) = match log_blob_path {

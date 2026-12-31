@@ -28,7 +28,9 @@ use wrq_api::{
     peer::types::{ClaimRequest, Kind as PeerKind, PolicySummary},
     types::PeerQueueEntry,
 };
-use wrq_core::{HostConfig, JobId, JobKind, JobRequest, Ledger, Pool, PoolHost, PoolJob};
+use wrq_core::{
+    HostConfig, JobId, JobKind, JobRequest, Ledger, Pool, PoolHost, PoolJob, UnixMillis,
+};
 use wrq_runner::Phase;
 
 fn host_config() -> HostConfig {
@@ -97,12 +99,12 @@ fn make_job(
         "tree": "/tmp/wt",
         "phase": Phase::Queued,
         "outcome": null,
-        "submitted_ms": 1_000,
+        "submitted_at":"1970-01-01T00:00:01.000Z",
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap()
 }
@@ -118,8 +120,10 @@ fn container_policy() -> PolicySummary {
     }
 }
 
-#[test]
-fn peer_runtime_syncs_two_coordinators_and_handles_disconnect() {
+// r[verify cluster.peer-sync]
+// r[verify cluster.peer-freshness]
+#[tokio::test(start_paused = true)]
+async fn peer_runtime_syncs_two_coordinators_and_handles_disconnect() {
     let dir = TempDir::new().unwrap();
     let mut coord_a = make_coord(&dir, "site-a");
     let mut coord_b = make_coord(&dir, "site-b");
@@ -220,6 +224,7 @@ fn peer_runtime_syncs_two_coordinators_and_handles_disconnect() {
             break;
         }
         now += 5_000;
+        tokio::time::advance(Duration::from_secs(5)).await;
         wrq_runner::clock::sleep_blocking(Duration::from_millis(50));
     }
     assert!(synced, "expected site-b to receive site-a's queue_sync");
@@ -279,7 +284,11 @@ fn peer_runtime_syncs_two_coordinators_and_handles_disconnect() {
 
     // QueueSyncFailed path: once policy is known for an unreachable peer, push fails fast and clears in_flight_sync.
     rt_unreach.seed_policy_for_test(unreachable_id, container_policy());
+    tokio::time::advance(Duration::from_millis(4_999)).await;
     rt_unreach.tick(&mut coord_a, 80_000);
+    assert!(!rt_unreach.has_in_flight_sync(unreachable_id));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    rt_unreach.tick(&mut coord_a, 49_000);
     assert!(
         rt_unreach.has_in_flight_sync(unreachable_id),
         "push to unreachable peer must be in flight"
@@ -308,7 +317,7 @@ fn collect_owner_candidates_and_expire_timeouts_cover_all_paths() {
     let store = SqliteStore::open(&dir.path().join("single.sqlite")).unwrap();
     let single =
         Manager::open(store, dir.path().join("single-root"), host_config(), 30_000).unwrap();
-    assert!(collect_owner_candidates(&single, 50_000).is_empty());
+    assert!(collect_owner_candidates(&single, UnixMillis::from_millis(50_000)).is_empty());
 
     // Submit Container (with scratch + forgejo), Tla (with memory_mib), Quint (with memory_mib),
     // and an unsized Tla (memory_mib: None, should be skipped).
@@ -385,7 +394,7 @@ fn collect_owner_candidates_and_expire_timeouts_cover_all_paths() {
 
     // Mark j-qnt as peer-working via handle_claim so it is excluded; j-c and j-tla remain.
     let peer_id = SecretKey::generate().public();
-    let initial_cands = collect_owner_candidates(&coord, 50_000);
+    let initial_cands = collect_owner_candidates(&coord, UnixMillis::from_millis(50_000));
     let qnt_cand = initial_cands
         .iter()
         .find(|c| c.job_id == "j-qnt")
@@ -434,11 +443,17 @@ fn collect_owner_candidates_and_expire_timeouts_cover_all_paths() {
     assert!(reply.granted);
     assert!(offer.is_some());
 
-    let cands = collect_owner_candidates(&coord, 50_000);
+    let cands = collect_owner_candidates(&coord, UnixMillis::from_millis(50_000));
     assert_eq!(cands.len(), 2);
     let c_cand = cands.iter().find(|c| c.job_id == "j-c").unwrap();
     assert_eq!(c_cand.project, "https://forge.example.com/org/repo");
     assert_eq!(c_cand.timeout_secs, 600);
+    assert_eq!(c_cand.wait_secs, 49);
+    assert!(
+        collect_owner_candidates(&coord, UnixMillis::from_millis(999))
+            .iter()
+            .all(|c| c.wait_secs == 0)
+    );
     assert!(c_cand.requires_host_local);
     assert_eq!(c_cand.platform, "linux/amd64");
     let tla_cand = cands.iter().find(|c| c.job_id == "j-tla").unwrap();
@@ -499,6 +514,7 @@ fn collect_owner_candidates_and_expire_timeouts_cover_all_paths() {
     assert!(coord_exec.unsaved);
 }
 
+// r[verify cluster.peer-transport]
 #[test]
 fn serve_pool_with_options_runs_peer_runtime_and_rejects_iroh_conflict() {
     let dir = TempDir::new().unwrap();
@@ -546,6 +562,7 @@ fn serve_pool_with_options_runs_peer_runtime_and_rejects_iroh_conflict() {
     let remotes: crate::runner_transport::Runners = BTreeMap::new();
     crate::pool_service::serve_inner_with_peer(
         loop_dir.path(),
+        crate::pool_service::claim_pool(loop_dir.path()).unwrap(),
         pool.clone(),
         30_000,
         ArchiveLimits::default(),

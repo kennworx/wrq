@@ -155,7 +155,7 @@ fn host_pool_admission_uses_profiles_and_host_settings() {
     use crate::sample_store::SampleStore;
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut pool = crate::pool_config_tests::pool(&["linux/amd64"]);
-    let config = wrq_core::HostConfig::parse("[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_history]\ncpu=true\ncpu_profile=true\ncpu_history_attempts=1\ncpu_min_attempts=1\ncpu_profile_horizon_secs=10\n").unwrap();
+    let config = wrq_core::HostConfig::parse("[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_history]\ncpu=true\ncpu_profile=true\ncpu_history_attempts=1\ncpu_min_attempts=1\ncpu_profile_horizon='10s'\n").unwrap();
     pool.hosts.get_mut("0").unwrap().ledger.reload(config);
     let mut coordinator = crate::Manager::open_pool(
         crate::SqliteStore::open(&root.path().join("state.sqlite")).unwrap(),

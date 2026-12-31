@@ -2,8 +2,8 @@
 //! Keeps replay cursors, service filtering and final job details together.
 
 use super::{
-    interrupted, job_explanation, now_ms, source, transport, AtomicBool, Context, Duration,
-    LogLine, Ordering, Request, Result, Stream, Write,
+    interrupted, job_explanation, now, source, transport, AtomicBool, Context, LogLine, Ordering,
+    Request, Result, Stream, Write,
 };
 
 /// The service that runs a job's command when the job starts sidecars; none for a job without.
@@ -113,7 +113,7 @@ impl crate::follow::ReplayClient for FirstReplay {
             job.progress
                 .clone()
                 .unwrap_or_default()
-                .line(&job, now_ms()),
+                .line(&job, now().as_millis()),
         ))
     }
 }
@@ -131,8 +131,8 @@ fn http_job_once(
 ) -> Result<wrq_manager::Job> {
     http_job_with(id, |request| {
         let reply = if request.verb == "status" {
-            let seconds = transport::request_call_seconds(request, false)?;
-            crate::http_reads::read(base, request, Duration::from_secs(seconds), false)?
+            let timeout = transport::request_timeout(request, false)?;
+            crate::http_reads::read(base, request, timeout, false)?
         } else {
             crate::http_reads::read_with_transport(base, request, http, false)?
         };
@@ -236,10 +236,7 @@ pub(super) fn http_wait_with_lease_inner(
     if stop.load(Ordering::Relaxed) {
         return Ok(Some(interrupted(id, foreground.is_some())));
     }
-    let mut client = HttpReplay::new(
-        base.to_owned(),
-        Duration::from_secs(transport::call_seconds()?),
-    );
+    let mut client = HttpReplay::new(base.to_owned(), transport::call_timeout()?);
     client.transport = client.transport.with_build_feed(foreground.is_none());
     client.transport.set_verdict_only(verdict_only);
     let cursor = Cursor { seq: 0, offset: 0 };
@@ -262,12 +259,9 @@ pub(super) fn http_wait_with_lease_inner(
                     .clone()
                     .context("missing foreground worktree")?,
                 request.lease.clone().context("missing foreground lease")?,
-                Duration::from_millis(transport::number("WRQ_POLL_MS", 500)?),
+                transport::poll_interval()?,
                 client.transport.clone(),
-                Duration::from_secs(transport::number(
-                    "WRQ_RECONNECT_SECS",
-                    transport::RECONNECT_SECONDS,
-                )?),
+                transport::reconnect_window()?,
             ))
         }
         _ => None,
@@ -295,7 +289,7 @@ pub(super) fn http_wait_with_lease_inner(
         out,
         err,
         stop,
-        Duration::from_millis(transport::number("WRQ_POLL_MS", 500)?),
+        transport::poll_interval()?,
         &mut |duration| crate::follow::sleep_interruptibly(duration, stop, &mut std::thread::sleep),
     );
     if result.is_err() && stop.load(Ordering::Relaxed) {
@@ -324,7 +318,7 @@ fn finish_http_follow(
                 // Optional details must not restart the reconnect timer after the job ended.
                 .or_else(|| http_job_once(id, &client.base, &client.transport).ok());
             if let Some(job) = &job {
-                crate::http_transport::record_job_timing(job.submitted_ms, job.ended_ms);
+                crate::http_transport::record_job_timing(job);
             }
             if let Some(slot) = captured_job {
                 *slot = job.clone();

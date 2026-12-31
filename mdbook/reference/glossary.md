@@ -9,7 +9,7 @@ Every page in this handbook automatically links the first occurrence of a term t
 The binaries, services, and top-level entities in a `wrq` deployment.
 
 **wrq**
-: The client CLI binary installed by developers and coding agents (`wrq run`, `submit`, `wait`, `status`, `ls`, `cancel`, `tla resume`, and `wrq mcp`).
+: The client CLI binary installed by developers and coding agents (`wrq run`, `submit`, `wait`, `status`, `ls`, `cancel` and `tla resume`).
 
 **wrqd**
 : The server daemon binary shipped in `ghcr.io/martynovs/wrq:latest` for Linux execution and control hosts. Runs in three roles: the **Manager** (`wrqd manager`), the **Runner** (`wrqd runner`), and the **Watchdog** (`wrqd watchdog`).
@@ -37,7 +37,7 @@ The binaries, services, and top-level entities in a `wrq` deployment.
   _Avoid_: Node, worker machine
 
 **MCP server**
-: `wrq mcp`: a read-only Model Context Protocol server on stdio for manager and planning agents. It reads the manager's HTTP API at `WRQ_URL` and offers the tools `wrq_status`, `wrq_hosts`, `wrq_job`, `wrq_log` and `wrq_history`; it changes nothing, and every write stays in the CLI.
+: The manager's [Model Context Protocol endpoint](../using/mcp.md) at `/mcp`. Agents can inspect the queue, hosts, jobs, logs and history, and can cancel, pause or resume jobs.
 
   _Avoid_: Agent API, bot
 
@@ -107,19 +107,8 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
 
 **Ended-job projection**
 : The typed fields and ordered child rows derived from an ended job for list and Stats reads.
-  A missing payload checksum marks the corresponding fields pending, not an absent job.
-  Schema 11 has a separate checksum for submission arguments and the job tree; schema 12 has
-  one for the exact meter timestamps, and schema 13 has one for the ended attempt's overload
-  freeze facts. Schema 14 tracks ordered ended-attempt steps separately; schema 15 tracks
-  aggregate memory per retained detail sample. Schema 16 tracks per-container memory within
-  those samples by sample position and container key. Schema 17 tracks the retained attempt's
-  frozen flag, runner instance, delivered pause request and OOM reason separately from job-level
-  facts. Schema 18 tracks retained run presence, identity, start and pause times, and package
-  hashes, excluding resumed time. Schema 19 tracks retained checkpoint presence, attempt,
-  recovery CPU count and fingerprint, and byte count independently of the computed checkpoint
-  thread count. Schema 20 tracks retained resume presence and size, reusing the existing
-  resume timeout and memory. Schema 21 tracks retained source archive receipt digests
-  (`archive_sha256` and `source_tree_sha256`). Earlier list and Stats facts stay ready during backfill.
+  [Schema 22 requires a fresh relational ledger](../operating/pool-operator.md#switching-from-an-older-database-format).
+  It does not import or modify an older ledger.
 
 **Ended-job summary**
 : The identifying, source, outcome, end-time and resource fields a list needs for an ended job.
@@ -146,7 +135,7 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
 **Job group**
 : The jobs counted in one Stats overview row, within the selected window and filters. Within each
   project, TLA and Quint each have their own group, and container jobs group by job name. For Stats,
-  Forgejo CI uses `<repository name> ci` as the project, or `repo-<id> ci` if no retained job of that
+  CI jobs grouped by repository use `<repository name> ci` as the project, or `repo-<id> ci` if no retained job of that
   repository has a known name.
 
 **Job kind**
@@ -155,9 +144,8 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
   _Avoid_: Job type, engine, lane
 
 **Job label**
-: The label (`job_label` in `[forgejo]`, `wrq-ci` on pve) a CI job's `runs-on` must carry for wrq to take
-  it. With none set wrq takes every waiting job of the polled repositories. It lets wrq run beside another
-  runner until the cutover: only a workflow that asks for the label goes to wrq.
+: The routing label configured as `job_label` in `[forges.<name>]`. When set,
+  a CI job must request it for wrq to consider the job.
 
 **Job meter**
 : What a job records of its own use for the Stats page: the CPU-time and memory-time it used, summed
@@ -172,11 +160,15 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
   host's login name (`USER`, then `LOGNAME`), or the account from `id -un` if neither is set.
   It is unverified on the local network and confers no permissions; the authenticated identity in
   mgr-to-mgr RPC is the peer's key. Sharing a model job through another reference does not change
-  its recorded owner. Older jobs and Forgejo CI jobs have no recorded owner.
+  its recorded owner. Older jobs and jobs submitted by a forge have no recorded owner.
 
 **Job quota**
-: The `cpus`, `memory` and `timeout` a container job declares once. All its containers, the main service and every sidecar, share it. The job's memory quota includes any [Tmpfs reservation](#tmpfs-reservation) on top of declared memory. With the **CPU quota helper**, the containers also share a kernel CPU quota and, if the helper verifies `memory.max`, a kernel memory cap equal to the job's admitted memory. Without it, tests-pool limits apply per container (see **Tests pool**). The kernel holds each container at the memory; the runner adds the containers' memory up and ends the job out of memory when the sum passes it, naming each container's measured use and the largest service. With admission by history on, a job in the tests pool or lent pool normally counts at its **Counted use**, with the quota as its ceiling. A job with tmpfs keeps its full combined memory quota counted.
+: The `cpus`, `memory` and `timeout` a container job declares once. All its containers, the main service and every sidecar, share it. The job's memory quota includes any [Tmpfs reservation](#tmpfs-reservation) on top of declared memory.
   A sidecar's CPU or memory cap may equal or be below the corresponding part of the job quota; a larger cap is refused.
+
+  With the **CPU quota helper**, the containers also share a kernel CPU quota and, if the helper verifies `memory.max`, a kernel memory cap equal to the job's admitted memory. Without it, tests-pool limits apply per container (see **Tests pool**). The kernel enforces the memory limit on each container. The runner adds up memory use and ends the job out of memory when the sum exceeds the limit, naming each container's measured use and the largest service.
+
+  With admission by history on, a job in the tests pool or lent pool normally counts at its **Counted use**, with the quota as its ceiling. A job with tmpfs keeps its full combined memory quota counted.
 
   _Avoid_: Budget, sum of the services
 
@@ -238,6 +230,11 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
 : A named part of a job reported in its output with the `[step <depth> <name>: started]` marker,
   then `passed in <N>s` or `failed (exit <N>) in <N>s`. Depth records nesting.
 
+**Unix timestamp**
+: An absolute UTC time expressed in milliseconds since the Unix epoch. Use it for times that must
+  survive a restart or be interpreted by another host, such as a placement lease deadline. It is not
+  elapsed time; local timers use a monotonic clock.
+
 ## Scheduling, pools & admission
 
 CPU sets, the tests and lent pools, admission policies, reservations, and overload controls.
@@ -279,16 +276,18 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
   _Avoid_: Load (that is **Host load**), usage
 
 **CPU quota helper**
-: The opt-in host service that creates a verified CPU quota slice before an attempt starts and retires it after container cleanup. Compose services and Forgejo task containers share that slice without changing their individual limits. On removal the helper signals only verified conmon processes of removed containers in the owned slice. For ordinary attempts a refusal leaves only the slice pending removal, not the Docker cleanup or the grant; the runner retries the slice with bounded backoff.
+: The opt-in host service that creates a verified CPU quota slice before an attempt starts and retires it after container cleanup. Compose services and CI task containers share that slice without changing their individual limits. On removal the helper signals only verified conmon processes of removed containers in the owned slice. For ordinary attempts a refusal leaves only the slice pending removal, not the Docker cleanup or the grant; the runner retries the slice with bounded backoff.
 
 **CPU reservation**
 : Under load admission, protection for the oldest eligible general-side job after it waits past
-  `reserve_after_secs`, measured from the durable queue timestamp even before its first image check.
+  `reserve_after`, measured from the durable queue timestamp even before its first image check.
   Age ties go to higher priority, then earlier submission. The reserved job goes ahead of jobs
   competing for its room. While neither pool fits, later starts in eligible pools must leave
   its declared CPUs of **Actual room**. If a pool fits but the first image check defers the head,
   a later job can use the other pool without spending the head's CPU room, memory or log reserve.
-  The reservation protects the fitting route when there is one. The waiting reason describes the
+  The reservation protects the fitting route when there is one.
+
+  The waiting reason describes the
   current blocker: for a room wait it names the best eligible pool's measured room, even if the
   retained reservation names another pool. The reservation belongs to the waiting entry, not a
   running attempt. A pool that cannot run the head remains available.
@@ -303,7 +302,9 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
   fresh cleanup; a conflicting host layout or older ledger reader is refused.
 
 **Disk cap**
-: The host config's `disk_cap` of a size (`[sizes.small] disk_cap = "20GiB"`): the most disk a model check of that size may use for its scratch, recovery copy and emitted model together. The supervisor measures them on its heartbeat and stops the engine at once when the sum reaches the cap: the job is paused with the kind `cap` and the reason `at its disk cap of 20.0 GiB (20.4 GiB reached); checkpoint …` if a complete checkpoint exists, otherwise it ends with an error naming the cap and the size reached. A resume at a bigger size has the bigger cap. A size without the key has no cap. It bounds one running job; the free-space floor keeps new jobs off a full disk.
+: The most disk a model check may use for scratch, its recovery copy and the emitted model together. Set `disk_cap` per size in host config, for example `disk_cap = "20GiB"` under `[sizes.small]`. A size without the key has no cap. Resuming at a bigger size uses that size's cap.
+
+  The supervisor checks usage on each heartbeat and stops the engine when the sum reaches the cap. With a complete checkpoint, the job pauses with kind `cap` and a reason such as `at its disk cap of 20.0 GiB (20.4 GiB reached); checkpoint …`. Otherwise it ends with an error naming the cap and measured usage. The separate free-space floor keeps new jobs off a full disk.
 
   _Avoid_: Quota, disk budget
 
@@ -334,7 +335,7 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
   _Avoid_: Suspend, stop
 
 **Freeze-ready**
-: A job whose project explicitly allows wrq to freeze it automatically: `freeze = true` in a container job file or the `freeze-ready` label in a Forgejo CI job's `runs-on`. Jobs are not freeze-ready by default. Both **Overload freeze** and **Load freeze** require this opt-in; it does not bypass their load thresholds.
+: A job whose project explicitly allows wrq to freeze it automatically: `freeze = true` in a container job file or the `freeze-ready` label on a CI job. Both **Overload freeze** and **Load freeze** require this opt-in; it does not bypass their load thresholds.
 
 **Historical CPU peak**
 : The 90th percentile of clean attempts' p90 CPU, capped at declared CPUs. With too few clean
@@ -348,7 +349,9 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
   _Avoid_: Block, park
 
 **Home CPUs**
-: The CPUs a host's config lists, explicitly, for one side: TLA jobs (TLA-affined cores) or everything else (general cores). wrq gives the lists no hardware meaning. When enabled and capped, idle TLA CPUs may be lent exclusively to container jobs that cannot join the tests pool, while no TLA or Quint job is queued, including on hold or waiting for memory. An exclusive loan takes all its CPUs from the TLA side. With known topology it takes complete performance cores and honors a required kind without mixing; without trustworthy topology it takes logical TLA CPUs. General CPUs belong to the tests pool and are not lent to TLA or Quint jobs. With `lend_tla_as_pool` on, the **Lent pool** replaces exclusive lending to container jobs.
+: The CPUs a host's config lists, explicitly, for one side: TLA jobs (TLA-affined cores) or everything else (general cores). wrq gives the lists no hardware meaning. General CPUs belong to the tests pool and are not lent to TLA or Quint jobs.
+
+  When enabled and capped, idle TLA CPUs may be lent exclusively to container jobs that cannot join the tests pool, while no TLA or Quint job is queued, including on hold or waiting for memory. An exclusive loan takes all its CPUs from the TLA side. With known topology it takes complete performance cores and honors a required kind without mixing; without trustworthy topology it takes logical TLA CPUs. With `lend_tla_as_pool` on, the **Lent pool** replaces exclusive lending to container jobs.
 
   _Avoid_: Partition, owner, quota
 
@@ -365,7 +368,11 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
   _Avoid_: Scheduler, allocator
 
 **Lent pool**
-: The idle TLA CPUs of a host, shared by container jobs as the tests pool is (its ids as their cpuset, a quota of the declared CPUs), when `lend_tla_as_pool` is on. Container and opted-in CI jobs use the tests pool first and start directly on the lent pool if only it can admit them. Both pools use the same rules with their own load and members. CI lending requires `lend_ci_as_pool` (off by default); turning it off leaves running CI borrowers reclaimable. It has no cap and no condition on queued TLA jobs, because its CPUs come back by **Reclaim**. When it grows, a borrower gains only ids allowed by its required core kind, if any; a job whose core kind policy rules out the idle TLA CPUs never joins it. In a **Pool** of hosts, the switch, ledger, CPU IDs, and borrowers all belong to the selected host; IDs are never lent across hosts. Not the **Pool** of hosts.
+: The idle TLA CPUs of a host, shared by container jobs as the tests pool is (its ids as their cpuset, a quota of the declared CPUs), when `lend_tla_as_pool` is on. Container and opted-in CI jobs use the tests pool first and start directly on the lent pool if only it can admit them. Both pools use the same rules with their own load and members. CI lending requires `lend_ci_as_pool` (off by default); turning it off leaves running CI borrowers reclaimable.
+
+  The lent pool has no cap and no condition on queued TLA jobs, because its CPUs come back by **Reclaim**. When it grows, a borrower gains only ids allowed by its required core kind, if any; a job whose core kind policy rules out the idle TLA CPUs never joins it.
+
+  The lent pool is not the **Pool** of hosts. In a **Pool** of hosts, the switch, ledger, CPU IDs, and borrowers all belong to the selected host; IDs are never lent across hosts.
 
   _Avoid_: Loan, borrowed partition
 
@@ -376,8 +383,12 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
   would overbook, but a lent fit by declaration takes precedence over overbooking tests.
 
 **Load freeze**
-: With `admit_by_load` on, wrq pauses the newest eligible tests-pool job at or above the avg10 hold threshold while active CPU declarations exceed capacity. It waits for the next **Pool load** reading after confirmation and normally thaws in reverse order on the first fresh avg10 reading at or below the resume threshold, without a burst headroom check. Each automatic freeze holds admissions only into its own pool, until the runner confirms the thaw. Memory stays counted; frozen time is excluded from wrq's timeout. Forgejo CI pauses only its labelled task containers, so one-job still reports. Forgejo's own timeout keeps running; wrq requests thaw at the **CI freeze cap**.
-  Any **Freeze-ready** member of the tests pool may be picked, newest to join first. Reclaim does not wait for a freeze or count as an overbooked admission.
+: With `admit_by_load` on, wrq pauses the newest eligible tests-pool job at or above the avg10 hold threshold while active CPU declarations exceed capacity. Any **Freeze-ready** member of the tests pool may be picked, newest to join first. Reclaim does not wait for a freeze or count as an overbooked admission.
+
+  After confirmation, wrq waits for the next **Pool load** reading and normally thaws in reverse order on the first fresh avg10 reading at or below the resume threshold, without a burst headroom check. Each automatic freeze holds admissions only into its own pool, until the runner confirms the thaw. Memory stays counted; frozen time is excluded from wrq's timeout.
+
+  For CI jobs, wrq pauses the labelled task containers so the CI runner can still report progress. The forge's timeout keeps running; wrq requests thaw at the **CI freeze cap**.
+
   In a pool, only the owning host's fresh load and runner observations govern the transition. An
   unanswered control keeps the hold and blocks further normal actions on that host. A runner-side
   control revision prevents delayed requests from undoing a newer control.
@@ -395,7 +406,7 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
 : Admission to the tests pool or lent pool above its size by declared CPUs. The chosen pool's two
   **Pool load** averages must be below `admit_below_load_pct` and its **Brake** must be off. Settled
   jobs count only through measured pool load. **Load freeze** relieves tests-pool saturation. Each pool waits for
-  its own overbooked starts to be confirmed and for `settle_secs`. An earlier overbooked ramp also
+  its own overbooked starts to be confirmed and for `settle`. An earlier overbooked ramp also
   holds overbooking until its live use or its peak is observed. Jobs that fit by declaration do not
   wait for these conditions. Quotas stay unchanged.
 
@@ -403,7 +414,11 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
 : The declared CPUs of a pool's admitted jobs over its size (the tests pool or the lent pool), recorded in the metric store. Over 1 means the admitted declarations exceed the pool size.
 
 **Overload freeze**
-: wrq's own **Freeze** of container jobs when the tests pool is overloaded, behind `freeze_on_overload`: while the pool's mean live use over 30 s is at least 95% of its CPUs and its running jobs' summed measured demand is over 1.5 times its size, the lowest-priority, most recently started job is frozen, one at a time until the sum is at most 1.5 times. A frozen job leaves the sum and the counted CPUs, its memory stays counted, and no job joins the pool while one is frozen. Jobs are unfrozen in reverse order once the sum with the job back stays at most 1.2 times. Only **Freeze-ready** container jobs other than Forgejo CI can be frozen. Frozen time does not count toward wrq's timeout.
+: wrq's own **Freeze** of container jobs when the tests pool is overloaded, behind `freeze_on_overload`. It applies to **Freeze-ready** container jobs, not forge CI jobs.
+
+  While the pool's mean live use over 30 s is at least 95% of its CPUs and its running jobs' summed measured demand is over 1.5 times its size, wrq freezes the lowest-priority, most recently started job, one at a time until the sum is at most 1.5 times.
+
+  A frozen job leaves the sum and the counted CPUs, its memory stays counted, and no job joins the pool while one is frozen. Jobs are unfrozen in reverse order once the sum with the job back stays at most 1.2 times. Frozen time does not count toward wrq's timeout.
 
   _Avoid_: Suspend, throttle (that is the kernel holding a job to its quota)
 
@@ -440,11 +455,12 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
   _Avoid_: Pause the queue, drain (a drain is the wait for running jobs to end), freeze
 
 **Ramp**
-: A tests-pool or lent-pool job's startup demand under load-aware admission. For the first `warmup_secs` (default 60; 0 disables it) after start, the job counts at its declared CPUs rather than actual CPU use so concurrent starts do not overbook a pool before jobs ramp up. The ramp check looks
+: A tests-pool or lent-pool job's startup demand under load-aware admission. For the first `warmup` (default `"1m"`; `"0s"` disables it) after start, the job counts at its declared CPUs rather than actual CPU use so concurrent starts do not overbook a pool before jobs ramp up. The ramp check looks
   at the peak of the remaining clean **Usage profile**, indexed by attempt age when known. The
-  ledger's grant is a fallback origin and sets the hard cap at grant time plus `ramp_max_secs`
+  ledger's grant is a fallback origin and sets the hard cap at grant time plus `ramp_max`
   (default 300). A missing or late receipt cannot extend that cap. The peak is capped at the
   declaration, which also counts for missing data.
+
   The ramp ends at the cap or after two steps at or below the full profile's later-half median,
   whichever comes first. Those steps count only after the last above-median step before the cap
   or, if none exceeds the median before the cap, from the first step that reaches it. A confirmed ramp can end earlier when a complete 60-second
@@ -488,6 +504,7 @@ CPU sets, the tests and lent pools, admission policies, reservations, and overlo
 
 **Tests pool**
 : The always-on pool of the host's `[cpus] general` CPUs, shared by container jobs. A job in it holds a **share**, its declared CPUs. Each container gets the pool's CPU IDs as its cpuset and a hard quota of the job's declared CPUs or the container's own lower cap. The **CPU quota helper** adds a shared job quota. TLA and Quint keep exclusive IDs and never borrow pool CPUs. A container job may instead borrow exclusive TLA CPUs when enabled; it is not then a pool member.
+
   With `admit_by_history.cpu` off, admission limits the sum of declared CPUs to the pool's size.
   With it on, the pool admits by **Counted use** (or by **Usage profile** when enabled), capped per job at its declared CPUs.
   The sum of declared CPUs can then exceed the pool's size, but the job's hard CPU quota still comes from its declaration. Not the **Pool** of hosts.
@@ -569,10 +586,15 @@ Model-checking sizes, checkpoints, progress curves, and run history.
 : A durable refusal of delayed starts for one model attempt on its selected runner instance.
   The runner records either acceptance of the start request or closure before acceptance. Exact
   proof of closure from the bound runner can release the **Host-loss CPU hold** without cleanup;
-  an absence report alone cannot. Ledger schema 8 refuses older readers that could ignore the binding.
+  an absence report alone cannot.
 
 **Pause kind**
-: Why a job is paused, which decides what it waits for: `requested` (a **manual pause**, by `wrq tla pause` or the page: it waits for the owner and a resume continues it as it is), `cap` (a **cap stop**: the job reached the running-time cap of its size, a size violation that needs a decision: a longer cap or a bigger size, a bounded model, or cancel), `interrupted` (a runner stop or host restart paused it: the system's act, nobody's decision) and `resume_failed` (a resume stopped before a checkpoint). A run asked to pause that also reaches its cap before the checkpoint takes the kind of the one that came first. A record that holds only the text reads as the kind its text meant. Every kind exits 75.
+: Why a job is paused, which decides what it waits for. Every kind exits 75.
+
+  `requested` is a **manual pause** by `wrq tla pause` or the page. The job waits for the owner and a resume continues it as it is. `cap` is a **cap stop**: the job reached the running-time cap of its size, a size violation that needs a decision: a longer cap or a bigger size, a bounded model, or cancel. If both events occur before the checkpoint, the first determines the kind.
+
+  `interrupted` means a runner stop or host restart paused the job: the system's act, nobody's decision. `resume_failed` means a resume stopped before a checkpoint. A record that holds only the text reads as the kind its text meant.
+
   The page and `wrq status` show them as phases: **Paused** (`requested`, and the system's `interrupted` and `resume_failed` under their own words) waits for the owner; **At its cap** (`cap`) waits for a decision and is the only one the top bar counts ("N need a decision"). `wrq ls --paused` in text lists both; `wrq ls --at-cap` lists only cap stops. In JSON, `--paused` and `--at-cap` select the two separately.
 
   _Avoid_: Pause reason (the reason is the text beside the kind)
@@ -613,7 +635,7 @@ Model-checking sizes, checkpoints, progress curves, and run history.
   kept in the manager's store. It also serves the choice of a size.
 
 **Size**
-: A TLA job's slot count, with CPUs, memory and a time cap from host config: by default small is 1 slot (4 CPUs), medium 2 (8 CPUs), big 4 (16 CPUs); pve sets big to 3 (12 CPUs). It follows the job's expected duration: seconds to minutes, minutes to a dozen minutes, an hour or more.
+: A TLA job's slot count, with CPUs, memory and a time cap from host config: by default small is 1 slot (4 CPUs), medium 2 (8 CPUs), big 4 (16 CPUs). It follows the job's expected duration: seconds to minutes, minutes to a dozen minutes, an hour or more.
 
   _Avoid_: Weight, budget, slot demand
 
@@ -633,8 +655,8 @@ Model-checking sizes, checkpoints, progress curves, and run history.
 Base images, prepared claims, fail-closed image sweeps, tools volumes, and disk accounting.
 
 **Base image alias**
-: The `localhost/<name>:current` tag that follows newly built versions of a declared base image
-  on a host. A Forgejo workflow can name it before any step runs. The alias moves only when
+: The `current` tag that follows newly built versions of a declared base image
+  on a host. A CI workflow can name it before any step runs. The alias moves only when
   absent or already owned by the submitting project.
 
 **Build-to-attempt feed**
@@ -654,7 +676,7 @@ Base images, prepared claims, fail-closed image sweeps, tools volumes, and disk 
 : Bytes reported written by a host's configured block device, sampled hourly from its Linux block counter. The UTC-day total assigns each observed counter delta to the day of the later sample; a reset starts a new baseline. The about-24-hour window sums complete deltas between samples, covers 23h15m–24h45m, and reports its actual span. Unknown readings are not zero.
 
 **Generic job image**
-: The one image every CI job runs in, for wrq's own jobs and every project's: a pinned Debian base, system packages, mise, one pinned Node LTS for the checkout action and the install script, and no project tool. wrq builds it (`just ci image`) under a tag computed from its files and moves the alias `wrq-job:current` to it; workflows and the host config name that alias. `just ci pins` checks the content pin and alias. `linux/amd64` only.
+: The image published as `ghcr.io/martynovs/wrq-job:current`. It includes a pinned Debian base, system packages, mise, Node LTS for the checkout action and the install script, but no project tools. For jobs that use the host's own build, `just ci image` builds for `linux/amd64` under a tag computed from the image files and updates the host's `current` alias. `just ci pins` checks the content pin and alias.
 
   _Avoid_: CI image (the name of the retired `wrq-ci` image, which held wrq's tools; `ci-image` stays as the `wrq.component` value of the image), base image
 
@@ -665,7 +687,7 @@ Base images, prepared claims, fail-closed image sweeps, tools volumes, and disk 
   reuse it. An image count strictly above `image_count_warn` warns without affecting admission.
 
 **Image build**
-: A host operation keyed by the resolved build context, Dockerfile and build arguments. Requests for one key on the same runner share its result and separate build log. A prepared Compose build uses `localhost/wrq-build/<instance>:<key>`, so separate runners on one engine build independently. It has its own CPU quota and memory limit but no time cap; losing a requester does not stop it.
+: A host operation keyed by the resolved build context, Dockerfile and build arguments. Requests for one key on the same runner share its result and separate build log. The prepared Compose image tag includes the runner instance and build key, so separate runners on one engine build independently. The build has its own CPU quota and memory limit but no time cap; losing a requester does not stop it.
 
 **Image build generation**
 : One execution of an **Image build** on a runner. An isolated canary can give it an owned cgroup
@@ -735,7 +757,7 @@ Base images, prepared claims, fail-closed image sweeps, tools volumes, and disk 
   binary, UI assets and manifest. It produces a verdict, not a deployable tag or a runner switch.
 
 **Selected job image**
-: The generic job image named by `localhost/wrq-job:selected`. Promotion and rollback set it before moving `current`; the runner uses it to restore a missing `current`.
+: The generic job image tagged `selected` on the host. Promotion and rollback set it before moving `current`; the runner uses it to restore a missing `current`.
 
 **State split**
 : Offline preparation of separate manager and runner state from a combined snapshot. The manager
@@ -749,7 +771,12 @@ Base images, prepared claims, fail-closed image sweeps, tools volumes, and disk 
 : One project's mise state, Rust homes and completion records under `/opt/wrq/tools/projects/<project>`, selected by `WRQ_TOOLS_PROJECT`. Unset selects `default`, a shared compatibility namespace. The older root layout and shared download directories stay in place. This is a convention for trusted jobs, not a security boundary.
 
 **Tools volume**
-: The Docker volume `wrq-tools` of a host, mounted at `/opt/wrq/tools` into CI job containers. It holds each project's installed tools, mise state and per-namespace install lock in a **Tools namespace**, plus shared downloads and any legacy data. The whole volume is shared read-write, created and labelled `wrq.persistent=true` by wrq and removed only by the owner. Defined once in `wrq-core`; a Forgejo one-job gets it through `container.options` and a `wrq run` job that declares `tools = true` through its compose override. Not the shared `cargo-registry` and `sccache` volumes, which are other tenants'.
+: The host's persistent `wrq-tools` volume, mounted at `/opt/wrq/tools`. It holds
+  each project's installed tools, mise state and install lock in a **Tools namespace**,
+  plus shared downloads. CI runners can mount it through `container.options`;
+  a `wrq run` job requests it with `tools = true`. The volume is shared read-write,
+  labelled `wrq.persistent=true` and removed only by its owner. It is separate
+  from the `cargo-registry` and `sccache` volumes.
 
   _Avoid_: Cache volume, tool cache
 
@@ -763,7 +790,19 @@ Base images, prepared claims, fail-closed image sweeps, tools volumes, and disk 
   A container with no reading is omitted; a readable zero is zero. Distinct from **Device writes**.
 
 **wrq labels**
-: The Docker labels on every image, volume, network and container wrq creates, so what is wrq's can be told from another tenant's on a shared Docker host. `wrq.managed=true`; `wrq.component=` one of `ci-image`, `model-check-image` (and legacy `tla-image`, `quint-image`), `runner-image`, `job-base-image` (the images), `ci-run` (the resources of a CI run), `tools` (the tools volume), `job` (the resources of a container job), `ci-task` (the job, service and docker-action containers a Forgejo one-job's runner creates for its task, labelled through the runner's `container.options`; the step container of a `uses: docker://` step has the **CI task owner label** but not the cleanup labels; the volumes the runner makes for them cannot carry labels), `test` (a test fixture), `runner` (the runner's container and its state and config volumes, which `just runner up` creates); `wrq.created=` the creation time, UTC, in Unix milliseconds (the runner has always stamped it so, and its sweep parses it); and, on a pinned image, `wrq.pin=` its tag (the part after the colon). Labels that say more stay beside them: `wrq.ci.run`, `wrq.job`, `wrq.host` (also on the runner's container and image), `wrq.kind`, `wrq.name` and `wrq.source` (a job's containers only: its kind, its name in the job file and its project name), `wrq.runner` (on a job's resources, the instance id of the runner that created them; an image build has `wrq.image.runner`), `wrq.persistent`, `wrq.source.*`, `wrq.model-check.build`. A `ci-task` container also carries its known `wrq.source.repo_id`, `wrq.source.project`, `wrq.source.workflow`, `wrq.source.commit`, `wrq.source.run` and `wrq.name` at start; these do not replace its cleanup labels. The shared `cargo-registry` and `sccache` volumes belong to other tenants too and carry none of them.
+: The Docker labels on every image, volume, network and container wrq creates, so what is wrq's can be told from another tenant's on a shared Docker host. `wrq.managed=true` marks managed resources. `wrq.created=` gives the creation time, UTC, in Unix milliseconds (the runner has always stamped it so, and its sweep parses it). On a pinned image, `wrq.pin=` gives its tag (the part after the colon). The shared `cargo-registry` and `sccache` volumes belong to other tenants too and carry none of these labels.
+
+  For images, `wrq.component=` is one of `ci-image`, `model-check-image` (and legacy `tla-image`, `quint-image`), `runner-image` or `job-base-image`. Other values include `ci-run` (the resources of a CI run), `tools` (the tools volume), `job` (the resources of a container job), `test` (a test fixture) and `runner` (the runner's container and its state and config volumes, which `just runner up` creates).
+
+  The `ci-task` component identifies job, service and action containers that
+  a CI runner labels through `container.options`. A `uses: docker://` step
+  container has the **CI task owner label** but not the cleanup labels.
+  The volumes the runner creates for them cannot carry labels.
+
+  Labels that say more stay beside them: `wrq.ci.run`, `wrq.job`, `wrq.host` (also on the runner's container and image), `wrq.kind`, `wrq.name` and `wrq.source` (a job's containers only: its kind, its name in the job file and its project name), `wrq.runner` (on a job's resources, the instance id of the runner that created them; an image build has `wrq.image.runner`), `wrq.persistent`, `wrq.source.*`, `wrq.model-check.build`.
+
+  A `ci-task` container also carries its known `wrq.source.repo_id`, `wrq.source.project`, `wrq.source.workflow`, `wrq.source.commit`, `wrq.source.run` and `wrq.name` at start; these do not replace its cleanup labels.
+
   The version behind a base image alias carries `wrq.alias.project`, the repository identity
   allowed to move it. The engine's persistent alias publisher volume carries `wrq.alias.runner`,
   the runner instance allowed to publish aliases.
@@ -777,7 +816,11 @@ Base images, prepared claims, fail-closed image sweeps, tools volumes, and disk 
 
 ## Forges & CI
 
-GitHub, GitLab, Forgejo, and Gitea pollers, sizing profiles, and the filtering container API proxy.
+How wrq finds waiting CI jobs, assigns resources and controls their containers.
+
+**Forge**
+: A service that hosts Git repositories and runs CI workflows. The **Manager**
+  polls the forge for waiting jobs and reads their results after execution.
 
 **Actor pre-check**
 : Before registering an ephemeral runner, the mgr checks that every waiting task in its matching
@@ -794,21 +837,22 @@ GitHub, GitLab, Forgejo, and Gitea pollers, sizing profiles, and the filtering c
   resources after completion or an interrupted launch. Normal cleanup removes it last.
 
 **CI container control**
-: The forge-neutral interface through which wrq handles every CI container, whichever forge's runner made it: find it by its wrq labels, change its cpuset and quota, freeze it and sample it. Forgejo's one-job plugs into it; GitLab and GitHub runners are to plug in later.
+: The interface wrq uses to find CI containers by their labels, change their CPU sets
+  and quotas, freeze them and sample their resource use, regardless of the **Forge**.
 
   _Avoid_: CI adapter, runner shim
 
 **CI freeze cap**
-: The cumulative **Load freeze** time per Forgejo CI attempt at which wrq requests thaw, set by the owning forge's `[forges.<name>].freeze_cap_secs` (default 120 seconds).
+: The cumulative **Load freeze** time per CI attempt at which wrq requests thaw,
+  set by the owning forge's `[forges.<name>].freeze_cap` (default `"2m"`).
 
 **CI job request**
-: The container job that runs `forgejo-runner one-job --handle <h>` for one waiting CI job: the
-  runner image, the profile's CPUs and memory, the CI priority, and a timeout of the CI cap plus the
-  grace period. The generated one-job config and the shared registration are copied into its
-  container, which runs as root and uses its **Container API proxy**; its job tree holds only its compose file.
+: A container job that starts a single-use CI runner for a waiting workflow job.
+  It specifies the runner image, **CI profile**, priority and a timeout that
+  includes the **CI cap** plus a grace period.
 
 **CI profile**
-: The CPU count and memory limit selected for a Forgejo CI job from its runs-on labels and the host's defaults.
+: The CPU count and memory limit selected for a CI job from its labels and the host's defaults.
 
 **CI run**
 : A historical direct-script `just ci <recipe>` execution on a Docker host, identified by its Compose
@@ -819,16 +863,18 @@ GitHub, GitLab, Forgejo, and Gitea pollers, sizing profiles, and the filtering c
   set by `WRQ_CI_SLOTS`. The direct route is retired; wrq's ledger admits CI jobs instead.
 
 **Container API proxy**
-: A per-job Unix socket for Forgejo one-job. It reads the job's current published ledger cpuset inside each Docker-compatible container create and sets it on the request, refusing conflicting placement options. Create and a CPU move share a per-job lock. The socket adds a **CI task owner label** (`wrq.ci.task-owner`) so a move also finds task containers without Forgejo's labels, including `docker://` steps. Other calls stream through to the engine. This is a placement boundary, not a daemon authorization boundary.
+: A per-job socket that enforces the CI job's current CPU set when its runner
+  creates a container and adds a **CI task owner label** for later CPU moves.
+  It controls placement, not general access to the container engine.
 
 **Forge adapter**
 : The manager interface for polling waiting CI jobs, provisioning and starting a job, reading
-  its outcome, and cancelling it before or after start. Forgejo, GitHub, GitLab, and Gitea implement it.
+  its outcome, and cancelling it before or after start.
   This is separate from **CI container control**, which operates on the running containers.
 
 **Forge kind**
-: The service type that determines which settings a named forge accepts: `forgejo`, `github`,
-  `gitlab`, and `gitea` all support CI intake and ephemeral runner execution.
+: The service type that determines which settings a named **Forge** accepts.
+  For example, `kind = "github"` selects GitHub Actions.
 
 **Forge name**
 : The local name of a forge in `[forges.<name>]` in the host config. It identifies one configuration,
@@ -837,57 +883,56 @@ GitHub, GitLab, Forgejo, and Gitea pollers, sizing profiles, and the filtering c
   configured forges.
 
 **Forge source**
-: The CI job record's forge identity and metadata: forge name and kind, repository and run ids,
-  project, short commit, repository run number, ref, run URL and title. The record still stores it
-  under `forgejo` for compatibility.
+: A CI job's origin: the **Forge name** and **Forge kind**, repository and run IDs,
+  project, short commit, run number, ref, run URL and title.
 
-**Forgejo actor**
-: The original run trigger's Forgejo login, read from the matching run's `trigger_user`, not the Git
-  commit author, the workflow payload or the **Job owner label**. A scheduled run or a run without
-  an established trigger user has an unverified actor. The **Forgejo job source** records the run
-  event separately, even when the actor is unverified.
+**Forge actor**
+: The account the **Forge** identifies as triggering a workflow run. A commit
+  author or **Job owner label** is not proof of the actor. If the forge cannot
+  establish who triggered the run, the actor is unverified.
 
-**Forgejo claim refusal**
-: +A completed exact-handle request that returned no task. The one-job did not own the task;
-  wrq records a cancellation after cleanup, without reading a task conclusion. A missing task id
-  or a one-job exit code alone is not a refusal.
+**Forge claim refusal**
+: A completed request for a specific CI attempt that confirms the runner received
+  no task. A missing task ID or a runner exit code alone is not a refusal.
 
-**Forgejo handle**
-: The opaque identifier for one Forgejo CI job attempt, used to ask `forgejo-runner one-job` to claim
-  that attempt.
+**Forge handle**
+: An opaque identifier for one CI job attempt on a forge that supports claiming
+  a specific attempt. It is not a routing label.
 
-**Forgejo job source**
-: The **Forge source** of a Forgejo job. Lookup is asynchronous; failures are retried while the job has not ended. Without repository access, an early one-job log message supplies the project after start; a successful lookup takes precedence. Workflow container labels are set at start and may carry the `repo-<id>` fallback; the record and pages carry the resolved source.
+**Forge poll**
+: One lookup of waiting CI jobs in the configured **Forge scope**. The manager
+  records each accepted handle with its job so another poll or restart cannot
+  start the same attempt twice.
 
-**Forgejo poll**
-: One lookup of the waiting CI jobs of the configured scope. The manager records each handle it
-  placed, durably with its job, so a poll or a restart does not start it again. A queued job
-  withdrawn on a complete omission can requeue at the same id if later listed as waiting; no
-  admitted or explicitly cancelled job is retried. A recorded handle not seen waiting for ten
-  minutes is forgotten. On each manager restart every recorded handle gets a
-  fresh ten-minute grace, so a restart can delay forgetting an absent handle; repeated restarts can
-  extend it again.
+  If a complete poll no longer lists a queued job, wrq can withdraw it and
+  later requeue it with the same ID. It does not retry an admitted or explicitly
+  cancelled job. For integrations with a ten-minute handle retention period,
+  a manager restart starts a fresh ten-minute grace period for absent handles.
 
-**Forgejo reach**
-: What the one-job and the containers its runner creates need to reach an instance with a private name and CA, set by the `network`, `extra_hosts` and `ca_file` keys of `[forgejo]`: the network the one-job joins, `--add-host` options, and the CA mounted read-only with the variables that make the runner, Node and git trust it.
+**Forge reach**
+: The network, name resolution and certificate trust a CI runner and its
+  workflow containers need to contact a forge. Integrations that support
+  `network`, `extra_hosts` and `ca_file` take them from `[forges.<name>]`.
 
-**Forgejo scope**
-: Which waiting CI jobs the poll asks for, the host config's `[forgejo] scope`: `repositories` (the listed repositories, one request each, the default) or `instance` (every repository, one request to the admin route; the token is a site administrator's with `read:admin`, and the runner an instance runner). The Forgejo job source's `project` is `repo-<id>` until the repository lookup succeeds or the one-job's early log supplies `owner/name`; the lookup wins when available. The separate `Source.project` is unchanged.
+**Forge scope**
+: The set of repositories the manager polls for waiting CI jobs. Depending
+  on the **Forge kind**, this may be an explicit repository list, an organization
+  or a whole instance.
 
   _Avoid_: Mode, level
 
-**Forgejo task conclusion**
-: The Forgejo API's result for the task id named by one-job. After cleanup it decides the wrq
-  CI Job outcome independently of the one-job process exit, which wrq retains as evidence.
+**Forge task conclusion**
+: The result the forge reports for a particular workflow task. It is distinct
+  from the CI runner's process exit code, which wrq keeps as evidence.
 
 **Main gate publisher**
-: The Forgejo Actions workflow that runs the gate on the pushed `main` commit through wrq and
-  publishes `gate/main` for that exact commit.
+: The workflow that runs the gate through wrq for a commit pushed to `main`
+  and publishes `gate/main` for that exact commit.
 
 **One-job no-task report**
 : The complete info-only poller transcript ending in `Error: no task received` and exit 2, with
   no evidence of a task of its own. It ends only the wrq job as cancelled. Unlike a confirmed
-  **Forgejo claim refusal**, it does not prove that no task remains claimed.
+  **Forge claim refusal**, it does not prove that no task remains claimed.
 
 **Poll round**
 : The polls of all the running jobs of one host that the manager's loop starts in the same pass,
@@ -900,7 +945,7 @@ GitHub, GitLab, Forgejo, and Gitea pollers, sizing profiles, and the filtering c
   _Avoid_: Batch, tick
 
 **Registration reference**
-: A Forgejo table's `registration_secret`: a name, not a path or credential. The executing runner
+: The name of a runner registration in a forge's `registration_secret` setting, not a path or credential. The executing runner
   resolves it in its own secret store without giving the manager the **Runner registration**.
   In a pool the job can use any eligible host of the settings host's platform unless its one-job
   needs a CA file or a non-default Docker socket path from that host.
@@ -955,8 +1000,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   The job stays ended. Exclusive CPUs stay reserved, lent CPUs become exclusive claims, and an
   unresolved tests-pool reservation blocks new placements on that host. The hold survives a
   manager restart. Only the runner's cleanup proof or an attempt-bound non-start proof (from
-  a closed intake epoch or model non-start fence) releases it. Ledger schema 7 prevents older
-  readers from placing onto a host with unresolved shared capacity.
+  a closed intake epoch or model non-start fence) releases it.
 
 **Instance id**
 : A runner's random identity, made at its first start and kept in its state directory. The runner puts it on every resource it creates as `wrq.runner`, and its sweep and its job cleanup remove only resources whose own inspected labels carry it, so two runners on one Docker host never remove each other's and nothing without a wrq label is touched.
@@ -1044,7 +1088,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
 **Quiet moment**
 : A point when no Job is mid-start or mid-admission and no image build or prune apply is in flight.
   Automatic runner updates use the normal apply path only at such a point, and wait for running or
-  stopping Forgejo one-jobs to finish. Other running Jobs do not prevent an apply.
+  stopping single-job CI runners to finish. Other running jobs do not prevent an apply.
 
 **Recovering**
 : The state of the service from its start until it has reconciled every running job with Docker (adopting the containers that survived by label, settling the rest). It answers meanwhile: responses carry `recovering` with the number of jobs it checks, `wrq status` and `ls` report the number checked so far on stderr and list the ledger's jobs, the page shows a notice, and no job is admitted. The host config's `recovery_parallelism` bounds the number of running attempts checked at once. It is not an error.
@@ -1075,11 +1119,12 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   status; without a usable volume version it starts and watches the image's own service. Its startup
   watchdog gives up a start that stalls or reaches the overall cap. Replacing a predecessor that
   cannot write a handover record requires a unit restart; supervised live switches are.
+
   For a plain volume start, the launcher counts consecutive exits before readiness within 90 seconds.
   On the third it selects an older compatible version from the last two **known-good runner versions**
   (volume versions observed ready for five minutes), or keeps the current choice and reports why.
-  The launcher
-  reads the on-disk ledger schema without taking the manager's process lock, and skips a version
+
+  The launcher reads the on-disk ledger schema without taking the manager's process lock, and skips a version
   whose manifest names an older schema without marking it bad. `wrq version --runner --all` lists the
   volume versions and their status. The launcher logs the version it starts and passes it to the
   child as `WRQ_LAUNCHER_VERSION`. A live switch does not change that initial selection.
@@ -1087,18 +1132,18 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   _Avoid_: Entrypoint (when naming this supervising role)
 
 **Runner registration**
-: The secret that says which Forgejo runner a CI job's one-job is: the `server.connections` YAML the Forgejo
-  UI gives out (`url`, `uuid`, `token`), or the `.runner` JSON of `forgejo-runner register`. wrq detects the
-  format; the connections one goes into the generated one-job config with the labels wrq announces
-  (`<label>:docker://<job_image>`), the other is copied as `/data/.runner` and gets those labels as
-  `runner.labels` of the config (the runner reads none from the file). A registration's own labels, if it
-  has some, are kept. `wrq forgejo check` reads it.
+: The credential that identifies a CI runner to a **Forge**. For integrations
+  that use stored registrations, it can be a `server.connections` YAML file
+  or a `.runner` JSON file. A **Registration reference** names a registration
+  in the executing runner's secret store.
 
 **Runner stop**
 : SIGTERM of the combined service (a `docker stop`, a unit stop, a host shutdown). The service stops
   placing work, waits at most 100 seconds for its in-flight calls, records on each running attempt
   that the runner stopped (a durable marker), saves the ledger and exits 0. The jobs' containers are
-  siblings and keep running. At the next start a marked attempt whose containers survived is adopted
+  siblings and keep running.
+
+  At the next start a marked attempt whose containers survived is adopted
   and its marker cleared; one whose containers are gone ends `error: interrupted by a runner stop`
   (exit code 70, logs kept), or paused with that reason when it is a model check with a complete
   checkpoint. An attempt without the marker whose containers are gone ends `error: interrupted by a host restart` (exit code 70), or paused when it is a model check with a complete checkpoint.
@@ -1106,9 +1151,9 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   _Avoid_: Shutdown, drain (as the name of the outcome)
 
 **Runner update check**
-: A read of the configured update source — either a Forgejo branch and its named gate status context,
+: A read of the configured update source — either a branch and its named gate status context,
   or GitHub Releases (`source = "github-release"`, reading `releases/latest` and its tag commit). It
-  compares the target commit with the running version's recorded commit, reports missing Forgejo gate
+  compares the target commit with the running version's recorded commit, reports missing gate
   evidence as unknown, and builds nothing. A version without a recorded commit cannot establish
   whether the target is newer.
 
@@ -1176,10 +1221,12 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   `versions/<version>/wrq`, without stopping its container or any job. `wrq reload` (or SIGHUP) starts it:
   the service stops as for a runner stop, then `exec`s the new binary in the same process, which reconciles
   the jobs (it is Recovering meanwhile) and takes over the listening socket, so a request made meanwhile waits and is answered.
+
   Versions compare by the numbers in their names. A version is checked against its `manifest.toml`
   (protocol, ledger schema) before the switch and refused if it fails; one that does not start or misses a readiness deadline is given up.
   An early switch error can `exec` the predecessor back; the updated launcher kills a stalled startup
   and selects the next compatible version.
+
   The volume keeps the newest three. `just runner-deploy` (the **deploy**) builds a checkout, places it in the
   volume as a version with its manifest and page, and calls `wrq reload`. Before publishing, the deploy
   prints the schema and load comparison and refuses a high-load schema increase or an unverified
@@ -1211,12 +1258,12 @@ Manager-to-manager peer links, filtered peer queues, and cross-site work stealin
   lowers it.
 
 **Bilateral capacity balance**
-: In the [shared capacity design](https://github.com/martynovs/wrq/blob/main/docs/shared-capacity-accounting.md), the CPU-time and memory-time
+: In the [shared capacity design](shared-capacity-accounting.md), the CPU-time and memory-time
   used and given between two authenticated mgrs, with separate net figures over a reporting window.
   It is a read-only comparison of reconciled attempts, not a debt or an admission rule.
 
 **Capacity statement**
-: In the [shared capacity design](https://github.com/martynovs/wrq/blob/main/docs/shared-capacity-accounting.md), the executing mgr's signed
+: In the [shared capacity design](shared-capacity-accounting.md), the executing mgr's signed
   record of one peer **Attempt**, its placement, and its measured use and coverage. Unlike local
   **Run figures** or the **Job meter**, it is evidence both mgrs can match for that attempt.
 
@@ -1257,7 +1304,7 @@ Manager-to-manager peer links, filtered peer queues, and cross-site work stealin
 CLI leases, log windows, metric sampling, and test-harness terms.
 
 **Client config**
-: The one file per machine, `$XDG_CONFIG_HOME/wrq/config.toml` (default `~/.config/wrq/config.toml`), that tells the `wrq` client which Docker context reaches the runner (`context`, default `pve`) and the runner's container name (`runner`, default `wrq-runner`). A setting comes from the first of: the `--context` flag, the environment (`WRQ_CONTEXT`, `WRQ_RUNNER_CONTAINER`), the file, the default; `wrq config show` says which. `wrq config set` writes it and `wrq config check` asks the context's daemon for the runner. The CI scripts read the same one.
+: The one file per machine, `$XDG_CONFIG_HOME/wrq/config.toml` (default `~/.config/wrq/config.toml`), that tells the `wrq` client which Docker context reaches the runner (`context`) and the runner's container name (`runner`, default `wrq-runner`). A setting comes from the first of: the `--context` flag, the environment (`WRQ_CONTEXT`, `WRQ_RUNNER_CONTAINER`), the file, the default; `wrq config show` says which. `wrq config set` writes it and `wrq config check` asks the context's daemon for the runner. The CI scripts read the same one.
 
   _Avoid_: Settings file, profile
 
@@ -1267,7 +1314,10 @@ CLI leases, log windows, metric sampling, and test-harness terms.
   _Avoid_: Watermark, high-water mark
 
 **e2e set**
-: The few tests that need a real container engine (a kernel memory kill, the real Quint and TLC, Compose's own config, a one-job that reaches the daemon, the shipped Compose example, wrq's own `clippy` job): a module whose name starts with `e2e`, in a file whose name has `e2e` in it. No gate or `just ci test` runs them; the operator runs them with `just e2e` against the machine's own container engine.
+: Tests that need a real engine or external service. Their module names start with `e2e`.
+  The gate and `just ci test` exclude them. `just e2e` selects tests against a
+  disposable engine. `wrq run e2e` runs [five Linux proofs](../development/acceptance.md#tests-on-a-real-engine)
+  in a disposable VM, not the entire set.
 
   _Avoid_: integration tests, Docker tests
 

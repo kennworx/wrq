@@ -13,7 +13,7 @@ administrator, scope `read:admin`), and an instance runner takes them.
 - The instance scope makes one request per interval to the admin route. The job record names its repository
   by id only, so the job's source is `repo-<id>`; the one-job needs only the handle, so its config, labels and
   sizing do not change.
-- The pve example config and the operator guide ("Forgejo CI through wrq") use the instance scope and name
+- The job-host example config and the operator guide ("Forgejo CI through wrq") use the instance scope and name
   what the owner creates: a site administrator's `read:admin` token and an instance runner registration.
 
 ## Capabilities
@@ -25,4 +25,4 @@ administrator, scope `read:admin`), and an instance runner takes them.
 ## Impact
 
 `crates/wrq-core/src/host_config.rs`, `crates/wrq-coordinator/src/{forgejo,forgejo_ci}.rs`,
-`examples/pve/host.toml`, `docs/pve-operator.md`.
+`examples/job-host/host.toml`, the operator guide.

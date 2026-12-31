@@ -19,7 +19,7 @@
 //! ```
 //!
 //! A job declares one quota (`cpus`, `memory`, `timeout`) and all its services share it
-//! (`DESIGN.md`, section 3). Parsing a new job file refuses a sidecar `cpus` or `memory` cap
+//! (book: `using/jobs.md`). Parsing a new job file refuses a sidecar `cpus` or `memory` cap
 //! above the job's corresponding declaration. A job file also declares TLA jobs, submitted
 //! separately from foreground container jobs.
 
@@ -48,7 +48,7 @@ pub fn find_job_file(
         .find(|candidate| is_file(candidate))
 }
 
-/// A job's kind: how it becomes a container job (`DESIGN.md`, section 2).
+/// A job's kind: how it becomes a container job (book: `using/jobs.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {

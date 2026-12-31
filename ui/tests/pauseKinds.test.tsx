@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 const job = (over: Partial<Job>): Job => ({
-  id: "j", name: "model", kind: "tla", state: "paused", outcome: "paused", priority: 50, source: { project: "wrq", worktree: "/w/one" }, host: "pve", size: "small",
+  id: "j", name: "model", kind: "tla", state: "paused", outcome: "paused", priority: 50, source: { project: "wrq", worktree: "/w/one" }, host: "host", size: "small",
   cpus: 4, cpu_ids: [], mem_gib: 8, queued_s_ago: 0, elapsed_s: 1800, position: null, lines: 0, live: true, note: null, hold: null, pause_requested: false, ...over,
 });
 const PROBE = { queue_percent: 45, growth_percent: 12, expanding: true };
@@ -108,12 +108,12 @@ test("the displayed resume command stays in sync with the form inputs", async ()
   vi.spyOn(api, "config").mockResolvedValue({
     hosts: [
       {
-        host: "pve",
+        host: "host",
         config: {
           sizes: {
-            small: { cpus: 4, memory_mib: 15360, time_cap_secs: 300 },
-            medium: { cpus: 8, memory_mib: 30720, time_cap_secs: 1800 },
-            big: { cpus: 12, memory_mib: 71680, time_cap_secs: 10800 },
+            small: { cpus: 4, memory_mib: 15360, time_cap: "5m" },
+            medium: { cpus: 8, memory_mib: 30720, time_cap: "30m" },
+            big: { cpus: 12, memory_mib: 71680, time_cap: "3h" },
           },
         },
       },
@@ -124,8 +124,8 @@ test("the displayed resume command stays in sync with the form inputs", async ()
       <JobControls job={withGuidance(CAPPED, CAP_GUIDANCE)} onChanged={() => {}} />
     </QueryClientProvider>,
   );
-  await waitFor(() => expect(screen.getByRole("option", { name: "medium (8 CPUs, 30 GiB, 30m00s)" })).toBeTruthy());
-  expect(screen.getByRole("option", { name: "big (12 CPUs, 70 GiB, 3h00m)" })).toBeTruthy();
+  await waitFor(() => expect(screen.getByRole("option", { name: "medium (8 CPUs, 30 GiB, 30m)" })).toBeTruthy());
+  expect(screen.getByRole("option", { name: "big (12 CPUs, 70 GiB, 3h)" })).toBeTruthy();
   expect(shownGuidance(screen)[2]).toBe("wrq tla resume capd --size medium");
   fireEvent.change(screen.getByLabelText("Size"), { target: { value: "big" } });
   expect(shownGuidance(screen)[2]).toBe("wrq tla resume capd --size big");

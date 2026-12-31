@@ -45,6 +45,7 @@ fn synthetic(resolution_ms: u64, coarse: bool) -> (Vec<Sample>, u64) {
     (samples, total)
 }
 
+// r[verify jobs.model-estimate]
 #[test]
 fn estimate_converges_on_a_synthetic_series() {
     let (samples, total) = synthetic(10_000, false);
@@ -71,6 +72,7 @@ fn estimate_converges_on_a_synthetic_series() {
     assert!(checked >= 10, "{checked}");
 }
 
+// r[verify jobs.model-estimate]
 #[test]
 fn estimate_is_withheld_with_too_few_levels() {
     let (samples, _) = synthetic(10_000, false);
@@ -101,6 +103,32 @@ fn estimate_is_withheld_with_too_few_levels() {
 }
 
 #[test]
+fn estimate_keeps_the_saturated_millisecond_window_and_wide_product() {
+    let sample = |depth, distinct, queue, running_ms| Sample {
+        depth,
+        distinct,
+        queue,
+        running_ms,
+        resolution_ms: u64::MAX,
+        coarse: false,
+    };
+    let samples = [
+        sample(1, 10, 10, 0),
+        sample(2, 12, 8, 0),
+        sample(6, 14, 3, u64::MAX),
+    ];
+    // The six-resolution window clamps to u64::MAX ms and reaches the closer sample at equality.
+    // The estimate multiplies in u128 before truncating the quotient.
+    assert_eq!(
+        estimate_levels(&samples),
+        Estimate::Eta {
+            eta_ms: u64::try_from(u128::from(u64::MAX) * 3 / 5).unwrap(),
+            confidence: Confidence::Firm,
+        }
+    );
+}
+
+#[test]
 fn estimate_says_so_when_the_queue_keeps_growing() {
     let (samples, _) = synthetic(10_000, false);
     // Up to the peak every level is bigger than the last.
@@ -117,6 +145,7 @@ fn estimate_says_so_when_the_queue_keeps_growing() {
     assert!(reason.message().contains("queue is still growing"));
 }
 
+// r[verify jobs.model-estimate]
 #[test]
 fn estimate_marks_tlc_resolution_as_coarse() {
     let (samples, _) = synthetic(60_000, true);

@@ -3,15 +3,18 @@ fn ci_socket_streams_upgraded_exec_both_ways() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let upstream = dir.path().join("engine");
     let listener = UnixListener::bind(&upstream).unwrap();
-    let runner = Runner::open(dir.path().join("attempts"), crate::RunnerConfig::default()).unwrap();
+    // State paths can exceed sockaddr_un even though the container's mount path is short.
+    let runner = Runner::open(dir.path().join("a".repeat(110)), crate::RunnerConfig::default()).unwrap();
     runner
         .start_container_api_proxy("ci-missing", &upstream.with_extension("missing"), &[2])
         .unwrap_err();
-    let socket = runner
+    let source = runner
         .start_container_api_proxy("ci-upgrade", &upstream, &[2])
-        .unwrap()
-        .join("docker.sock");
-    drop(accept(&listener));
+        .unwrap();
+    let mount = dir.path().join("mounted");
+    std::os::unix::fs::symlink(source, &mount).unwrap();
+    let socket = mount.join("docker.sock");
+    discard_startup_probe(&listener);
     let daemon = thread::spawn(move || {
         let mut stream = accept(&listener);
         assert!(headers(&mut stream).contains("upgrade: tcp\r\n"));
@@ -22,6 +25,7 @@ fn ci_socket_streams_upgraded_exec_both_ways() {
         let mut input = [0; 2];
         stream.read_exact(&mut input).unwrap();
         assert_eq!(&input, b"in");
+        stream
     });
     let mut stream = dial(&socket);
     stream.write_all(b"POST /exec/id/start HTTP/1.1\r\nHost: engine\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 2\r\n\r\n{}").unwrap();
@@ -42,7 +46,11 @@ fn ci_socket_streams_upgraded_exec_both_ways() {
         String::from_utf8_lossy(&refusal.stderr)
     );
     stream.get_mut().write_all(b"in").unwrap();
-    daemon.join().unwrap();
+    let mut engine = daemon.join().unwrap();
+    // A restart must close both ends even if neither peer has hung up.
+    drop(runner);
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    assert_eq!(engine.read(&mut [0]).unwrap(), 0);
 }
 
 #[tokio::test]

@@ -5,10 +5,10 @@ fn disk_write_view_uses_threshold_and_unknown_level() {
     policy.device = Some("nvme0n1".into());
     let reading = |today| wrq_core::DiskWriteReading {
         device: "nvme0n1".into(),
-        sampled_at_ms: Some(crate::service::now()),
+        sampled_at: Some(crate::service::now_unix()),
         written_today_bytes: today,
         written_24h_bytes: Some(3_400_000_000_000),
-        window_secs: Some(86_400),
+        window: Some(std::time::Duration::from_hours(24)),
         approximate: Some(true),
     };
     for (today, level) in [
@@ -66,7 +66,7 @@ fn running_job_view_exposes_live_written_bytes_instead_of_previous_total() {
     let mut job = coordinator.state.jobs["job-1"].clone();
     job.phase = wrq_runner::Phase::Running;
     job.written_bytes = Some(999);
-    job.attempt = Some(serde_json::from_value(json!({"host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0, "peak_cpu_millis":0, "memory":0, "peak_memory":0, "written_bytes":100}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+    job.attempt = Some(serde_json::from_value(json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0, "peak_cpu_millis":0, "memory":0, "peak_memory":0, "written_bytes":100}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
     let view = crate::http_views::job(&coordinator.state, &job, "fixture", false).unwrap();
     assert_eq!(view["written_bytes"], 100);
 }
@@ -83,10 +83,10 @@ fn job_detail_publishes_container_writes_for_running_and_ended_attempts() {
     assert!(view(&job).get("container_written_bytes").is_none());
     job.attempt = Some(
         serde_json::from_value(json!({
-            "host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0,
+            "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0,
             "usage":{"cpu_millis":0, "peak_cpu_millis":0, "memory":0, "peak_memory":0,
                 "container_written_bytes": writes},
-            "last_output_ms":null, "steps":[], "diagnostics":[]
+            "last_output_at":null, "steps":[], "diagnostics":[]
         }))
         .unwrap(),
     );
@@ -106,7 +106,7 @@ fn job_view_exposes_running_scratch_only() {
     let coordinator = crate::fixtures::basic(root.path()).unwrap();
     let mut job = coordinator.state.jobs["job-1"].clone();
     job.phase = wrq_runner::Phase::Running;
-    job.attempt = Some(serde_json::from_value(json!({"host":"fixture", "scratch_dir":"/srv/ci/scratch/instance/project/job", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0, "peak_cpu_millis":0, "memory":0, "peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+    job.attempt = Some(serde_json::from_value(json!({"host":"fixture", "scratch_dir":"/srv/ci/scratch/instance/project/job", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0, "peak_cpu_millis":0, "memory":0, "peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
     let view = crate::http_views::job(&coordinator.state, &job, "fixture", true).unwrap();
     assert_eq!(view["scratch_dir"], "/srv/ci/scratch/instance/project/job");
     let _: wrq_api::types::PageJobRecord = serde_json::from_value(view).unwrap();
@@ -119,6 +119,7 @@ fn job_view_exposes_running_scratch_only() {
     assert!(view.get("scratch_dir").is_none());
 }
 
+// r[verify api.ci-source]
 #[test]
 fn job_view_exposes_forgejo_source() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -129,7 +130,7 @@ fn job_view_exposes_forgejo_source() {
         forge: "forgejo".into(),
         repo_id: 2,
         run_id: 99,
-        project: "sergey/ruex".into(),
+        project: "team/demo".into(),
         commit: Some("3a4b5c6d".into()),
         run: Some(2739),
         r#ref: Some("main".into()),
@@ -145,7 +146,7 @@ fn job_view_exposes_forgejo_source() {
     job.forgejo.as_mut().unwrap().workflow_id = Some("ci.yml".into());
     let view = crate::http_views::job(&coordinator.state, &job, "fixture", false).unwrap();
     assert_eq!(view["forgejo"]["workflow_id"], "ci.yml");
-    assert_eq!(view["forgejo"]["project"], "sergey/ruex");
+    assert_eq!(view["forgejo"]["project"], "team/demo");
     assert_eq!(view["forgejo"]["run"], 2739);
     assert_eq!(view["forgejo"]["run_url"], "https://git.example/runs/2739");
     assert_eq!(view["forgejo"]["actor"], "pusher");
@@ -162,6 +163,7 @@ fn job_view_exposes_forgejo_source() {
     assert!(list["forgejo"]["forge_name"].is_null());
 }
 
+// r[verify api.ci-source]
 #[test]
 fn named_ci_source_is_visible_in_http_and_exec_job_lists() {
     for multiple in [false, true] {
@@ -424,7 +426,7 @@ fn paused_job(kind: wrq_runner::PauseKind) -> Value {
         if kind == wrq_runner::PauseKind::Cap {
             job.prior_running_ms = 120_000;
             job.attempt = Some(serde_json::from_value(json!({
-                "host":"fixture", "started_ms":1, "ended_ms":600_001, "memory_limit":1024,
+                "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(600_001).to_utc_text().unwrap(), "memory_limit":1024,
                 "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
                 "steps":[], "diagnostics":[],
                 "facts":{"output_truncated":false,"exit_status":null,"signal":9,"elapsed_ms":180_000,"cap_exhausted":true,"tla":{"probe":{"queue_percent":41,"growth_percent":12,"expanding":true},"counts":null,"errors":[],"out_of_memory":false,"checkpoint":"scratch"}}
@@ -512,8 +514,8 @@ fn http_failed_supervisor_exposes_its_diagnostic_note() {
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.outcome = Some(wrq_runner::Outcome::Failed(1));
         job.attempt = Some(serde_json::from_value(json!({
-            "host":"fixture", "started_ms":1000, "ended_ms":2000, "memory_limit":0,
-            "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":1000, "steps":[],
+            "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(2000).to_utc_text().unwrap(), "memory_limit":0,
+            "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":"1970-01-01T00:00:01.000Z", "steps":[],
             "diagnostics":["supervisor failure: Quint preparation failed: typechecking failed; Error [QNT200]: bad model"]
         })).unwrap());
     });
@@ -523,22 +525,22 @@ fn http_failed_supervisor_exposes_its_diagnostic_note() {
     );
 }
 
+// r[verify api.job-detail]
 #[test]
 fn http_job_records_expose_sampled_container_count() {
-    let server =
-        Fixture::with_state(|coordinator| {
-            let job = coordinator.state.jobs.get_mut("job-1").unwrap();
-            job.phase = wrq_runner::Phase::Running;
-            job.attempt = Some(serde_json::from_value(json!({
-            "host":"fixture", "started_ms":1000, "ended_ms":null, "memory_limit":134_217_728,
+    let server = Fixture::with_state(|coordinator| {
+        let job = coordinator.state.jobs.get_mut("job-1").unwrap();
+        job.phase = wrq_runner::Phase::Running;
+        job.attempt = Some(serde_json::from_value(json!({
+            "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(), "ended_at":null, "memory_limit":134_217_728,
             "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-            "last_output_ms":1000,"steps":[],"diagnostics":[]
+            "last_output_at":"1970-01-01T00:00:01.000Z","steps":[],"diagnostics":[]
         })).unwrap());
-            let mut old = job.clone();
-            old.id = "job-legacy".into();
-            job.attempt.as_mut().unwrap().usage.container_count = Some(3);
-            coordinator.state.jobs.insert(old.id.clone(), old);
-        });
+        let mut old = job.clone();
+        old.id = "job-legacy".into();
+        job.attempt.as_mut().unwrap().usage.container_count = Some(3);
+        coordinator.state.jobs.insert(old.id.clone(), old);
+    });
     let (status, list) = server.get("/api/v1/jobs");
     assert_eq!(status, 200);
     let list = list.as_array().unwrap();
@@ -558,6 +560,7 @@ fn http_a_job_that_is_not_paused_has_no_pause() {
     assert!(job["pause"].is_null());
 }
 
+// r[verify api.model-expectation]
 #[test]
 fn http_tla_unexpected_result_has_its_own_outcome() {
     let fixture = Fixture::with_state(|coordinator| {

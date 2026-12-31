@@ -4,6 +4,7 @@
 use super::{
     fmt, AttemptStatus, Deserialize, Outcome, PathBuf, Phase, Progress, Serialize, Source,
 };
+use crate::db_records::Stored;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resume {
@@ -96,8 +97,9 @@ pub struct LentMove {
     pub cpu_ids: Vec<u32>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Job {
+stored_record! {
+{#[derive(Clone)]}
+pub struct Job as JobRecord : "Job" {
     /// Whether the bounded one-job log search has finished.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) forgejo_log_checked: bool,
@@ -143,12 +145,14 @@ pub struct Job {
     pub(crate) pool_placement_stale: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// What the run's history entry needs beyond the current attempt.
     #[serde(default)]
+    ~[serde(with = "crate::db_records")]
     pub(crate) run: crate::history::RunTrack,
     /// Samples retained while a new checkpoint attempt is queued.
     #[serde(default)]
     pub(crate) prior_level_series: Vec<wrq_runner::LevelRecord>,
     /// The CPU and memory the job used and the time it waited for either, for the stats page.
     #[serde(default)]
+    ~[serde(with = "crate::db_records")]
     pub(crate) meter: crate::meter::Meter,
     /// Known running milliseconds in earlier attempts, committed when a resume is queued.
     #[serde(default)]
@@ -164,6 +168,7 @@ pub struct Job {
     pub resume: Option<Resume>,
     /// End evidence for each observed attempt, ordered by attempt number.
     #[serde(default)]
+    ~[serde(with = "crate::db_records::sequence")]
     pub attempts: Vec<wrq_runner::AttemptEnd>,
     /// Current attempt's output record count, including omitted records, when observed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,8 +217,10 @@ pub struct Job {
     /// Sum of observed engine log sizes at attempt teardown, not total bytes ever written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_bytes: Option<u64>,
+    @[serde(rename = "submitted_at", with = "wrq_core::utc_millis")]
     pub submitted_ms: u64,
     pub cpu_ids: Vec<u32>,
+    ~[serde(default, with = "crate::db_records::optional")]
     pub attempt: Option<AttemptStatus>,
     pub fault: Option<String>,
     /// The current attempt ended and is waiting for cleanup and final settlement.
@@ -240,6 +247,7 @@ pub struct Job {
     pub expectation: Option<wrq_core::Expectation>,
     /// Declarations sharing this TLA content id, preserving source scope on cache hits.
     #[serde(default)]
+    ~[serde(with = "crate::db_records::sequence")]
     pub references: Vec<JobReference>,
     #[serde(default)]
     pub priority: Option<i32>,
@@ -257,14 +265,17 @@ pub struct Job {
     pub pause_requested: bool,
     /// When the job began stopping (a cancel, or the runner stopping it, as first seen); `None` once it leaves `Stopping`.
     #[serde(default)]
+    @[serde(rename = "stopping_at", with = "wrq_core::utc_millis::optional")]
     pub stopping_ms: Option<u64>,
     #[serde(default)]
+    @[serde(rename = "ended_at", with = "wrq_core::utc_millis::optional")]
     pub ended_ms: Option<u64>,
     /// Resolved TLA size selected at submission, including the history policy.
     #[serde(default)]
     pub size: Option<wrq_core::Size>,
     /// The one-job request of a Forgejo CI job; its config is written when admission pins it.
     #[serde(default)]
+    ~[serde(with = "crate::db_records::optional")]
     pub ci: Option<crate::forgejo_job::CiJobRequest>,
     /// GitHub Actions JIT runner launch request; stripped from public responses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,6 +285,7 @@ pub struct Job {
     pub(crate) gitlab_ci: Option<crate::gitlab_launch::GitlabCiRequest>,
     /// Gitea Actions ephemeral runner launch request; stripped from public responses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    ~[serde(with = "crate::db_records::optional")]
     pub(crate) gitea_ci: Option<crate::gitea::launch::GiteaCiRequest>,
     /// Where the job stands. Image-build waiting may be saved; reply copies add live progress.
     #[serde(default)]
@@ -296,6 +308,7 @@ pub struct Job {
     pub next_steps: Option<[String; 4]>,
     /// Whether the job's host answers; `LostContact` while the host is silent or down.
     #[serde(default)]
+    ~[serde(with = "crate::db_records")]
     pub contact: wrq_core::JobContact,
     /// Whole seconds of the host config's grace left while the job is `LostContact`.
     #[serde(default)]
@@ -317,17 +330,21 @@ pub struct Job {
     pub(crate) placement_successor: bool,
     /// Last issued placement grant for this job's committed attempt and host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    ~[serde(with = "crate::db_records::optional")]
     pub(crate) placement_lease: Option<crate::pool_placement_lease::Issued>,
     /// Current state of the assigned host, filled on status and ls replies.
     #[serde(default)]
     pub host_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) lease: Option<String>,
+    @[serde(with = "wrq_core::utc_millis")]
     pub(crate) lease_until: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    @[serde(rename = "lease_window", with = "super::optional_duration_millis")]
     pub(crate) lease_window_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) lease_expired: bool,
+}
 }
 
 impl fmt::Debug for Job {
@@ -341,11 +358,32 @@ impl fmt::Debug for Job {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JobReference {
-    pub source: Source,
-    pub name: String,
-    /// Last submission from this source; older snapshots fall back to the job's original time.
-    #[serde(default)]
-    pub submitted_ms: Option<u64>,
+stored_record! {
+    {#[derive(Debug, Clone, PartialEq, Eq)]}
+    pub struct JobReference as JobReferenceRecord : "JobReference" {
+        pub source: Source,
+        pub name: String,
+        /// Last submission from this source, if recorded.
+        #[serde(default)]
+        @[serde(rename = "submitted_at", with = "wrq_core::utc_millis::optional")]
+        pub submitted_ms: Option<u64>,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "wrq_core::JobContact")]
+enum JobContactRecord {
+    Running,
+    LostContact { since_ms: u64 },
+    HostLost,
+}
+
+impl Stored for wrq_core::JobContact {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        JobContactRecord::serialize(self, serializer)
+    }
+
+    fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        JobContactRecord::deserialize(deserializer)
+    }
 }

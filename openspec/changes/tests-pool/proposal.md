@@ -28,4 +28,4 @@ supersedes mode-specific Compose and display behavior below: see this change's u
 
 ## Impact
 
-`wrq-core` (`HostConfig`, `Ledger`, `Admission`, `compose_override`), `wrq-runner` (`RunRequest`), `wrq-coordinator` (`start_job`), the fake Docker (`CpuShares`), `examples/pve/host.toml`. `Admission` gains the optional `pool`; no protocol bump, a stored ledger without it reads as pinned. `Admitted` gains the optional `pool_size`. The docs follow in the last Round of #416.
+`wrq-core` (`HostConfig`, `Ledger`, `Admission`, `compose_override`), `wrq-runner` (`RunRequest`), `wrq-coordinator` (`start_job`), the fake Docker (`CpuShares`), `examples/job-host/host.toml`. `Admission` gains the optional `pool`; no protocol bump, a stored ledger without it reads as pinned. `Admitted` gains the optional `pool_size`. The docs follow in the last Round of #416.

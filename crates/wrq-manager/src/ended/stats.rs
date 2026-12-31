@@ -11,6 +11,7 @@
 //! (only the last and the peak use were kept, not their integral) and when a waiting job waited
 //! for memory or CPUs (only the current reason existed). A job that ran before they were kept is
 //! left out of the totals. A job that never ran (no attempt) has no numbers and is left out.
+use super::history::duration_millis;
 use crate::forge_adapter::ForgeNames;
 use crate::meter::Wait;
 use crate::{http_views, Job, State};
@@ -19,6 +20,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
+use wrq_core::UnixMillis;
 use wrq_runner::Phase;
 
 #[path = "ended_stats.rs"]
@@ -57,13 +59,15 @@ impl Window {
 
     /// The earliest end time, in Unix milliseconds, a job in the window has at `now`.
     pub(crate) fn since(self, now: u64) -> u64 {
-        let hours: u64 = match self {
-            Self::Hour => 1,
-            Self::Day => 24,
-            Self::Week => 7 * 24,
+        let length = match self {
+            Self::Hour => Duration::from_secs(3600),
+            Self::Day => Duration::from_secs(24 * 3600),
+            Self::Week => Duration::from_secs(7 * 24 * 3600),
             Self::All => return 0,
         };
-        now.saturating_sub(hours * 3_600_000)
+        UnixMillis::from_millis(now)
+            .saturating_sub(length)
+            .as_millis()
     }
 }
 
@@ -159,16 +163,21 @@ impl Finished {
             // Thousandths of a CPU, which `seconds` turns into CPUs.
             peak_cpus: seconds(attempt.usage.peak_cpu_millis),
             running_s: seconds(
-                job.prior_running_ms.saturating_add(
+                job.prior_running_ms.saturating_add(duration_millis(
                     attempt
-                        .ended_ms
-                        .unwrap_or(attempt.started_ms)
-                        .saturating_sub(attempt.started_ms),
-                ),
+                        .ended_at()
+                        .unwrap_or_else(|| attempt.started_at())
+                        .saturating_duration_since(attempt.started_at()),
+                )),
             ),
             cap_s,
-            wait_s: first_attempt
-                .then(|| seconds(attempt.started_ms.saturating_sub(job.submitted_ms))),
+            wait_s: first_attempt.then(|| {
+                seconds(duration_millis(
+                    attempt
+                        .started_at()
+                        .saturating_duration_since(UnixMillis::from_millis(job.submitted_ms)),
+                ))
+            }),
             metered: job.meter.used_at_ms != 0,
             used_cpu_s: seconds(job.meter.cpu_ms),
             // MiB-milliseconds to GiB-seconds.
@@ -297,13 +306,17 @@ pub(crate) struct Totals {
 }
 
 /// The total length of the union of the `spans` that lie within `from` and `now`.
-fn covered(mut spans: Vec<(u64, u64)>, from: u64, now: u64) -> u64 {
+fn covered(
+    mut spans: Vec<(UnixMillis, UnixMillis)>,
+    from: UnixMillis,
+    now: UnixMillis,
+) -> Duration {
     spans.sort_unstable();
-    let (mut total, mut reached) = (0, from);
+    let (mut total, mut reached) = (Duration::ZERO, from);
     for (start, end) in spans {
         let (start, end) = (start.max(reached), end.min(now));
         if end > start {
-            total += end - start;
+            total += end.saturating_duration_since(start);
             reached = end;
         }
     }
@@ -325,19 +338,24 @@ pub(crate) fn totals(
     let reserved_gib_h = hours_of(|run| run.declared_gib * run.running_s);
     let used_gib_h = hours_of(|run| run.used_gib_s);
     let reserved_cpu_h = hours_of(|run| f64::from(run.cpus) * run.running_s);
-    let observed_ms = now.saturating_sub(from);
-    let hours = Duration::from_millis(observed_ms).as_secs_f64() / 3600.0;
+    let (from, now) = (UnixMillis::from_millis(from), UnixMillis::from_millis(now));
+    let observed = now.saturating_duration_since(from);
+    let hours = observed.as_secs_f64() / 3600.0;
     let share = |memory: bool| {
+        if observed.is_zero() {
+            return 0.0;
+        }
         let spans = waits
             .iter()
             .filter(|wait| wait.memory == memory)
-            .map(|wait| (wait.from_ms, wait.to_ms))
+            .map(|wait| {
+                (
+                    UnixMillis::from_millis(wait.from_ms),
+                    UnixMillis::from_millis(wait.to_ms),
+                )
+            })
             .collect();
-        if observed_ms == 0 {
-            return 0.0;
-        }
-        Duration::from_millis(covered(spans, from, now)).as_secs_f64()
-            / Duration::from_millis(observed_ms).as_secs_f64()
+        covered(spans, from, now).as_secs_f64() / observed.as_secs_f64()
     };
     #[expect(clippy::cast_precision_loss, reason = "a CPU count is small")]
     let capacity = cpus as f64 * hours;

@@ -12,19 +12,20 @@ fn a_job_is_pinned_to_its_own_sides_cpus_and_borrows_nothing_when_they_suffice()
     assert_eq!(medium.memory_mib, 1024);
 }
 
-/// The TLA ids 4-15 and general ids 16-31 of pve's lists, 100 GiB usable.
-fn pve_ledger() -> Ledger {
+/// TLA ids 4-15, general ids 16-31 and 100 GiB usable.
+fn example_ledger() -> Ledger {
     let tla = (4..16).collect::<Vec<CpuId>>();
     let general = (16..32).collect::<Vec<CpuId>>();
     Ledger::new(host(&format!("{general:?}"), &format!("{tla:?}"), 100))
 }
 
+// r[verify sched.pinning]
 #[test]
 fn a_tla_job_that_finds_no_run_of_its_size_takes_the_largest_runs_and_one_that_finds_it_takes_the_run(
 ) {
     // Jobs hold 4-5 (small), 6-9 (medium), 10-13 (medium) and 14-15 (small); then all but 6-9 end,
     // so 4-5 and 10-15 are free: no run of 8.
-    let mut ledger = pve_ledger();
+    let mut ledger = example_ledger();
     start(&mut ledger, tla("s1", Size::Small));
     let m1 = start(&mut ledger, tla("m1", Size::Medium));
     assert_eq!(m1.cpus, [6, 7, 8, 9]);
@@ -51,9 +52,10 @@ fn a_tla_job_that_finds_no_run_of_its_size_takes_the_largest_runs_and_one_that_f
     assert_eq!(big.cpus, (4..12).collect::<Vec<_>>());
 }
 
+// r[verify sched.admission]
 #[test]
 fn a_running_job_keeps_the_ids_it_has_while_others_start() {
-    let mut ledger = pve_ledger();
+    let mut ledger = example_ledger();
     start(&mut ledger, tla("a", Size::Small));
     start(&mut ledger, tla("b", Size::Small));
     assert!(ledger.finish(&id("a")));
@@ -75,6 +77,7 @@ fn a_container_cannot_take_idle_tla_cpus_when_nobody_waits() {
     ));
 }
 
+// r[verify sched.admission]
 #[test]
 fn a_tla_job_never_borrows_the_idle_tests_pool_cpus() {
     let mut ledger = ledger();
@@ -135,6 +138,7 @@ fn lending_scene(model_gib: u64) -> Ledger {
     ledger
 }
 
+// r[verify sched.exclusive-loan]
 #[test]
 fn a_tla_job_waiting_for_memory_does_not_make_tla_cpus_available_to_containers() {
     let mut ledger = lending_scene(2);
@@ -205,6 +209,7 @@ fn lending_never_interrupts_a_running_job() {
 
 // ---- memory --------------------------------------------------------------------------------
 
+// r[verify sched.memory-fit]
 #[test]
 fn a_job_waits_while_the_declared_limits_would_exceed_usable_memory() {
     let mut ledger = Ledger::new(host("[0,1,2,3,4,5,6,7]", "[]", 20));
@@ -215,6 +220,7 @@ fn a_job_waits_while_the_declared_limits_would_exceed_usable_memory() {
     assert_eq!(admitted_ids(&mut ledger), ids(&["b"]));
 }
 
+// r[verify sched.memory-fit]
 #[test]
 fn memory_may_be_filled_exactly() {
     let mut ledger = Ledger::new(host("[0,1,2,3]", "[]", 20));
@@ -224,6 +230,7 @@ fn memory_may_be_filled_exactly() {
     assert_eq!(ledger.admit_all(), []);
 }
 
+// r[verify sched.memory-fit]
 #[test]
 fn a_tla_jobs_memory_comes_from_its_size_and_counts_too() {
     let mut ledger = Ledger::new(
@@ -240,6 +247,7 @@ fn a_tla_jobs_memory_comes_from_its_size_and_counts_too() {
 
 // ---- reload --------------------------------------------------------------------------------
 
+// r[verify sched.reload]
 #[test]
 fn a_reload_applies_to_the_jobs_admitted_afterwards() {
     let mut ledger = ledger();
@@ -263,6 +271,7 @@ fn a_reload_applies_to_the_jobs_admitted_afterwards() {
     assert_eq!(waiting.cpus, [12, 13]);
 }
 
+// r[verify sched.reload]
 #[test]
 fn a_reload_that_drops_a_cpu_a_job_holds_keeps_that_cpu_busy_until_it_ends() {
     let mut ledger = ledger();

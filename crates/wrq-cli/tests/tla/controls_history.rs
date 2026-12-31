@@ -191,15 +191,15 @@ fn help_lists_exit_codes_and_wait_summary_and_tla_trace_work() {
         "source": {"project": "fixture", "worktree": "/fixture", "agent": null},
         "phase": "Ended",
         "outcome": "Unexpected",
-        "submitted_ms": 1000,
+        "submitted_at":"1970-01-01T00:00:01.000Z",
         "cpu_ids": [],
-        "lease_until": 0,
+        "lease_until":"1970-01-01T00:00:00.000Z",
         "size": "Small",
         "tla": {"configuration": "Spec.cfg", "size": null, "identity": "tlc 1.8"},
         "attempt": {
             "host": "host",
-            "started_ms": 1000,
-            "ended_ms": 1500,
+            "started_at": "1970-01-01T00:00:01.000Z",
+            "ended_at": "1970-01-01T00:00:01.500Z",
             "memory_limit": 1024,
             "usage": {"cpu_millis": 0, "peak_cpu_millis": 0, "memory": 0, "peak_memory": 0},
             "steps": [],
@@ -227,7 +227,7 @@ fn help_lists_exit_codes_and_wait_summary_and_tla_trace_work() {
             "logs": [{
                 "sequence": 1,
                 "newline": true,
-                "timestamp_ms": 1100,
+                "timestamp": "1970-01-01T00:00:01.100Z",
                 "service": "job",
                 "stream": "Stdout",
                 "text": log_text

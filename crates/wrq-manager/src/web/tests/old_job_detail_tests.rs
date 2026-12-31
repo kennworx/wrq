@@ -173,10 +173,10 @@ pub(super) struct OldJobDetail {
     pub expected: Option<String>,
     #[serde(rename = "note", deserialize_with = "required_option")]
     pub note: Option<String>,
-    #[serde(rename = "submitted_ms")]
-    pub submitted_ms: u64,
-    #[serde(rename = "ended_ms", deserialize_with = "required_option")]
-    pub ended_ms: Option<u64>,
+    #[serde(rename = "submitted_at")]
+    pub submitted_at: String,
+    #[serde(rename = "ended_at", deserialize_with = "required_option")]
+    pub ended_at: Option<String>,
     #[serde(rename = "spec", default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<String>,
     #[serde(rename = "size", default, skip_serializing_if = "Option::is_none")]
@@ -216,8 +216,8 @@ pub(super) struct OldJobDetail {
     pub attempt_number: u64,
     #[serde(rename = "attempts")]
     pub attempts: Vec<AttemptEnd>,
-    #[serde(rename = "attempt_started_ms", deserialize_with = "required_option")]
-    pub attempt_started_ms: Option<u64>,
+    #[serde(rename = "attempt_started_at", deserialize_with = "required_option")]
+    pub attempt_started_at: Option<String>,
     #[serde(rename = "steps")]
     pub steps: Vec<JobStep>,
     #[serde(rename = "series")]

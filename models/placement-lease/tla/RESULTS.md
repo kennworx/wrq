@@ -16,7 +16,7 @@ submitted with `wrq submit -f models/placement-lease/tla/.wrq-deep.toml model-pl
 Neither historical job below counts toward freshness. The checkpoint job
 `4db84e36c5b8` was **not a pass**: it stopped first at its 15-minute cap, then at its
 30-minute cap with 9,130,351 distinct states and 682,594 still queued. No
-violation was found before that stop. A [recovered attempt](https://git.pve.local/sergey/wrq/pulls/1665#issuecomment-154327)
+violation was found before that stop. A recovered attempt
 ended with TLC's `java.lang.RuntimeException` (checker exit 255), not a property
 verdict.
 
@@ -28,6 +28,6 @@ left no states queued.
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `PlacementLease.cfg` | passes | 9628928 | 123994868 | 37 | 51 s | `d75abc689aac` |
+| `PlacementLease.cfg` | passes | 9628928 | 123994868 | 37 | 45 s | `d75abc689aac` |
 
-<!-- models-results sha256: a46b99ffc9de9d328c26371becd83f69c55874049280cfbc793924ff1efde859 bd7dbf6a262931cd5a584fdd397974fbd8755bdba6746117dc6ca4a7a9e4d2d4 d75abc689aac8688e48316d18239b275b13de99237075d352e6295422eadb3ac -->
+<!-- models-results sha256: 67106de9a094bb7cb1f3fa021ee7ba3d40acdfbc6586aae73ee234cade8bbed7 bd7dbf6a262931cd5a584fdd397974fbd8755bdba6746117dc6ca4a7a9e4d2d4 d75abc689aac8688e48316d18239b275b13de99237075d352e6295422eadb3ac -->

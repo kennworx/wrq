@@ -16,6 +16,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+// r[verify api.download-identity]
 #[test]
 fn the_runner_serves_the_client_of_the_version_it_runs_with_its_checksum() {
     let fixture = Fixture::with_state(|_| {});
@@ -48,6 +49,7 @@ fn the_runner_serves_the_client_of_the_version_it_runs_with_its_checksum() {
     assert_eq!(body, bytes);
 }
 
+// r[verify api.download-identity]
 #[test]
 fn checksum_and_download_stay_consistent_when_the_version_file_changes() {
     let fixture = Fixture::with_state(|_| {});
@@ -84,6 +86,7 @@ fn the_download_routes_need_no_secret_and_only_read() {
     assert_eq!(fixture.raw("GET", "/download/other").0, 404);
 }
 
+// r[verify api.download-identity]
 #[test]
 fn without_a_client_binary_the_download_is_not_found() {
     let fixture = Fixture::with_state(|_| {});

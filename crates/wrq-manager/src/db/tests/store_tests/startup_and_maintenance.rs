@@ -1,5 +1,5 @@
 #[test]
-fn ledger_open_reports_migration_before_vacuum() {
+fn fresh_ledger_initializes_schema_before_vacuum() {
     let mut steps = Vec::new();
     SqliteStore::open_with_steps(std::path::Path::new(":memory:"), |step, count| {
         steps.push((step, count));
@@ -7,13 +7,54 @@ fn ledger_open_reports_migration_before_vacuum() {
     .unwrap();
     assert_eq!(
         steps,
-        [
-            ("migration", Some(0)),
-            ("migration", Some(1)),
-            ("migration", Some(2)),
-            ("ledger vacuum", None)
-        ]
+        [("initialize schema", None), ("ledger vacuum", None)]
     );
+}
+
+#[test]
+fn a_second_opener_can_finish_fresh_schema_initialization_first() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("state.sqlite");
+    let store = SqliteStore::open_with_steps(&path, |step, _| {
+        if step == "initialize schema" {
+            let mut first = SqliteStore::open(&path).unwrap();
+            let mut initial = state();
+            initial.duration_history.record("gate", 17);
+            first.save(&initial).unwrap();
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        store.load().unwrap().unwrap().recent_durations("gate"),
+        [std::time::Duration::from_secs(17)]
+    );
+}
+
+#[test]
+fn competing_legacy_initialization_leaves_the_wal_uncheckpointed() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("state.sqlite");
+    let wal = dir.path().join("state.sqlite-wal");
+    let contents = || (std::fs::read(&path).unwrap(), std::fs::read(&wal).unwrap());
+    let mut before = None;
+    let result = SqliteStore::open_with_steps(&path, |step, _| {
+        if step == "initialize schema" {
+            let other = rusqlite::Connection::open(&path).unwrap();
+            other
+                .set_db_config(
+                    rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                    true,
+                )
+                .unwrap();
+            other
+                .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE sqliteBackup(json TEXT);")
+                .unwrap();
+            drop(other);
+            before = Some(contents());
+        }
+    });
+    assert!(format!("{:#}", result.err().unwrap()).contains("use a fresh database"));
+    assert_eq!(contents(), before.unwrap());
 }
 
 #[test]
@@ -35,37 +76,16 @@ fn startup_coordinator_load_error_names_step_and_root() {
     let path = dir.path().join("state.sqlite");
     let store = SqliteStore::open(&path).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute("INSERT INTO state (id, json) VALUES (1, 'not json')", [])
+    db.execute("INSERT INTO ledger_state (record_id) VALUES ('1')", [])
         .unwrap();
     let error = crate::Manager::open(store, dir.path().into(), wrq_core::HostConfig::parse("[cpus]\ntla=[0,1,2,3]\ngeneral=[4]\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'").unwrap(), 0)
         .err().unwrap().to_string();
     assert!(error.contains("load the ledger"), "{error}");
     assert!(error.contains(&dir.path().display().to_string()), "{error}");
-    assert!(error.contains("expected ident"), "{error}");
 }
 
 #[test]
-fn saved_load_settings_decode_with_the_previous_runners_strict_schema() {
-    #[derive(serde::Deserialize)]
-    #[serde(default, deny_unknown_fields)]
-    struct PreviousAdmitByLoad {
-        enabled: bool,
-        hold_pressure_pct: u32,
-        resume_pressure_pct: u32,
-        overbook_cap: f64,
-        settle_secs: u32,
-    }
-    impl Default for PreviousAdmitByLoad {
-        fn default() -> Self {
-            Self {
-                enabled: false,
-                hold_pressure_pct: 10,
-                resume_pressure_pct: 5,
-                overbook_cap: 1.0,
-                settle_secs: 30,
-            }
-        }
-    }
+fn saved_load_settings_and_large_history_limit_survive_restart() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let path = dir.path().join("state.sqlite");
     let mut store = SqliteStore::open(&path).unwrap();
@@ -78,79 +98,12 @@ fn saved_load_settings_decode_with_the_previous_runners_strict_schema() {
     config.admit_by_load.ramp_max_secs = 180;
     config.admit_by_load.reserve_after_secs = 45;
     let expected = config.admit_by_load.clone();
-    value.ledger.reload(config.clone());
+    value.ledger.reload(config);
     store.save(&value).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    let json: String = db
-        .query_row("SELECT json FROM state", [], |row| row.get(0))
-        .unwrap();
-    let mut saved: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(
-        saved
-            .pointer("/ledger/config/history/max_disk_mib")
-            .unwrap()
-            .as_u64(),
-        Some(1_u64 << 63)
-    );
-    assert_eq!(
-        store
-            .load()
-            .unwrap()
-            .unwrap()
-            .ledger
-            .config()
-            .history
-            .max_disk_mib,
-        1_u64 << 63
-    );
-    let previous: PreviousAdmitByLoad = serde_json::from_value(
-        saved
-            .pointer("/ledger/config/admit_by_load")
-            .unwrap()
-            .clone(),
-    )
-    .unwrap();
-    assert_eq!(previous.enabled, expected.enabled);
-    assert_eq!(previous.hold_pressure_pct, expected.hold_pressure_pct);
-    assert_eq!(previous.resume_pressure_pct, expected.resume_pressure_pct);
-    assert!((previous.overbook_cap - 1.0).abs() < f64::EPSILON);
-    assert_eq!(previous.settle_secs, expected.settle_secs);
-    // The immediate predecessor merges the policy extension before reading its strict type.
-    let mut predecessor = saved["ledger"]["config"]["admit_by_load"]
-        .as_object()
-        .unwrap()
-        .clone();
-    let policy = saved["ledger"]["config"]["saved_load_policy"]
-        .as_object()
-        .unwrap();
-    predecessor.extend(policy.clone());
-    let mut strict = serde_json::to_value(&expected).unwrap();
-    strict.as_object_mut().unwrap().remove("ramp_max_secs");
-    assert_eq!(serde_json::Value::Object(predecessor), strict);
-    assert_eq!(
-        store.load().unwrap().unwrap().ledger.config().admit_by_load,
-        expected
-    );
-    // Older JSON ledgers have no policy extension at all.
-    let fields = saved["ledger"]["config"].as_object_mut().unwrap();
-    assert!(fields.remove("saved_load_policy").is_some());
-    fields.remove("saved_ramp_max_secs");
-    fields.remove("saved_reserve_after_secs");
-    db.execute("UPDATE state SET json=?1", [saved.to_string()])
-        .unwrap();
-    assert_eq!(
-        store
-            .load()
-            .unwrap()
-            .unwrap()
-            .ledger
-            .config()
-            .history
-            .max_disk_mib,
-        1_u64 << 63
-    );
-    let reopened = crate::Manager::open(store, dir.path().into(), config, 0).unwrap();
-    assert_eq!(reopened.state.ledger.config().admit_by_load, expected);
+    drop(store);
+    let reopened = SqliteStore::open(&path).unwrap().load().unwrap().unwrap();
+    assert_eq!(reopened.ledger.config().history.max_disk_mib, 1_u64 << 63);
+    assert_eq!(reopened.ledger.config().admit_by_load, expected);
 }
 
 #[test]
@@ -193,21 +146,13 @@ fn sqlite_save_tracks_equivalent_ended_jobs_and_active_attempts() {
     let mut store = SqliteStore::open(&path).unwrap();
     store.save(&value).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
-    let count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM attempt_ends WHERE job='job-1'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 1);
-    db.execute_batch("CREATE TRIGGER no_state_update BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'transaction wrote state'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER no_state_rewrite BEFORE DELETE ON ledger_state BEGIN SELECT RAISE(ABORT, 'transaction rewrote state'); END;").unwrap();
     let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
     let before = wal.metadata().unwrap().len();
     let _ = value.jobs.get_mut("ended");
     store.save(&value).unwrap();
     assert_eq!(wal.metadata().unwrap().len(), before);
-    db.execute_batch("DROP TRIGGER no_state_update").unwrap();
+    db.execute_batch("DROP TRIGGER no_state_rewrite").unwrap();
 
     value.jobs.get_mut("ended").unwrap().attempts[0].ran_s = 11;
     store.save(&value).unwrap();
@@ -215,6 +160,7 @@ fn sqlite_save_tracks_equivalent_ended_jobs_and_active_attempts() {
     let mut store = SqliteStore::open(&path).unwrap();
     let loaded = store.load().unwrap().unwrap();
     assert_eq!(loaded.jobs["ended"].attempts[0].ran_s, 11);
+    assert_eq!(loaded.jobs["job-1"].attempts.len(), 1);
     assert_eq!(loaded.jobs["job-1"].attempts[0].ran_s, 10);
     store.save(&value).unwrap();
 
@@ -227,7 +173,7 @@ fn sqlite_save_tracks_equivalent_ended_jobs_and_active_attempts() {
 }
 
 #[test]
-fn sqlite_save_does_not_update_unchanged_ended_jobs() {
+fn sqlite_save_does_not_rewrite_unchanged_ended_jobs() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let path = dir.path().join("state.sqlite");
     let mut value = crate::fixtures::basic(dir.path()).unwrap().state;
@@ -235,12 +181,17 @@ fn sqlite_save_does_not_update_unchanged_ended_jobs() {
     let mut store = SqliteStore::open(&path).unwrap();
     store.save(&value).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TRIGGER no_unchanged_update BEFORE UPDATE ON ended_jobs WHEN old.json = new.json BEGIN SELECT RAISE(ABORT, 'unchanged ended job'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER no_job_rewrite BEFORE DELETE ON ledger_job WHEN old.record_id = 'job-1' BEGIN SELECT RAISE(ABORT, 'unchanged ended job'); END;").unwrap();
     // Mutable access can replace an Arc even when its serialized contents do not change.
     let _ = value.jobs.get_mut("job-1");
     value.duration_history.record("gate", 1);
     store.save(&value).unwrap();
-    assert_eq!(store.load().unwrap().unwrap().jobs.len(), 1);
+    let loaded = store.load().unwrap().unwrap();
+    assert!(loaded.jobs.contains_key("job-1"));
+    assert_eq!(
+        loaded.recent_durations("gate"),
+        [std::time::Duration::from_secs(1)]
+    );
 }
 
 #[test]
@@ -256,15 +207,28 @@ fn sqlite_vacuum_reports_skipped_free_fraction() {
 }
 
 #[test]
-fn sqlite_reclaims_migration_pages_once() {
+fn sqlite_startup_vacuum_reclaims_pages_once_and_preserves_jobs() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let path = dir.path().join("state.sqlite");
+    let mut store = SqliteStore::open(&path).unwrap();
+    let mut value = crate::fixtures::basic(dir.path()).unwrap().state;
+    value.jobs.get_mut("job-1").unwrap().phase = wrq_runner::Phase::Ended;
+    store.save(&value).unwrap();
+    drop(store);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TABLE ended_jobs (id TEXT PRIMARY KEY, json TEXT NOT NULL); CREATE TABLE discarded (data TEXT);
-        INSERT INTO discarded SELECT hex(zeroblob(2000000)); DELETE FROM discarded;").unwrap();
+    db.execute_batch(
+        "CREATE TABLE discarded (data BLOB);
+        INSERT INTO discarded VALUES (zeroblob(2000000)); DELETE FROM discarded;",
+    )
+    .unwrap();
     let before: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
     drop(db);
-    drop(SqliteStore::open(&path).unwrap());
+    let reopened = SqliteStore::open(&path).unwrap();
+    assert_eq!(
+        reopened.load().unwrap().unwrap().jobs["job-1"].phase,
+        wrq_runner::Phase::Ended
+    );
+    drop(reopened);
     let db = rusqlite::Connection::open(&path).unwrap();
     let after: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
     assert!(after < before, "pages before {before}, after {after}");
@@ -311,48 +275,28 @@ fn sqlite_vacuum_busy_does_not_prevent_open() {
     reader.execute_batch("ROLLBACK").unwrap();
 }
 
+// r[verify storage.fresh-ledger]
 #[test]
-fn sqlite_vacuum_preserves_migrated_jobs() {
+fn sqlite_rejects_versioned_and_unversioned_legacy_ledgers_without_mutating_them() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = dir.path().join("legacy.sqlite");
-    let mut value = crate::fixtures::basic(dir.path()).unwrap().state;
-    let mut job = value.jobs.remove("job-1").unwrap();
-    job.phase = wrq_runner::Phase::Ended;
-    for n in 0..5000 {
-        job.id = format!("ended-{n}");
-        value.jobs.insert(job.id.clone(), job.clone());
+    for version in [0, 21] {
+        let path = dir.path().join(format!("legacy-{version}.sqlite"));
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL);
+             INSERT INTO state VALUES (1, '{}');",
+        )
+        .unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+
+        let error = SqliteStore::open(&path).err().unwrap();
+        let cause = format!("{error:#}");
+        assert!(cause.contains("use a fresh database"), "{cause}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!path.with_extension("sqlite-wal").exists());
     }
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL)")
-        .unwrap();
-    db.execute(
-        "INSERT INTO state VALUES(1,?1)",
-        [serde_json::to_string(&value).unwrap()],
-    )
-    .unwrap();
-    drop(db);
-    let mut store = SqliteStore::open(&path).unwrap();
-    store.save(&value).unwrap();
-    drop(store);
-    let db = rusqlite::Connection::open(&path).unwrap();
-    let free: i64 = db
-        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
-        .unwrap();
-    let before: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
-    assert!(free > before / 5);
-    drop(db);
-    let store = SqliteStore::open(&path).unwrap();
-    assert_eq!(
-        store.load().unwrap().unwrap().jobs.len(),
-        crate::store::MAX_IN_MEMORY_ENDED
-    );
-    let db = rusqlite::Connection::open(&path).unwrap();
-    let total: i64 = db
-        .query_row("SELECT COUNT(*) FROM ended_jobs", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(total, 5000);
-    let after: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
-    assert!(after < before);
 }
 
 #[test]

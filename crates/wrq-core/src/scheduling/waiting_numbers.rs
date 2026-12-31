@@ -1,6 +1,7 @@
 //! Pure rendering of a waiting job's ledger snapshot.
-use crate::{JobId, QueueHold};
+use crate::{JobId, QueueHold, UnixMillis};
 use std::fmt::Write;
+use std::time::Duration;
 
 /// A running holder's time cap and elapsed running time, in seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +12,12 @@ pub struct HolderInfo {
     pub cap_secs: u64,
     /// Running time already spent.
     pub elapsed_secs: u64,
+}
+
+impl HolderInfo {
+    pub(crate) fn remaining(&self) -> Duration {
+        Duration::from_secs(self.cap_secs).saturating_sub(Duration::from_secs(self.elapsed_secs))
+    }
 }
 
 /// Cap and elapsed time of the first resource holder expected to end.
@@ -169,35 +176,41 @@ pub(crate) fn pool_or_exclusive(pool: u64, exclusive: u64, free: u64) -> String 
 ///
 /// # Errors
 /// Returns a reason when fewer than three durations and no cap are known.
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the slice starts within bounds and a median needs at least three values"
-)]
 pub fn typical_wait_holder_duration(
     samples: &[u64],
     cap_secs: Option<u64>,
 ) -> Result<u64, &'static str> {
-    let mut recent = samples[samples.len().saturating_sub(20)..].to_vec();
+    typical_holder_span(
+        samples.iter().copied().map(Duration::from_secs),
+        cap_secs.map(Duration::from_secs),
+    )
+    .map(|span| span.as_secs())
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a median needs at least three values"
+)]
+pub(crate) fn typical_holder_span(
+    samples: impl DoubleEndedIterator<Item = Duration>,
+    cap: Option<Duration>,
+) -> Result<Duration, &'static str> {
+    let mut recent: Vec<_> = samples.rev().take(20).collect();
     if recent.len() < 3 {
-        return cap_secs.ok_or("— no cap and fewer than three durations");
+        return cap.ok_or("— no cap and fewer than three durations");
     }
     recent.sort_unstable();
     let high = recent[recent.len() / 2];
     let low = recent[(recent.len() - 1) / 2];
-    Ok(low + (high - low) / 2)
+    let midpoint = low.saturating_add(high.saturating_sub(low) / 2);
+    Ok(Duration::from_secs(midpoint.as_secs()))
 }
 
 /// Render the snapshot without reading the clock or the ledger.
 #[must_use]
 pub fn waiting_sentence(n: &WaitingNumbers) -> String {
     if let Some(hold) = &n.hold {
-        let seconds = hold.since_ms / 1000 % 86_400;
-        let mut text = format!(
-            "queue held since {:02}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        );
+        let mut text = queue_hold_prefix(hold.since);
         if !hold.reason.is_empty() {
             write!(text, " ({})", hold.reason).expect("writing to a string");
         }
@@ -332,12 +345,14 @@ pub fn waiting_sentence(n: &WaitingNumbers) -> String {
         .expect("writing to a string");
     }
     if let Some(end) = &n.first_end {
+        let cap = Duration::from_secs(end.cap_secs);
+        let elapsed = Duration::from_secs(end.elapsed_secs);
         write!(
             text,
             "; the first ends in about {} (cap {}, ran {})",
-            duration(end.cap_secs.saturating_sub(end.elapsed_secs)),
-            duration(end.cap_secs),
-            duration(end.elapsed_secs)
+            duration(cap.saturating_sub(elapsed)),
+            duration(cap),
+            duration(elapsed)
         )
         .expect("writing to a string");
     }
@@ -421,7 +436,18 @@ pub(crate) fn gib(mib: u64) -> String {
     format!("{}.{}", tenths / 10, tenths % 10)
 }
 
-pub(crate) fn duration(seconds: u64) -> String {
+fn queue_hold_prefix(time: UnixMillis) -> String {
+    let seconds = time.as_millis() / 1000 % 86_400;
+    format!(
+        "queue held since {:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+pub(crate) fn duration(span: Duration) -> String {
+    let seconds = span.as_secs();
     let hours = seconds / 3600;
     let minutes = seconds / 60 % 60;
     let seconds = seconds % 60;

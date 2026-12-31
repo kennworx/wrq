@@ -112,6 +112,7 @@ fn autosymmetry_false_is_refused_with_tlc() {
     }
 }
 
+// r[verify jobs.model-identity]
 #[test]
 fn host_policy_defaults_and_identities() {
     let mut policy = TlaPolicy::default();

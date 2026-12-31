@@ -1,3 +1,4 @@
+// r[verify jobs.model-progress]
 #[test]
 fn supervisor_records_progress_while_checker_runs() {
     use std::{fs, process::Command};
@@ -101,6 +102,7 @@ fn supervisor_records_heartbeat_during_a_long_level() {
         .any(|row| row.kind == "heartbeat" && row.running_ms >= 1_000));
 }
 
+// r[verify jobs.resume-state]
 #[test]
 fn supervisor_resumes_the_prior_series() {
     use std::{fs, process::Command};
@@ -116,7 +118,10 @@ fn supervisor_resumes_the_prior_series() {
     let mut failed_resume =
         crate::series::Series::open(&first.path().join("state/series"), 1000).unwrap();
     failed_resume
-        .resume(facts.elapsed_ms.saturating_add(1), 10_000)
+        .resume(
+            std::time::Duration::from_millis(facts.elapsed_ms.saturating_add(1)),
+            std::time::Duration::from_secs(10),
+        )
         .unwrap();
     let prior_levels: Vec<_> =
         crate::series::read_facts(&first.path().join("state/series.facts.jsonl"))
@@ -186,6 +191,7 @@ fn supervisor_stops_the_checker_if_recording_fails() {
     assert!(!root.path().join("checker-continued").exists());
 }
 
+// r[verify jobs.model-time-cap]
 #[test]
 fn tla_cap_waits_for_the_next_complete_checkpoint() {
     use std::{fs, process::Command};

@@ -18,27 +18,6 @@ use wrq_manager::{Request, Response, Startup, LEDGER_SCHEMA};
 
 const CONFIG: &str = "[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n";
 
-const FIXTURE_SCHEMA: u32 = 8;
-
-fn seed(path: &Path) {
-    // Seed the old layout, not a current ledger with a lowered version number.
-    let db = Connection::open(path).unwrap();
-    db.execute_batch(
-        "CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL);
-         CREATE TABLE ended_jobs (id TEXT PRIMARY KEY, json TEXT NOT NULL);
-         CREATE TABLE runner_versions (version TEXT PRIMARY KEY, json TEXT NOT NULL);
-         CREATE TABLE runner_version_inventory (id INTEGER PRIMARY KEY CHECK(id=1));
-         CREATE TABLE run_history (run TEXT PRIMARY KEY, project TEXT NOT NULL, job TEXT NOT NULL,
-             configuration TEXT NOT NULL, ended_ms INTEGER NOT NULL, json TEXT NOT NULL);
-         CREATE INDEX run_history_key ON run_history(project, job, configuration, ended_ms);
-         CREATE TABLE run_series (run TEXT PRIMARY KEY REFERENCES run_history(run) ON DELETE CASCADE,
-             data BLOB NOT NULL);",
-    )
-    .unwrap();
-    db.pragma_update(None, "user_version", FIXTURE_SCHEMA)
-        .unwrap();
-}
-
 struct Service(Child);
 
 impl Drop for Service {
@@ -70,13 +49,6 @@ fn passive(stream: &mut impl Read) {
         error.kind(),
         ErrorKind::TimedOut | ErrorKind::WouldBlock
     ));
-}
-
-fn schema(path: &Path) -> u32 {
-    Connection::open(path)
-        .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .unwrap()
 }
 
 #[test]
@@ -121,13 +93,14 @@ fn publication_boundary(mode: &str) {
     let staging = root.join(".schema-work-fixture");
     fs::create_dir(&staging).unwrap();
     let working = staging.join("state.sqlite");
-    seed(&final_path);
+    drop(wrq_manager::SqliteStore::open(&final_path).unwrap());
+    let original = fs::read(&final_path).unwrap();
     fs::copy(&final_path, &working).unwrap();
     fs::create_dir_all(root.join("versions/2.0.0")).unwrap();
     fs::write(
         root.join("update-switch.json"),
         serde_json::json!({
-            "previous": "1.0.0", "target": "2.0.0", "schema": FIXTURE_SCHEMA, "admitted": []
+            "previous": "1.0.0", "target": "2.0.0", "schema": LEDGER_SCHEMA, "admitted": []
         })
         .to_string(),
     )
@@ -173,8 +146,7 @@ fn publication_boundary(mode: &str) {
     socket.shutdown(Shutdown::Write).unwrap();
     passive(&mut http);
     passive(&mut socket);
-    assert_eq!(schema(&final_path), FIXTURE_SCHEMA);
-    assert_eq!(schema(&working), LEDGER_SCHEMA);
+    assert_eq!(fs::read(&final_path).unwrap(), original);
     if mode == "timeout" {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
@@ -188,7 +160,7 @@ fn publication_boundary(mode: &str) {
             );
             wrq_runner::clock::sleep_blocking(Duration::from_millis(10));
         }
-        assert_eq!(schema(&final_path), FIXTURE_SCHEMA);
+        assert_eq!(fs::read(&final_path).unwrap(), original);
         assert!(root.join("update-switch.json").exists());
         assert!(!root.join("versions/2.0.0/failed").exists());
         return;
@@ -200,7 +172,7 @@ fn publication_boundary(mode: &str) {
             .unwrap()
             .success());
         assert!(service.0.wait().unwrap().success());
-        assert_eq!(schema(&final_path), FIXTURE_SCHEMA);
+        assert_eq!(fs::read(&final_path).unwrap(), original);
         assert!(root.join("update-switch.json").exists());
         return;
     }
@@ -243,70 +215,4 @@ fn publication_boundary(mode: &str) {
         "mutations should write to the published ledger"
     );
     assert!(!working.exists());
-}
-
-#[test]
-fn working_ledger_launcher_publishes_once_before_real_service_is_ready() {
-    launcher_publication(false);
-}
-
-#[test]
-fn working_ledger_image_fallback_publishes_with_live_switching_disabled() {
-    launcher_publication(true);
-}
-
-fn launcher_publication(marker_failure: bool) {
-    use std::os::unix::fs::{symlink, PermissionsExt};
-    let (_fake_dir, fake_path) = empty_docker_path();
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let final_path = root.join("state.sqlite");
-    seed(&final_path);
-    if marker_failure {
-        let volume = root.join("versions/9.0.0");
-        fs::create_dir_all(&volume).unwrap();
-        fs::write(
-            volume.join("manifest.toml"),
-            format!(
-                "version='9.0.0'\nprotocol={}\nledger_schema={LEDGER_SCHEMA}\n",
-                wrq_core::PROTOCOL_VERSION
-            ),
-        )
-        .unwrap();
-        let binary = volume.join("wrq");
-        fs::write(&binary, "#!/bin/sh\nexit 38\n").unwrap();
-        fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
-        symlink("missing", volume.join("failed")).unwrap();
-    }
-    let config = root.join("host.toml");
-    fs::write(&config, CONFIG).unwrap();
-    let mut launcher = Service(
-        Command::new(env!("CARGO_BIN_EXE_wrq"))
-            .args(["serve", "--config"])
-            .arg(config)
-            .env("PATH", &fake_path)
-            .env("WRQ_CONTAINER_SOCKET", "")
-            .env("WRQ_ROOT", &root)
-            .env("WRQ_HTTP_ADDR", "127.0.0.1:0")
-            .env("WRQ_READY_MAX_SECS", "4")
-            .spawn()
-            .unwrap(),
-    );
-    wait_step(&root, &mut launcher.0, "service up");
-    assert_eq!(schema(&final_path), LEDGER_SCHEMA);
-    let backup = root.join("backup-pre-schema-1/state.sqlite");
-    assert!(backup.is_file());
-    assert_eq!(schema(&backup), FIXTURE_SCHEMA);
-    assert!(!root.join("backup-pre-schema-2").exists());
-    assert!(Command::new("kill")
-        .args(["-TERM", &launcher.0.id().to_string()])
-        .status()
-        .unwrap()
-        .success());
-    assert!(launcher.0.wait().unwrap().success());
-    assert!(fs::read_dir(root).unwrap().all(|entry| !entry
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .starts_with(".schema-work-")));
 }

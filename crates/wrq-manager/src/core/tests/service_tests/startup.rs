@@ -53,7 +53,7 @@ fn deploy_hold_service_passes_expire_during_recovery_and_resume_admission() {
     hold.hold_limit_minutes = Some(1);
     coordinator.handle(&hold, start).unwrap();
     let mut tasks = std::collections::BTreeMap::new();
-    let mut polled = u64::MAX;
+    let mut polled = Some(wrq_runner::clock::std_instant());
     TEST_NOW.set(Some(start + 59_999));
     tick(
         &mut coordinator,
@@ -61,7 +61,7 @@ fn deploy_hold_service_passes_expire_during_recovery_and_resume_admission() {
         &mut tasks,
         &mut polled,
         true,
-        1000,
+        Duration::from_secs(1),
     )
     .unwrap();
     assert_eq!(coordinator.state.jobs["job-2"].phase, Phase::Queued);
@@ -117,7 +117,7 @@ fn deploy_hold_service_passes_expire_during_recovery_and_resume_admission() {
         &mut tasks,
         &mut polled,
         true,
-        1000,
+        Duration::from_secs(1),
     )
     .unwrap();
     assert!(coordinator.state.queue_hold().is_none());
@@ -166,7 +166,7 @@ fn startup_reporting_does_not_wait_for_stderr() {
     let step = crate::Startup::read(dir.path()).unwrap();
     assert_eq!(
         step.to_string(),
-        format!("service up, since {} Unix ms", step.since_ms)
+        format!("service up, since {}", step.since.to_utc_text().unwrap())
     );
 }
 
@@ -190,6 +190,50 @@ fn service_loop_detects_a_disconnected_socket_acceptor() {
     let error =
         crate::service::poll_socket(&receive, &mut coordinator, &runner, &snapshots).unwrap_err();
     assert_eq!(error.to_string(), "socket acceptor stopped");
+}
+
+// r[verify storage.startup-preflight]
+#[test]
+fn combined_startup_rejects_legacy_storage_before_writing_other_databases() {
+    let databases = [
+        ("state.sqlite", "use a fresh database"),
+        ("samples.sqlite", "use a fresh samples.sqlite database"),
+        ("attempts/attempts.sqlite", "use a fresh attempt database"),
+        (
+            "attempts/volume-reservations.sqlite",
+            "use a fresh volume reservation database",
+        ),
+    ];
+    for (legacy, message) in databases {
+        let dir = tempfile::tempdir_in("../../tmp").unwrap();
+        let root = dir.path();
+        let path = root.join(legacy);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE old_records (payload TEXT)")
+            .unwrap();
+        drop(db);
+        let before = fs::read(&path).unwrap();
+
+        let error = crate::service::serve(
+            root,
+            crate::store_tests::state().ledger.config().clone(),
+            wrq_runner::RunnerConfig::default(),
+            120_000,
+            ArchiveLimits::default(),
+            &Arc::default(),
+            None,
+        )
+        .err()
+        .unwrap();
+
+        assert!(format!("{error:#}").contains(message), "{error:#}");
+        assert_eq!(fs::read(path).unwrap(), before);
+        for (database, _) in databases {
+            assert_eq!(root.join(database).exists(), database == legacy);
+            assert!(!root.join(format!("{database}-wal")).exists());
+        }
+    }
 }
 
 #[test]

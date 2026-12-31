@@ -413,12 +413,7 @@ fn fetch_records(
 
 fn published(state: &Path, pointer: &str) -> io::Result<Option<PathBuf>> {
     let bytes = fs::read(state.join(pointer))?;
-    crate::state_archive::pointer_is_legacy(&bytes)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    Ok(value
-        .get("generation")
-        .and_then(serde_json::Value::as_u64)
-        .map(|generation| format!("snapshot-{generation}").into()))
+    Ok(crate::supervisor_snapshot::Snapshot::decode(&bytes)?.map(|snapshot| snapshot.directory()))
 }
 
 fn confirmed(state: &Path) -> io::Result<Option<PathBuf>> {

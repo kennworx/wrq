@@ -57,7 +57,7 @@ cpu_values = [1, 2, 4]
 memory_values_gib = [2, 4, 8]
 default_cpus = 4
 default_memory_gib = 8
-poll_interval_secs = 2
+poll_interval = '2s'
 accept_actors = ["martynovs"]
 accept_branches = ["main"]
 valid_volumes = ["cargo-registry", "sccache"]
@@ -108,6 +108,9 @@ fn serve_http_sequence(
     })
 }
 
+// r[verify ci.github-jit]
+// r[verify ci.github-bootstrap]
+// r[verify ci.github-cleanup]
 #[test]
 fn github_api_jitconfig_job_status_and_delete_runner() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -201,6 +204,9 @@ fn github_api_jitconfig_job_status_and_delete_runner() {
         .starts_with("DELETE /repos/martynovs/wrq/actions/runners/77 "));
 }
 
+// r[verify ci.github-jit]
+// r[verify ci.github-bootstrap]
+// r[verify ci.github-result]
 #[test]
 fn github_config_fields_request_rendering_and_conclusions() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -214,13 +220,11 @@ fn github_config_fields_request_rendering_and_conclusions() {
     assert_eq!(cfg.accept_branches, vec!["main"]);
 
     // Zero poll_interval_secs and relative ca_file are rejected; runner_group_id and freeze_cap_secs work.
-    let bad = toml.replace("poll_interval_secs = 2", "poll_interval_secs = 0");
+    let bad = toml.replace("poll_interval = '2s'", "poll_interval = '0s'");
     assert!(HostConfig::parse(&bad).is_err());
     assert!(HostConfig::parse(&format!("{toml}ca_file = \"relative/ca.crt\"\n")).is_err());
-    let custom = HostConfig::parse(&format!(
-        "{toml}runner_group_id = 7\nfreeze_cap_secs = 240\n"
-    ))
-    .unwrap();
+    let custom =
+        HostConfig::parse(&format!("{toml}runner_group_id = 7\nfreeze_cap = '240s'\n")).unwrap();
     assert_eq!(custom.ci_freeze_cap_secs_for(Some("github")), 240);
     assert_eq!(custom.ci_freeze_cap_secs(), 240);
     assert_eq!(
@@ -382,6 +386,11 @@ fn github_config_fields_request_rendering_and_conclusions() {
     }
 }
 
+// r[verify ci.github-jit]
+// r[verify ci.github-result]
+// r[verify ci.github-cleanup]
+// r[verify ci.routing-label]
+// r[verify ci.private-launch]
 #[test]
 fn github_start_launches_jit_runner_and_reads_conclusion_with_retry_and_cleanup() {
     let _fake = MockEngine::install();
@@ -464,8 +473,8 @@ fn github_start_launches_jit_runner_and_reads_conclusion_with_retry_and_cleanup(
             Some("github"),
             &[("martynovs/wrq".to_owned(), waiting)],
             false,
-            1_000,
-            600_000,
+            wrq_core::UnixMillis::from_millis(1_000),
+            crate::forge_adapter::FORGET_AFTER,
         )
         .unwrap();
     let job_id = coordinator.state.jobs.keys().next().unwrap().clone();
@@ -660,6 +669,7 @@ fn github_start_launches_jit_runner_and_reads_conclusion_with_retry_and_cleanup(
     std::env::remove_var("WRQ_CONTAINER_SOCKET");
 }
 
+// r[verify ci.named-pollers]
 #[test]
 fn named_pollers_and_pool_mode_step_configured_github_forges() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -709,7 +719,7 @@ fn named_pollers_and_pool_mode_step_configured_github_forges() {
     // 2. Pool mode: host_config_for and configured_github_names find the pool host.
     let pool = Pool::new(
         vec![PoolHost {
-            name: "pve".into(),
+            name: "host1".into(),
             context: "local".into(),
             container: "wrq".into(),
             platform: "linux/amd64".into(),
@@ -731,7 +741,7 @@ fn named_pollers_and_pool_mode_step_configured_github_forges() {
     let mut pool_coord =
         Manager::open_pool(store2, dir.path().to_path_buf(), pool, 30_000).unwrap();
     let (_settings, pin) = Github::settings_for(&pool_coord.state, Some("github")).unwrap();
-    assert_eq!(pin, Some(("pve".to_owned(), "linux/amd64".to_owned())));
+    assert_eq!(pin, Some(("host1".to_owned(), "linux/amd64".to_owned())));
     let mut pool_pollers = Box::new(NamedPollers::default());
     pool_pollers.step(&mut pool_coord, 1_000);
     pool_pollers.finish();

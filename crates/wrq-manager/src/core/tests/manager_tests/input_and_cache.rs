@@ -1,3 +1,4 @@
+// r[verify api.critical]
 #[test]
 fn critical_submission_is_checked_on_arrival() {
     let dir = tempfile::tempdir().unwrap();
@@ -262,6 +263,7 @@ fn tla_extra_files_exit65_and_unseeded_simulate_cache_rules() {
     );
 }
 
+// r[verify jobs.model-cache]
 #[test]
 fn submission_no_cache_bypasses_ended_tla_cache() {
     let dir = tempfile::TempDir::new().unwrap();

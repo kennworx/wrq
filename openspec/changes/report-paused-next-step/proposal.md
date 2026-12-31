@@ -1,6 +1,6 @@
 ## Why
 
-A paused check can sit unattended because status and list output name the phase but not the decision or the command. See [#1660](https://git.pve.local/sergey/wrq/issues/1660).
+A paused check can sit unattended because status and list output name the phase but not the decision or the command. See [#1660](https://github.com/martynovs/wrq/issues/1660).
 
 ## What Changes
 

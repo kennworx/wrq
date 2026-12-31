@@ -2,8 +2,8 @@
 //! Checks current attempt and resource identities before removing anything from the engine.
 
 use super::{
-    covered, docker, fs, lock, millis, now, orphan, read_set, write, Attempt, BTreeMap, BTreeSet,
-    Docker, IoContext, Phase, Result, Runner, VolumeRemoval, Write,
+    covered, docker, fs, lock, millis, orphan, read_set, write, Attempt, BTreeMap, BTreeSet,
+    Docker, Duration, IoContext, Phase, Result, Runner, UnixMillis, VolumeRemoval, Write,
 };
 
 impl Runner {
@@ -25,10 +25,11 @@ impl Runner {
         let mut live_logs = active.clone();
         live_logs.extend(attempts.iter().filter(|a| !a.cleaned).map(|a| a.id.clone()));
         let active: BTreeSet<&str> = active.iter().map(String::as_str).collect();
-        let ended: BTreeMap<&str, u64> = attempts
+        let ended: BTreeMap<&str, UnixMillis> = attempts
             .iter()
-            .filter_map(|attempt| Some((attempt.id.as_str(), attempt.ended_ms?)))
+            .filter_map(|attempt| Some((attempt.id.as_str(), attempt.ended_at()?)))
             .collect();
+        let grace = Duration::from_millis(millis(self.config.orphan_grace));
         let mut scratch_safe = true;
         for (kind, inventory, sweep) in [
             ("container", "container inventory", "orphan container sweep"),
@@ -49,8 +50,7 @@ impl Runner {
                 let Some(job) = labels.get("wrq.job").and_then(serde_json::Value::as_str) else {
                     continue;
                 };
-                let at = now();
-                let grace = millis(self.config.orphan_grace);
+                let at = crate::clock::now_unix();
                 if !orphan(Some(&labels), &active, &ended, at, grace) {
                     if kind == "container" {
                         live_logs.insert(job.into());
@@ -65,7 +65,8 @@ impl Runner {
                 let current = self.sweep_attempt(job)?;
                 if current.as_ref().is_some_and(|a| {
                     (!retired.contains(job) && a.phase != Phase::Ended)
-                        || a.ended_ms.is_some_and(|end| at.saturating_sub(end) < grace)
+                        || a.ended_at()
+                            .is_some_and(|end| at.saturating_duration_since(end) < grace)
                 }) {
                     continue;
                 }
@@ -255,14 +256,7 @@ impl Runner {
                 )));
             }
         }
-        let attempt = self.attempt(id)?;
-        if attempt.id != id {
-            return Err(crate::Error::Invalid(format!(
-                "{}: mismatched attempt id",
-                directory.display()
-            )));
-        }
-        Ok(attempt)
+        self.attempt(id)
     }
 
     pub(super) fn sweep_active(

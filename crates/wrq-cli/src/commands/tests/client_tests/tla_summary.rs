@@ -16,12 +16,12 @@ fn explain_outcome_describes_tla_parse_error_exit_65() {
         "tree": "/tmp/wt",
         "phase": "Ended",
         "outcome": { "Failed": 65 },
-        "submitted_ms": 1000,
+        "submitted_at":"1970-01-01T00:00:01.000Z",
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0,
+        "lease_until":"1970-01-01T00:00:00.000Z",
         "tla": {
             "configuration": "Spec.cfg",
             "size": null,
@@ -63,13 +63,13 @@ State 2: <Step line 5, col 1 of module M>
         "tree": "/tmp/wt",
         "phase": "Ended",
         "outcome": "Unexpected",
-        "submitted_ms": 1000,
+        "submitted_at":"1970-01-01T00:00:01.000Z",
         "prior_running_ms": 500,
         "cpu_ids": [],
         "attempt": {
-            "host": "pve",
-            "started_ms": 1000,
-            "ended_ms": 2200,
+            "host": "host",
+            "started_at": "1970-01-01T00:00:01.000Z",
+            "ended_at": "1970-01-01T00:00:02.200Z",
             "memory_limit": 1024,
             "usage": {"cpu_millis": 0, "peak_cpu_millis": 0, "memory": 0, "peak_memory": 0},
             "steps": [],
@@ -78,7 +78,7 @@ State 2: <Step line 5, col 1 of module M>
         },
         "fault": null,
         "host": null,
-        "lease_until": 0,
+        "lease_until":"1970-01-01T00:00:00.000Z",
         "tla": {
             "configuration": "Spec.cfg",
             "size": null,
@@ -125,4 +125,36 @@ State 2: <Step line 5, col 1 of module M>
         let fallback = crate::client::build_tla_summary("j-none", None, code, "");
         assert_eq!(fallback.outcome, expected);
     }
+}
+
+#[test]
+fn tla_summary_preserves_missing_times_stored_facts_and_saturation() {
+    let mut job = job_with("Ended", &serde_json::Value::Null);
+    job.prior_running_ms = 9;
+    job.attempt = Some(serde_json::from_value(serde_json::json!({
+        "host":"host", "started_at":wrq_core::UnixMillis::from_millis(15).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0,
+        "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
+        "steps":[], "diagnostics":[]
+    })).unwrap());
+    let elapsed = |job: &wrq_manager::Job| {
+        crate::client::build_tla_summary("abc", Some(job), 0, "").running_ms
+    };
+    assert_eq!(elapsed(&job), 9);
+    job.attempt.as_mut().unwrap().ended_ms = Some(10);
+    assert_eq!(elapsed(&job), 9);
+
+    job.attempt.as_mut().unwrap().facts = Some(wrq_runner::ExecFacts {
+        output_truncated: false,
+        exit_status: Some(0),
+        signal: None,
+        elapsed_ms: 3,
+        cap_exhausted: false,
+        cap_reason: None,
+        pause_kind: None,
+        simulate_capped: false,
+        tla: Default::default(),
+    });
+    assert_eq!(elapsed(&job), 12);
+    job.prior_running_ms = u64::MAX - 2;
+    assert_eq!(elapsed(&job), u64::MAX);
 }

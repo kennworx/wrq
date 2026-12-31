@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use wrq_manager::{Handover, Startup};
+use wrq_runner::clock::std_instant as now;
 
 const TICK: Duration = Duration::from_millis(25);
 
@@ -47,12 +48,10 @@ impl Watch {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .map_or_else(wrq_manager::ready_interval, Duration::from_secs),
-            max: Duration::from_secs(
-                std::env::var("WRQ_READY_MAX_SECS")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(1800),
-            ),
+            max: std::env::var("WRQ_READY_MAX_SECS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .map_or(Duration::from_mins(30), Duration::from_secs),
             step: None,
             ready: false,
             ready_since: None,
@@ -71,7 +70,7 @@ impl Watch {
             .as_ref()
             .is_none_or(|last| last.step != step.step || step.count > last.count)
         {
-            self.progressed = Instant::now();
+            self.progressed = now();
             self.step = Some(step);
         }
     }
@@ -92,16 +91,18 @@ impl Watch {
             version: String::new(),
             step: step.into(),
             count: Some(count),
-            since_ms: 0,
+            since: wrq_core::UnixMillis::default(),
             image_recording: None,
         });
         Ok(())
     }
 
     fn expired(&self) -> Option<String> {
-        let reason = if self.started.elapsed() >= self.max {
+        let reason = if now().saturating_duration_since(self.started) >= self.max {
             format!("overall startup cap of {:?} reached", self.max)
-        } else if !self.stall.is_zero() && self.progressed.elapsed() >= self.stall {
+        } else if !self.stall.is_zero()
+            && now().saturating_duration_since(self.progressed) >= self.stall
+        {
             format!("no startup progress for {:?}", self.stall)
         } else {
             return None;
@@ -154,9 +155,9 @@ impl Watch {
         if self.step.is_some() {
             return;
         }
-        if self.probe.is_none() && Instant::now() >= self.retry {
+        if self.probe.is_none() && now() >= self.retry {
             self.probe = Probe::start(root, pid).ok();
-            self.retry = Instant::now() + Duration::from_millis(200);
+            self.retry = now() + Duration::from_millis(200);
         }
         if let Some(ready) = self.probe.as_mut().and_then(|probe| probe.poll(version)) {
             self.ready = ready;
@@ -193,7 +194,7 @@ pub(super) fn supervise(
         // Sample procfs first: an exec observed there must already have published its record.
         let path = fs::read_link(&exe_path).ok();
         if !isolated_startup && handovers.accept(root, token, child.id(), version) {
-            watch = Watch::new(Instant::now());
+            watch = Watch::new(now());
             watch.track_good = true;
             exe = None;
         }
@@ -231,18 +232,18 @@ pub(super) fn supervise(
                 return Ok((end, false));
             }
             if !was_ready && watch.ready {
-                rollback_retry = Some(Instant::now());
+                rollback_retry = Some(now());
             }
         }
-        if rollback_retry.is_some_and(|at| Instant::now() >= at) {
+        if rollback_retry.is_some_and(|at| now() >= at) {
             rollback_retry = wrq_manager::settle_manual_rollback(root, Some(version))
                 .err()
                 .map(|error| {
                     super::diagnostic(format!("wrq: cannot settle manual rollback yet: {error:#}"));
-                    Instant::now() + Duration::from_secs(1)
+                    now() + Duration::from_secs(1)
                 });
         }
-        watch.persist_readiness(root, version, Instant::now(), status.is_some(), stopping);
+        watch.persist_readiness(root, version, now(), status.is_some(), stopping);
         if let Some(status) = status {
             return Ok((
                 End::Exit(status, stopping || watch.ready),
@@ -374,7 +375,7 @@ struct Probe {
 
 impl Probe {
     fn start(root: &Path, pid: i32) -> anyhow::Result<Self> {
-        let started = Instant::now();
+        let started = now();
         let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
         socket.set_nonblocking(true)?;
         socket.connect(&socket2::SockAddr::unix(root.join("coordinator.sock"))?)?;
@@ -399,7 +400,9 @@ impl Probe {
 
     // Nonblocking and single-flight: partial replies cannot hold up supervision or extend a timer.
     fn poll(&mut self, version: &str) -> Option<bool> {
-        if self.started.elapsed() >= Duration::from_secs(5) || self.reply.len() >= 8192 {
+        if now().saturating_duration_since(self.started) >= Duration::from_secs(5)
+            || self.reply.len() >= 8192
+        {
             return Some(false);
         }
         let mut chunk = [0; 1024];

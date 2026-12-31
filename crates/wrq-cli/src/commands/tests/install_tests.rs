@@ -8,7 +8,7 @@ fn http_client_download_can_transfer_past_the_ordinary_call_deadline() {
 
     enable();
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
-    std::env::set_var("WRQ_URL", format!("http://{}", server.server_addr()));
+    let url = format!("http://{}", server.server_addr());
     let peer = thread::spawn(move || {
         for (path, body) in [
             ("/download/wrq.sha256", "test-sum"),
@@ -25,7 +25,7 @@ fn http_client_download_can_transfer_past_the_ordinary_call_deadline() {
                 .unwrap();
         }
     });
-    let fetched = super::over_http().unwrap();
+    let fetched = super::over_http(&url).unwrap();
     assert_eq!(fetched.sha256, "test-sum");
     assert_eq!(fetched.bytes, b"binary");
     peer.join().unwrap();

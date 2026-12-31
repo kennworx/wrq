@@ -54,22 +54,20 @@ export function JobMeta({
   className?: string;
 }) {
   const source = job.forgejo;
-  const kindLabel = job.kind !== "container" ? job.kind.toUpperCase() : null;
+  const kindLabel = job.kind.toUpperCase();
   return (
     <div className={`${className} flex flex-wrap items-center gap-1.5 whitespace-nowrap text-zinc-500 dark:text-zinc-400`}>
       {leadingMeta}
       {hideKindAndBranch ? (
         <>
-          {kindLabel && (
-            <span className="inline-flex items-center rounded-full border border-indigo-400/30 bg-indigo-400/15 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+          {job.kind === "container" ? (
+            <JobBadge name="container" label="Container job" tone="neutral" />
+          ) : (
+            <JobBadge name={job.kind} label={`${kindLabel} job${job.size ? ` · ${job.size}` : ""}`} tone="accent">
               {job.size ? `${kindLabel} · ${job.size}` : kindLabel}
-            </span>
+            </JobBadge>
           )}
-          {source && (
-            <span title="Forgejo CI job" className="inline-flex items-center rounded-full border border-emerald-400/30 bg-emerald-400/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-              CI
-            </span>
-          )}
+          {source && <JobBadge name="forge" label="Forge CI job" tone="forge">CI</JobBadge>}
         </>
       ) : (
         <>
@@ -77,10 +75,10 @@ export function JobMeta({
           {job.size ? <JobBadge name="size" label={job.size} tone="info" /> : job.kind !== "container" && <JobBadge name="unknownSize" label="size unknown" tone="neutral" />}
         </>
       )}
-      {job.priority !== DEFAULT_PRIORITY[job.kind] && <JobBadge name="priority" label={`priority ${job.priority}`} tone="warn" number={job.priority} />}
+      {job.priority !== DEFAULT_PRIORITY[job.kind] && <JobBadge name="priority" label={`priority ${job.priority}`} tone="warn">{job.priority}</JobBadge>}
       {split && <JobBadge name="split" label={split} tone="warn" />}
       {borrowed && <JobBadge name="lent" label={borrowed} tone="warn" />}
-      {!hideKindAndBranch && (source ? <JobBadge name="forgejo" label="Forgejo CI job" tone="neutral" /> : job.source.branch && <JobBadge name="branch" label={`branch ${job.source.branch}`} tone="neutral" />)}
+      {!hideKindAndBranch && (source ? <JobBadge name="forge" label="Forge CI job" tone="neutral" /> : job.source.branch && <JobBadge name="branch" label={`branch ${job.source.branch}`} tone="neutral" />)}
       {!copyInTitle && <CopyJobId key={job.id} id={job.id} />}
       {trailingMeta}
     </div>

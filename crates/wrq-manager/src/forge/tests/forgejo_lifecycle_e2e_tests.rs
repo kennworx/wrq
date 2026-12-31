@@ -438,6 +438,7 @@ fn real_forgejo_records_run_triggers() {
 }
 
 // Real Forgejo and two coordinator roots: allow up to 30 s for both starts and cleanup.
+// r[verify ci.forge-claim]
 #[test]
 fn real_forgejo_refuses_a_second_site_claim_of_the_exact_handle() {
     let forge = Forge::start();
@@ -660,6 +661,7 @@ fn real_forgejo_runner_restart() {
 }
 
 // Stop reaching the runner, but leave the real one-job alive during the contact grace.
+// r[verify ci.host-loss]
 #[test]
 fn real_forgejo_host_loss_does_not_settle_the_forge() {
     let forge = Forge::start();
@@ -687,11 +689,11 @@ fn real_forgejo_host_loss_does_not_settle_the_forge() {
     coordinator.state.jobs.get_mut(&id).unwrap().host = Some(forge.name.clone());
     coordinator.host_answered(&forge.name, 0);
     coordinator
-        .contact_tick(policy.silent_after_secs * 1000)
+        .contact_tick(policy.silent_after.as_secs() * 1000)
         .unwrap();
     assert_eq!(coordinator.state.jobs[&id].phase, Phase::Running);
     coordinator
-        .contact_tick((policy.silent_after_secs + policy.lost_grace_secs) * 1000)
+        .contact_tick((policy.silent_after + policy.lost_grace).as_secs() * 1000)
         .unwrap();
     assert!(coordinator.ended_host_lost(&id));
     assert!(
@@ -718,7 +720,7 @@ fn real_forgejo_host_loss_does_not_settle_the_forge() {
             attempt: late,
             ..Default::default()
         }),
-        (policy.silent_after_secs + policy.lost_grace_secs + 1) * 1000,
+        ((policy.silent_after + policy.lost_grace).as_secs() + 1) * 1000,
     )
     .unwrap();
     assert!(coordinator.ended_host_lost(&id));

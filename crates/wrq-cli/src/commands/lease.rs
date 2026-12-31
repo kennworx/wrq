@@ -124,14 +124,14 @@ impl LeaseGuard {
                         failures = 0;
                     }
                     Err(error) if error.is::<crate::transport::HttpFault>() => {
-                        let start = *lost.get_or_insert_with(std::time::Instant::now);
+                        let start = *lost.get_or_insert_with(wrq_runner::clock::instant);
                         failures = failures.saturating_add(1);
                         if start.elapsed() >= reconnect {
                             drop(
                                 send.send(
                                     crate::transport::ConnectionFault(crate::transport::exhausted(
                                         &error.to_string(),
-                                        reconnect.as_secs(),
+                                        reconnect,
                                         failures,
                                     ))
                                     .into(),

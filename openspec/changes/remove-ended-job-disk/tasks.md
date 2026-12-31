@@ -9,5 +9,5 @@
   `an_ended_model_checks_cleanup_drops_its_copied_engine_state_and_keeps_its_facts`,
   `maintenance_drops_the_engine_state_of_an_attempt_cleaned_before_it_existed`,
   `cleanup_keeps_a_container_jobs_declared_outputs_and_a_running_attempts_state`.
-- [x] Say what stays on the host in `docs/pve-operator.md`.
+- [x] Say what stays on the host in the operator guide.
 - [x] Validate the OpenSpec change and run project checks.

@@ -10,6 +10,7 @@ fn job(id: &str, priority: i32, started_ms: u64, measured_millis: u64) -> Overlo
     }
 }
 
+// r[verify sched.load-freeze]
 #[test]
 fn overload_freeze_orders_eligible_victims() {
     let limits = OverloadThresholds::default();
@@ -43,6 +44,20 @@ fn overload_freeze_orders_eligible_victims() {
 }
 
 #[test]
+fn overload_freeze_orders_full_range_timestamps_then_job_ids() {
+    let running = [
+        job("a-old", 1, 0, 2500),
+        job("z-new", 1, u64::MAX, 2500),
+        job("b-new", 1, u64::MAX, 2500),
+    ];
+    assert_eq!(
+        overload_action(&OverloadThresholds::default(), 4000, 4000, &running, &[]),
+        Some(OverloadAction::Freeze(JobId::new("b-new")))
+    );
+}
+
+// r[verify sched.load-freeze]
+#[test]
 fn overload_freeze_thaws_only_the_last_job_and_only_with_room_for_it() {
     let limits = OverloadThresholds::default();
     let frozen = [job("first", 1, 1, 500), job("last", 1, 2, 2000)];
@@ -64,6 +79,7 @@ fn overload_freeze_thaws_only_the_last_job_and_only_with_room_for_it() {
     assert_eq!(overload_action(&limits, 0, 0, &[], &frozen), None);
 }
 
+// r[verify sched.overload-thaw]
 #[test]
 fn overload_freeze_skips_a_reclaimed_job_that_cannot_thaw_alone() {
     let limits = OverloadThresholds::default();
@@ -80,6 +96,7 @@ fn overload_freeze_skips_a_reclaimed_job_that_cannot_thaw_alone() {
     );
 }
 
+// r[verify sched.overload-thaw]
 #[test]
 fn overload_freeze_releases_an_oversized_job_when_it_is_alone() {
     let limits = OverloadThresholds::default();
@@ -102,7 +119,7 @@ fn overload_freeze_thresholds_default_and_validate() {
     assert_eq!(
         config.overload_freeze,
         OverloadThresholds {
-            window_secs: 30,
+            window: std::time::Duration::from_secs(30),
             live_percent: 95,
             freeze_percent: 150,
             unfreeze_percent: 120
@@ -114,19 +131,19 @@ fn overload_freeze_thresholds_default_and_validate() {
         snapshot.try_into::<HostConfig>().unwrap().overload_freeze,
         OverloadThresholds::default()
     );
-    let limits = "[overload_freeze]\nwindow_secs=20\nlive_percent=90\nfreeze_percent=140\nunfreeze_percent=110\n";
+    let limits = "[overload_freeze]\nwindow='20s'\nlive_percent=90\nfreeze_percent=140\nunfreeze_percent=110\n";
     let config = HostConfig::parse(&format!("{base}{limits}")).unwrap();
     assert_eq!(
         config.overload_freeze,
         OverloadThresholds {
-            window_secs: 20,
+            window: std::time::Duration::from_secs(20),
             live_percent: 90,
             freeze_percent: 140,
             unfreeze_percent: 110
         }
     );
     for invalid in [
-        "window_secs=0",
+        "window='0s'",
         "live_percent=0",
         "live_percent=101",
         "unfreeze_percent=0",

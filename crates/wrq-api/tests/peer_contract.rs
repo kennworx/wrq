@@ -86,7 +86,7 @@ fn attempt() -> Value {
 }
 
 fn grant(sequence: u64) -> Value {
-    json!({"sequence": sequence, "expires_at_ms": 1_700_000_060_000_u64 + 15_000 * (sequence - 1)})
+    json!({"sequence": sequence, "expires_at": "2023-11-14T22:14:20.000Z"})
 }
 
 message!(

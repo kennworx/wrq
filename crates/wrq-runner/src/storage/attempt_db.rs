@@ -1,25 +1,27 @@
-//! Storage boundaries separating runner logic from database backends.
-//!
-//! - [`AttemptStore`]: relational attempt state (SQLite by default; PostgreSQL-ready).
-//! - [`AttemptLogStore`]: append-only attempt logs/traces (SQLite by default; ClickHouse-ready).
-//!
-//! [`SqliteAttemptDb`] implements both traits over `attempts.sqlite` using WAL mode and
-//! standard SQL types.
+//! Durable attempt facts and ordered log rows share a transaction in `attempts.sqlite`.
+//! Normal saves append new rows unless retention compacted the log. Explicit replacement
+//! rewrites the entire stream even when the sequence numbers have not changed.
 
 use crate::{
     logs::{LogLine, Stream},
-    model::{Attempt, Phase},
+    model::Attempt,
     runner::Result,
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{
+    config::DbConfig, params, Connection, OpenFlags, OptionalExtension, TransactionBehavior,
+};
 use std::{io, path::Path, sync::Mutex, time::Duration};
 
+#[path = "attempt_rows.rs"]
+mod rows;
+
 const FILE: &str = "attempts.sqlite";
+const SCHEMA_VERSION: i64 = 1;
 
 /// Summary metadata for one attempt's log stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttemptLogMeta {
-    /// Whether the attempt has reached [`Phase::Ended`].
+    /// Whether the attempt has reached [`crate::Phase::Ended`].
     pub ended: bool,
     /// Durable sequence counter (including omitted records).
     pub next_log_sequence: u64,
@@ -27,8 +29,12 @@ pub struct AttemptLogMeta {
     pub omitted: u64,
 }
 
-/// Relational storage boundary for attempt state (SQLite / PostgreSQL).
-pub trait AttemptStore: Send + Sync {
+/// Transactional storage for runner attempts and their retained logs.
+pub trait AttemptStore: AttemptLogStore {
+    /// Commit attempt facts, replay positions and incremental log changes atomically.
+    fn save_attempt_with_logs(&self, attempt: &Attempt, updated_ms: u64) -> Result<()>;
+    /// Read the attempt and its retained output from one snapshot, or `None` if absent.
+    fn load_attempt_with_logs(&self, id: &str) -> Result<Option<Attempt>>;
     /// Persist one attempt's state atomically (without embedding its log stream).
     fn save_attempt(&self, attempt: &Attempt, updated_ms: u64) -> Result<()>;
     /// Load one attempt's state (without its log stream), or `None` if absent.
@@ -43,7 +49,7 @@ pub trait AttemptStore: Send + Sync {
     fn delete_attempt(&self, id: &str) -> Result<()>;
 }
 
-/// Append-only storage boundary for attempt logs/traces (`SQLite` / `ClickHouse`).
+/// Direct access to retained attempt logs and their replay metadata.
 pub trait AttemptLogStore: Send + Sync {
     /// Persist incremental log lines (or replace on head/tail compaction) for `id`.
     fn save_logs(&self, id: &str, meta: AttemptLogMeta, lines: &[LogLine]) -> Result<()>;
@@ -66,14 +72,37 @@ impl SqliteAttemptDb {
     /// Open or create `attempts.sqlite` under `root`.
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join(FILE);
-        let db =
+        let mut db =
             Connection::open(&path).map_err(|error| db_error("open attempt db", &path, &error))?;
+        // Closing a rejected writable connection must not checkpoint a legacy WAL.
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .map_err(|error| db_error("configure attempt db", &path, &error))?;
         db.busy_timeout(Duration::from_secs(5))
             .map_err(|error| db_error("configure attempt db timeout", &path, &error))?;
+        if fresh_schema(&db, &path, true)? {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| db_error("begin attempt schema setup", &path, &error))?;
+            if fresh_schema(&tx, &path, true)? {
+                create_schema(&tx)
+                    .map_err(|error| db_error("init attempt db schema", &path, &error))?;
+            }
+            tx.commit()
+                .map_err(|error| db_error("commit attempt db schema", &path, &error))?;
+        }
         db.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             CREATE TABLE IF NOT EXISTS attempts (
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+        )
+        .map_err(|error| db_error("configure attempt db", &path, &error))?;
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
+            .map_err(|error| db_error("configure attempt db", &path, &error))?;
+        Ok(Self(Mutex::new(db)))
+    }
+}
+
+fn create_schema(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE attempts (
                  id TEXT PRIMARY KEY,
                  phase TEXT NOT NULL,
                  cleaned INTEGER NOT NULL,
@@ -81,10 +110,9 @@ impl SqliteAttemptDb {
                  omitted BIGINT NOT NULL,
                  log_count BIGINT NOT NULL DEFAULT 0,
                  last_sequence BIGINT NOT NULL DEFAULT 0,
-                 updated_ms BIGINT NOT NULL,
-                 record TEXT NOT NULL DEFAULT ''
+                 updated_ms BIGINT NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS attempt_logs (
+             CREATE TABLE attempt_logs (
                  attempt_id TEXT NOT NULL,
                  idx BIGINT NOT NULL,
                  sequence BIGINT NOT NULL,
@@ -95,84 +123,131 @@ impl SqliteAttemptDb {
                  text TEXT NOT NULL,
                  PRIMARY KEY (attempt_id, idx)
              );
-             CREATE INDEX IF NOT EXISTS attempt_logs_seq
-                 ON attempt_logs (attempt_id, sequence, idx);",
-        )
-        .map_err(|error| db_error("init attempt db schema", &path, &error))?;
-        ensure_record_column(&db, &path)?;
-        Ok(Self(Mutex::new(db)))
-    }
+             CREATE INDEX attempt_logs_seq ON attempt_logs (attempt_id, sequence, idx);",
+    )?;
+    rows::create(db)?;
+    db.pragma_update(None, "user_version", SCHEMA_VERSION)
 }
 
-fn ensure_record_column(db: &Connection, path: &Path) -> Result<()> {
-    let has_record: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attempts') WHERE name = 'record')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| db_error("inspect attempts schema", path, &error))?;
-    if !has_record {
-        db.execute(
-            "ALTER TABLE attempts ADD COLUMN record TEXT NOT NULL DEFAULT ''",
-            [],
-        )
-        .map_err(|error| db_error("migrate attempts record column", path, &error))?;
+/// Reject an incompatible existing database before runner startup mutates other stores.
+pub(crate) fn check_existing_schema(root: &Path) -> Result<()> {
+    let path = root.join(FILE);
+    if !path.try_exists()? {
+        return Ok(());
     }
+    let db = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| db_error("open attempt db readonly", &path, &error))?;
+    db.busy_timeout(Duration::from_secs(5))
+        .map_err(|error| db_error("configure attempt db timeout", &path, &error))?;
+    fresh_schema(&db, &path, true)?;
     Ok(())
 }
 
-impl AttemptStore for SqliteAttemptDb {
-    fn save_attempt(&self, attempt: &Attempt, updated_ms: u64) -> Result<()> {
-        let mut compact = attempt.clone();
-        compact.log.clear();
-        let record = serde_json::to_string(&compact)?;
-        let db = self
+fn fresh_schema(db: &Connection, path: &Path, allow_empty: bool) -> io::Result<bool> {
+    let (version, has_schema): (i64, bool) = db
+        .query_row(
+            "SELECT user_version, EXISTS(SELECT 1 FROM sqlite_schema)
+         FROM pragma_user_version",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| {
+            io::Error::other(format!(
+                "inspect attempt db schema {}: {error}",
+                path.display()
+            ))
+        })?;
+    match (version, has_schema) {
+        (SCHEMA_VERSION, true) => Ok(false),
+        (0, false) if allow_empty => Ok(true),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!(
+            "unsupported attempt database schema (version {version}) at {}; use a fresh attempt database",
+            path.display()
+        ))),
+    }
+}
+
+/// Encode durable attempt facts as numeric JSON, excluding logs kept in separate storage.
+pub fn encode_attempt_record(attempt: &Attempt) -> serde_json::Result<String> {
+    #[derive(serde::Serialize)]
+    struct Record<'a>(
+        #[serde(serialize_with = "crate::model::AttemptRecord::serialize")] &'a Attempt,
+    );
+
+    serde_json::to_string(&Record(attempt))
+}
+
+pub(crate) fn decode_attempt_record(record: &[u8]) -> serde_json::Result<Attempt> {
+    #[derive(serde::Deserialize)]
+    struct Record(#[serde(deserialize_with = "crate::model::AttemptRecord::deserialize")] Attempt);
+
+    serde_json::from_slice::<Record>(record).map(|record| record.0)
+}
+
+#[derive(Clone, Copy)]
+enum LogWrite<'a> {
+    Incremental(&'a [LogLine]),
+    Replace(&'a [LogLine]),
+}
+
+impl SqliteAttemptDb {
+    fn save(&self, attempt: &Attempt, updated_ms: u64, logs: Option<LogWrite<'_>>) -> Result<()> {
+        let mut db = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.execute(
-            "INSERT INTO attempts
-             (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET
-                 phase = excluded.phase,
-                 cleaned = excluded.cleaned,
-                 next_log_sequence = excluded.next_log_sequence,
-                 omitted = excluded.omitted,
-                 updated_ms = excluded.updated_ms,
-                 record = excluded.record",
-            params![
-                &attempt.id,
-                phase_name(attempt.phase),
-                i64::from(attempt.cleaned),
-                i64::try_from(attempt.next_log_sequence).unwrap_or(i64::MAX),
-                i64::try_from(attempt.omitted).unwrap_or(i64::MAX),
-                i64::try_from(updated_ms).unwrap_or(i64::MAX),
-                record,
-            ],
-        )
-        .map_err(|error| io::Error::other(format!("upsert attempt record: {error}")))?;
+        let tx = db.transaction()?;
+        write_attempt(&tx, attempt, updated_ms)?;
+        if let Some(logs) = logs {
+            let meta = AttemptLogMeta {
+                ended: attempt.phase == crate::Phase::Ended,
+                next_log_sequence: attempt.next_log_sequence,
+                omitted: attempt.omitted,
+            };
+            write_logs(&tx, &attempt.id, meta, logs)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
-    fn load_attempt(&self, id: &str) -> Result<Option<Attempt>> {
+    fn load(&self, id: &str, include_logs: bool) -> Result<Option<Attempt>> {
         let db = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let record: Option<String> = db
-            .query_row("SELECT record FROM attempts WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(|error| io::Error::other(format!("load attempt record: {error}")))?;
-        let Some(record) = record.filter(|r| !r.is_empty()) else {
+        let tx = db.unchecked_transaction()?;
+        let Some(mut attempt) = rows::read(&tx, id, false)? else {
             return Ok(None);
         };
-        let mut attempt: Attempt = serde_json::from_str(&record)?;
-        attempt.usage.running_container_ids = None;
+        if include_logs {
+            attempt.log = read_logs_from(&tx, id, None)?;
+        }
         Ok(Some(attempt))
+    }
+}
+
+impl AttemptStore for SqliteAttemptDb {
+    fn save_attempt_with_logs(&self, attempt: &Attempt, updated_ms: u64) -> Result<()> {
+        self.save(
+            attempt,
+            updated_ms,
+            Some(LogWrite::Incremental(&attempt.log)),
+        )
+    }
+
+    fn load_attempt_with_logs(&self, id: &str) -> Result<Option<Attempt>> {
+        self.load(id, true)
+    }
+
+    fn save_attempt(&self, attempt: &Attempt, updated_ms: u64) -> Result<()> {
+        self.save(attempt, updated_ms, None)
+    }
+
+    fn load_attempt(&self, id: &str) -> Result<Option<Attempt>> {
+        self.load(id, false)
     }
 
     fn attempt_exists(&self, id: &str) -> Result<bool> {
@@ -239,80 +314,7 @@ impl AttemptLogStore for SqliteAttemptDb {
         let tx = db
             .transaction()
             .map_err(|error| io::Error::other(format!("begin attempt log tx: {error}")))?;
-        let existing: Option<(i64, i64, i64)> = tx
-            .query_row(
-                "SELECT omitted, log_count, last_sequence FROM attempts WHERE id = ?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(|error| io::Error::other(format!("read attempt log meta: {error}")))?;
-        let current_len = i64::try_from(lines.len()).unwrap_or(i64::MAX);
-        let current_last = lines.last().map_or(0, |line| line.sequence);
-        let current_omitted = i64::try_from(meta.omitted).unwrap_or(i64::MAX);
-        let has_unsequenced = lines.iter().any(|line| line.sequence == 0);
-        let prev_len = existing.map_or(0, |(_, len, _)| usize::try_from(len).unwrap_or(0));
-        let needs_replace = has_unsequenced
-            || match existing {
-                Some((prev_omitted, prev_len_i64, prev_last)) => {
-                    prev_omitted != current_omitted
-                        || current_len < prev_len_i64
-                        || (current_len == prev_len_i64
-                            && i64::try_from(current_last).unwrap_or(i64::MAX) != prev_last)
-                }
-                None => false,
-            };
-        let start_idx = if needs_replace {
-            tx.execute("DELETE FROM attempt_logs WHERE attempt_id = ?1", [id])
-                .map_err(|error| {
-                    io::Error::other(format!("clear compacted attempt logs: {error}"))
-                })?;
-            0
-        } else {
-            prev_len
-        };
-        {
-            let mut insert = tx
-                .prepare_cached(
-                    "INSERT OR REPLACE INTO attempt_logs
-                     (attempt_id, idx, sequence, newline, timestamp_ms, service, stream, text)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                )
-                .map_err(|error| io::Error::other(format!("prepare log insert: {error}")))?;
-            for (idx, line) in lines.iter().enumerate().skip(start_idx) {
-                insert
-                    .execute(params![
-                        id,
-                        i64::try_from(idx).unwrap_or(i64::MAX),
-                        i64::try_from(line.sequence).unwrap_or(i64::MAX),
-                        i64::from(line.newline),
-                        i64::try_from(line.timestamp_ms).unwrap_or(i64::MAX),
-                        &line.service,
-                        stream_code(line.stream),
-                        &line.text,
-                    ])
-                    .map_err(|error| io::Error::other(format!("insert attempt log: {error}")))?;
-            }
-        }
-        tx.execute(
-            "INSERT INTO attempts
-             (id, phase, cleaned, next_log_sequence, omitted, log_count, last_sequence, updated_ms)
-             VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, 0)
-             ON CONFLICT(id) DO UPDATE SET
-                 next_log_sequence = excluded.next_log_sequence,
-                 omitted = excluded.omitted,
-                 log_count = excluded.log_count,
-                 last_sequence = excluded.last_sequence",
-            params![
-                id,
-                if meta.ended { "Ended" } else { "Running" },
-                i64::try_from(meta.next_log_sequence).unwrap_or(i64::MAX),
-                current_omitted,
-                current_len,
-                i64::try_from(current_last).unwrap_or(i64::MAX),
-            ],
-        )
-        .map_err(|error| io::Error::other(format!("update attempt log counters: {error}")))?;
+        write_logs(&tx, id, meta, LogWrite::Incremental(lines))?;
         tx.commit()
             .map_err(|error| io::Error::other(format!("commit attempt log tx: {error}")))?;
         Ok(())
@@ -323,7 +325,11 @@ impl AttemptLogStore for SqliteAttemptDb {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        read_logs_from(&db, id, None)
+        let tx = db.unchecked_transaction()?;
+        if read_meta_from(&tx, id)?.is_none() {
+            return Ok(None);
+        }
+        read_logs_from(&tx, id, None).map(Some)
     }
 
     fn read_logs_after(
@@ -335,10 +341,11 @@ impl AttemptLogStore for SqliteAttemptDb {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(meta) = read_meta_from(&db, id)? else {
+        let tx = db.unchecked_transaction()?;
+        let Some(meta) = read_meta_from(&tx, id)? else {
             return Ok(None);
         };
-        let lines = read_logs_from(&db, id, Some(after))?.unwrap_or_default();
+        let lines = read_logs_from(&tx, id, Some(after))?;
         Ok(Some((meta, lines)))
     }
 
@@ -372,89 +379,87 @@ pub fn save_attempt_with_logs_to_db(
             .map_or(0, |d| d.as_millis()),
     )
     .unwrap_or(u64::MAX);
-    db.replace_attempt_with_logs(attempt, updated_ms, lines)
+    db.save(attempt, updated_ms, Some(LogWrite::Replace(lines)))
 }
 
-impl SqliteAttemptDb {
-    fn replace_attempt_with_logs(
-        &self,
-        attempt: &Attempt,
-        updated_ms: u64,
-        lines: &[LogLine],
-    ) -> Result<()> {
-        let mut compact = attempt.clone();
-        compact.log.clear();
-        let record = serde_json::to_string(&compact)?;
-        let log_count = i64::try_from(lines.len()).unwrap_or(i64::MAX);
-        let last_sequence =
-            i64::try_from(lines.last().map_or(0, |line| line.sequence)).unwrap_or(i64::MAX);
-        let mut db = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tx = db
-            .transaction()
-            .map_err(|error| io::Error::other(format!("begin replace attempt tx: {error}")))?;
-        tx.execute(
-            "INSERT INTO attempts
-             (id, phase, cleaned, next_log_sequence, omitted, updated_ms, log_count, last_sequence, record)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(id) DO UPDATE SET
-                 phase = excluded.phase,
-                 cleaned = excluded.cleaned,
-                 next_log_sequence = excluded.next_log_sequence,
-                 omitted = excluded.omitted,
-                 updated_ms = excluded.updated_ms,
-                 log_count = excluded.log_count,
-                 last_sequence = excluded.last_sequence,
-                 record = excluded.record",
-            params![
-                &attempt.id,
-                phase_name(attempt.phase),
-                i64::from(attempt.cleaned),
-                i64::try_from(attempt.next_log_sequence).unwrap_or(i64::MAX),
-                i64::try_from(attempt.omitted).unwrap_or(i64::MAX),
-                i64::try_from(updated_ms).unwrap_or(i64::MAX),
-                log_count,
-                last_sequence,
-                record,
-            ],
+// A changed omission count invalidates the stored prefix even when the retained log grew.
+fn append_at(db: &Connection, id: &str, omitted: i64, lines: &[LogLine]) -> Result<Option<usize>> {
+    let previous: Option<(i64, i64, i64)> = db
+        .query_row(
+            "SELECT omitted, log_count, last_sequence FROM attempts WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .map_err(|error| io::Error::other(format!("replace attempt record: {error}")))?;
-        tx.execute(
-            "DELETE FROM attempt_logs WHERE attempt_id = ?1",
-            [&attempt.id],
-        )
-        .map_err(|error| io::Error::other(format!("clear replaced attempt logs: {error}")))?;
-        {
-            let mut insert = tx
-                .prepare_cached(
-                    "INSERT INTO attempt_logs
-                     (attempt_id, idx, sequence, newline, timestamp_ms, service, stream, text)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                )
-                .map_err(|error| {
-                    io::Error::other(format!("prepare replaced log insert: {error}"))
-                })?;
-            for (idx, line) in lines.iter().enumerate() {
-                insert
-                    .execute(params![
-                        &attempt.id,
-                        i64::try_from(idx).unwrap_or(i64::MAX),
-                        i64::try_from(line.sequence).unwrap_or(i64::MAX),
-                        i64::from(line.newline),
-                        i64::try_from(line.timestamp_ms).unwrap_or(i64::MAX),
-                        &line.service,
-                        stream_code(line.stream),
-                        &line.text,
-                    ])
-                    .map_err(|error| io::Error::other(format!("insert replaced log: {error}")))?;
-            }
-        }
-        tx.commit()
-            .map_err(|error| io::Error::other(format!("commit replace attempt tx: {error}")))?;
-        Ok(())
+        .optional()
+        .map_err(|error| ro_io("read attempt log meta", error))?;
+    let Some((old_omitted, count, last)) = previous else {
+        return Ok(Some(0));
+    };
+    let count = usize::try_from(count)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if old_omitted != omitted || count > lines.len() || lines.iter().any(|line| line.sequence == 0)
+    {
+        return Ok(None);
     }
+    let tail = lines[..count].last().map_or(0, |line| line.sequence);
+    Ok((i64::try_from(tail).unwrap_or(i64::MAX) == last).then_some(count))
+}
+
+fn write_logs(db: &Connection, id: &str, meta: AttemptLogMeta, logs: LogWrite<'_>) -> Result<()> {
+    let omitted = i64::try_from(meta.omitted).unwrap_or(i64::MAX);
+    let (lines, start) = match logs {
+        LogWrite::Incremental(lines) => (lines, append_at(db, id, omitted, lines)?),
+        LogWrite::Replace(lines) => (lines, None),
+    };
+    if start.is_none() {
+        db.execute("DELETE FROM attempt_logs WHERE attempt_id = ?1", [id])
+            .map_err(|error| ro_io("clear attempt logs", error))?;
+    }
+    let start = start.unwrap_or(0);
+    if start < lines.len() {
+        let mut insert = db
+            .prepare_cached(
+                "INSERT INTO attempt_logs
+                 (attempt_id, idx, sequence, newline, timestamp_ms, service, stream, text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )
+            .map_err(|error| ro_io("prepare log insert", error))?;
+        for (idx, line) in lines.iter().enumerate().skip(start) {
+            insert
+                .execute(params![
+                    id,
+                    i64::try_from(idx).unwrap_or(i64::MAX),
+                    i64::try_from(line.sequence).unwrap_or(i64::MAX),
+                    i64::from(line.newline),
+                    i64::try_from(line.timestamp_ms).unwrap_or(i64::MAX),
+                    &line.service,
+                    stream_code(line.stream),
+                    &line.text,
+                ])
+                .map_err(|error| ro_io("insert attempt log", error))?;
+        }
+    }
+    let last = lines.last().map_or(0, |line| line.sequence);
+    db.execute(
+        "INSERT INTO attempts
+         (id, phase, cleaned, next_log_sequence, omitted, log_count, last_sequence, updated_ms)
+         VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, 0)
+         ON CONFLICT(id) DO UPDATE SET
+             next_log_sequence = excluded.next_log_sequence,
+             omitted = excluded.omitted,
+             log_count = excluded.log_count,
+             last_sequence = excluded.last_sequence",
+        params![
+            id,
+            if meta.ended { "Ended" } else { "Running" },
+            i64::try_from(meta.next_log_sequence).unwrap_or(i64::MAX),
+            omitted,
+            i64::try_from(lines.len()).unwrap_or(i64::MAX),
+            i64::try_from(last).unwrap_or(i64::MAX),
+        ],
+    )
+    .map_err(|error| ro_io("update attempt log counters", error))?;
+    Ok(())
 }
 
 /// Remove an attempt and its log records from `attempts.sqlite` under `attempts_root`, if present.
@@ -481,15 +486,9 @@ pub fn read_attempt_readonly(attempts_root: &Path, id: &str) -> Result<Option<At
     .map_err(|error| db_error("open attempt db readonly", &path, &error))?;
     db.busy_timeout(Duration::from_millis(500))
         .map_err(|error| db_error("configure readonly attempt db timeout", &path, &error))?;
-    let record: Option<String> = db
-        .query_row("SELECT record FROM attempts WHERE id = ?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map_err(|error| db_error("read attempt readonly", &path, &error))?;
-    record
-        .map(|json| serde_json::from_str(&json).map_err(Into::into))
-        .transpose()
+    fresh_schema(&db, &path, false)?;
+    let tx = db.unchecked_transaction()?;
+    rows::read(&tx, id, true).map_err(|error| db_error("read attempt readonly", &path, &error))
 }
 
 /// Read-only existence + version stamp check for `id` in `attempts.sqlite`, surfacing DB errors.
@@ -505,6 +504,7 @@ pub fn try_attempt_version_readonly(attempts_root: &Path, id: &str) -> Result<Op
     .map_err(|error| db_error("open attempt db readonly", &path, &error))?;
     db.busy_timeout(Duration::from_millis(500))
         .map_err(|error| db_error("configure readonly attempt db timeout", &path, &error))?;
+    fresh_schema(&db, &path, false)?;
     let row: Option<(i64, i64)> = db
         .query_row(
             "SELECT updated_ms, log_count FROM attempts WHERE id = ?1",
@@ -555,12 +555,16 @@ where
     .map_err(|e| ro_io("open attempt db readonly", e).into())?;
     db.busy_timeout(Duration::from_millis(500))
         .map_err(|e| ro_io("set readonly attempt db timeout", e).into())?;
+    fresh_schema(&db, &path, false)?;
+    let tx = db
+        .unchecked_transaction()
+        .map_err(|error| ro_io("begin readonly log scan", error))?;
     let meta =
-        read_meta_from(&db, id).map_err(|error| E::from(io::Error::other(error.to_string())))?;
+        read_meta_from(&tx, id).map_err(|error| E::from(io::Error::other(error.to_string())))?;
     let Some(meta) = meta else {
         return Ok(None);
     };
-    let mut stmt = db
+    let mut stmt = tx
         .prepare(
             "SELECT sequence, newline, timestamp_ms, service, stream, text
              FROM attempt_logs WHERE attempt_id = ?1 ORDER BY idx",
@@ -596,16 +600,7 @@ fn read_meta_from(db: &Connection, id: &str) -> Result<Option<AttemptLogMeta>> {
     }))
 }
 
-fn read_logs_from(db: &Connection, id: &str, after: Option<u64>) -> Result<Option<Vec<LogLine>>> {
-    let exists: Option<i64> = db
-        .query_row("SELECT 1 FROM attempts WHERE id = ?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map_err(|error| io::Error::other(format!("check attempt exists: {error}")))?;
-    if exists.is_none() {
-        return Ok(None);
-    }
+fn read_logs_from(db: &Connection, id: &str, after: Option<u64>) -> Result<Vec<LogLine>> {
     let mut lines = Vec::new();
     if let Some(after) = after {
         let mut stmt = db
@@ -637,7 +632,7 @@ fn read_logs_from(db: &Connection, id: &str, after: Option<u64>) -> Result<Optio
             lines.push(row.map_err(|error| io::Error::other(format!("decode log: {error}")))?);
         }
     }
-    Ok(Some(lines))
+    Ok(lines)
 }
 
 fn row_to_log_line(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogLine> {
@@ -667,14 +662,25 @@ fn decode_stream(code: i64) -> Stream {
     }
 }
 
-fn phase_name(phase: Phase) -> &'static str {
-    match phase {
-        Phase::Queued => "Queued",
-        Phase::Running => "Running",
-        Phase::Paused => "Paused",
-        Phase::Stopping => "Stopping",
-        Phase::Ended => "Ended",
-    }
+fn write_attempt(db: &Connection, attempt: &Attempt, updated_ms: u64) -> Result<()> {
+    // Only write_logs advances an existing stream's counters, after comparing the old prefix.
+    db.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET phase = excluded.phase, cleaned = excluded.cleaned,
+             updated_ms = excluded.updated_ms",
+        params![
+            &attempt.id,
+            rows::phase_name(attempt.phase),
+            i64::from(attempt.cleaned),
+            i64::try_from(attempt.next_log_sequence).unwrap_or(i64::MAX),
+            i64::try_from(attempt.omitted).unwrap_or(i64::MAX),
+            i64::try_from(updated_ms).unwrap_or(i64::MAX),
+        ],
+    )
+    .map_err(|error| ro_io("upsert attempt metadata", error))?;
+    rows::write(db, attempt).map_err(|error| ro_io("write attempt facts", error))?;
+    Ok(())
 }
 
 fn db_error(action: &str, path: &Path, error: &rusqlite::Error) -> crate::runner::Error {

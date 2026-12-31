@@ -41,6 +41,7 @@ fn numbers() -> WaitingNumbers {
     }
 }
 
+// r[verify sched.pool-wait]
 #[test]
 fn two_pool_wait_keeps_both_blockers_when_tests_pool_is_settling() {
     let mut n = numbers();
@@ -51,6 +52,7 @@ fn two_pool_wait_keeps_both_blockers_when_tests_pool_is_settling() {
     assert!(waiting_sentence(&n).ends_with(both));
 }
 
+// r[verify sched.pool-wait]
 #[test]
 fn room_provenance_follows_the_reason_selected_for_display() {
     let mut n = numbers();
@@ -69,7 +71,7 @@ fn room_provenance_follows_the_reason_selected_for_display() {
     assert!(waiting_sentence(&n).ends_with(accounting));
 
     n.hold = Some(QueueHold {
-        since_ms: 0,
+        since: crate::UnixMillis::from_millis(0),
         reason: format!("quoting {accounting}"),
     });
     assert!(!n.sentence_has_room());
@@ -146,6 +148,15 @@ fn typical_wait_holder_duration_uses_recent_twenty_or_cap() {
 }
 
 #[test]
+fn typical_wait_holder_duration_rounds_down_without_overflow_at_max_seconds() {
+    let samples = [1, u64::MAX, u64::MAX, u64::MAX - 1];
+    assert_eq!(
+        crate::typical_wait_holder_duration(&samples, None),
+        Ok(u64::MAX - 1)
+    );
+}
+
+#[test]
 fn waiting_numbers_tla_sentence() {
     let mut n = numbers();
     n.cpu_side = crate::Side::Tla;
@@ -178,7 +189,7 @@ fn waiting_numbers_both_sentence() {
 fn waiting_numbers_held_sentence() {
     let mut n = numbers();
     n.hold = Some(QueueHold {
-        since_ms: 75_104_000,
+        since: crate::UnixMillis::from_millis(75_104_000),
         reason: "deploy".into(),
     });
     assert_eq!(waiting_sentence(&n), "queue held since 20:51:44 (deploy)");

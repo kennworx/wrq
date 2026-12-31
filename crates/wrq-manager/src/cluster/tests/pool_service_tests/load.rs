@@ -1,3 +1,5 @@
+use wrq_core::UnixMillis;
+
 struct LoadRunner {
     host: &'static str,
     load: [f64; 2],
@@ -37,7 +39,13 @@ fn read_fake_loads(
         })
         .collect();
     let mut tasks = crate::pool_service::Tasks::new();
-    crate::pool_service::refresh_cpu_load(coordinator, &remotes, &mut tasks, &mut 0, now);
+    crate::pool_service::refresh_cpu_load(
+        coordinator,
+        &remotes,
+        &mut tasks,
+        &mut UnixMillis::default(),
+        UnixMillis::from_millis(now),
+    );
     assert_eq!(tasks.len(), 2);
     for (id, task) in tasks {
         crate::pool_service::settle_task(coordinator, &id, task.join().unwrap(), now).unwrap();
@@ -182,7 +190,7 @@ fn remote_pool_load_refreshes_while_inventory_is_delayed() {
     let mut tasks = crate::pool_service::Tasks::new();
     crate::pool_service::refresh(&mut coordinator, &remotes, &mut tasks).unwrap();
     let started = crate::service::now();
-    let mut last_load_poll = 0;
+    let mut last_load_poll = UnixMillis::default();
     let capture = |coordinator: &crate::Manager<crate::SqliteStore>, at| {
         crate::allocation_snapshot::capture(&coordinator.state, "0", at)[0]
             .host
@@ -201,7 +209,7 @@ fn remote_pool_load_refreshes_while_inventory_is_delayed() {
             &remotes,
             &mut tasks,
             &mut last_load_poll,
-            at,
+            UnixMillis::from_millis(at),
         );
         let sample = tasks
             .remove("%load:0")
@@ -210,6 +218,16 @@ fn remote_pool_load_refreshes_while_inventory_is_delayed() {
             .unwrap();
         crate::pool_service::settle_task(&mut coordinator, "%load:0", sample, at).unwrap();
         assert!(!tasks["@0"].is_finished());
+        for before_due in [at - 1, at + 999] {
+            crate::pool_service::refresh_cpu_load(
+                &coordinator,
+                &remotes,
+                &mut tasks,
+                &mut last_load_poll,
+                UnixMillis::from_millis(before_due),
+            );
+            assert!(!tasks.contains_key("%load:0"));
+        }
     }
     let across_gap = started + 5_500;
     assert_eq!(capture(&coordinator, across_gap), want);

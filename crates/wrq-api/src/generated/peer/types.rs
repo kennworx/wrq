@@ -76,14 +76,14 @@ impl Accepted {
 pub struct Grant {
     #[serde(rename = "sequence")]
     pub sequence: u64,
-    /// Origin-issued expiry as UTC Unix milliseconds, not time since delivery.
-    #[serde(rename = "expires_at_ms")]
-    pub expires_at_ms: u64,
+    /// Origin-issued expiry as UTC text at millisecond precision, not time since delivery.
+    #[serde(rename = "expires_at")]
+    pub expires_at: String,
 }
 
 impl Grant {
-    pub const EXPIRES_AT_MS_DESCRIPTION: &'static str =
-        r#"Origin-issued expiry as UTC Unix milliseconds, not time since delivery."#;
+    pub const EXPIRES_AT_DESCRIPTION: &'static str =
+        r#"Origin-issued expiry as UTC text at millisecond precision, not time since delivery."#;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

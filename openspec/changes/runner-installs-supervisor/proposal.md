@@ -1,7 +1,7 @@
 ## Why
 
-On pve, running Quint jobs showed no states, rate, estimate or level rows
-([#282](https://git.pve.local/sergey/wrq/issues/282)). An engine job runs `wrq exec` from the
+On the job host, running Quint jobs showed no states, rate, estimate or level rows
+([#282](https://github.com/martynovs/wrq/issues/282)). An engine job runs `wrq exec` from the
 `wrq` binary baked into its engine image, and `wrq-quint:9` was built before the fact spool
 existed, so it never wrote `state/series.facts.jsonl`. The runner image had the current code, but
 the job containers did not run it. The Docker tests hid this: they copied the freshly built `wrq`

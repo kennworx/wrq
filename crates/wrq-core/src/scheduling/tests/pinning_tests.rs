@@ -6,6 +6,7 @@ fn a_run_long_enough_is_taken_from_its_start() {
     assert_eq!(pick_cpus(&[0, 1, 2, 3, 4, 5], 4), [0, 1, 2, 3]);
 }
 
+// r[verify sched.pinning]
 #[test]
 fn the_shortest_run_that_fits_is_preferred_so_longer_ones_stay_whole() {
     // Runs: 0-5 (6 long), 8-11 (4 long). A job of 4 takes the 4-long run.
@@ -55,6 +56,7 @@ fn a_dedicated_pick_takes_a_run_that_holds_the_job_as_pick_cpus_does() {
     assert_eq!(pick_dedicated(&[0, 1, 4, 5], 2), [0, 1]);
 }
 
+// r[verify sched.pinning]
 #[test]
 fn the_remainder_after_the_largest_runs_goes_to_the_run_that_fits_it_best() {
     // Runs: 0-2, 5-6, 9. Four ids: the 3-run, then the lone id 9 rather than half of 5-6.

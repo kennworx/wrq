@@ -1,3 +1,4 @@
+// r[verify ci.forge-conclusion]
 #[test]
 fn forgejo_task_conclusion_selects_the_id_and_bounds_unreadable_results() {
     use wrq_runner::Outcome;
@@ -79,6 +80,8 @@ fn forgejo_missing_conclusion_keeps_runner_interruption_reason() {
             && reason.contains("Forgejo configuration is unavailable")));
 }
 
+// r[verify ci.restart-adoption]
+// r[verify ci.reservation-release]
 #[test]
 fn forgejo_switch_adopts_the_started_one_job_despite_a_stale_waiting_list() {
     one_job_across_switch(
@@ -87,6 +90,7 @@ fn forgejo_switch_adopts_the_started_one_job_despite_a_stale_waiting_list() {
     );
 }
 
+// r[verify ci.no-task]
 #[test]
 fn forgejo_info_only_no_task_ends_locally_without_contacting_the_run() {
     one_job_across_switch(
@@ -148,7 +152,7 @@ fn one_job_across_switch(command: &str, expected: &wrq_runner::Outcome) {
         let mut old = open(dir.path(), config.clone());
         poll(&mut old);
         let mut tasks = BTreeMap::new();
-        tick(&mut old, &runner, &mut tasks, &mut 0, true, 0).unwrap();
+        tick(&mut old, &runner, &mut tasks, &mut None, true, Duration::ZERO).unwrap();
         // Switch after the admitted one-job starts, before its start reply reaches the ledger.
         assert_eq!(
             crate::service::join(tasks.remove(&id).unwrap())
@@ -210,7 +214,7 @@ fn one_job_across_switch(command: &str, expected: &wrq_runner::Outcome) {
         assert_eq!(adopted.phase, Phase::Running);
         assert_eq!(adopted.forgejo_task(), Some((7, "owner/repo")));
         assert_eq!(runner.resources(&id).unwrap(), [container.as_str()]);
-        tick(&mut new, &runner, &mut tasks, &mut 0, true, 0).unwrap();
+        tick(&mut new, &runner, &mut tasks, &mut None, true, Duration::ZERO).unwrap();
         assert_eq!(
             docker
                 .docker(&["exec", &container, "touch", "/data/release"])
@@ -219,7 +223,7 @@ fn one_job_across_switch(command: &str, expected: &wrq_runner::Outcome) {
         );
     }
     while new.state.jobs[&id].phase != Phase::Ended {
-        tick(&mut new, &runner, &mut tasks, &mut 0, true, 0).unwrap();
+        tick(&mut new, &runner, &mut tasks, &mut None, true, Duration::ZERO).unwrap();
         assert!(Instant::now() < limit);
         wrq_runner::clock::sleep_blocking(Duration::from_millis(5));
     }
@@ -252,6 +256,8 @@ fn one_job_across_switch(command: &str, expected: &wrq_runner::Outcome) {
     assert_eq!(docker.docker(&["image", "rm", "runner:1"]).code, 0);
 }
 
+// r[verify ci.reservation-release]
+// r[verify ci.no-task]
 #[test]
 fn forgejo_claim_refusal_bypasses_conclusion_and_releases_reservation() {
     let dir = root();
@@ -290,6 +296,7 @@ fn forgejo_claim_refusal_bypasses_conclusion_and_releases_reservation() {
     assert_eq!(fake.task_requests.load(Ordering::SeqCst), 0);
 }
 
+// r[verify ci.replay-identity]
 #[test]
 fn forgejo_cleaned_attempt_with_missing_or_mismatched_identity_ends_error_on_replay() {
     let dir = root();
@@ -307,7 +314,7 @@ fn forgejo_cleaned_attempt_with_missing_or_mismatched_identity_ends_error_on_rep
         ),
         (
             "wrong-repo",
-            serde_json::json!([{"sequence":1,"newline":true,"timestamp_ms":0,"service":"job","stream":"Stderr","text":"task 7 repo is other/repo"}]),
+            serde_json::json!([{"sequence":1,"newline":true,"timestamp":"1970-01-01T00:00:00.000Z","service":"job","stream":"Stderr","text":"task 7 repo is other/repo"}]),
             "repository does not match",
         ),
     ] {

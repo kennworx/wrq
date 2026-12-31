@@ -10,6 +10,7 @@ use iroh_base::EndpointId;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use wrq_api::{
     peer::types::{
@@ -17,6 +18,7 @@ use wrq_api::{
     },
     types::{PeerQueueEntry, PeerQueueView},
 };
+use wrq_core::UnixMillis;
 
 /// Default wait threshold (seconds) before a local waiting job is exposed to allowlisted peers.
 pub const DEFAULT_PEER_AFTER_SECS: u64 = 30;
@@ -369,12 +371,14 @@ fn eligible_for_peer(
         PeerKind::Container => true,
         PeerKind::Tla | PeerKind::Quint => config.allow_model_checks,
     };
+    let wait_age = Duration::from_secs(candidate.wait_secs);
+    let minimum_wait = Duration::from_secs(config.peer_after_secs);
     kind_allowed
         && !candidate.privileged
         && !candidate.requires_host_local
         && !candidate.pinned
         && !candidate.held
-        && (pinned_to_this_peer || candidate.wait_secs >= config.peer_after_secs)
+        && (pinned_to_this_peer || wait_age >= minimum_wait)
         && (pinned_to_this_peer || peer_failures < config.max_steal_failures_per_peer)
         && policy.kinds.contains(&candidate.kind)
         && policy.platforms.contains(&candidate.platform)
@@ -388,7 +392,7 @@ struct CachedPeerQueue {
     peer_id: EndpointId,
     peer_name: String,
     last_seq: u64,
-    last_fresh_ms: u64,
+    last_fresh: UnixMillis,
     stale: bool,
     entries: BTreeMap<String, QueueSyncEntry>,
 }
@@ -409,6 +413,7 @@ impl PeerQueueCache {
         push: QueueSyncPush,
         now_ms: u64,
     ) -> QueueSyncAck {
+        let now = UnixMillis::from_millis(now_ms);
         let entry = self
             .queues
             .entry(peer_id)
@@ -416,7 +421,7 @@ impl PeerQueueCache {
                 peer_id,
                 peer_name: peer_name.to_owned(),
                 last_seq: 0,
-                last_fresh_ms: 0,
+                last_fresh: UnixMillis::default(),
                 stale: true,
                 entries: BTreeMap::new(),
             });
@@ -443,7 +448,7 @@ impl PeerQueueCache {
                     .map(|item| (item.entry_id.clone(), item))
                     .collect();
                 entry.last_seq = push.seq;
-                entry.last_fresh_ms = now_ms;
+                entry.last_fresh = now;
                 entry.stale = false;
                 QueueSyncAck {
                     applied_seq: push.seq,
@@ -468,7 +473,7 @@ impl PeerQueueCache {
                     entry.entries.insert(item.entry_id.clone(), item);
                 }
                 entry.last_seq = push.seq;
-                entry.last_fresh_ms = now_ms;
+                entry.last_fresh = now;
                 QueueSyncAck {
                     applied_seq: push.seq,
                     needs_snapshot: false,
@@ -486,7 +491,7 @@ impl PeerQueueCache {
                     };
                 }
                 entry.last_seq = push.seq;
-                entry.last_fresh_ms = now_ms;
+                entry.last_fresh = now;
                 QueueSyncAck {
                     applied_seq: push.seq,
                     needs_snapshot: false,
@@ -495,12 +500,13 @@ impl PeerQueueCache {
         }
     }
 
-    /// Mark any cached peer queue whose last push/heartbeat is older than `stale_secs` (or whose
+    /// Mark any cached peer queue whose last push/heartbeat is at least `stale_secs` old (or whose
     /// timestamp is ahead of `now_ms` due to a backward clock jump) as stale.
     pub fn expire_stale(&mut self, now_ms: u64, stale_secs: u64) {
-        let limit_ms = stale_secs.saturating_mul(1_000);
+        let now = UnixMillis::from_millis(now_ms);
+        let limit = stale_after(stale_secs);
         for queue in self.queues.values_mut() {
-            if !queue.stale && is_stale_timestamp(queue.last_fresh_ms, now_ms, limit_ms) {
+            if !queue.stale && is_stale_timestamp(queue.last_fresh, now, limit) {
                 queue.stale = true;
             }
         }
@@ -516,13 +522,13 @@ impl PeerQueueCache {
     /// Build read-only views for `wrq hosts` and the Web UI, computing live staleness at `now_ms`.
     #[must_use]
     pub fn views(&self, now_ms: u64, stale_secs: u64) -> Vec<PeerQueueView> {
-        let limit_ms = stale_secs.saturating_mul(1_000);
+        let now = UnixMillis::from_millis(now_ms);
+        let limit = stale_after(stale_secs);
         let mut out: Vec<PeerQueueView> = self
             .queues
             .values()
             .map(|queue| {
-                let stale =
-                    queue.stale || is_stale_timestamp(queue.last_fresh_ms, now_ms, limit_ms);
+                let stale = queue.stale || is_stale_timestamp(queue.last_fresh, now, limit);
                 let entries = queue
                     .entries
                     .values()
@@ -543,7 +549,7 @@ impl PeerQueueCache {
                     peer_id: queue.peer_id.to_string(),
                     peer_name: queue.peer_name.clone(),
                     stale,
-                    last_fresh_ms: queue.last_fresh_ms,
+                    last_fresh_ms: queue.last_fresh.as_millis(),
                     entries,
                 }
             })
@@ -557,8 +563,13 @@ impl PeerQueueCache {
     }
 }
 
-const fn is_stale_timestamp(last_fresh_ms: u64, now_ms: u64, limit_ms: u64) -> bool {
-    now_ms < last_fresh_ms || now_ms - last_fresh_ms >= limit_ms
+fn stale_after(stale_secs: u64) -> Duration {
+    // Preserve the numeric boundary's saturation at the largest possible timestamp age.
+    Duration::from_secs(stale_secs).min(Duration::from_millis(u64::MAX))
+}
+
+fn is_stale_timestamp(last_fresh: UnixMillis, now: UnixMillis, limit: Duration) -> bool {
+    now < last_fresh || now.saturating_duration_since(last_fresh) >= limit
 }
 
 const fn peer_kind_str(kind: &PeerKind) -> &'static str {

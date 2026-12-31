@@ -66,8 +66,8 @@ fn engine_log_reserve_never_fit_does_not_block_an_idle_host() {
     // A hold restored from before log reservations must not protect a never-fit job.
     let mut config = ledger.config().clone();
     config.admission = Some(crate::MemoryAging {
-        after_ms: 1,
-        max_ms: 100,
+        reserve_after: std::time::Duration::from_millis(1),
+        reserve_max: std::time::Duration::from_millis(100),
     });
     ledger.reload(config);
     let mut saved = serde_json::to_value(&ledger).unwrap();
@@ -90,6 +90,7 @@ fn engine_log_reserve_never_fit_does_not_block_an_idle_host() {
     assert_eq!(placed[1].host, "other");
 }
 
+// r[verify sched.tmpfs-cap]
 #[test]
 fn tmpfs_pool_placement_keeps_the_sum_and_explains_a_host_cap() {
     let mut capped = host("capped", "linux/amd64");
@@ -159,6 +160,7 @@ fn pool_job_source_survives_a_refused_start_and_snapshot() {
     );
 }
 
+// r[verify sched.placement]
 #[test]
 fn pool_accept_rules_explain_each_exclusion_and_prevent_placement() {
     let policy = serde_json::json!({

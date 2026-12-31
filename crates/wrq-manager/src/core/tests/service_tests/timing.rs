@@ -1,3 +1,4 @@
+// r[verify jobs.tools-cap]
 #[test]
 fn tools_cap_reaches_override_from_admission() {
     use std::path::Path;

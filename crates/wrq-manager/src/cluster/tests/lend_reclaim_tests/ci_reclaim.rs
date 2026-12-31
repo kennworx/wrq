@@ -14,6 +14,7 @@ fn legacy_lent_ci(dir: &std::path::Path) -> (Manager<SqliteStore>, JobId) {
     (coordinator, model)
 }
 
+// r[verify sched.lending-disable]
 #[test]
 fn reclaim_moves_admitted_ci_even_after_ci_lending_is_disabled() {
     use crate::forgejo_ci::FORGET_AFTER_MS;

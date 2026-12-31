@@ -1,6 +1,6 @@
 ## Why
 
-A new runner version means building an image, removing the container and starting another, which puts every running job at risk, and ruex's queue can keep the host busy for hours. Step 2 of #292 lets the owner place a new `wrq` binary in the state volume and have the running runner switch to it in place.
+A new runner version means building an image, removing the container and starting another, which puts every running job at risk, and another project's queue can keep the host busy for hours. Step 2 of #292 lets the owner place a new `wrq` binary in the state volume and have the running runner switch to it in place.
 
 ## What Changes
 
@@ -19,4 +19,4 @@ A new runner version means building an image, removing the container and startin
 
 ## Impact
 
-`wrq-coordinator` (`switch`, `Coordinator::switching_to`, `Response::switching_to`, `serve` returns the switch to make, the `libc` crate for close-on-exec), `wrq-cli` (`serve` execs, `reload` output), `GLOSSARY.md`, `docs/pve-operator.md`, `crates/wrq-coordinator/API.md`. No protocol bump: `switching_to` is a new optional field and an older client ignores it.
+`wrq-coordinator` (`switch`, `Coordinator::switching_to`, `Response::switching_to`, `serve` returns the switch to make, the `libc` crate for close-on-exec), `wrq-cli` (`serve` execs, `reload` output), `GLOSSARY.md`, the operator guide, `crates/wrq-coordinator/API.md`. No protocol bump: `switching_to` is a new optional field and an older client ignores it.

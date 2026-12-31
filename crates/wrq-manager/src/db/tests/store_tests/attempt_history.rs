@@ -28,8 +28,8 @@ fn an_attempt_row_records_start_and_end_times() {
         .observed("job-1", Ok(timed_attempt(0, 1000, 11000)), false)
         .unwrap();
     let row = serde_json::to_value(&coordinator.state.jobs["job-1"].attempts[0]).unwrap();
-    assert_eq!(row["started_at"], 1000);
-    assert_eq!(row["ended_at"], 11000);
+    assert_eq!(row["started_at"], "1970-01-01T00:00:01.000Z");
+    assert_eq!(row["ended_at"], "1970-01-01T00:00:11.000Z");
 }
 
 #[test]
@@ -79,6 +79,7 @@ fn waited_s_is_the_gap_to_the_next_attempt_start() {
     assert_eq!(rows[0]["waited_s"], 10);
 }
 
+// r[verify storage.relational-ledger]
 #[test]
 fn ended_job_contains_its_attempt_rows() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -87,8 +88,8 @@ fn ended_job_contains_its_attempt_rows() {
     let job = value.jobs.get_mut("job-1").unwrap();
     job.phase = wrq_runner::Phase::Ended;
     job.attempts.push(wrq_runner::AttemptEnd {
-        started_at: None,
-        ended_at: None,
+        started_at: Some(wrq_core::UnixMillis::from_millis(1000)),
+        ended_at: Some(wrq_core::UnixMillis::from_millis(11000)),
         waited_s: None,
         attempt: 0,
         exit_code: Some(0),
@@ -100,87 +101,28 @@ fn ended_job_contains_its_attempt_rows() {
     });
     let mut store = SqliteStore::open(&path).unwrap();
     store.save(&value).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    let json: String = db
-        .query_row("SELECT json FROM ended_jobs WHERE id='job-1'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let record: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(record["attempts"].as_array().unwrap().len(), 1);
-    let count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM attempt_ends WHERE job='job-1'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
+    drop(store);
+    let store = SqliteStore::open(&path).unwrap();
+    let keyed = store.job_by_id("job-1", None).unwrap().unwrap();
+    assert_eq!(keyed.attempts, value.jobs["job-1"].attempts);
     assert_eq!(
         store.load().unwrap().unwrap().jobs["job-1"].attempts,
-        value.jobs["job-1"].attempts
+        keyed.attempts
     );
-}
 
-#[test]
-fn legacy_ended_attempt_rows_migrate_atomically() {
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = dir.path().join("state.sqlite");
-    let mut value = crate::fixtures::basic(dir.path()).unwrap().state;
-    value.jobs.get_mut("job-1").unwrap().phase = wrq_runner::Phase::Ended;
-    let mut store = SqliteStore::open(&path).unwrap();
-    store.save(&value).unwrap();
-    drop(store);
     let db = rusqlite::Connection::open(&path).unwrap();
-    let end = wrq_runner::AttemptEnd {
-        started_at: None,
-        ended_at: None,
-        waited_s: None,
-        attempt: 3,
-        exit_code: Some(0),
-        signal: wrq_runner::Signal::None,
-        oom_killed: false,
-        error: None,
-        reason: wrq_runner::EndReason::Exited,
-        ran_s: 10,
-    };
-    db.execute(
-        "INSERT INTO attempt_ends VALUES('job-1',3,?1)",
-        [serde_json::to_string(&end).unwrap()],
-    )
-    .unwrap();
-    let mut store = SqliteStore::open(&path).unwrap();
-    let loaded = store.load().unwrap().unwrap();
-    assert_eq!(loaded.jobs["job-1"].attempts, vec![end.clone()]);
-    db.execute(
-        "INSERT INTO ended_jobs(id,json) VALUES('unrelated','broken')",
-        [],
-    )
-    .unwrap();
-    let keyed = store.job_by_id("job-1", None).unwrap().unwrap();
-    assert_eq!(
-        serde_json::to_value(keyed).unwrap(),
-        serde_json::to_value(&loaded.jobs["job-1"]).unwrap()
-    );
-    db.execute("DELETE FROM ended_jobs WHERE id='unrelated'", [])
+    let times: (i64, i64) = db
+        .query_row(
+            "SELECT value__started_at, value__ended_at
+             FROM ledger_job__value__attempts WHERE record_id='job-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .unwrap();
-    db.execute_batch("CREATE TRIGGER fail_ended BEFORE UPDATE ON ended_jobs BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
-    assert!(store.save(&loaded).is_err());
-    let count: i64 = db
-        .query_row("SELECT count(*) FROM attempt_ends", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(count, 1);
-    db.execute_batch("DROP TRIGGER fail_ended").unwrap();
-    store.save(&loaded).unwrap();
-    drop(store);
-    let reopened = SqliteStore::open(&path).unwrap().load().unwrap().unwrap();
-    assert_eq!(reopened.jobs["job-1"].attempts, vec![end]);
-    let count: i64 = db
-        .query_row("SELECT count(*) FROM attempt_ends", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(count, 0);
+    assert_eq!(times, (1000, 11000));
 }
 
+// r[verify storage.attempt-history]
 #[test]
 fn attempt_end_rows_are_ordered_idempotent_and_survive_coordinator_restart() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -238,13 +180,22 @@ fn attempt_end_rows_are_ordered_idempotent_and_survive_coordinator_restart() {
     assert_eq!(view["attempts"], job["attempts"]);
     coordinator.state.jobs.remove("job-1");
     coordinator.save_when_due(true, 2).unwrap();
+    drop(coordinator);
+    let store = SqliteStore::open(&path).unwrap();
+    assert!(!store.load().unwrap().unwrap().jobs.contains_key("job-1"));
+    assert!(store.job_by_id("job-1", None).unwrap().is_none());
     let db = rusqlite::Connection::open(&path).unwrap();
     let rows: i64 = db
-        .query_row("SELECT count(*) FROM attempt_ends", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM ledger_job__value__attempts WHERE record_id='job-1'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(rows, 0);
 }
 
+// r[verify jobs.cleanup-hold]
 #[test]
 fn uncleaned_attempt_end_is_saved_before_cleanup_and_survives_restart() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -288,8 +239,8 @@ fn uncleaned_attempt_end_is_saved_before_cleanup_and_survives_restart() {
     )
     .unwrap();
     let mut expected = attempt.end.clone().unwrap();
-    expected.started_at = Some(attempt.started_ms);
-    expected.ended_at = attempt.ended_ms;
+    expected.started_at = Some(wrq_core::UnixMillis::from_millis(attempt.started_ms));
+    expected.ended_at = attempt.ended_ms.map(wrq_core::UnixMillis::from_millis);
     assert_eq!(coordinator.state.jobs["job-1"].attempts, vec![expected]);
     assert_eq!(coordinator.state.ledger.running().len(), 1);
     attempt.cleaned = true;
@@ -312,7 +263,11 @@ fn coordinator_reopen_does_not_rewrite_unchanged_ended_jobs() {
     let config = coordinator.state.ledger.config().clone();
     drop(coordinator);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TRIGGER no_rewrite BEFORE UPDATE ON ended_jobs BEGIN SELECT RAISE(ABORT,'rewritten'); END;").unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_rewrite BEFORE DELETE ON ledger_job
+         WHEN OLD.record_id = 'job-1' BEGIN SELECT RAISE(ABORT,'rewritten'); END;",
+    )
+    .unwrap();
     let mut coordinator = crate::Manager::open(
         SqliteStore::open(&path).unwrap(),
         dir.path().into(),

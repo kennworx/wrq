@@ -41,6 +41,7 @@ fn refusal() -> Attempt {
     attempt
 }
 
+// r[verify ci.refusal-evidence]
 #[test]
 fn exact_handle_refusal_requires_a_complete_uninterrupted_transcript() {
     let claim_refusal = |attempt: &Attempt| claim_evidence(attempt, true).0;
@@ -85,6 +86,7 @@ fn exact_handle_refusal_requires_a_complete_uninterrupted_transcript() {
     assert!(!info_only_no_task(&attempt.log));
 }
 
+// r[verify ci.no-task]
 #[test]
 fn info_only_no_task_does_not_hide_a_fetch_fault() {
     let mut attempt = refusal();

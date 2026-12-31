@@ -23,10 +23,10 @@ fn pool_device_writes_follow_the_named_runner_info() {
     let now = crate::service::now();
     let reading = wrq_core::DiskWriteReading {
         device: "nvme0n1".into(),
-        sampled_at_ms: Some(now),
+        sampled_at: Some(wrq_core::UnixMillis::from_millis(now)),
         written_today_bytes: Some(6_000_000_000_001),
         written_24h_bytes: Some(50),
-        window_secs: Some(86_400),
+        window: Some(std::time::Duration::from_hours(24)),
         approximate: Some(true),
     };
     let reply = crate::runner_transport::RunnerReply {
@@ -43,7 +43,7 @@ fn pool_device_writes_follow_the_named_runner_info() {
         host["disk_writes"]["written_today_bytes"],
         6_000_000_000_001_u64
     );
-    assert_eq!(host["disk_writes"]["window_secs"], 86_400);
+    assert_eq!(host["disk_writes"]["window"], "1d");
     crate::pool_service::settle_task(
         &mut coordinator,
         "@0",
@@ -110,6 +110,7 @@ fn fake_disk(free_gib: u64) -> wrq_core::DiskSpace {
     }
 }
 
+// r[verify sched.disk-floor]
 #[test]
 fn a_runner_reporting_a_short_disk_stops_placement_on_its_host_until_it_reports_room() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -232,10 +233,10 @@ fn runner_info_volume_error_preserves_volumes_and_updates_telemetry() {
     crate::pool_service::settle_task(&mut coordinator, "@0", Ok(initial), now).unwrap();
     let reading = wrq_core::DiskWriteReading {
         device: "nvme1n1".into(),
-        sampled_at_ms: Some(now),
+        sampled_at: Some(wrq_core::UnixMillis::from_millis(now)),
         written_today_bytes: Some(1234),
         written_24h_bytes: Some(5678),
-        window_secs: Some(86_400),
+        window: Some(std::time::Duration::from_hours(24)),
         approximate: Some(false),
     };
     let pressure = wrq_core::CpuPressure {
@@ -294,7 +295,7 @@ fn bind_expected_host_sets_host_for_lent_pool_admission() {
     )
     .unwrap();
     let mut job = coordinator.state.jobs.get("j1").unwrap().clone();
-    job.host = Some("pve2".into());
+    job.host = Some("host2".into());
     let mut lent_req = crate::runner_transport::RunnerRequest::new("runner-start", "a1");
     lent_req.admission = Some(wrq_core::Admission {
         id: wrq_core::JobId::new("j1"),
@@ -312,7 +313,7 @@ fn bind_expected_host_sets_host_for_lent_pool_admission() {
         tools_max_bytes: wrq_core::tools_volume::DEFAULT_MAX_BYTES,
     });
     crate::pool_service::bind_expected_host(&mut lent_req, &job);
-    assert_eq!(lent_req.expected_host.as_deref(), Some("pve2"));
+    assert_eq!(lent_req.expected_host.as_deref(), Some("host2"));
 
     let mut normal_req = crate::runner_transport::RunnerRequest::new("runner-start", "a2");
     normal_req.admission = Some(wrq_core::Admission {

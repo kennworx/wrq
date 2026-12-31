@@ -28,7 +28,7 @@ struct Dogfood {
 impl Dogfood {
     fn new(lib: &str) -> Self {
         let fixture = Fixture::on_real_docker(
-            "[cpus]\ntla=[]\ngeneral=[0,1,2,3]\n[memory]\ntotal='10GiB'\nreserve='1GiB'",
+            "[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='3GiB'\nreserve='1GiB'\n[disk]\nmin_free='10GiB'\nmin_free_percent=0",
         );
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let root = fixture.root();
@@ -50,7 +50,17 @@ impl Dogfood {
             fs::copy(source.join(file), root.join(file)).unwrap();
         }
         copy_dir(&source.join("just"), &root.join("just"));
-        fs::copy(source.join(".wrq.toml"), root.join(".wrq.toml")).unwrap();
+        copy_dir(
+            &source.join("docker/job-image"),
+            &root.join("docker/job-image"),
+        );
+        // Size only the demo crate's job; keep the real Compose file, tools and command.
+        let mut config: toml::Value =
+            toml::from_str(include_str!("../../../../.wrq.toml")).unwrap();
+        let clippy = &mut config["jobs"]["clippy"];
+        clippy["cpus"] = 2.into();
+        clippy["memory"] = "2GiB".into();
+        fs::write(root.join(".wrq.toml"), toml::to_string(&config).unwrap()).unwrap();
         fs::write(
             root.join("Cargo.toml"),
             "[workspace]\nresolver = \"2\"\nmembers = [\"demo\"]\n",

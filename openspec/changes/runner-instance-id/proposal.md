@@ -1,9 +1,9 @@
 ## Why
 
-Issue #211: runners started by `just/scripts/runner.sh` all use `--host pve`, and a runner's sweep removed every
+Issue #211: runners started by `just/scripts/runner.sh` all use `--host job-host`, and a runner's sweep removed every
 wrq-labelled container, network and volume whose `wrq.host` was its own host name and that was not its own
 attempt. Two runners on one Docker host that share the host name therefore removed each other's job
-resources (the likely cause of the `attempt container missing or start interrupted` gate failure on pve).
+resources (the likely cause of the `attempt container missing or start interrupted` gate failure on the job host).
 
 ## What Changes
 
@@ -25,7 +25,7 @@ resources (the likely cause of the `attempt container missing or start interrupt
 ## Impact
 
 `crates/wrq-runner` (`instance.rs`, `docker.rs`, `retention.rs`, `runner.rs`), `GLOSSARY.md`,
-`just/README.md`, `docs/pve-operator.md`.
+`just/README.md`, the operator guide.
 
 ## Non-goals
 

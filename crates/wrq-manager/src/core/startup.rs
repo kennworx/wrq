@@ -50,8 +50,9 @@ pub struct Startup {
     pub step: String,
     /// Number completed, when known.
     pub count: Option<usize>,
-    /// Start of this step, in Unix milliseconds.
-    pub since_ms: u64,
+    /// UTC start of this step.
+    #[serde(with = "wrq_core::utc_text")]
+    pub since: wrq_core::UnixMillis,
     /// Status of deferred image recording, which does not change readiness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_recording: Option<String>,
@@ -74,7 +75,7 @@ impl Startup {
         let version = crate::running_version();
         let token = std::env::var(crate::handover::TOKEN_ENV).ok();
         let handover_id = std::env::var(crate::handover::ID_ENV).ok();
-        let since_ms = Self::read(root)
+        let since = Self::read(root)
             .filter(|old| {
                 old.pid == pid
                     && old.token == token
@@ -82,7 +83,7 @@ impl Startup {
                     && old.version == version
                     && old.step == step
             })
-            .map_or_else(crate::service::now, |old| old.since_ms);
+            .map_or_else(crate::service::now_unix, |old| old.since);
         let report = Self {
             pid,
             token,
@@ -90,7 +91,7 @@ impl Startup {
             version,
             step: step.into(),
             count,
-            since_ms,
+            since,
             image_recording: None,
         };
         report.write(root)
@@ -118,7 +119,8 @@ impl fmt::Display for Startup {
         if let Some(count) = self.count {
             write!(out, " ({count} completed)")?;
         }
-        write!(out, ", since {} Unix ms", self.since_ms)?;
+        let since = self.since.to_utc_text().ok_or(fmt::Error)?;
+        write!(out, ", since {since}")?;
         if let Some(status) = &self.image_recording {
             write!(out, "; {status}")?;
         }

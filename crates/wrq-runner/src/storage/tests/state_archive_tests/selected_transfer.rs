@@ -143,11 +143,11 @@ fn selected_transfer_keeps_the_pointer_read_before_publication() {
     fs::write(state.join("snapshot-1/checkpoint/MANIFEST"), "first").unwrap();
     fs::write(
         state.join("snapshot.json"),
-        r#"{"format":2,"generation":1}"#,
+        r#"{"format":2,"generation":1,"elapsed_ms":0}"#,
     )
     .unwrap();
     let newer = root.path().join("new-pointer");
-    fs::write(&newer, r#"{"format":2,"generation":2}"#).unwrap();
+    fs::write(&newer, r#"{"format":2,"generation":2,"elapsed_ms":0}"#).unwrap();
     assert_eq!(
         fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
             .code,
@@ -246,7 +246,7 @@ fn selected_transfer_counts_all_files_against_one_cap() {
     fs::create_dir_all(state.join("snapshot-1/checkpoint")).unwrap();
     fs::write(
         state.join("snapshot.json"),
-        r#"{"format":2,"generation":1}"#,
+        r#"{"format":2,"generation":1,"elapsed_ms":0}"#,
     )
     .unwrap();
     fs::write(state.join("snapshot-1/checkpoint/MANIFEST"), "12345").unwrap();

@@ -1,0 +1,6 @@
+extends: occurrence
+message: 'Split this passage by topic. Use at most 120 words per paragraph.'
+level: error
+scope: [paragraph, list, blockquote]
+token: '\S+'
+max: 120

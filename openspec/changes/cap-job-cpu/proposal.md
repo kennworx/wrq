@@ -11,4 +11,4 @@ A pool job's sidecars can collectively exceed the job's CPU declaration when onl
 ## Impact
 
 - Affected capability: `container-runner`.
-- pve requires an owner-installed user-systemd helper.
+- The job host requires an owner-installed user-systemd helper.

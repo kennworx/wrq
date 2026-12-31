@@ -6,4 +6,4 @@
 
 ## 2. Acceptance
 
-- [ ] After deployment, repeat the 14-job burst on pve and measure the #1509 load and wait thresholds.
+- [ ] After deployment, repeat the 14-job burst on the job host and measure the #1509 load and wait thresholds.

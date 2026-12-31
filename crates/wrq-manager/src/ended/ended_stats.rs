@@ -1,12 +1,12 @@
 //! Stats uses the published job view for live and dirty records and one SQLite read
-//! snapshot for both ready and pending ended records.
+//! snapshot for ended records.
 
 use super::{cpu_count, CiProjects, CiSource, Finished, StatsChoices, StatsInput, Window};
 use crate::{ended_read, http_views::gib, jobs::ListSnapshot, meter::Wait, Job, State};
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, Row};
 use std::{collections::BTreeSet, time::Duration};
-use wrq_core::Size;
+use wrq_core::{Size, UnixMillis};
 
 const READY: &str = "SELECT e.id,kind,name,project,forge,forge_name,forge_repo_id,forge_project,
     forge_resolved_repository,submitted_ms,k.stats_end_ms,k.counted_outcome,model_size,
@@ -14,7 +14,7 @@ const READY: &str = "SELECT e.id,kind,name,project,forge,forge_name,forge_repo_i
     admitted_cap_secs,checkpoint_cpus,resume_memory_mib,attempt_started_ms,attempt_ended_ms,
     attempt_memory_limit,peak_memory_bytes,peak_cpu_millis,prior_running_ms,first_attempt,
     metered,meter_cpu_ms,meter_mem_mib_ms
-    FROM ended_job_keys k CROSS JOIN ended_jobs e ON e.id=k.job_id WHERE k.cursor_ms IS NOT NULL";
+    FROM ended_job_keys k CROSS JOIN ended_jobs e ON e.id=k.job_id ";
 
 struct Member {
     submitted: u64,
@@ -142,7 +142,13 @@ fn finished(
     }
     let (size, cpus, memory, cap_s) = declaration(snapshot, row, kind)?;
     let seconds = |ms| Duration::from_millis(ms).as_secs_f64();
-    let stopped = ended_read::unsigned(row, "attempt_ended_ms")?.unwrap_or(started);
+    let started = UnixMillis::from_millis(started);
+    let stopped = ended_read::unsigned(row, "attempt_ended_ms")?
+        .map(UnixMillis::from_millis)
+        .unwrap_or(started);
+    let running = Duration::from_millis(required(row, "prior_running_ms")?)
+        .saturating_add(stopped.saturating_duration_since(started))
+        .min(Duration::from_millis(u64::MAX));
     Ok(Some(Finished {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -157,12 +163,12 @@ fn finished(
         cap_s,
         peak_gib: gib(required(row, "peak_memory_bytes")?),
         peak_cpus: seconds(required(row, "peak_cpu_millis")?),
-        running_s: seconds(
-            required(row, "prior_running_ms")?.saturating_add(stopped.saturating_sub(started)),
-        ),
-        wait_s: row
-            .get::<_, bool>("first_attempt")?
-            .then(|| seconds(started.saturating_sub(submitted))),
+        running_s: running.as_secs_f64(),
+        wait_s: row.get::<_, bool>("first_attempt")?.then(|| {
+            started
+                .saturating_duration_since(UnixMillis::from_millis(submitted))
+                .as_secs_f64()
+        }),
         metered: row.get("metered")?,
         used_cpu_s: seconds(required(row, "meter_cpu_ms")?),
         used_gib_s: seconds(required(row, "meter_mem_mib_ms")?) / 1024.0,
@@ -192,18 +198,7 @@ pub(crate) fn read(
         members.push(Member::legacy(&state, job, &snapshot.host, kind)?);
         waits.extend(job.meter.waits.iter().cloned());
     }
-    for id in ended_read::pending(&tx)? {
-        if !shadowed.contains(id.as_str()) {
-            let job = ended_read::legacy(&tx, &id)?;
-            let kind = wrq_core::JobFile::parse_saved(&job.job_file)
-                .and_then(|file| file.kind(&job.name))
-                .ok()
-                .map(|kind| kind.as_str().into());
-            members.push(Member::legacy(&state, &job, &snapshot.host, kind)?);
-            waits.extend(job.meter.waits);
-        }
-    }
-    read_ready(&tx, snapshot, since, &shadowed, &mut members)?;
+    read_projected(&tx, snapshot, since, &shadowed, &mut members)?;
     read_waits(&tx, since, &shadowed, &mut waits)?;
     tx.commit()?;
     Ok(assemble(
@@ -216,7 +211,7 @@ pub(crate) fn read(
     ))
 }
 
-fn read_ready(
+fn read_projected(
     db: &Connection,
     snapshot: &ListSnapshot,
     since: u64,
@@ -239,8 +234,10 @@ fn read_waits(
     shadowed: &BTreeSet<&str>,
     waits: &mut Vec<Wait>,
 ) -> Result<()> {
-    let mut select = db.prepare_cached("SELECT w.job_id,from_ms,to_ms,memory FROM ended_job_waits w
-         CROSS JOIN ended_job_keys k ON k.job_id=w.job_id WHERE w.to_ms>? AND k.cursor_ms IS NOT NULL")?;
+    let mut select = db.prepare_cached(
+        "SELECT w.job_id,from_ms,to_ms,memory FROM ended_job_waits w
+         WHERE w.to_ms>?",
+    )?;
     let mut rows = select.query([crate::ended_projection::integer(since)])?;
     while let Some(row) = rows.next()? {
         if !shadowed.contains(row.get_ref("job_id")?.as_str()?) {

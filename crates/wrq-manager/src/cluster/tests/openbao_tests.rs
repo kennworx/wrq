@@ -1,6 +1,7 @@
 use crate::openbao::{OpenBaoClient, OpenBaoSpec};
 use std::sync::{Arc, Mutex};
 
+// r[verify cluster.runner-token]
 #[test]
 fn openbao_spec_parses_mount_path_and_optional_field() {
     let default_field = OpenBaoSpec::parse("secret/wrq/runner").unwrap();
@@ -18,6 +19,7 @@ fn openbao_spec_parses_mount_path_and_optional_field() {
     assert!(OpenBaoSpec::parse("secret/wrq#").is_err());
 }
 
+// r[verify cluster.runner-token]
 #[test]
 fn openbao_client_fetches_kv2_secret_and_handles_errors() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();

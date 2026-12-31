@@ -172,7 +172,7 @@ exec "$WRQ_ROOT/versions/{TARGET}/wrq"
         );
         let script = if healthy {
             format!(
-                r#"printf '{{"pid":%s,"token":"%s","version":"{TARGET}","step":"service up","since_ms":1,"handover_id":"{ID}"}}' "$$" "$WRQ_STARTUP_TOKEN" > "$WRQ_ROOT/startup.json"
+                r#"printf '{{"pid":%s,"token":"%s","version":"{TARGET}","step":"service up","since":"1970-01-01T00:00:00.001Z","handover_id":"{ID}"}}' "$$" "$WRQ_STARTUP_TOKEN" > "$WRQ_ROOT/startup.json"
 echo predecessor
 if [ -e "$WRQ_ROOT/second-handover" ]; then
     for attempt in $(seq 1 40); do
@@ -202,7 +202,7 @@ fi"#
                 wrq_core::PROTOCOL_VERSION,
                 &format!(
                     r#"
-printf '{{"pid":%s,"token":"%s","version":"{NEXT}","step":"service up","since_ms":1,"handover_id":"{NEXT_ID}"}}' "$$" "$WRQ_STARTUP_TOKEN" > "$WRQ_ROOT/startup.json"
+printf '{{"pid":%s,"token":"%s","version":"{NEXT}","step":"service up","since":"1970-01-01T00:00:00.001Z","handover_id":"{NEXT_ID}"}}' "$$" "$WRQ_STARTUP_TOKEN" > "$WRQ_ROOT/startup.json"
 touch "$WRQ_ROOT/next-serving"
 for attempt in $(seq 1 40); do
     [ -e "$WRQ_ROOT/update-rollback.json" ] || exit 0

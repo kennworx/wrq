@@ -17,7 +17,8 @@ unset PLAYWRIGHT_BROWSERS_PATH QUINT_HOME PUPPETEER_CACHE_DIR npm_config_cache B
 export TEST_PROJECT="$work" WRQ_TOOLS_RETRY_DELAY_SCALE=0 TEST_COMPONENT_SET=1
 
 WRQ_TOOLS_PROJECT=wrq wrq-tools-exec bash -ec 'test "$MISE_DATA_DIR" = "$TEST_VOLUME/projects/wrq/mise/data"'
-WRQ_TOOLS_PROJECT=ruex bash -ec 'exec wrq-tools-exec bash -ec '\''test "$RUSTUP_HOME" = "$TEST_VOLUME/projects/ruex/rustup"'\'''
+WRQ_TOOLS_PROJECT=demo bash -ec 'exec wrq-tools-exec bash -ec '\''test "$RUSTUP_HOME" = "$TEST_VOLUME/projects/demo/rustup"'\'''
+# r[verify jobs.tools-selector]
 wrq-tools-exec bash -ec 'test "$CARGO_HOME" = "$TEST_VOLUME/projects/default/cargo"'
 refuses() {
     local status=0
@@ -29,11 +30,14 @@ refuses() {
     fi
 }
 for project in '' . .. /a a/b Upper _a $(printf 'x%.0s' {1..65}); do
+    # r[verify jobs.tools-selector]
     refuses env WRQ_TOOLS_PROJECT="$project" wrq-tools-exec true
     refuses env WRQ_TOOLS_PROJECT="$project" wrq-tools-install
 done
 refuses env WRQ_TOOLS_PROJECT=wrq CARGO_HOME="$work/tools/cargo" wrq-tools-exec true
-refuses env WRQ_TOOLS_PROJECT=wrq PATH="$work/tools/projects/ruex/cargo/bin:$PATH" wrq-tools-exec true
+# r[verify jobs.tools-paths]
+refuses env WRQ_TOOLS_PROJECT=wrq PATH="$work/tools/projects/demo/cargo/bin:$PATH" wrq-tools-exec true
+# r[verify jobs.tools-paths]
 refuses env WRQ_TOOLS_PROJECT=wrq TEST_MISE_OVERRIDE=CARGO_HOME wrq-tools-install
 refuses env WRQ_TOOLS_PROJECT=wrq TEST_MISE_OVERRIDE=PATH wrq-tools-exec true
 for bad_timeout in 0 -1 abc 01; do
@@ -44,9 +48,9 @@ ln -s "$work/tools/mise" "$work/tools/projects/default/mise"
 refuses wrq-tools-exec true
 rm "$work/tools/projects/default/mise"
 
-for project in wrq ruex; do
+for project in wrq demo; do
     mkdir "$work/$project"
-    component=clippy; [[ $project != ruex ]] || component=rustfmt
+    component=clippy; [[ $project != demo ]] || component=rustfmt
     printf '[[tools.rust]]\nversion = "1.99.1"\n[tools.rust.options]\ncomponents = "%s"\n' "$component" > "$work/$project/mise.lock"
 done
 run() (
@@ -57,18 +61,18 @@ run() (
 )
 size() { du -sb "$1" | cut -f1; }
 run wrq wrq-tools-install
-wrq="$TEST_VOLUME/projects/wrq" ruex="$TEST_VOLUME/projects/ruex"
+wrq="$TEST_VOLUME/projects/wrq" demo="$TEST_VOLUME/projects/demo"
 wrq_bytes=$(size "$wrq")
 mkdir -p "$wrq/mise/data/installs/rust/.staged-99999999-incomplete"
 touch "$wrq/mise/data/installs/rust/.staged-99999999-incomplete/"{.lock,.wrq-incomplete}
 touch -t 200001010000 "$wrq/mise/data/installs/rust/.staged-99999999-incomplete"{,/.lock,/.wrq-incomplete}
 ln -s "$wrq/mise/data/installs/rust/.staged-99999999-incomplete" "$wrq/mise/data/installs/rust/referenced"
 printf untouched > "$wrq/sentinel"
-# Pause the ruex cold install inside fake mise, with the ruex namespace lock still held.
+# Pause the demo cold install inside fake mise, with the demo namespace lock still held.
 # The active wrq reader must exercise its public mise/Cargo path before release.
 pids=()
-mkfifo "$work/ready" "$work/wrq-go" "$work/ruex-go" "$work/install-go"
-exec 6<>"$work/install-go" 7<>"$work/ready" 8<>"$work/wrq-go" 9<>"$work/ruex-go"
+mkfifo "$work/ready" "$work/wrq-go" "$work/demo-go" "$work/install-go"
+exec 6<>"$work/install-go" 7<>"$work/ready" 8<>"$work/wrq-go" 9<>"$work/demo-go"
 finish_readers() {
     printf 'finish\n' >&8
     printf 'finish\n' >&9
@@ -104,53 +108,54 @@ reader() {
 reader wrq clippy clippy fmt <&8 &
 pids+=("$!")
 expect_ready wrq
-TEST_PAUSE_COMPONENT_INSTALL=1 run ruex wrq-tools-install &
+TEST_PAUSE_COMPONENT_INSTALL=1 run demo wrq-tools-install &
 installer=$!
 pids+=("$installer")
 expect_ready installing
-if flock -n "$ruex/.install.lock" true; then
-    echo 'ruex install did not hold its namespace lock' >&2
+if flock -n "$demo/.install.lock" true; then
+    echo 'demo install did not hold its namespace lock' >&2
     exit 1
 fi
 if ! flock -n "$wrq/.install.lock" true; then
-    echo 'ruex install blocked unrelated wrq namespace lock' >&2
+    echo 'demo install blocked unrelated wrq namespace lock' >&2
     exit 1
 fi
 lock_timeout_status=0
-WRQ_TOOLS_LOCK_TIMEOUT_SECS=1 run ruex wrq-tools-install >"$work/lock-timeout.log" 2>&1 || lock_timeout_status=$?
-if [[ $lock_timeout_status != 75 ]] || ! grep -Fq 'timed out after 1s waiting for install lock (ruex)' "$work/lock-timeout.log"; then
+WRQ_TOOLS_LOCK_TIMEOUT_SECS=1 run demo wrq-tools-install >"$work/lock-timeout.log" 2>&1 || lock_timeout_status=$?
+if [[ $lock_timeout_status != 75 ]] || ! grep -Fq 'timed out after 1s waiting for install lock (demo)' "$work/lock-timeout.log"; then
     echo "expected lock timeout exit 75, got $lock_timeout_status" >&2
     cat "$work/lock-timeout.log" >&2
     exit 1
 fi
 printf 'probe\n' >&8
 expect_ready wrq
-printf 'overlap fixture: wrq clippy passed through mise during the locked ruex install\n'
+printf 'overlap fixture: wrq clippy passed through mise during the locked demo install\n'
 printf 'proceed\n' >&6
 wait "$installer"
-ruex_bytes=$(size "$ruex")
-reader ruex fmt rustfmt clippy <&9 &
+demo_bytes=$(size "$demo")
+reader demo fmt rustfmt clippy <&9 &
 pids+=("$!")
-expect_ready ruex
+expect_ready demo
 run wrq wrq-tools-install
-run ruex wrq-tools-install
+run demo wrq-tools-install
 finish_readers
 for pid in "${pids[@]}"; do wait "$pid"; done
 pids=()
 test "$(<"$wrq/sentinel")" = untouched
-printf 'overlap fixture: wrq clippy and ruex rustfmt stayed usable\n'
-for project in wrq ruex; do
+printf 'overlap fixture: wrq clippy and demo rustfmt stayed usable\n'
+for project in wrq demo; do
     dir="$TEST_VOLUME/projects/$project"
     test "$(readlink "$dir/mise/data/installs/rust/1.99.1/bin")" = "$dir/cargo/bin"
     test "$(wc -l < "$work/$project/installs")" = 1
     test -f "$dir/.wrq-complete/rust-cargo-1.99.1"
 done
-printf 'cold fixture: wrq %s bytes, ruex %s bytes (cap: %s bytes)\n' "$wrq_bytes" "$ruex_bytes" "$WRQ_TOOLS_MAX_BYTES"
+printf 'cold fixture: wrq %s bytes, demo %s bytes (cap: %s bytes)\n' "$wrq_bytes" "$demo_bytes" "$WRQ_TOOLS_MAX_BYTES"
 test -f "$wrq/.wrq-complete/rust-clippy-1.99.1"
-test ! -e "$ruex/.wrq-complete/rust-clippy-1.99.1"
-test -f "$ruex/.wrq-complete/rust-rustfmt-1.99.1"
+test ! -e "$demo/.wrq-complete/rust-clippy-1.99.1"
+test -f "$demo/.wrq-complete/rust-rustfmt-1.99.1"
 test ! -e "$wrq/.wrq-complete/rust-rustfmt-1.99.1"
-ln -s "$ruex/cargo/bin" "$wrq/mise/data/installs/rust/foreign"
+ln -s "$demo/cargo/bin" "$wrq/mise/data/installs/rust/foreign"
+# r[verify jobs.tools-paths]
 refuses run wrq wrq-tools-install
 rm "$wrq/mise/data/installs/rust/foreign"
 test -d "$wrq/mise/data/installs/rust/.staged-99999999-incomplete"
@@ -162,6 +167,7 @@ head -c 65536 /dev/zero > "$TEST_VOLUME/legacy-fill"
 status=0
 WRQ_TOOLS_MAX_BYTES=65536 run capped wrq-tools-install > "$work/cap.log" 2>&1 || status=$?
 test "$status" = 75
+# r[verify jobs.tools-cap]
 grep -F 'above cap' "$work/cap.log"
 test ! -e "$work/capped/installs"
 # A stalled mise install is terminated after WRQ_TOOLS_INSTALL_TIMEOUT_SECS and releases the lock.

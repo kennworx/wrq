@@ -191,16 +191,14 @@ pub(crate) fn with_lease_window(
         // The lease already runs while submit's reply is in flight. After that,
         // allow initial replay (or the last successful renewal's reply), the first
         // failed renewal, and the final in-flight retry, plus two polls.
-        let reconnect = transport::number("WRQ_RECONNECT_SECS", transport::RECONNECT_SECONDS)?;
-        let call = transport::number("WRQ_CALL_SECS", transport::LEASE_CALL_SECONDS)?;
-        let poll = transport::number("WRQ_POLL_MS", 500)?;
-        submission.lease_window_ms = Some(
-            reconnect
-                .saturating_add(transport::submit_timeout_seconds(call))
-                .saturating_add(call.saturating_mul(3))
-                .saturating_mul(1000)
-                .saturating_add(poll.saturating_mul(2)),
-        );
+        let reconnect = transport::reconnect_window()?;
+        let call = transport::configured_call_timeout(transport::LEASE_CALL_TIMEOUT)?;
+        let poll = transport::poll_interval()?;
+        let window = reconnect
+            .saturating_add(transport::submit_timeout(call))
+            .saturating_add(call.saturating_mul(3))
+            .saturating_add(poll.saturating_mul(2));
+        submission.lease_window_ms = Some(u64::try_from(window.as_millis()).unwrap_or(u64::MAX));
     }
     Ok(submission)
 }

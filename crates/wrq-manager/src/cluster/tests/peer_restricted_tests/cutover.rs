@@ -170,7 +170,7 @@ fn one_way_cutover_requires_drain_blocks_ordinary_path_and_pins_sandbox_hosts() 
         .unwrap();
     exec.mark_claimed("ph-sb3", "c-sb3", 20_000).unwrap();
     let mut stale_offer = make_offer("c-sb3", "att-stale");
-    stale_offer.grant.expires_at_ms = 20_000;
+    stale_offer.grant.expires_at = wrq_core::UnixMillis::from_millis(20_000).to_utc_text().unwrap();
     let (stale_err, _) = exec
         .handle_restricted_offer(
             owner,

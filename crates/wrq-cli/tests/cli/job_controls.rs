@@ -1,3 +1,6 @@
+use crate::*;
+
+// r[verify jobs.worktree-scope]
 #[test]
 fn job_controls_send_the_callers_worktree_and_report_refusals() {
     let home = tempfile::tempdir_in("../../tmp").unwrap();
@@ -91,6 +94,7 @@ fn job_controls_send_the_callers_worktree_and_report_refusals() {
     assert!(text(&out.stderr).contains("cancel --all requires a Manager credential"));
 }
 
+// r[verify client.bulk-reply]
 #[test]
 fn bulk_cancel_does_not_retry_a_lost_reply() {
     use std::os::unix::fs::PermissionsExt as _;

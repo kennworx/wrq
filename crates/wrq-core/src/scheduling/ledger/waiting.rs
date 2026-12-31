@@ -1,10 +1,13 @@
 //! Waiting-job resource snapshots, start estimates, and blockers.
 //! Reads the ledger using the same resource and ordering rules as admission.
 
+use super::pool_wait::settling_display_secs;
 use super::{
     gib, Admission, AdmissionLimit, Demand, JobId, Ledger, LoadWait, PoolMemory, Resolved, Side,
     Size, Waiting,
 };
+use crate::start_estimate::{estimate_start_with_holders, TimedHolder};
+use std::time::Duration;
 
 impl Ledger {
     /// The declared CPUs of a waiting container job, if it remains queued.
@@ -202,7 +205,7 @@ impl Ledger {
                         .any(|cpu| self.config.home(job.side).contains(cpu))
             })
             .count();
-        let mut first_end = None;
+        let mut first_end: Option<&crate::HolderInfo> = None;
         let mut complete = !(memory_wait && self.frozen.iter().any(|f| f.admission.memory_mib > 0));
         for admission in self
             .running
@@ -210,10 +213,7 @@ impl Ledger {
             .filter(|a| (cpu_wait && cpu_holder(a)) || (memory_wait && a.memory_mib > 0))
         {
             if let Some(holder) = holders.iter().find(|holder| holder.id == admission.id) {
-                if first_end.as_ref().is_none_or(|first: &&crate::HolderInfo| {
-                    holder.cap_secs.saturating_sub(holder.elapsed_secs)
-                        < first.cap_secs.saturating_sub(first.elapsed_secs)
-                }) {
+                if first_end.is_none_or(|first| holder.remaining() < first.remaining()) {
                     first_end = Some(holder);
                 }
             } else {
@@ -225,7 +225,7 @@ impl Ledger {
             .map(|holder| crate::FirstEnd {
                 cap_secs: holder.cap_secs,
                 elapsed_secs: holder.elapsed_secs,
-                in_secs: Some(holder.cap_secs.saturating_sub(holder.elapsed_secs)),
+                in_secs: Some(holder.remaining().as_secs()),
             });
         let shared_reason = self
             .cpu_reservation_reason(job, &resolved, &order)
@@ -290,7 +290,8 @@ impl Ledger {
             pool_overbooked_cpus: show_overbooking.then(|| self.pool_overbooked_cpus()),
             settle_secs: separate_load_blocker
                 .then(|| self.settling_wait(job, &resolved, &order))
-                .flatten(),
+                .flatten()
+                .map(settling_display_secs),
             load_reason_has_room: matches!(load_reason, Some(LoadWait::Room(_))),
             load_reason: load_reason.map(LoadWait::into_text),
             pool_state: self.waiting_pool_state(job),
@@ -358,12 +359,8 @@ impl Ledger {
             .iter()
             .map(|admission| {
                 let timing = timings.iter().find(|timing| timing.id == admission.id);
-                let typical_secs = timing.and_then(|timing| {
-                    crate::typical_wait_holder_duration(&timing.durations_secs, timing.cap_secs)
-                        .ok()
-                });
-                crate::EstimateHolder {
-                    name: timing.map_or_else(String::new, |timing| timing.name.clone()),
+                TimedHolder {
+                    name: timing.map_or("", |timing| timing.name.as_str()),
                     cpus: u32::try_from(
                         admission
                             .cpus
@@ -373,20 +370,22 @@ impl Ledger {
                     )
                     .unwrap_or(u32::MAX),
                     memory_mib: admission.memory_mib,
-                    elapsed_secs: timing.map_or(0, |timing| timing.elapsed_secs),
+                    elapsed: timing.map_or(Duration::ZERO, |timing| {
+                        Duration::from_secs(timing.elapsed_secs)
+                    }),
                     timing_available: timing.is_some(),
-                    typical_secs,
+                    typical: timing.and_then(crate::EstimateTiming::typical_duration),
                     samples: timing.map_or(0, |timing| timing.durations_secs.len()),
                 }
             })
             .collect();
-        Some(crate::estimate_start(&crate::EstimateInput {
-            needs_cpus: demand.cpus,
-            needs_memory_mib: demand.exclusive_memory_mib,
-            free_cpus: u32::try_from(self.idle(job.side).len()).unwrap_or(u32::MAX),
-            free_memory_mib: self.free_memory_mib(),
-            holders: &holders,
-        }))
+        Some(estimate_start_with_holders(
+            demand.cpus,
+            demand.exclusive_memory_mib,
+            u32::try_from(self.idle(job.side).len()).unwrap_or(u32::MAX),
+            self.free_memory_mib(),
+            holders.iter().copied(),
+        ))
     }
 
     /// The current obstacle to admitting a waiting job. This uses the same memory, pinning,
@@ -489,8 +488,8 @@ impl Ledger {
         if let Some(reason) = self.brake_reason(job, &resolved, &order) {
             return Some(reason);
         }
-        if let Some(seconds) = self.settling_wait(job, &resolved, &order) {
-            return Some(format!("settling ({seconds} s)"));
+        if let Some(remaining) = self.settling_wait(job, &resolved, &order) {
+            return Some(format!("settling ({} s)", settling_display_secs(remaining)));
         }
         if let Some(reason) = self.load_wait(job, &resolved, &order) {
             return Some(reason.into_text());

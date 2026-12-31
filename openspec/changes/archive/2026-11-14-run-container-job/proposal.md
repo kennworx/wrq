@@ -7,7 +7,7 @@ on a local Docker host. Decisions: #15 and #22. Clients and transport remain for
 
 - Durable attempts with Queued, Running, Stopping and Ended states and all six container outcomes.
 - Compose start, resource observation, timeout/cancel, output copying and cleanup by host/job labels.
-- Timestamped separate output streams, ruex step markers and bounded head/tail logs.
+- Timestamped separate output streams, CI step markers and bounded head/tail logs.
 - Restart recovery, orphan sweeping and age/disk-floor retention of finished attempts.
 
 ## Capabilities

@@ -19,16 +19,16 @@ fn retention_candidates_follow_launcher_protocol() {
         skipped: None,
     });
     let mut bad = entries.clone();
-    bad[1].bad = Some("refused".into());
+    bad[0].bad = Some("refused".into());
     let mut skipped = entries.clone();
-    skipped[1].skipped = Some("ledger_schema older".into());
+    skipped[0].skipped = Some("ledger_schema older".into());
     let cases: &[Case<'_>] = &[
         (&entries[..4], "4.0.0", Some(8), &["1.0.0"]),
         (&entries, "5.0.0", None, &[]),
         (&entries, "1.0.0", Some(8), &["2.0.0"]),
-        (&entries, "5.0.0", Some(5), &["1.0.0"]),
-        (&bad, "5.0.0", Some(5), &["2.0.0"]),
-        (&skipped, "5.0.0", Some(5), &["2.0.0"]),
+        (&entries, "5.0.0", Some(5), &["2.0.0"]),
+        (&bad, "5.0.0", Some(5), &["2.0.0", "1.0.0"]),
+        (&skipped, "5.0.0", Some(5), &["2.0.0", "1.0.0"]),
         (&entries, "5.0.0", Some(8), &["2.0.0", "1.0.0"]),
         (&entries[..2], "2.0.0", Some(5), &[]),
     ];

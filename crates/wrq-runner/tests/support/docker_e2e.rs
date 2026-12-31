@@ -32,12 +32,14 @@ fn docker_wrq_gate_runs_unmodified_compose_as_a_job() {
     };
     let runner = Runner::new(dir.path().join("attempts"), config).unwrap();
     let file = JobFile::parse(&fs::read_to_string(tree.join(".wrq.toml")).unwrap()).unwrap();
+    let job = file.job("gate").unwrap();
+    let cpu_ids: Vec<_> = (0..job.resources.cpus).collect();
     let mut attempt = runner
         .start(RunRequest {
             id: "acceptance",
             tree: &tree,
-            job: file.job("gate").unwrap(),
-            cpu_ids: &[0, 1, 2, 3],
+            job,
+            cpu_ids: &cpu_ids,
             args: &[],
             project: "wrq",
             worktree: tree.to_str().unwrap(),
@@ -64,13 +66,11 @@ fn docker_wrq_gate_runs_unmodified_compose_as_a_job() {
 #[test]
 #[cfg(target_os = "linux")]
 fn docker_kernel_oom_evidence_under_concurrent_load() {
-    if !guard::allowed() {
-        return;
-    }
-    if let Err(reason) = kernel_oom_source() {
-        eprintln!("{reason}; Docker-only outcomes apply on this host");
-        return;
-    }
+    assert!(
+        guard::allowed(),
+        "run through just e2e on a disposable Docker host"
+    );
+    kernel_oom_source().expect("kernel OOM proof requires readable container memory.events");
     let results = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..8).map(|_| scope.spawn(|| {
             let (mut missed, mut retained) = (0, 0);

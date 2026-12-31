@@ -126,12 +126,12 @@ fn forgejo_repository_lookup_uses_id_endpoint() {
     let file = token();
     let base = fake_api_at(
         "/repositories/42",
-        r#"{"id":42,"full_name":"sergey/ruex"}"#,
+        r#"{"id":42,"full_name":"team/demo"}"#,
         "200 OK",
     );
     assert_eq!(
         crate::forgejo::repository_name(&base, 42, file.path()).unwrap(),
-        "sergey/ruex"
+        "team/demo"
     );
 }
 

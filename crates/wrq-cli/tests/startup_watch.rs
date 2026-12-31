@@ -12,14 +12,19 @@ use std::{
     thread,
     time::Duration,
 };
+use wrq_manager::LEDGER_SCHEMA;
 
 fn build(root: &Path, version: &str, body: &str) {
+    build_at_schema(root, version, LEDGER_SCHEMA, body);
+}
+
+fn build_at_schema(root: &Path, version: &str, schema: u32, body: &str) {
     let dir = root.join("versions").join(version);
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("manifest.toml"),
         format!(
-            "version='{version}'\nprotocol={}\nledger_schema=4\n",
+            "version='{version}'\nprotocol={}\nledger_schema={schema}\n",
             wrq_core::PROTOCOL_VERSION
         ),
     )
@@ -27,14 +32,14 @@ fn build(root: &Path, version: &str, body: &str) {
     fs::write(dir.join("wrq"), format!(r#"#!/bin/sh
 check_pin_support() {{
     if [ "$1" = version ]; then
-        printf '%s\n' '{{"protocol":{},"ledger_schema":4,"retention_pins":true}}'
+        printf '%s\n' '{{"protocol":{},"ledger_schema":{schema},"retention_pins":true}}'
         exit 0
     fi
 }}
 step() {{
     id=null
     if [ -n "$WRQ_HANDOVER_ID" ]; then id=$(printf '"%s"' "$WRQ_HANDOVER_ID"); fi
-    printf '{{"pid":%s,"token":"%s","version":"%s","step":"%s","count":%s,"since_ms":1,"handover_id":%s}}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" "$1" "$2" "$id" > "$WRQ_ROOT/startup.tmp"
+    printf '{{"pid":%s,"token":"%s","version":"%s","step":"%s","count":%s,"since":"1970-01-01T00:00:00.001Z","handover_id":%s}}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" "$1" "$2" "$id" > "$WRQ_ROOT/startup.tmp"
     [ -f "$WRQ_ROOT/startup.tmp" ] && mv "$WRQ_ROOT/startup.tmp" "$WRQ_ROOT/startup.json"
 }}
 handover() {{
@@ -190,21 +195,18 @@ exec '{1}' "$@"
 
 const APPLY_FAILURE: &str = "health deadline expired during migration";
 
-fn failed_apply_fixture(root: &Path, committed_schema: u32) -> wrq_manager::SqliteStore {
-    let path = root.join("state.sqlite");
-    let store = wrq_manager::SqliteStore::open(&path).unwrap();
-    let db = rusqlite::Connection::open(path).unwrap();
-    db.pragma_update(None, "user_version", committed_schema)
-        .unwrap();
+fn failed_apply_fixture(root: &Path, previous_schema: u32) -> wrq_manager::SqliteStore {
+    let store = wrq_manager::SqliteStore::open(&root.join("state.sqlite")).unwrap();
     fs::write(
         root.join("update-switch.json"),
-        serde_json::json!({"previous": "1.0.0", "target": "2.0.0", "schema": 4, "admitted": []})
+        serde_json::json!({"previous": "1.0.0", "target": "2.0.0", "schema": previous_schema, "admitted": []})
             .to_string(),
     )
     .unwrap();
-    build(
+    build_at_schema(
         root,
         "1.0.0",
+        previous_schema,
         r#"
 touch "$WRQ_ROOT/predecessor-ran"
 test ! -e "$WRQ_ROOT/update-switch.json" || exit 39
@@ -221,7 +223,7 @@ exit 37
 fn launcher_settles_failed_apply_before_the_legacy_predecessor_starts() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
-    let store = failed_apply_fixture(root, 4);
+    let store = failed_apply_fixture(root, LEDGER_SCHEMA);
     fs::remove_file(marker(root)).unwrap();
     build(
         root,
@@ -246,25 +248,79 @@ fn launcher_settles_failed_apply_before_the_legacy_predecessor_starts() {
     );
 }
 
+// r[verify storage.schema-rollback]
 #[test]
 fn launcher_settles_failed_apply_but_refuses_an_older_legacy_predecessor() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
-    let store = failed_apply_fixture(root, 5);
+    let previous = LEDGER_SCHEMA - 1;
+    let store = failed_apply_fixture(root, previous);
     let output = run(root, "1", "5", false);
     assert_eq!(output.status.code(), Some(70), "{output:?}");
     assert!(!root.join("predecessor-ran").exists());
     assert!(!root.join("update-switch.json").exists());
-    let refusal =
-        format!("rollback refused: ledger schema 5 is newer than 4; health check: {APPLY_FAILURE}");
-    let record = store.runner_version("2.0.0").unwrap().unwrap();
-    assert_eq!(record.apply_failure.as_deref(), Some(refusal.as_str()));
+    let refusal = store
+        .runner_version("2.0.0")
+        .unwrap()
+        .unwrap()
+        .apply_failure
+        .unwrap();
+    assert!(refusal.contains(&format!("rollback refused: ledger schema {LEDGER_SCHEMA}")));
+    assert!(refusal.contains(&format!("predecessor schema {previous}")));
+    assert!(refusal.contains(APPLY_FAILURE));
     assert!(String::from_utf8_lossy(&output.stderr).contains(&refusal));
+
+    // The compatible launcher has closed the intent. The next start can select a replacement.
+    build(root, "1.5.0", "step 'service up' null; exit 39");
+    let restarted = run(root, "1", "5", false);
+    assert_eq!(restarted.status.code(), Some(39), "{restarted:?}");
+    assert!(!root.join("predecessor-ran").exists());
     let db = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
     let schema: u32 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(schema, 5);
+    assert_eq!(schema, LEDGER_SCHEMA);
+}
+
+// r[verify storage.schema-rollback]
+#[test]
+fn committed_fallback_needs_an_eligible_runner_to_settle_a_failed_apply() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let root = dir.path();
+    let store = failed_apply_fixture(root, LEDGER_SCHEMA - 1);
+    build(root, "1.5.0", "exit 13");
+    fs::write(root.join("versions/1.5.0/failed"), "fallback committed\n").unwrap();
+    fs::write(
+        root.join("startup-fallback.json"),
+        serde_json::json!({
+            "good": ["1.0.0"],
+            "fallback": {
+                "source": "1.5.0", "target": "1.0.0",
+                "message": "fallback committed", "ordering_boundary": "1.5.0"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let blocked = run(root, "1", "5", false);
+    assert_eq!(blocked.status.code(), Some(70), "{blocked:?}");
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("committed fallback could not start"));
+    assert!(root.join("update-switch.json").exists());
+    assert!(store.runner_version("2.0.0").unwrap().is_none());
+
+    build(
+        root,
+        "3.0.0",
+        "check_pin_support \"$@\"; step 'service up' null; exit 39",
+    );
+    let settled = run(root, "1", "5", false);
+    assert_eq!(settled.status.code(), Some(70), "{settled:?}");
+    assert!(String::from_utf8_lossy(&settled.stderr).contains("does not match predecessor schema"));
+    assert!(!root.join("update-switch.json").exists());
+    let restarted = run(root, "1", "5", false);
+    assert_eq!(restarted.status.code(), Some(39), "{restarted:?}");
+    assert!(!root.join("predecessor-ran").exists());
 }
 
 #[test]
@@ -272,17 +328,17 @@ fn launcher_resumes_apply_past_a_skipped_newer_candidate() {
     for bad in [true, false] {
         let dir = tempfile::tempdir_in("../../tmp").unwrap();
         let root = dir.path();
-        let store = failed_apply_fixture(root, 4);
+        let store = failed_apply_fixture(root, LEDGER_SCHEMA);
         fs::remove_file(marker(root)).unwrap();
         build(root, "2.0.0", "step 'service up' null; exit 38");
-        build(root, "3.0.0", "echo skipped-candidate-ran; exit 39");
-        let newer = root.join("versions/3.0.0");
-        if bad {
-            fs::write(newer.join("bad"), "3.0.0\nprevious failure\n").unwrap();
+        let schema = if bad {
+            LEDGER_SCHEMA
         } else {
-            let manifest = newer.join("manifest.toml");
-            let text = fs::read_to_string(&manifest).unwrap();
-            fs::write(manifest, text.replace("ledger_schema=4", "ledger_schema=3")).unwrap();
+            LEDGER_SCHEMA - 1
+        };
+        build_at_schema(root, "3.0.0", schema, "echo skipped-candidate-ran; exit 39");
+        if bad {
+            fs::write(root.join("versions/3.0.0/bad"), "3.0.0\nprevious failure\n").unwrap();
         }
         let output = run(root, "1", "5", false);
         assert_eq!(output.status.code(), Some(38), "{output:?}");
@@ -297,7 +353,7 @@ fn launcher_resumes_apply_past_a_skipped_newer_candidate() {
 fn launcher_records_early_apply_target_exit_in_history() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
-    let store = failed_apply_fixture(root, 4);
+    let store = failed_apply_fixture(root, LEDGER_SCHEMA);
     fs::remove_file(marker(root)).unwrap();
     let reason = "target refused the host config";
     build(root, "2.0.0", &format!("echo '{reason}' >&2; exit 70"));
@@ -311,6 +367,7 @@ fn launcher_records_early_apply_target_exit_in_history() {
     assert_eq!(fs::read_to_string(marker(root)).unwrap().trim(), reason);
 }
 
+// r[verify storage.schema-rollback]
 #[test]
 fn launcher_records_refusal_when_an_apply_exits_after_publication() {
     check_snapshot_after_apply_failure(false, false);
@@ -329,12 +386,13 @@ fn launcher_keeps_the_apply_failure_reason_when_startup_times_out_after_publicat
 fn check_snapshot_after_apply_failure(watchdog_failed: bool, launcher_times_out: bool) {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
-    drop(failed_apply_fixture(root, 4));
+    drop(failed_apply_fixture(root, LEDGER_SCHEMA));
+    let next = LEDGER_SCHEMA + 1;
     fs::remove_file(marker(root)).unwrap();
     let migrated = root.join("migrated.sqlite");
     fs::copy(root.join("state.sqlite"), &migrated).unwrap();
     let db = rusqlite::Connection::open(migrated).unwrap();
-    db.pragma_update(None, "user_version", 5).unwrap();
+    db.pragma_update(None, "user_version", next).unwrap();
     drop(db);
     let watchdog = if watchdog_failed {
         format!("printf '%s\\n' '{APPLY_FAILURE}' > \"$WRQ_ROOT/versions/2.0.0/failed\" || exit 38")
@@ -347,13 +405,14 @@ fn check_snapshot_after_apply_failure(watchdog_failed: bool, launcher_times_out:
     } else {
         "exit 70"
     };
-    build(
+    build_at_schema(
         root,
         "2.0.0",
+        next,
         &format!(
             r#"
 if [ "$1" = version ]; then
-    printf '%s\n' '{{"protocol":{},"ledger_schema":5,"handover":true,"working_ledger":true}}'
+    printf '%s\n' '{{"protocol":{},"ledger_schema":{next},"handover":true,"working_ledger":true}}'
     exit 0
 fi
 cp "$WRQ_ROOT/migrated.sqlite" "$WRQ_WORKING_LEDGER" || exit 38
@@ -366,14 +425,12 @@ echo '{exit_reason}' >&2
             wrq_core::PROTOCOL_VERSION
         ),
     );
-    let manifest = root.join("versions/2.0.0/manifest.toml");
-    let text = fs::read_to_string(&manifest).unwrap();
-    fs::write(manifest, text.replace("ledger_schema=4", "ledger_schema=5")).unwrap();
-
     let output = run(root, "1", "5", false);
     assert_eq!(output.status.code(), Some(70), "{output:?}");
     assert!(!root.join("predecessor-ran").exists());
-    assert!(!root.join("update-switch.json").exists());
+    assert!(root.join("update-switch.json").exists());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains(&format!("rollback refused: ledger schema {next}")));
     let backup = root.join("backup-pre-schema-1");
     let failure = fs::read_to_string(marker(root)).unwrap();
     let reason = if watchdog_failed {
@@ -382,27 +439,25 @@ echo '{exit_reason}' >&2
         exit_reason
     };
     assert!(failure.starts_with(reason), "{failure}");
-    assert!(
-        failure.contains("published ledger retained; reselecting against the committed schema"),
-        "{failure}"
-    );
+    assert!(failure.contains("published ledger retained"), "{failure}");
+    assert!(!failure.contains("reselecting"), "{failure}");
     let snapshot = rusqlite::Connection::open(backup.join("state.sqlite")).unwrap();
     let schema: u32 = snapshot
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(schema, 4);
+    assert_eq!(schema, LEDGER_SCHEMA);
     let live = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
     let schema: u32 = live
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(schema, 5);
+    assert_eq!(schema, next);
 }
 
 #[test]
 fn launcher_does_not_settle_or_start_a_predecessor_while_the_state_is_locked() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
-    let store = failed_apply_fixture(root, 4);
+    let store = failed_apply_fixture(root, LEDGER_SCHEMA);
     let owner = fs::File::create(root.join("coordinator.lock")).unwrap();
     owner.try_lock().unwrap();
     let output = run(root, "1", "5", false);

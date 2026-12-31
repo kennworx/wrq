@@ -226,7 +226,7 @@ module ledger_ownership {
     }
   }
 
-  // Fault injection: job ends without releasing its ledger entry (the pve2 crash bug).
+  // Fault injection: a job ends after a host crash without releasing its ledger entry.
   action crashEndLeak(id: str): bool = {
     val j = st.jobs.get(id)
     all {

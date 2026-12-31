@@ -1,3 +1,5 @@
+use crate::*;
+
 #[test]
 fn commands_are_available_and_usage_faults_are_64() {
     for verb in [
@@ -21,6 +23,7 @@ fn commands_are_available_and_usage_faults_are_64() {
     assert_eq!(output.status.code(), Some(64));
 }
 
+// r[verify jobs.container-id]
 #[test]
 fn docker_priority_updates_queued_job_and_survives_restart() {
     let mut fixture = Fixture::new();
@@ -38,8 +41,8 @@ fn docker_priority_updates_queued_job_and_survives_restart() {
     loop {
         let output = fixture.cmd(&["ls", "--all", "--json"]).output().unwrap();
         let jobs: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
-        if jobs.iter().find(|job| job["id"] == first).unwrap()["attempt"]["last_output_ms"]
-            .is_number()
+        if jobs.iter().find(|job| job["id"] == first).unwrap()["attempt"]["last_output_at"]
+            .is_string()
         {
             break;
         }
@@ -47,6 +50,7 @@ fn docker_priority_updates_queued_job_and_survives_restart() {
         wrq_runner::clock::sleep_blocking(Duration::from_millis(50));
     }
     let second = fixture.submit();
+    assert_ne!(first, second);
     let output = fixture.cmd(&["priority", &second, "75"]).output().unwrap();
     assert!(
         output.status.success(),
@@ -81,6 +85,7 @@ fn docker_priority_updates_queued_job_and_survives_restart() {
     }
 }
 
+// r[verify client.exit-status]
 #[test]
 fn docker_acceptance_2_failure_replay_and_scope() {
     let fixture = Fixture::with_host(TWO_CPUS);
@@ -123,6 +128,7 @@ fn docker_acceptance_2_failure_replay_and_scope() {
     assert_eq!(output.status.code(), Some(64));
 }
 
+// r[verify client.exit-status]
 #[test]
 fn docker_acceptance_2_exit_codes_and_output() {
     let fixture = Fixture::with_host(TWO_CPUS);
@@ -154,6 +160,7 @@ fn docker_acceptance_2_exit_codes_and_output() {
     fixture.assert_resources(false);
 }
 
+// r[verify client.exit-status]
 #[test]
 fn docker_acceptance_2_memory_and_timeout() {
     let fixture = Fixture::with_host(TWO_CPUS);
@@ -307,6 +314,7 @@ fn source_and_declaration_faults_are_usage_errors() {
     assert_eq!(output.status.code(), Some(69));
 }
 
+// r[verify client.wait-interrupt]
 #[test]
 fn docker_acceptance_2_interrupt_cancels_run_and_cleans_by_label() {
     let fixture = Fixture::new();

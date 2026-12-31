@@ -1,6 +1,6 @@
 ## Why
 
-Issue #300 (production fault on pve, 2026-11-18): `wrq ls` printed only `wrq: ` and a gate client lost the
+Issue #300 (production fault on the job host, 2026-11-18): `wrq ls` printed only `wrq: ` and a gate client lost the
 coordinator after 45 minutes, while the last log line of the runner was
 `docker stats --no-stream ...: timeout waiting for stats` for a container removed after the listing. One
 `docker stats` call covered all of an attempt's containers, was bounded only by `timeout 600`, and the

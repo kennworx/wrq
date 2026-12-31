@@ -1,3 +1,5 @@
+use wrq_core::UnixMillis;
+
 #[test]
 fn ls_shows_the_lines_of_the_current_attempt_for_a_multi_attempt_job() {
     let mut value = serde_json::to_value(job_with("Ended", &serde_json::Value::Null)).unwrap();
@@ -70,14 +72,18 @@ fn a_running_attempt_adds_only_its_own_elapsed_time() {
         {"attempt":1,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":20}
     ]);
     value["attempt"] = serde_json::json!({
-        "host":"pve", "started_ms":100_000, "ended_ms":null, "memory_limit":0,
+        "host":"host", "started_at":wrq_core::UnixMillis::from_millis(100_000).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0,
         "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0,"container_count":null},
-        "last_output_ms":null, "steps":[], "diagnostics":[]
+        "last_output_at":null, "steps":[], "diagnostics":[]
     });
     let job = serde_json::from_value(value).unwrap();
     assert_eq!(
-        attempt_timing(&job, 130_000).unwrap(),
+        attempt_timing(&job, UnixMillis::from_millis(130_999)).unwrap(),
         "attempt 3, running 30s (total 1m00s)"
+    );
+    assert_eq!(
+        attempt_timing(&job, UnixMillis::from_millis(99_999)).unwrap(),
+        "attempt 3, running 0s (total 30s)"
     );
 }
 
@@ -90,7 +96,7 @@ fn resumed_legacy_job_marks_incomplete_total_unknown() {
     ]);
     let job = serde_json::from_value(value).unwrap();
     assert_eq!(
-        attempt_timing(&job, 130_000).unwrap(),
+        attempt_timing(&job, UnixMillis::from_millis(130_000)).unwrap(),
         "attempt 3, running 30s (total unknown)"
     );
 }
@@ -105,7 +111,7 @@ fn queued_resume_shows_new_attempt_without_counting_wait() {
     ]);
     let job = serde_json::from_value(value).unwrap();
     assert_eq!(
-        attempt_timing(&job, 130_000).unwrap(),
+        attempt_timing(&job, UnixMillis::from_millis(130_000)).unwrap(),
         "attempt 3, running 0s (total 30s)"
     );
 }
@@ -123,8 +129,8 @@ fn the_wait_between_attempts_is_not_running_time() {
     let mut value = serde_json::to_value(job_with("Ended", &serde_json::Value::Null)).unwrap();
     value["attempt_number"] = serde_json::json!(1);
     value["attempts"] = serde_json::json!([
-        {"attempt":0,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"started_at":0,"ended_at":10000,"waited_s":100},
-        {"attempt":1,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":20,"started_at":110_000,"ended_at":130_000}
+        {"attempt":0,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(),"ended_at":wrq_core::UnixMillis::from_millis(10000).to_utc_text().unwrap(),"waited_s":100},
+        {"attempt":1,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":20,"started_at":wrq_core::UnixMillis::from_millis(110_000).to_utc_text().unwrap(),"ended_at":wrq_core::UnixMillis::from_millis(130_000).to_utc_text().unwrap()}
     ]);
     let job = serde_json::from_value(value).unwrap();
     let mut out = Vec::new();
@@ -152,9 +158,9 @@ fn status_with_a_job_id_shows_only_that_job_with_its_waited_lines() {
     let mut value = serde_json::to_value(job_with("Ended", &serde_json::Value::Null)).unwrap();
     value["attempt_number"] = serde_json::json!(2);
     value["attempts"] = serde_json::json!([
-        {"attempt":0,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"ended_at":10000},
-        {"attempt":1,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":20,"started_at":70000,"ended_at":90000},
-        {"attempt":2,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":30,"started_at":100_000}
+        {"attempt":0,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"ended_at":wrq_core::UnixMillis::from_millis(10000).to_utc_text().unwrap()},
+        {"attempt":1,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":20,"started_at":wrq_core::UnixMillis::from_millis(70000).to_utc_text().unwrap(),"ended_at":wrq_core::UnixMillis::from_millis(90000).to_utc_text().unwrap()},
+        {"attempt":2,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":30,"started_at":wrq_core::UnixMillis::from_millis(100_000).to_utc_text().unwrap()}
     ]);
     let job: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
@@ -205,15 +211,15 @@ fn attempt_waits_cover_missing_gaps_and_a_live_successor() {
     let mut value = serde_json::to_value(job_with("Running", &serde_json::Value::Null)).unwrap();
     value["attempt_number"] = serde_json::json!(4);
     value["attempts"] = serde_json::json!([
-        {"attempt":0,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"ended_at":10000},
-        {"attempt":1,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"started_at":20000,"ended_at":30000},
-        {"attempt":2,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"ended_at":50000},
-        {"attempt":3,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"started_at":40000,"ended_at":60000}
+        {"attempt":0,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"ended_at":wrq_core::UnixMillis::from_millis(10000).to_utc_text().unwrap()},
+        {"attempt":1,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"started_at":wrq_core::UnixMillis::from_millis(20000).to_utc_text().unwrap(),"ended_at":wrq_core::UnixMillis::from_millis(30000).to_utc_text().unwrap()},
+        {"attempt":2,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"ended_at":wrq_core::UnixMillis::from_millis(50000).to_utc_text().unwrap()},
+        {"attempt":3,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10,"started_at":wrq_core::UnixMillis::from_millis(40000).to_utc_text().unwrap(),"ended_at":wrq_core::UnixMillis::from_millis(60000).to_utc_text().unwrap()}
     ]);
     value["attempt"] = serde_json::json!({
-        "host":"pve", "started_ms":80000, "ended_ms":null, "memory_limit":0,
+        "host":"host", "started_at":wrq_core::UnixMillis::from_millis(80000).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0,
         "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0,"container_count":null},
-        "last_output_ms":null, "steps":[], "diagnostics":[]
+        "last_output_at":null, "steps":[], "diagnostics":[]
     });
     let mut job: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let mut out = Vec::new();
@@ -222,6 +228,11 @@ fn attempt_waits_cover_missing_gaps_and_a_live_successor() {
         String::from_utf8(out).unwrap(),
         "  waited 10s\n  waited 20s\n"
     );
+
+    job.attempt.as_mut().unwrap().started_ms = 60_000;
+    let mut out = Vec::new();
+    write_attempt_waits(&job, &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "  waited 10s\n  waited 0s\n");
 
     job.attempt_number = 3;
     let mut out = Vec::new();

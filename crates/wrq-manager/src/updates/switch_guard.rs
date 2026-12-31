@@ -17,10 +17,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use wrq_runner::clock::std_instant;
 
 /// How long a switched-to version has to become ready: to have reconciled the running jobs.
-const READY_SECS: u64 = 120;
-/// The environment variable that overrides [`READY_SECS`].
+const READY: Duration = Duration::from_secs(120);
+/// The environment variable that overrides [`READY`] in whole seconds.
 const READY_VAR: &str = "WRQ_READY_SECS";
 /// How many of the newest versions stay in the volume.
 pub(crate) const KEPT: usize = 3;
@@ -28,12 +29,10 @@ pub(crate) const KEPT: usize = 3;
 /// Duration before a supervised version is treated as having served.
 #[must_use]
 pub fn ready_interval() -> Duration {
-    Duration::from_secs(
-        std::env::var(READY_VAR)
-            .ok()
-            .and_then(|text| text.parse().ok())
-            .unwrap_or(READY_SECS),
-    )
+    std::env::var(READY_VAR)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .map_or(READY, Duration::from_secs)
 }
 
 /// Set when the service is ready (or has stopped): the watch for readiness then gives way.
@@ -265,9 +264,9 @@ fn expire_with<T>(
     limit: Duration,
     on_expiry: impl FnOnce(String) -> T,
 ) -> Option<T> {
-    let started = Instant::now();
+    let started = std_instant();
     while !settled.load(Ordering::Relaxed) {
-        if started.elapsed() >= limit {
+        if std_instant().saturating_duration_since(started) >= limit {
             let _guard = settlement();
             if settled.swap(true, Ordering::Relaxed) {
                 return None;

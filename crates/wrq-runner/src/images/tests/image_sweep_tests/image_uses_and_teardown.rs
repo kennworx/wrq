@@ -153,6 +153,7 @@ fn teardown_removal_keeps_protected_ids_and_reserves_failed_deletes() {
     f.docker(&["image", "rm", "wrq-job:current"]);
 }
 
+// r[verify cluster.image-hygiene]
 #[test]
 fn image_hygiene_reports_unique_images_and_the_last_sweep() {
     let mut f = Fixture::new();

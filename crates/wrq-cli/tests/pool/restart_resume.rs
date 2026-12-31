@@ -108,8 +108,8 @@ fn docker_pool_resume_checks_the_checkpoint_on_the_owning_host() {
     let job: Job = serde_json::from_value(serde_json::json!({
         "id":"resume-job","host":host,"source":{"project":"fixture","worktree":"/fixture","agent":null},
         "name":"model","job_file":"[jobs.model]\nkind='tla'\nspec='Spec'\ncfgs=['Spec.cfg']\n","args":[],"tree":tree,
-        "phase":"Paused","outcome":{"Paused":"at cap"},"submitted_ms":1,"cpu_ids":[],
-        "attempt":null,"fault":null,"lease_until":0,"size":"Small",
+        "phase":"Paused","outcome":{"Paused":"at cap"},"submitted_at":"1970-01-01T00:00:00.001Z","cpu_ids":[],
+        "attempt":null,"fault":null,"lease_until":"1970-01-01T00:00:00.000Z","size":"Small",
         "tla":{"configuration":"Spec.cfg","size":"Small","identity":"tlx abc"},
         "checkpoint":{"attempt":"original","recovery":{"cpus":1,"fingerprint":null}}
     })).unwrap();

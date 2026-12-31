@@ -24,7 +24,11 @@ path = "junit.xml"
 default-filter = "not test(/(^|::)e2e/)"
 
 [profile.e2e]
-default-filter = "test(/(^|::)e2e/)"
+default-filter = "test(/(^|::)e2e/) & not binary(=e2e_cpu_quota)"
+
+# This proof requires a separate rootless Podman context, not the Docker suite.
+[profile.e2e-quota]
+default-filter = "binary(=e2e_cpu_quota)"
 
 # Forgejo fixtures can create the same engine-local tools volume.
 [test-groups.forgejo-e2e]

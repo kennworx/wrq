@@ -17,12 +17,14 @@ use iroh_base::{EndpointAddr, EndpointId, SecretKey};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tokio::time::Instant;
 use wrq_api::peer::types::{Kind as PeerKind, PolicySummary, QueueSyncAck};
-use wrq_core::{JobFile, JobKind, Kind};
+use wrq_core::{JobFile, JobKind, Kind, UnixMillis};
 
-const DEFAULT_SYNC_INTERVAL_MS: u64 = 5_000;
-const DEFAULT_TIMEOUT_SECS: u64 = 1_800;
+const DEFAULT_SYNC_INTERVAL: Duration = Duration::from_secs(5);
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1_800);
 
 /// Configured peer entry for the live coordinator peer runtime.
 #[derive(Clone, Debug)]
@@ -123,7 +125,7 @@ pub struct PeerRuntime {
     in_flight_policy: BTreeSet<EndpointId>,
     in_flight_sync: BTreeSet<EndpointId>,
     events: Arc<Mutex<Vec<PeerAsyncEvent>>>,
-    last_sync_ms: u64,
+    last_sync: Option<Instant>,
     shut_down: bool,
 }
 
@@ -177,7 +179,7 @@ impl PeerRuntime {
             in_flight_policy: BTreeSet::new(),
             in_flight_sync: BTreeSet::new(),
             events: Arc::new(Mutex::new(Vec::new())),
-            last_sync_ms: 0,
+            last_sync: None,
             shut_down: false,
         })
     }
@@ -211,8 +213,12 @@ impl PeerRuntime {
         self.drain_events();
         self.refresh_peer_views(coordinator, now_ms);
         self.expire_timeouts(coordinator, now_ms);
-        if now_ms.saturating_sub(self.last_sync_ms) >= DEFAULT_SYNC_INTERVAL_MS {
-            self.last_sync_ms = now_ms;
+        let at = wrq_runner::clock::instant();
+        if self
+            .last_sync
+            .is_none_or(|last| at.saturating_duration_since(last) >= DEFAULT_SYNC_INTERVAL)
+        {
+            self.last_sync = Some(at);
             self.dispatch_queue_sync(coordinator, now_ms);
         }
     }
@@ -311,7 +317,7 @@ impl PeerRuntime {
             .pool
             .as_ref()
             .is_some_and(|pool| pool.queue_hold().is_some());
-        let candidates = collect_owner_candidates(coordinator, now_ms);
+        let candidates = collect_owner_candidates(coordinator, UnixMillis::from_millis(now_ms));
         let rt = wrq_runner::io_runtime();
         let peer_ids: Vec<EndpointId> = self.config.peers.iter().map(|p| p.id).collect();
         for peer_id in peer_ids {
@@ -373,7 +379,7 @@ impl Drop for PeerRuntime {
 
 pub(crate) fn collect_owner_candidates<S: Store>(
     coordinator: &Manager<S>,
-    now_ms: u64,
+    now: UnixMillis,
 ) -> Vec<OwnerQueueCandidate> {
     let Some(pool) = coordinator.state.pool.as_ref() else {
         return Vec::new();
@@ -402,7 +408,7 @@ pub(crate) fn collect_owner_candidates<S: Store>(
                 .cpus
                 .or_else(|| container_decl.map(|c| c.resources.cpus))
                 .unwrap_or(1);
-            let timeout_secs = container_decl.map_or(DEFAULT_TIMEOUT_SECS, |c| c.timeout.as_secs());
+            let timeout = container_decl.map_or(DEFAULT_TIMEOUT, |c| c.timeout);
             let requires_host_local = !entry.volumes.is_empty()
                 || container_decl.is_some_and(|c| c.scratch || c.tools || !c.outputs.is_empty());
             let platform = entry
@@ -410,7 +416,7 @@ pub(crate) fn collect_owner_candidates<S: Store>(
                 .as_ref()
                 .and_then(|p| p.first().cloned())
                 .unwrap_or_else(|| default_platform.clone());
-            let wait_secs = now_ms.saturating_sub(job.submitted_ms) / 1_000;
+            let wait = now.saturating_duration_since(UnixMillis::from_millis(job.submitted_ms));
             let project = resolve_owner_project(job);
             Some(OwnerQueueCandidate {
                 job_id,
@@ -421,8 +427,8 @@ pub(crate) fn collect_owner_candidates<S: Store>(
                 platform,
                 cpus,
                 memory_mib,
-                timeout_secs,
-                wait_secs,
+                timeout_secs: timeout.as_secs(),
+                wait_secs: wait.as_secs(),
                 is_forge: entry.ci,
                 privileged: entry.requires_privileged,
                 requires_host_local,

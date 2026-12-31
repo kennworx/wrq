@@ -1,5 +1,5 @@
 //! The client's global config file and the settings it feeds: which Docker context reaches the
-//! runner (`context`, default `pve`) and the runner's container name (`runner`, default
+//! runner (`context`, Docker's `default` unless configured) and its container name (`runner`, default
 //! `wrq-runner`). One file for the machine, `$XDG_CONFIG_HOME/wrq/config.toml` (else
 //! `~/.config/wrq/config.toml`), read on every command. A setting comes from the first of: the
 //! `--context` flag, the environment (`WRQ_CONTEXT`, `WRQ_RUNNER_CONTAINER`), the file, the default.
@@ -134,7 +134,7 @@ pub(crate) fn resolve(
                 (env("WRQ_CONTEXT"), Source::Env),
                 (file.context, Source::File(at.clone())),
             ],
-            "pve",
+            "default",
         ),
         runner: pick(
             [

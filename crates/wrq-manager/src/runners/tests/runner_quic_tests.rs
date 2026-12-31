@@ -21,6 +21,7 @@ fn hello(host: &str, token: &str) -> Hello {
     }
 }
 
+// r[verify cluster.runner-register]
 #[tokio::test]
 async fn hub_orchestrates_multiple_runners_over_noq_quic_and_handles_reconnect() {
     let hub = Arc::new(
@@ -135,6 +136,7 @@ async fn hub_orchestrates_multiple_runners_over_noq_quic_and_handles_reconnect()
     hub.shutdown();
 }
 
+// r[verify cluster.runner-auth]
 #[tokio::test]
 async fn hub_rejects_bad_auth_bad_version_and_wrong_cert_pin() {
     let hub = QuicRunnerHub::bind(
@@ -162,20 +164,24 @@ async fn hub_rejects_bad_auth_bad_version_and_wrong_cert_pin() {
             .is_err()
     );
 
-    // Unsupported protocol version is rejected by manager.
-    let mut bad_ver = hello("node-x", "right-token");
-    bad_ver.protocol_version = 99;
-    assert!(QuicRunnerClient::connect(addr, bad_ver, Some(fp))
-        .await
-        .is_err());
+    // Old numeric-time and newer unknown protocols are both rejected.
+    for protocol_version in [1, PROTOCOL_VERSION + 1] {
+        let mut bad_ver = hello("node-x", "right-token");
+        bad_ver.protocol_version = protocol_version;
+        assert!(QuicRunnerClient::connect(addr, bad_ver, Some(fp))
+            .await
+            .is_err());
+    }
 
     hub.shutdown();
 }
 
+// r[verify cluster.runner-register]
 #[test]
 fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
     use crate::{
         pool_service::{build_remotes, start_quic_hub, QuicPoolOptions},
+        runner_events::RunnerEventLog,
         runner_service::{forward_to_runner_sock, run_quic_bridge, QuicRunnerOptions},
         runner_transport::{QuicRemote, Remote, RunnerClient, RunnerReply, RunnerRequest},
     };
@@ -261,8 +267,10 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
     };
     let stop_bridge = Arc::clone(&stop);
     let sock_clone = sock_path.clone();
+    let event_path = dir.path().join("runner-events.sqlite");
+    let event_log = RunnerEventLog::open(&event_path).unwrap();
     let bridge_thread = std::thread::spawn(move || {
-        run_quic_bridge(&sock_clone, "node-q", &opts, &stop_bridge);
+        run_quic_bridge(&sock_clone, "node-q", &opts, &stop_bridge, event_log);
     });
 
     for _ in 0..100 {
@@ -372,8 +380,15 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
         platform: String::new(),
         kinds: Vec::new(),
     };
+    let event_log = RunnerEventLog::open(&event_path).unwrap();
     let retry_thread = std::thread::spawn(move || {
-        run_quic_bridge(&missing_sock, "node-r", &retry_opts, &stop_retry_bg);
+        run_quic_bridge(
+            &missing_sock,
+            "node-r",
+            &retry_opts,
+            &stop_retry_bg,
+            event_log,
+        );
     });
     wrq_runner::clock::sleep_blocking(Duration::from_millis(120));
     std::fs::write(dir.path().join("not-yet.sock"), b"").unwrap();
@@ -484,6 +499,7 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
     .is_err());
 }
 
+// r[verify cluster.runner-telemetry-replay]
 #[tokio::test]
 async fn runner_event_log_replays_telemetry_over_quic_and_resumes_from_ack_cursor() {
     use crate::{RunnerEventLog, TelemetryPayloadV1};
@@ -507,6 +523,18 @@ async fn runner_event_log_replays_telemetry_over_quic_and_resumes_from_ack_curso
     assert_eq!(kept.len(), 2);
     assert_eq!(kept[0].seq, 3);
     assert_eq!(kept[1].seq, 4);
+    assert_eq!(kept[1].recorded_at.as_millis(), 1003);
+    let db = rusqlite::Connection::open(dir.path().join("capped.sqlite")).unwrap();
+    let stored: i64 = db
+        .query_row("SELECT ts_ms FROM runner_events WHERE seq = 4", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, 1003);
+    assert_eq!(
+        serde_json::to_value(&kept[1]).unwrap()["recorded_at"],
+        "1970-01-01T00:00:01.003Z"
+    );
 
     // Offline runner buffers 3 events, connects, replays all 3, disconnects, buffers 1 more,
     // reconnects with welcome.ack_event_seq == 3, and replays only event 4.

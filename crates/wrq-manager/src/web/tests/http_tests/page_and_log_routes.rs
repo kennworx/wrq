@@ -105,6 +105,7 @@ fn assert_jobs_views_match(mut expected: serde_json::Value, mut actual: serde_js
     assert_eq!(actual, expected);
 }
 
+// r[verify api.job-order]
 #[test]
 fn jobs_list_matches_the_old_view_for_mixed_jobs_and_filters() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -313,7 +314,7 @@ fn service_log(fixture: &Fixture) {
     ]
     .iter()
     .map(|(sequence, service, stream, text)| serde_json::json!({
-        "sequence":sequence, "stream":stream, "text":text, "newline":true, "timestamp_ms":sequence*1000, "service":service
+        "sequence":sequence, "stream":stream, "text":text, "newline":true, "timestamp":wrq_core::UnixMillis::from_millis(sequence*1000).to_utc_text().unwrap(), "service":service
     }))
     .collect();
     let mut attempt = crate::pool_service_tests::ended_attempt();
@@ -328,6 +329,7 @@ fn service_log(fixture: &Fixture) {
     .unwrap();
 }
 
+// r[verify api.log-search]
 #[test]
 fn log_search_contract_matches_http_answers() {
     let fixture = Fixture::new();
@@ -360,6 +362,7 @@ fn attempt_log_contract_describes_the_bounded_route() {
     }
 }
 
+// r[verify api.log-window]
 #[test]
 fn log_window_contract_matches_http_answers() {
     let fixture = Fixture::new();
@@ -379,6 +382,7 @@ fn log_window_contract_matches_http_answers() {
     }
 }
 
+// r[verify api.log-window]
 #[test]
 fn http_log_lines_name_their_service_and_one_service_can_be_asked_for() {
     let fixture = Fixture::new();
@@ -501,6 +505,7 @@ fn single_job_listing_always_names_main_service() {
     assert_eq!(listing["jobs"][0]["main_service"], "");
 }
 
+// r[verify api.log-window]
 #[test]
 fn http_stream_filter_indexes_only_matching_records() {
     let fixture = Fixture::new();

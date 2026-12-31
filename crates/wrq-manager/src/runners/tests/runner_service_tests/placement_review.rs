@@ -1,14 +1,17 @@
+// r[verify cluster.placement-successor-runner]
 #[test]
 fn placement_review_refuses_a_nonzero_attempt_before_create() {
     refused_placement_offer(1, sleeping_archive(), "first attempt");
 }
 
+// r[verify cluster.placement-preflight]
 #[test]
 fn placement_review_refuses_build_in_resolved_dependency_before_create() {
     let archive = compose_archive(b"services:\n  job:\n    image: alpine:3.20\n    depends_on: [side]\n  side:\n    image: alpine:3.20\n    build: .\n");
     refused_placement_offer(0, archive, "Compose builds");
 }
 
+// r[verify cluster.placement-preflight]
 #[test]
 fn placement_review_refuses_registry_pulls_inside_create() {
     let refresh =
@@ -43,7 +46,7 @@ fn refused_placement_offer(number: u64, archive: String, expected: &str) {
             "id": job.attempt_id(), "expected_host": runner.config().host, "job": job, "archive": archive,
             "admission": {"id": job.id, "cpus": [0], "borrowed": [], "memory_mib": 128},
             "placement_prepare_instance": runner.instance(),
-            "placement_prepare_until_ms": crate::service::now() + 30_000
+            "placement_prepare_until": wire_time(crate::service::now() + 30_000)
         }),
     );
     if runner.attempt(&job.id).is_ok() {

@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-elastic-scale-in` | passes | 90 | 364 | 12 | 10 s | `e09529b44b17` |
+| `model-elastic-scale-in` | passes | 90 | 364 | 12 | 4 s | `cfde691c6b64` |
 
-<!-- models-results sha256: 9f65ff9bf5f6fcec8536e28a7d707dd646acfd26cd7455bc7932dc59174fb202 929f24a300191327e2da10af02222b7a84ddb609926ef6eeff31db7e46550aad e09529b44b174a90665949a6de78aa071d634842c2062eeca4490bdf4d67379c -->
+<!-- models-results sha256: 07dd09907f1c999361123c0d00285fb2058924a655e21d195f7e765a26d2526b 140558f112d61c7b995233643ac9adf39223637c32786c38dde2d100efb4507c cfde691c6b648593f57604b7f2746fbac9061127606ad214ac268f9182654797 -->

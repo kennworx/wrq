@@ -1,3 +1,5 @@
+use crate::*;
+
 #[test]
 fn schema_backup_is_named_when_the_watchdog_gives_up_the_candidate() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -23,6 +25,7 @@ fn schema_backup_is_named_when_the_watchdog_gives_up_the_candidate() {
     assert!(failure.contains("not restored"), "{failure}");
 }
 
+// r[verify storage.schema-backup]
 #[test]
 fn schema_backup_keeps_three_and_blocks_start_if_it_cannot_publish() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

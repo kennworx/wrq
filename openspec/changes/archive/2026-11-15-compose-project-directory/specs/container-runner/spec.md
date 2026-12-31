@@ -6,7 +6,7 @@ directory, as `docker compose -f <file>` does by default. The job file's `compos
 remain relative to the job tree root. Declared output paths SHALL remain relative to the
 container's working directory.
 
-#### Scenario: Ruex's nested compose file
+#### Scenario: Nested Compose file in a CI project
 - **WHEN** a job names `docker.compose/ci.yml` with `extends.file: db.yml` and build context `..`
 - **THEN** Compose reads `docker.compose/db.yml` and uses the job tree root as the build context
 - **AND** it reads the project `.env` from `docker.compose/`
@@ -17,6 +17,6 @@ keys and explain that resolved external names are not keys. External names with 
 SHALL be resolved by Compose before Docker volume creation.
 
 #### Scenario: An interpolated external volume
-- **WHEN** the job declares `target` and Compose names it `ruex-target-${RUEX_CI_CHECKOUT:?}`
+- **WHEN** the job declares `target` and Compose names it `demo-target-${DEMO_CI_CHECKOUT:?}`
 - **THEN** the runner creates the resolved volume name with persistent source labels
 - **AND** declaring that resolved name instead of `target` reports the allowed keys

@@ -297,7 +297,7 @@ function wait(h: Facts): Record_ & { cell: RegExp | null; disk?: boolean } {
       return { waiting_for: withState("disk space"), why: aside(), cell: null, disk: true };
     case "noHost": {
       const reason = unknown(h);
-      return { waiting_for: reason, why: h.variant % 2 ? `no host can run it: pve: ${reason}; mac: runner unavailable` : null, cell: blocker(h).cell };
+      return { waiting_for: reason, why: h.variant % 2 ? `no host can run it: host: ${reason}; mac: runner unavailable` : null, cell: blocker(h).cell };
     }
     case "words": {
       // A service wait is its own sentence; a ledger note sits beside the numbers; a pool host may send no sentence.
@@ -369,12 +369,12 @@ function plan(h: Facts) {
   // A host reports its disks whatever the job waits for.
   const report = figures ?? (h.tie && h.kind !== "noDisk" ? disks(h) : undefined);
   const sent = (r: Record_) =>({ id: "j", waiting_for: r.waiting_for, why: r.why, short: h.sendsShort && r.why ? apiShort(r.why) : null });
-  const other: Record_ = { waiting_for: "pinned to pve", why: null };
+  const other: Record_ = { waiting_for: "pinned to host", why: null };
   const silent = { id: "j", waiting_for: null, why: null, short: null };
   const hosts = record && [
     // A host that says nothing about the job comes first: the next one's reason is the job's.
     ...(h.second === "blank" ? [{ host: "arm", waiting: [silent, { ...sent(other), id: "else" }] }] : []),
-    { host: "pve", disk: report?.list, waiting: [sent(record)] },
+    { host: "host", disk: report?.list, waiting: [sent(record)] },
     ...(h.second === "other" ? [{ host: "mac", waiting: [sent(other)] }] : []),
   ];
   const hold = held ? ["", "the fix", LONG_HOLD][h.variant % 3]! : null;
@@ -410,7 +410,7 @@ function expectedDetail(p: ReturnType<typeof plan>): string | undefined {
     const reason = sent.waiting_for;
     const leads = reason && !["hold", "cpus", "general cpus", "memory"].includes(reason.toLowerCase()) && !text.toLowerCase().includes(reason.toLowerCase());
     const where = p.hosts!.length > 1 ? ` on ${host.host}` : "";
-    const figures = host.host === "pve" && p.figures ? ` (${p.figures.figures})` : "";
+    const figures = host.host === "host" && p.figures ? ` (${p.figures.figures})` : "";
     return [{ text: `${leads ? `${reason}; ` : ""}${text}${where}${figures}`, detailed: Boolean(sent.why) }];
   });
   const joined = p.job.build_waiting ?? (full.length ? full.map((x) => x.text).join("; ") : undefined);

@@ -1,18 +1,21 @@
 # Model-checking image (TLA+ and Quint)
 
-`just model-check-image [jars-directory]` builds `ghcr.io/martynovs/wrq-model-check:<model-check-image-tag>`
-on the machine's wrq Docker context (`wrq config show`, default `pve`), using the same classic Docker builder,
-CPU cap and memory cap as `just ci image`. Multi-arch images (`linux/amd64` and `linux/arm64`) are also
-published to GHCR (`ghcr.io/martynovs/wrq-model-check`) by `.github/workflows/publish-image.yml`, so hosts
-pull them automatically on demand (`pull_policy: missing`). For local builds, it takes jars from the supplied
-directory, `WRQ_JARS`, or `~/.local/share/wrq/jars` (in that order). Each file must match `jars.sha256`
-before the build. On a new host, copy the jars once from a host with the image,
-for example (replace `pve` and `1` with that host's context and image tag):
+[The publishing workflow](../.github/workflows/publish-model-check-image.yml) publishes
+`ghcr.io/martynovs/wrq-model-check` for `linux/amd64` and `linux/arm64` at the tag in
+[`model-check-image-tag`](model-check-image-tag). Hosts pull it on demand (`pull_policy: missing`).
+
+`just model-check-image [jars-directory]` builds the same tag on the configured Docker context
+(`wrq config show`) with the builder and resource limits used by `just ci image`. It takes jars
+from the supplied directory, `WRQ_JARS`, or `~/.local/share/wrq/jars` (in that order). Each file
+must match `jars.sha256` before the build. To extract the jars from a published image, run
+from the repository root on a separate engine:
 
 ```sh
 mkdir -p ~/.local/share/wrq/jars
-docker --context pve run --rm --entrypoint cat ghcr.io/martynovs/wrq-model-check:1 /opt/wrq/jars/tla2tools.jar > ~/.local/share/wrq/jars/tla2tools.jar
-docker --context pve run --rm --entrypoint cat ghcr.io/martynovs/wrq-model-check:1 /opt/wrq/jars/CommunityModules-deps.jar > ~/.local/share/wrq/jars/CommunityModules-deps.jar
+image="ghcr.io/martynovs/wrq-model-check:$(cat docker.compose/model-check-image-tag)"
+for jar in tla2tools.jar CommunityModules-deps.jar; do
+  docker run --rm --entrypoint cat "$image" "/opt/wrq/jars/$jar" > "$HOME/.local/share/wrq/jars/$jar"
+done
 ```
 
 The image contains Java 25, gcc, the pinned
@@ -31,8 +34,8 @@ content ids name the image's actual engines; for the current pins it writes:
 
 ```toml
 [tla]
-tlx_rev = "c1dbf6756ba34f3a3d07aa54b8e825a1335c8971"
-jar_version = "75266a897ba31ddd1a53a7213c2e62b518cb0f73bf609390e130282d48e9276a"
+tlx_rev = "02b691a3961cffe47ab98dc56461da3fd1e48468"
+jar_version = "ebdac4564e76ef07f10deb36984531f7e4df1857b5da48f6de82683d1c3b2d7b"
 ```
 
 The jar version is `wrq_core::jar_version`: a SHA-256 of the ordered jar names

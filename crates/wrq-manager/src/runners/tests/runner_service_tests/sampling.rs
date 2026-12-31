@@ -169,7 +169,10 @@ fn remote_poll_admission(
         .state
         .ledger
         .observe_cpu_loads([(0, [10.0; 2]), (1, [10.0; 2])].into(), now);
-    crate::admission_cpu::refresh_load_demand(&mut coordinator, now);
+    crate::admission_cpu::refresh_load_demand(
+        &mut coordinator,
+        wrq_core::UnixMillis::from_millis(now),
+    );
     assert!(
         coordinator.state.ledger.admit_next().is_some(),
         "there is room for the declaration after the ramp"

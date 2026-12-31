@@ -1,3 +1,4 @@
+// r[verify sched.freeze-opt-in]
 #[test]
 fn load_freeze_requires_opt_in() {
     for ready in [None, Some("older"), Some("job-1")] {
@@ -53,6 +54,7 @@ fn load_freeze_requires_opt_in() {
     }
 }
 
+// r[verify sched.load-confirm]
 #[test]
 fn load_freeze_waits_for_a_new_sample_and_resumes_at_threshold() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -61,6 +63,7 @@ fn load_freeze_waits_for_a_new_sample_and_resumes_at_threshold() {
     check_thresholds(c, config);
 }
 
+// r[verify sched.load-confirm]
 #[test]
 fn load_freeze_uses_the_owning_pool_host_and_waits_for_confirmation() {
     use crate::pool_service::{poll_request, settle_task};

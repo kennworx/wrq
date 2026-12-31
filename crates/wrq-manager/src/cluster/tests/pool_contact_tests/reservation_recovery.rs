@@ -19,7 +19,7 @@ fn pool_intake_save_failure_waits_for_release_proof() {
     );
     rig.coordinator.runners.clone_from(&rig.remotes);
     let db = rusqlite::Connection::open(rig.root.path().join("state.sqlite")).unwrap();
-    db.execute_batch("CREATE TRIGGER fail_save BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'failed enqueue'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER fail_save BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'failed enqueue'); END;").unwrap();
     let mut submit = crate::Request::new("submit");
     submit.submission = Some(container("rollback"));
     let http = &mut crate::http::HttpServer::bind("127.0.0.1:0", rig.root.path(), "0").unwrap();
@@ -110,6 +110,7 @@ fn pool_restart_does_not_dispatch_an_unconfirmed_binding() {
     assert!(!rig.called("0 runner-fenced-start"));
 }
 
+// r[verify cluster.host-grace]
 #[test]
 fn a_running_job_on_a_silent_host_is_lost_contact_then_host_lost_after_the_grace() {
     let mut rig = Rig::new(&["linux/amd64"]);

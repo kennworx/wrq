@@ -2,7 +2,7 @@
 
 ### Requirement: Host consent for privileged jobs
 Host config MAY set top-level boolean `allow_privileged`. An omitted switch SHALL
-be false, including when restoring older snapshots. The pve example SHALL keep it false.
+be false, including when restoring older snapshots. The job-host example SHALL keep it false.
 
 #### Scenario: Default host
 - **WHEN** the host config omits `allow_privileged`

@@ -58,6 +58,7 @@ fn generated_cancel_matches_exec_for_id_scope_and_refusal() {
     }
 }
 
+// r[verify jobs.bulk-scope]
 #[test]
 fn manager_credential_controls_foreign_jobs() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -180,6 +181,7 @@ fn manager_credential_controls_foreign_jobs() {
     }
 }
 
+// r[verify jobs.credential-isolation]
 #[test]
 fn manager_credential_is_not_passed_to_an_ordinary_job() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -235,6 +237,7 @@ fn manager_credential_is_not_passed_to_an_ordinary_job() {
     }
 }
 
+// r[verify jobs.worktree-scope]
 #[test]
 fn other_worktree_job_controls_are_refused_by_http_and_exec() {
     let _fake = wrq_runner::MockEngine::install();
@@ -355,6 +358,7 @@ fn model_control_refusal_matches_exec(verb: &str, exec: &Fixture, http: &Fixture
     assert_eq!(value["code"], expected.code);
 }
 
+// r[verify jobs.container-controls]
 #[test]
 fn generated_model_control_refusals_match_exec() {
     let exec = Fixture::new();
@@ -486,6 +490,7 @@ fn queue_control_fixture() -> Fixture {
     })
 }
 
+// r[verify jobs.queue-hold]
 #[test]
 fn generated_queue_controls_match_exec() {
     let _fake = wrq_runner::MockEngine::install();

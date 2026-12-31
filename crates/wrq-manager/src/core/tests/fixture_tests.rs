@@ -33,9 +33,13 @@ fn fixture_builder_reports_invalid_saved_state() {
     drop(crate::SqliteStore::open(&path).unwrap());
     rusqlite::Connection::open(path)
         .unwrap()
-        .execute("INSERT INTO state(id, json) VALUES(1, 'invalid')", [])
+        .execute("INSERT INTO ledger_state (record_id) VALUES ('1')", [])
         .unwrap();
-    assert!(crate::fixtures::basic(root.path()).is_err());
+    let error = crate::fixtures::basic(root.path())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("load the ledger"), "{error}");
 }
 
 #[test]

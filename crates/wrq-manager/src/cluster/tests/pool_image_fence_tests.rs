@@ -134,9 +134,21 @@ fn reservation_is_journaled_before_the_call_and_an_unknown_reply_keeps_it() {
         assert_eq!(reopened.token("job", "one").is_some(), !silent);
         assert!(reopened.begin("job", hosts, &remotes).is_err());
         let mut tasks = crate::pool_service::Tasks::new();
-        reopened.release(&crate::jobs::Jobs::default(), &remotes, &mut tasks, 0);
+        let jobs = crate::jobs::Jobs::default();
+        let now = Instant::now();
+        reopened.release(&jobs, &remotes, &mut tasks, now);
         let result = tasks.remove(RELEASE_TASK).unwrap().join().unwrap();
         assert!(result.is_err());
+        reopened.released(root, result).unwrap();
+        reopened.release(
+            &jobs,
+            &remotes,
+            &mut tasks,
+            now + Duration::from_millis(999),
+        );
+        assert!(tasks.is_empty());
+        reopened.release(&jobs, &remotes, &mut tasks, now + Duration::from_secs(1));
+        let result = tasks.remove(RELEASE_TASK).unwrap().join().unwrap();
         reopened.released(root, result).unwrap();
         assert!(PoolFence::load(root).unwrap().entries["job"]
             .epochs

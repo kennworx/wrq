@@ -57,6 +57,7 @@ fn status_without_usage(fixture: &Fixture) -> (u16, serde_json::Value) {
     (code, answer)
 }
 
+// r[verify api.service-state]
 #[test]
 fn the_status_route_says_recovering_only_while_the_start_reconciles() {
     let version = crate::running_version();
@@ -128,7 +129,7 @@ fn status_reads_the_pool_queue_hold_from_the_snapshot() {
     });
     let (status, answer) = status_without_usage(&fixture);
     assert_eq!(status, 200);
-    assert_eq!(answer["queue_hold"]["since_ms"], 5);
+    assert_eq!(answer["queue_hold"]["since"], "1970-01-01T00:00:00.005Z");
     assert_eq!(answer["recovering"], 1);
 }
 
@@ -147,7 +148,7 @@ fn held_pool_cutover_sees_pending_starts_without_attempts() {
     });
     let (status, queue) = fixture.get("/api/v1/queue");
     assert_eq!(status, 200);
-    assert_eq!(queue["queue_hold"]["since_ms"], 5);
+    assert_eq!(queue["queue_hold"]["since"], "1970-01-01T00:00:00.005Z");
     assert_eq!(queue["drain"]["jobs"], serde_json::json!([]));
 
     let (status, jobs) = fixture.get("/api/v1/jobs?all=1");
@@ -164,6 +165,7 @@ fn held_pool_cutover_sees_pending_starts_without_attempts() {
     );
 }
 
+// r[verify api.service-state]
 #[test]
 fn the_status_route_carries_the_queue_hold_as_soon_as_it_is_set() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -214,14 +216,19 @@ fn the_status_route_carries_the_queue_hold_as_soon_as_it_is_set() {
     // No intervening poll can publish a hold that the POST forgot to publish.
     let held = status_hold();
     assert_eq!(held["reason"], "deploying");
-    assert!(held["since_ms"].as_u64().unwrap() > 0);
+    assert!(
+        wrq_core::UnixMillis::from_utc_text(held["since"].as_str().unwrap())
+            .unwrap()
+            .as_millis()
+            > 0
+    );
     post(&mut http, &mut coordinator, "/api/v1/queue/release", "");
     assert_eq!(status_hold(), serde_json::Value::Null);
 
     // A hold set before the page asks (as from the CLI's socket) is read too.
     coordinator.handle(&Request::new("queue-hold"), 5).unwrap();
     http.publish_list_snapshot(&mut coordinator);
-    assert_eq!(status_hold()["since_ms"], 5);
+    assert_eq!(status_hold()["since"], "1970-01-01T00:00:00.005Z");
 }
 
 #[test]

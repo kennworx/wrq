@@ -458,8 +458,8 @@ impl ForgeAdapter for Github {
         Some((Self::with_cached_api(name, config, accept), pin))
     }
 
-    fn poll_interval_ms(settings: &Self) -> u64 {
-        settings.config.poll_interval_secs.saturating_mul(1000)
+    fn poll_interval(settings: &Self) -> std::time::Duration {
+        crate::forge_adapter::poll_interval_from_secs(settings.config.poll_interval_secs)
     }
 
     fn poll_credentials(settings: &Self) -> Option<String> {

@@ -52,9 +52,9 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const viewer = (extra: object = {}) => <LogViewer jobId="job" live={false} state="ended" jumpTo={null} {...extra} />;
 
 test("three attempts load earlier sections only on opening and keep the live log", async () => {
-  const detail = { id: "job", name: "model", kind: "tla", state: "running", source: { project: "p", worktree: "w" }, host: "h", priority: 1, attempt_number: 2, attempt_started_ms: 1000, elapsed_s: 10, queued_s_ago: 0, steps: [], series: [], cpus: 1, mem_gib: 1, peak_mem_gib: 0, last_output_s_ago: null, attempts: [
-    { attempt: 0, ran_s: 30, started_at: 1000, ended_at: 31000, waited_s: 20 },
-    { attempt: 1, ran_s: 40, started_at: 51000, ended_at: 91000, waited_s: 10 },
+  const detail = { id: "job", name: "model", kind: "tla", state: "running", source: { project: "p", worktree: "w" }, host: "h", priority: 1, attempt_number: 2, attempt_started_at: "1970-01-01T00:00:01.000Z", elapsed_s: 10, queued_s_ago: 0, steps: [], series: [], cpus: 1, mem_gib: 1, peak_mem_gib: 0, last_output_s_ago: null, attempts: [
+    { attempt: 0, ran_s: 30, started_at: "1970-01-01T00:00:01.000Z", ended_at: "1970-01-01T00:00:31.000Z", waited_s: 20 },
+    { attempt: 1, ran_s: 40, started_at: "1970-01-01T00:00:51.000Z", ended_at: "1970-01-01T00:01:31.000Z", waited_s: 10 },
   ] };
   vi.spyOn(api, "job").mockResolvedValue(detail as never);
   const current = vi.spyOn(api, "log").mockResolvedValue(page(LOG, 0, 200, "", true));
@@ -83,6 +83,7 @@ test("three attempts load earlier sections only on opening and keep the live log
   expect(screen.getByRole("region", { name: "Current log lines" })).toBeTruthy();
 });
 
+// r[verify ui.attempt-viewer]
 test("only the current live viewer connects to the current tail", async () => {
   const opened: string[] = [];
   vi.stubGlobal("EventSource", class { onopen = null; onmessage = null; onerror = null; constructor(url: string) { opened.push(url); } close() {} });
@@ -99,6 +100,7 @@ test("an older snapshot says when it was last confirmed", async () => {
   expect(await screen.findByText(/last confirmed/i)).toBeTruthy();
 });
 
+// r[verify ui.attempt-viewer]
 test("historical scrolling fetches bounded windows from the selected attempt", async () => {
   const entries = Array.from({ length: 900 }, (_, i) => ({ text: `old line ${i}`, stream: "stdout", service: "" }));
   const old = vi.spyOn(api, "attemptLog").mockImplementation(async (_id, _attempt, from, count, filter) => page(entries, from, count, filter, true));
@@ -112,6 +114,7 @@ test("historical scrolling fetches bounded windows from the selected attempt", a
   expect(old.mock.calls.every((call) => call[3] === 200)).toBe(true);
 });
 
+// r[verify ui.log-retention]
 test("historical errors show the retention policy without an empty viewer", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce({ ok: false, status: 410, json: async () => ({ error: "logs expired", retention_age_s: 123 }) }));
   render(viewer({ attempt: 1 }));
@@ -161,6 +164,7 @@ test("retry after a later historical window fails reloads the log", async () => 
   expect(old.mock.calls.filter((call) => call[2] >= 400).length).toBeGreaterThan(1);
 });
 
+// r[verify ui.log-retention]
 test("a missing historical log reports the API reason, not expiration", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({ error: "historical log missing" }) }));
   render(viewer({ attempt: 1 }));
@@ -179,6 +183,7 @@ test("an earlier attempt loads its own bounded log without current search or dow
   expect(screen.queryByText("Raw")).toBeNull();
 });
 
+// r[verify ui.log-severity]
 test("a stderr line is not red unless the line says it is an error, whatever its stream", async () => {
   serve();
   render(viewer());
@@ -198,6 +203,7 @@ test("the stderr filter says it is not necessarily an error", async () => {
   expect(screen.getByLabelText("stderr").closest("label")!.title).toBe("What a process wrote to stderr; not necessarily an error");
 });
 
+// r[verify ui.log-services]
 test("each line names its service in a tag", async () => {
   serve();
   render(viewer());
@@ -206,6 +212,7 @@ test("each line names its service in a tag", async () => {
   expect(row("test a ... ok").querySelector("[data-service]")!.textContent).toBe("job");
 });
 
+// r[verify ui.log-services]
 test("a job with sidecars opens on its main service, counts what is hidden and shows it in one click", async () => {
   serve();
   render(viewer({ service: "job", sidecars: ["db"] }));
@@ -229,6 +236,7 @@ test("a job without sidecars has no service filter and asks for every line", asy
   expect(asked[0]).toBe("");
 });
 
+// r[verify ui.log-reset]
 test("a tail reset drops the cached lines of the replaced log", async () => {
   const named = (name: string) => Array.from({ length: 6 }, (_, i) => ({ text: `${name} ${i}`, stream: "stdout", service: "" }));
   let log = named("old");

@@ -27,8 +27,8 @@ default_cpus = 2
 default_memory_gib = 4
 ci_cap = '30m'
 grace = '1m'
-freeze_cap_secs = 80
-poll_interval_secs = 7
+freeze_cap = '80s'
+poll_interval = '7s'
 ";
 
 #[test]
@@ -58,9 +58,13 @@ fn gitea_config_parses_projects_to_forgejo_and_roundtrips_ledger() {
 
     // Ledger JSON snapshot round-trips Gitea forges via saved_gitea_forges.
     let ledger = crate::Ledger::new(config.clone());
-    let json = serde_json::to_string(&ledger).unwrap();
-    assert!(json.contains("saved_gitea_forges"));
-    let restored: crate::Ledger = serde_json::from_str(&json).unwrap();
+    let saved = serde_json::to_value(&ledger).unwrap();
+    let forge = &saved["config"]["saved_gitea_forges"]["gt"]["gitea"];
+    assert_eq!(forge["poll_interval_secs"], 7);
+    assert_eq!(forge["ci_cap_secs"], 1800);
+    assert_eq!(forge["grace_secs"], 60);
+    assert_eq!(forge["freeze_cap_secs"], 80);
+    let restored: crate::Ledger = serde_json::from_value(saved).unwrap();
     assert!(matches!(
         restored.config().forges.get("gt"),
         Some(ForgeConfig::Gitea(_))
@@ -113,8 +117,8 @@ fn gitea_config_rejects_invalid_fields() {
             "`ca_file` must be an absolute file path",
         ),
         (
-            "\n[forges.g]\nkind='gitea'\napi_url='https://gitea.example/api/v1'\ntoken_file='/tok'\njob_label='wrq'\nimage='i'\njob_image='j'\npoll_interval_secs=0\n",
-            "`poll_interval_secs` must be above zero",
+            "\n[forges.g]\nkind='gitea'\napi_url='https://gitea.example/api/v1'\ntoken_file='/tok'\njob_label='wrq'\nimage='i'\njob_image='j'\npoll_interval='0s'\n",
+            "`poll_interval` must be above zero",
         ),
         (
             "\n[forges.g]\nkind='gitea'\napi_url='https://gitea.example/api/v1'\ntoken_file='/tok'\njob_label='wrq'\nimage='i'\njob_image='j'\nextra_key=1\n",

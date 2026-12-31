@@ -4,14 +4,32 @@ use crate::host_contact::{
 };
 
 /// 30 s to silent, 120 s more to down, 600 s of grace: the defaults, written out.
+#[test]
+fn contact_policy_uses_duration_strings_and_rejects_numeric_fields() {
+    let encoded = serde_json::json!({"silent_after":"30s", "down_after":"2m", "lost_grace":"10m"});
+    assert_eq!(serde_json::to_value(POLICY).unwrap(), encoded);
+    assert_eq!(
+        serde_json::from_value::<ContactPolicy>(encoded).unwrap(),
+        POLICY
+    );
+    assert!(serde_json::from_value::<ContactPolicy>(
+        serde_json::json!({"silent_after_secs":30, "down_after_secs":120, "lost_grace_secs":600})
+    )
+    .is_err());
+}
+
 const POLICY: ContactPolicy = ContactPolicy {
-    silent_after_secs: 30,
-    down_after_secs: 120,
-    lost_grace_secs: 600,
+    silent_after: std::time::Duration::from_secs(30),
+    down_after: std::time::Duration::from_mins(2),
+    lost_grace: std::time::Duration::from_mins(10),
 };
 
-const SILENT: HostState = HostState::Silent { since_ms: 30_000 };
-const DOWN: HostState = HostState::Down { since_ms: 30_000 };
+const SILENT: HostState = HostState::Silent {
+    since: crate::UnixMillis::from_millis(30_000),
+};
+const DOWN: HostState = HostState::Down {
+    since: crate::UnixMillis::from_millis(30_000),
+};
 
 fn contact(state: HostState) -> HostContact {
     // The host last answered at 0, so `Silent` and `Down` above are since 30 s.
@@ -30,20 +48,40 @@ fn contact(state: HostState) -> HostContact {
 }
 
 #[test]
+fn host_contact_round_trips_numeric_clock_and_silence() {
+    let saved = serde_json::json!({"last_seen_ms": 5000, "state": {"Silent": {"since_ms": 35000}}});
+    let mut host: HostContact = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(serde_json::to_value(host).unwrap(), saved);
+    assert_eq!(host.step(HostEvent::Tick, 154_999, &POLICY), []);
+    assert_eq!(
+        host.step(HostEvent::Tick, 155_000, &POLICY),
+        [HostChange::WentDown]
+    );
+    assert_eq!(
+        host.state(),
+        HostState::Down {
+            since: crate::UnixMillis::from_millis(35_000)
+        }
+    );
+}
+
+#[test]
 fn the_defaults_are_30_seconds_2_minutes_and_10_minutes() {
     assert_eq!(ContactPolicy::default(), POLICY);
 }
 
 #[test]
 fn every_state_and_event_moves_the_host_as_the_table_says() {
-    let silent_since = HostState::Silent { since_ms: 30_000 };
+    let silent_since = HostState::Silent {
+        since: crate::UnixMillis::from_millis(30_000),
+    };
     let went_silent = vec![HostChange::WentSilent { since_ms: 30_000 }];
     #[rustfmt::skip]
     let table: Vec<(&str, HostState, HostEvent, u64, HostState, Vec<HostChange>)> = vec![
         ("up, answered", HostState::Up, HostEvent::Answered, 10_000, HostState::Up, vec![]),
         ("up, tick before the silent time", HostState::Up, HostEvent::Tick, 29_999, HostState::Up, vec![]),
         ("up, tick at the silent time", HostState::Up, HostEvent::Tick, 30_000, silent_since, went_silent.clone()),
-        ("up, tick long after", HostState::Up, HostEvent::Tick, 90_000, HostState::Silent { since_ms: 30_000 }, went_silent.clone()),
+        ("up, tick long after", HostState::Up, HostEvent::Tick, 90_000, HostState::Silent { since: crate::UnixMillis::from_millis(30_000) }, went_silent.clone()),
         ("up, tick past both times", HostState::Up, HostEvent::Tick, 150_000, DOWN,
             vec![HostChange::WentSilent { since_ms: 30_000 }, HostChange::WentDown]),
         ("silent, tick before the down time", SILENT, HostEvent::Tick, 149_999, SILENT, vec![]),
@@ -77,6 +115,37 @@ fn a_clock_that_runs_backwards_changes_nothing() {
     let mut host = HostContact::up(100_000);
     assert!(host.step(HostEvent::Tick, 1, &POLICY).is_empty());
     assert_eq!(host.state(), HostState::Up);
+}
+
+#[test]
+fn oversized_contact_delays_saturate_at_the_millisecond_limit() {
+    let policy = ContactPolicy {
+        silent_after: std::time::Duration::MAX,
+        down_after: std::time::Duration::MAX,
+        lost_grace: std::time::Duration::MAX,
+    };
+    let mut host = HostContact::up(0);
+    assert_eq!(host.step(HostEvent::Tick, u64::MAX - 1, &policy), []);
+    assert_eq!(
+        host.step(HostEvent::Tick, u64::MAX, &policy),
+        [HostChange::WentSilent { since_ms: u64::MAX }]
+    );
+
+    let silent = HostState::Silent {
+        since: crate::UnixMillis::from_millis(0),
+    };
+    assert_eq!(
+        job_contact(JobContact::Running, silent, u64::MAX, &policy),
+        (JobContact::HostLost, JobAction::EndHostLost)
+    );
+    let policy = ContactPolicy {
+        silent_after: std::time::Duration::ZERO,
+        ..policy
+    };
+    assert_eq!(
+        HostContact::up(0).step(HostEvent::Tick, u64::MAX, &policy),
+        [HostChange::WentSilent { since_ms: 0 }, HostChange::WentDown]
+    );
 }
 
 #[test]
@@ -156,7 +225,7 @@ fn a_host_that_returns_after_the_grace_does_not_revive_the_job() {
 
 #[test]
 fn the_host_lost_line_names_the_host_and_says_to_resubmit() {
-    let message = host_lost_message("pve");
-    assert!(message.starts_with("host lost: pve "));
+    let message = host_lost_message("host1");
+    assert!(message.starts_with("host lost: host1 "));
     assert!(message.ends_with("resubmit it"));
 }

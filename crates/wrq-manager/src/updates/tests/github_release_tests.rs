@@ -467,6 +467,38 @@ fn github_release_rejects_bad_tokens_api_errors_and_insecure_redirects() {
 }
 
 #[test]
+fn version_check_reports_spawn_failure_and_expired_deadline() {
+    let dir = TempDir::new().unwrap();
+    let binary = dir.path().join("wrq");
+    let error = super::run_version_check(&binary, Duration::ZERO).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    fs::write(&binary, "#!/bin/sh\nwhile :; do :; done\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = super::run_version_check(&binary, Duration::ZERO).unwrap_err();
+    assert!(error.to_string().contains("version --check timed out"));
+}
+
+#[test]
+fn failed_bundle_publish_preserves_dangling_link_and_removes_candidate() {
+    let dir = TempDir::new().unwrap();
+    let versions = dir.path().join("versions");
+    fs::create_dir(&versions).unwrap();
+    let target = versions.join(VERSION);
+    std::os::unix::fs::symlink("missing", &target).unwrap();
+    let bundle = build_server_bundle();
+    let error = super::install_verified_bundle(dir.path(), VERSION, &bundle).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::NotADirectory
+    );
+    assert_eq!(fs::read_link(target).unwrap(), PathBuf::from("missing"));
+    assert_eq!(fs::read_dir(versions).unwrap().count(), 1);
+}
+
+#[test]
 fn github_release_rejects_unsafe_tar_and_broken_binary() {
     let dir = TempDir::new().unwrap();
     let mut symlink_tar = Vec::new();

@@ -140,7 +140,7 @@ fn waiting_line_shows_queued_progress_then_stays_silent_while_running() {
         let job = serde_json::json!({
             "id":"abc", "name":"model", "job_file":"", "args":[], "tree":"/host",
             "source":{"project":"fixture","worktree":"/fixture","agent":null},
-            "phase":phase, "outcome":outcome, "submitted_ms":0, "cpu_ids":[], "lease_until":0,
+            "phase":phase, "outcome":outcome, "submitted_at":"1970-01-01T00:00:00.000Z", "cpu_ids":[], "lease_until":"1970-01-01T00:00:00.000Z",
             "tla":{"configuration":"Spec.cfg","size":null,"identity":"tlx abc"}
         });
         let path = fixture.root().join("reply.json");

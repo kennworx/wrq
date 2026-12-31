@@ -1,5 +1,5 @@
 use crate::sample_store::{ContainerId, Sample};
-use crate::usage_profile::{build, Attempt, Position};
+use crate::usage_profile::{attempt_steps, build, Attempt, Position};
 
 fn sample(ts_ms: i64, cpu: f64) -> Sample {
     Sample {
@@ -59,6 +59,22 @@ fn ten_second_sample_is_attributed_to_the_interval_it_covers() {
     .unwrap();
     let steps = profile.steps.unwrap();
     assert_eq!((steps[0].elapsed_s, steps[0].cpu), (0, 3.0));
+}
+
+#[test]
+fn signed_sample_times_are_clipped_and_means_use_millisecond_spans() {
+    let attempt = Attempt {
+        start_ms: -10_000,
+        ..attempt("job", 1_000)
+    };
+    let mut before_epoch = sample(-3, 1.0);
+    before_epoch.interval_ms = Some(12_000); // Clipped to the start, covering 9,997 ms.
+    let mut after_epoch = sample(3, 3.0);
+    after_epoch.interval_ms = Some(6);
+    let steps = attempt_steps(&attempt, &[&before_epoch, &after_epoch]);
+    assert_eq!(steps.keys().copied().collect::<Vec<_>>(), [0, 10]);
+    assert!((steps[&0] - 1.0006).abs() < f64::EPSILON);
+    assert!((steps[&10] - 3.0).abs() < f64::EPSILON);
 }
 
 fn attempt(job: &str, end: i64) -> Attempt {

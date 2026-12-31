@@ -116,12 +116,12 @@ fn spill_order_parses_validates_and_controls_elastic_demand() {
         "tree": "/tmp/wt",
         "phase": Phase::Queued,
         "outcome": null,
-        "submitted_ms": 0,
+        "submitted_at":"1970-01-01T00:00:00.000Z",
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap();
     coord.state.jobs.insert("j-spill".into(), job);

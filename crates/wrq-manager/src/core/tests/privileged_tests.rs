@@ -1,5 +1,6 @@
 use crate::{Manager, Request, SqliteStore};
 
+// r[verify jobs.privilege-selectors]
 #[test]
 fn privileged_submission_refuses_interpolated_inheritance_even_with_a_literal_decoy() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -43,6 +44,8 @@ fn privileged_submission_refuses_interpolated_inheritance_even_with_a_literal_de
     }
 }
 
+// r[verify jobs.privilege-consent]
+// r[verify jobs.privilege-record]
 #[test]
 fn privileged_submission_requires_both_service_declaration_and_host_permission() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -117,6 +120,7 @@ fn privileged_submission_requires_both_service_declaration_and_host_permission()
     }
 }
 
+// r[verify jobs.privilege-consent]
 #[test]
 fn unstarted_privileged_services_do_not_require_permission() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

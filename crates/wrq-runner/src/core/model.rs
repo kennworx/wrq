@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use wrq_core::ContainerJob;
+use wrq_core::{ContainerJob, UnixMillis};
 
 /// Interval between coordinator poll rounds, in milliseconds.
 pub const POLL_EVERY_MS: u64 = 1000;
@@ -21,6 +21,8 @@ pub const POLL_EVERY_MS: u64 = 1000;
 pub const DOCKER_CALL_DEADLINE: Duration = Duration::from_secs(5);
 /// Default deadline for copying an ended attempt's state directory.
 pub(crate) const STATE_COPY_TIMEOUT: Duration = Duration::from_secs(600);
+/// Largest duration representable by the attempt's millisecond counters.
+pub(crate) const MAX_ATTEMPT_DURATION: Duration = Duration::from_millis(u64::MAX);
 /// Default size cap for a copied state directory.
 pub(crate) const STATE_COPY_MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
@@ -168,9 +170,7 @@ impl Default for RunnerConfig {
             shared_volumes: Vec::new(),
             log_dir: wrq_core::LogPolicy::default().dir,
             supervisor: None,
-            engine_stall_after: Duration::from_secs(
-                wrq_core::ContactPolicy::default().silent_after_secs,
-            ),
+            engine_stall_after: wrq_core::ContactPolicy::default().silent_after,
         }
     }
 }
@@ -375,12 +375,12 @@ pub struct AttemptEnd {
     pub error: Option<String>,
     pub reason: EndReason,
     pub ran_s: u64,
-    /// Attempt start in Unix milliseconds, when known to the coordinator.
-    #[serde(default)]
-    pub started_at: Option<u64>,
-    /// Attempt end in Unix milliseconds, when known to the coordinator.
-    #[serde(default)]
-    pub ended_at: Option<u64>,
+    /// UTC attempt start, when known to the coordinator.
+    #[serde(default, with = "wrq_core::optional_utc_text")]
+    pub started_at: Option<UnixMillis>,
+    /// UTC attempt end, when known to the coordinator.
+    #[serde(default, with = "wrq_core::optional_utc_text")]
+    pub ended_at: Option<UnixMillis>,
     /// Seconds until the next attempt started, when both timestamps are known.
     #[serde(default)]
     pub waited_s: Option<u64>,
@@ -400,10 +400,7 @@ pub(crate) enum PlacementPreparation {
     Prepared,
 }
 
-/// An atomically saved attempt, including bounded logs and Docker replay positions. An outcome
-/// is saved before cleanup; `cleaned` is saved afterwards, so restart repeats interrupted cleanup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attempt {
+record_time::attempt_formats! {
     #[serde(default)]
     pub(crate) forgejo_cleanup: Option<CiTaskCleanup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -459,21 +456,27 @@ pub struct Attempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) placement_preparation: Option<PlacementPreparation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) placement_prepare_until_ms: Option<u64>,
+    @[serde(rename = "placement_prepare_until", with = "wrq_core::optional_utc_text")]
+    pub(crate) placement_prepare_until_ms: Option<UnixMillis>,
     pub outcome: Option<Outcome>,
     /// End evidence captured before cleanup, absent in older attempts.
     #[serde(default)]
+    ~{serde(with = "record_time::end")}
     pub end: Option<AttemptEnd>,
-    #[serde(default)]
+    @[serde(rename = "started_at", with = "wrq_core::utc_millis")]
+    ~{serde(default)}
     pub started_ms: u64,
+    @[serde(default, rename = "ended_at", with = "wrq_core::utc_millis::optional")]
     pub ended_ms: Option<u64>,
+    @[serde(rename = "timeout", with = "wrq_core::duration_text::millis")]
     pub timeout_ms: u64,
     pub boot_id: String,
     pub outputs: Vec<PathBuf>,
     pub stop_reason: Option<Outcome>,
     /// First cap stop request time, retained across retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) cap_stop_requested_ms: Option<u64>,
+    @[serde(rename = "cap_stop_requested_at", with = "wrq_core::optional_utc_text")]
+    pub(crate) cap_stop_requested_ms: Option<UnixMillis>,
     /// Signal requested for the main container by Docker stop, if known.
     #[serde(default)]
     pub(crate) sent_stop_signal: Option<String>,
@@ -482,11 +485,13 @@ pub struct Attempt {
     pub frozen: bool,
     /// Container-job freeze time, retained across runner restarts.
     #[serde(default)]
+    ~{serde(with = "record_time::StoredFreezeTime")}
     pub overload_freeze: FreezeTime,
     /// Identity attached by the coordinator after validating a pool observation.
     #[serde(skip)]
     pub observed_instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    ~{serde(with = "record_time::intent")}
     pub(crate) freeze_intent: Option<FreezeIntent>,
     /// This reply came from a successful explicit unfreeze, not a lifecycle observation.
     #[serde(skip)]
@@ -523,73 +528,118 @@ pub struct Attempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_bytes: Option<u64>,
     pub usage: ResourceUse,
+    @[serde(default, rename = "last_output_at", with = "wrq_core::utc_millis::optional")]
     pub last_output_ms: Option<u64>,
+    ~{serde(with = "record_time::steps")}
     pub steps: Vec<Step>,
     pub diagnostics: Vec<String>,
+    ~{serde(serialize_with = "record_time::empty_log", skip_deserializing)}
     pub(crate) log: Vec<LogLine>,
     #[serde(default)]
     pub(crate) next_log_sequence: u64,
     /// Cursor positions used for omitted middles, not whole output records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) truncated_lines: Option<u64>,
+    ~{serde(skip)}
     pub(crate) omitted: u64,
+    ~{serde(skip)}
     pub(crate) seen: BTreeMap<String, [usize; 2]>,
     /// Per-stream timestamp cursor for incremental Docker log requests (`&since=`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    @[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ~{serde(skip)}
     pub(crate) log_cursors: BTreeMap<String, [crate::logs::LogCursor; 2]>,
     /// File generation to which the engine log counts belong, for tmpfs logs only.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    @[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ~{serde(skip)}
     pub(crate) log_generations: BTreeMap<String, crate::job_logs::Generation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FreezeIntent {
     pub(crate) frozen: bool,
-    pub(crate) at_ms: u64,
+    #[serde(rename = "at", with = "wrq_core::utc_text")]
+    pub(crate) at_ms: UnixMillis,
 }
 
 /// Clock for a container job frozen by overload control.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FreezeTime {
     /// Start of the current freeze, if any.
+    #[serde(rename = "since", with = "wrq_core::utc_millis::optional", default)]
     pub since_ms: Option<u64>,
     /// Total duration of closed freezes.
+    #[serde(rename = "total", with = "wrq_core::duration_text::millis")]
     pub total_ms: u64,
     /// Time of the most recent successful unfreeze.
-    #[serde(default)]
+    #[serde(
+        default,
+        rename = "last_unfreeze_at",
+        with = "wrq_core::utc_millis::optional"
+    )]
     pub last_unfreeze_ms: Option<u64>,
     /// Compare-and-set revision for pool load controls, saved before changing containers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_revision: Option<u64>,
     /// Cumulative frozen duration observed at the owning runner, not a wall-clock timestamp.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "observed_elapsed",
+        with = "wrq_core::duration_text::optional_millis"
+    )]
     pub observed_elapsed_ms: Option<u64>,
 }
+
+pub use record_time::{StoredAttemptEnd, StoredFreezeTime, StoredStep};
+
+mod record_time;
 
 impl FreezeTime {
     /// Closed and, if applicable, current frozen time as of `at`.
     pub fn elapsed_ms(&self, at: u64) -> u64 {
-        self.total_ms
-            .saturating_add(self.since_ms.map_or(0, |since| at.saturating_sub(since)))
+        crate::runner::millis(self.elapsed_at(UnixMillis::from_millis(at)))
+    }
+
+    pub(crate) fn elapsed_at(&self, at: UnixMillis) -> Duration {
+        let current = self.since_ms.map_or(Duration::ZERO, |since| {
+            at.saturating_duration_since(UnixMillis::from_millis(since))
+        });
+        (Duration::from_millis(self.total_ms) + current).min(MAX_ATTEMPT_DURATION)
     }
 
     /// Whether an exit occurred within one minute of an unfreeze.
     pub fn recently_unfrozen(&self, at: u64) -> bool {
-        self.last_unfreeze_ms
-            .is_some_and(|last| (last..=last.saturating_add(60_000)).contains(&at))
+        let at = UnixMillis::from_millis(at);
+        self.last_unfreeze_ms.is_some_and(|last| {
+            let last = UnixMillis::from_millis(last);
+            (last..=last.saturating_add(Duration::from_mins(1))).contains(&at)
+        })
     }
 
-    pub(crate) fn close(&mut self, at: u64) {
-        if let Some(since) = self.since_ms.take() {
-            self.total_ms = self.total_ms.saturating_add(at.saturating_sub(since));
+    pub(crate) fn close(&mut self, at: UnixMillis) {
+        if self.since_ms.is_some() {
+            self.total_ms = crate::runner::millis(self.elapsed_at(at));
+            self.since_ms = None;
         }
     }
 }
 
 impl Attempt {
-    pub(crate) fn active_ms(&self, at: u64) -> u64 {
-        at.saturating_sub(self.started_ms)
-            .saturating_sub(self.overload_freeze.elapsed_ms(at))
+    pub(crate) fn started_at(&self) -> UnixMillis {
+        UnixMillis::from_millis(self.started_ms)
+    }
+
+    pub(crate) fn ended_at(&self) -> Option<UnixMillis> {
+        self.ended_ms.map(UnixMillis::from_millis)
+    }
+
+    pub(crate) fn active_time(&self, at: UnixMillis) -> Duration {
+        at.saturating_duration_since(self.started_at())
+            .saturating_sub(self.overload_freeze.elapsed_at(at))
+    }
+
+    pub(crate) fn timeout(&self) -> Duration {
+        Duration::from_millis(self.timeout_ms)
     }
 
     /// The retained output records in capture order.

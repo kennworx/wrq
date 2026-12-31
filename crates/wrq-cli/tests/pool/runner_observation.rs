@@ -279,8 +279,9 @@ fn docker_pool_relays_streams_environment_and_protocol_errors() {
     );
     let repeated = fixture.runner(host, &serde_json::json!({"version":wrq_core::PROTOCOL_VERSION,"verb":"runner-start","id":id,"job":job,"archive":"ignored on retransmission","after":0}));
     assert_eq!(
-        repeated["attempt"]["started_ms"],
-        job.attempt.as_ref().unwrap().started_ms
+        repeated["attempt"]["started_at"],
+        wrq_core::UnixMillis::from_millis(job.attempt.as_ref().unwrap().started_ms)
+            .to_utc_text().unwrap()
     );
     assert_eq!(
         repeated["attempt"]["platforms"],

@@ -2,6 +2,7 @@
 //! Selects eligible hosts and commits the chosen admission.
 
 use super::{Admission, HostState, JobId, JobKind, Ledger, Pool, PoolAdmission};
+use crate::UnixMillis;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Pool {
@@ -25,6 +26,7 @@ impl Pool {
         cpu_since: impl Fn(&JobId, &str) -> Option<u64>,
         memory_since: impl Fn(&JobId, &str) -> Option<u64>,
     ) -> bool {
+        let now = UnixMillis::from_millis(now);
         let queue_held = self.queue_hold().is_some();
         // Pick at most one target host per waiting job for memory reservation, preferring a host
         // that already holds a reservation for it, else the eligible host with the most free memory.
@@ -82,13 +84,14 @@ impl Pool {
                     }
                 }
             }
-            changed |= ledger.refresh_reservation_ages(
+            changed |= ledger.refresh_reservation_ages_at(
                 now,
-                |id| cpu_since(id, &host.name),
+                |id| cpu_since(id, &host.name).map(UnixMillis::from_millis),
                 |id| {
                     (memory_target.get(id).map(String::as_str) == Some(host.name.as_str()))
                         .then(|| memory_since(id, &host.name))
                         .flatten()
+                        .map(UnixMillis::from_millis)
                 },
             );
             host.ledger.take_reservations(ledger);

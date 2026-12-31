@@ -3,7 +3,7 @@ fn image_uses_records_direct_compose_inputs_under_the_originating_job() {
     let fake = wrq_runner::MockEngine::install();
     let (dir, runner, job) = fixture("exit 0");
     let tree = dir.path().join("tree");
-    let base = "ruex-ci:1.99.1-22-amd64";
+    let base = "demo-ci:1.99.1-22-amd64";
     let sidecar = "localhost/sidecar:1";
     fake.image(base, &tree);
     fake.image(sidecar, &tree);
@@ -25,8 +25,8 @@ fn image_uses_records_direct_compose_inputs_under_the_originating_job() {
     assert_eq!(
         rows,
         vec![
-            (sidecar_id, sidecar.into(), "base".into()),
             (base_id, base.into(), "base".into()),
+            (sidecar_id, sidecar.into(), "base".into()),
         ]
     );
     for tag in [base, sidecar] {

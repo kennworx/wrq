@@ -12,6 +12,7 @@ fn check(args: &[&str]) -> Output {
         .expect("run the wrq test binary")
 }
 
+// r[verify ci.github-check]
 #[test]
 fn github_check_prints_queued_jobs_and_sizes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

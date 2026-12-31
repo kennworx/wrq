@@ -113,10 +113,10 @@ function Runs({ runs, shapes, onToggle }: { runs: RunEntry[]; shapes: Shape[]; o
             </Td>
             <Td className="py-1.5 text-xs">
               <span className={clsx("mr-1.5", shape?.colour ?? "text-zinc-300")}>━</span>
-              <span title={entry.run}>{ago(entry.ended_ms)}</span>
+              <span title={entry.run}>{ago(Date.parse(entry.ended_at))}</span>
             </Td>
             <Td className="py-1.5 text-xs">{outcomeWord(entry.outcome)}{!entry.complete && " (partial)"}</Td>
-            <Td className="py-1.5 text-xs tabular-nums">{dur(Math.round(entry.running_ms / 1000))}</Td>
+            <Td className="py-1.5 text-xs tabular-nums">{entry.running}</Td>
             <Td className="py-1.5 text-xs tabular-nums">{entry.peak_memory ? gibText(entry.peak_memory / 1024 ** 3) : "–"}</Td>
             <Td className="py-1.5 text-xs tabular-nums">{entry.peak_disk ? gibText(entry.peak_disk / 1024 ** 3) : "–"}</Td>
             <Td className="py-1.5 text-xs">
@@ -185,7 +185,7 @@ function AtLevel({ own, shapes }: { own: Point[]; shapes: Shape[] }) {
         const against = versus(now, then);
         return (
           <tr key={s.entry.run} data-row={s.entry.run}>
-            <Td className="py-1.5 text-xs"><span className={clsx("mr-1.5", s.colour)}>━</span>{ago(s.entry.ended_ms)}</Td>
+            <Td className="py-1.5 text-xs"><span className={clsx("mr-1.5", s.colour)}>━</span>{ago(Date.parse(s.entry.ended_at))}</Td>
             <Td className="py-1.5 text-xs tabular-nums">{then ? dur(Math.round(then.seconds)) : s.dropped ? "no series" : s.loaded ? "not reached" : "…"}</Td>
             <Td className="py-1.5 text-xs tabular-nums">{against ? `${against.difference < 0 ? "−" : "+"}${dur(Math.round(Math.abs(against.difference)))}` : "–"}</Td>
             <Td className="py-1.5 text-xs tabular-nums">{against ? `×${against.ratio.toFixed(2)}` : "–"}</Td>

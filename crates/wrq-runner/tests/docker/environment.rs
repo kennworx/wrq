@@ -1,3 +1,6 @@
+use crate::*;
+
+// r[verify jobs.volumes]
 #[test]
 fn docker_persistent_volume_validation_and_external_only_project() {
     let _docker = wrq_runner::MockEngine::install();
@@ -28,6 +31,9 @@ fn docker_persistent_volume_validation_and_external_only_project() {
     docker(&["volume", "rm", "wrq-vol-test-cache"]);
 }
 
+// r[verify jobs.compose-directory]
+// r[verify jobs.outputs]
+// r[verify jobs.volumes]
 #[test]
 fn docker_nested_compose_creates_interpolated_volume_and_copies_working_directory_outputs() {
     let _docker = wrq_runner::MockEngine::install();
@@ -36,7 +42,7 @@ fn docker_nested_compose_creates_interpolated_volume_and_copies_working_director
     cfg.shared_volumes = vec!["target".into()];
     let runner = Runner::new(dir.path().join("attempts"), cfg).unwrap();
     let volume = format!(
-        "ruex-target-{}",
+        "demo-target-{}",
         runner.config().host.to_lowercase().replace('.', "")
     );
     let compose_dir = dir.path().join("tree/docker.compose");
@@ -44,12 +50,12 @@ fn docker_nested_compose_creates_interpolated_volume_and_copies_working_director
     fs::write(
         compose_dir.join(".env"),
         format!(
-            "RUEX_CI_CHECKOUT={}\n",
-            volume.strip_prefix("ruex-target-").unwrap()
+            "DEMO_CI_CHECKOUT={}\n",
+            volume.strip_prefix("demo-target-").unwrap()
         ),
     )
     .unwrap();
-    fs::write(compose_dir.join("ci.yml"), "services:\n  job:\n    extends: {file: base.yml, service: base}\n    volumes: ['target:/cache']\nvolumes:\n  target: {external: true, name: 'ruex-target-${RUEX_CI_CHECKOUT:?}'}\n").unwrap();
+    fs::write(compose_dir.join("ci.yml"), "services:\n  job:\n    extends: {file: base.yml, service: base}\n    volumes: ['target:/cache']\nvolumes:\n  target: {external: true, name: 'demo-target-${DEMO_CI_CHECKOUT:?}'}\n").unwrap();
     fs::write(
         compose_dir.join("base.yml"),
         "services:\n  base:\n    image: alpine:3.20\n    working_dir: /work\n",
@@ -90,6 +96,8 @@ fn docker_nested_compose_creates_interpolated_volume_and_copies_working_director
     docker(&["volume", "rm", &volume]);
 }
 
+// r[verify jobs.env-scope]
+// r[verify jobs.env-redaction]
 #[test]
 fn docker_job_environment_survives_restart_and_stays_with_its_job() {
     let _docker = wrq_runner::MockEngine::install();
@@ -151,6 +159,7 @@ fn docker_job_environment_survives_restart_and_stays_with_its_job() {
     assert_eq!(std::env::var_os("TOKEN"), None);
 }
 
+// r[verify jobs.env-redaction]
 #[test]
 fn docker_compose_failure_keeps_environment_values_out_of_the_outcome() {
     let _docker = wrq_runner::MockEngine::install();
@@ -181,6 +190,7 @@ fn docker_compose_failure_keeps_environment_values_out_of_the_outcome() {
     assert_clean(&runner);
 }
 
+// r[verify jobs.env-redaction]
 #[test]
 fn docker_volume_failure_keeps_resolved_environment_values_out_of_the_outcome() {
     let _docker = wrq_runner::MockEngine::install();

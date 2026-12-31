@@ -2,6 +2,7 @@
 //! comparable complete run's curve from this run's level, scaled by this run's pace against it.
 use crate::{LevelRecord, MIN_LEVELS};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// A value with the distance to the farthest run that made it: `mid ± half`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +80,7 @@ pub enum HistoryEstimate {
 
 /// What one earlier run says about the rest of this one.
 struct Reading {
-    eta_ms: u64,
+    eta: Duration,
     peak_memory: Option<u64>,
     peak_disk: u64,
     coarse: bool,
@@ -117,20 +118,24 @@ pub(crate) fn reaching(series: &[LevelRecord], depth: u64) -> Option<usize> {
 }
 
 /// The rest of `run` from the level `now` stands at, at this run's pace against it so far.
-fn read_run(now: &LevelRecord, own: &Own, run: &EarlierRun) -> Option<Reading> {
-    let at = reaching(run.series, now.to_depth)?;
+fn read_run(depth: u64, running: Duration, own: &Own, run: &EarlierRun) -> Option<Reading> {
+    let at = reaching(run.series, depth)?;
     let then = run.series.get(at)?;
-    if then.running_ms == 0 {
+    let elapsed = Duration::from_millis(then.running_ms);
+    if elapsed.is_zero() {
         return None;
     }
-    let total = run
-        .running_ms
-        .max(run.series.last().map_or(0, |last| last.running_ms));
-    let left = u128::from(total.saturating_sub(then.running_ms));
+    let total = Duration::from_millis(run.running_ms).max(
+        run.series.last().map_or(Duration::ZERO, |last| {
+            Duration::from_millis(last.running_ms)
+        }),
+    );
+    let left = total.saturating_sub(elapsed);
     let ahead = run.series.get(at..)?;
+    // Scale in whole milliseconds in widened arithmetic; clamp each ETA before averaging.
+    let eta_ms = left.as_millis() * running.as_millis() / elapsed.as_millis();
     Some(Reading {
-        eta_ms: u64::try_from(left * u128::from(now.running_ms) / u128::from(then.running_ms))
-            .unwrap_or(u64::MAX),
+        eta: Duration::from_millis(u64::try_from(eta_ms).unwrap_or(u64::MAX)),
         peak_memory: ahead.iter().filter_map(memory_then).max().max(own.memory),
         peak_disk: ahead
             .iter()
@@ -179,7 +184,8 @@ pub fn estimate_from_history(series: &[LevelRecord], earlier: &[EarlierRun]) -> 
     if now.to_depth < MIN_LEVELS {
         return withheld(NoHistoryEstimate::TooFewLevels);
     }
-    if now.running_ms == 0 {
+    let running = Duration::from_millis(now.running_ms);
+    if running.is_zero() {
         return withheld(NoHistoryEstimate::NoElapsedTime);
     }
     let own = Own {
@@ -192,9 +198,12 @@ pub fn estimate_from_history(series: &[LevelRecord], earlier: &[EarlierRun]) -> 
     };
     let readings: Vec<Reading> = usable
         .iter()
-        .filter_map(|run| read_run(now, &own, run))
+        .filter_map(|run| read_run(now.to_depth, running, &own, run))
         .collect();
-    let times: Vec<u64> = readings.iter().map(|reading| reading.eta_ms).collect();
+    let times: Vec<u64> = readings
+        .iter()
+        .map(|reading| crate::runner::millis(reading.eta))
+        .collect();
     let memory: Vec<u64> = readings
         .iter()
         .filter_map(|reading| reading.peak_memory)

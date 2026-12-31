@@ -2,8 +2,8 @@
 //! Applies maintenance exclusions, start proofs and prepared-start retries.
 
 use super::{
-    join, now, observe_running, poll_due, start_local_job, Arc, Attempt, BTreeMap, Context,
-    Instant, JoinHandle, Manager, Phase, Result, Runner, Step, Store,
+    join, now, observe_running, poll_due, start_local_job, std_instant, Arc, Attempt, BTreeMap,
+    Context, Duration, Instant, JoinHandle, Manager, Phase, Result, Runner, Step, Store,
 };
 
 pub(crate) fn admission_guard(
@@ -59,7 +59,7 @@ pub(super) fn admission_blocker<S: Store>(
         coordinator.admission_wait = None;
         return None;
     };
-    let at = Instant::now();
+    let at = std_instant();
     let wait = &mut coordinator.admission_wait;
     if wait
         .as_ref()
@@ -79,9 +79,9 @@ pub(crate) fn tick<S: Store>(
     coordinator: &mut Manager<S>,
     runner: &Arc<Runner>,
     tasks: &mut BTreeMap<String, JoinHandle<Result<Attempt>>>,
-    polled: &mut u64,
+    polled: &mut Option<Instant>,
     launch: bool,
-    poll_every_ms: u64,
+    poll_interval: Duration,
 ) -> Result<()> {
     tick_with_load(
         coordinator,
@@ -89,7 +89,7 @@ pub(crate) fn tick<S: Store>(
         tasks,
         polled,
         launch,
-        poll_every_ms,
+        poll_interval,
         || runner.cpu_loads(),
     )
 }
@@ -119,9 +119,9 @@ pub(crate) fn tick_with_load<S: Store>(
     coordinator: &mut Manager<S>,
     runner: &Arc<Runner>,
     tasks: &mut BTreeMap<String, JoinHandle<Result<Attempt>>>,
-    polled: &mut u64,
+    polled: &mut Option<Instant>,
     launch: bool,
-    poll_every_ms: u64,
+    poll_interval: Duration,
     read_load: impl Fn() -> wrq_core::CpuLoads,
 ) -> Result<()> {
     let at = now();
@@ -131,14 +131,14 @@ pub(crate) fn tick_with_load<S: Store>(
     request_local_start_proofs(coordinator, runner, tasks, at);
     coordinator.collect_forgejo_ends()?;
     coordinator.cancel_expired(now())?;
-    let refresh_now = now();
+    let refresh_now = crate::service::now_unix();
     let sample_refresh_due = coordinator
         .last_sample_refresh_ms
-        .is_none_or(|last| refresh_now.saturating_sub(last) >= 1_000);
+        .is_none_or(|last| refresh_now.saturating_duration_since(last) >= Duration::from_secs(1));
     if sample_refresh_due {
         coordinator.last_sample_refresh_ms = Some(refresh_now);
-        crate::admission_cpu::refresh_running(coordinator, refresh_now);
-        crate::admission_memory::refresh_memory(coordinator, refresh_now);
+        crate::admission_cpu::refresh_running(coordinator, refresh_now.as_millis());
+        crate::admission_memory::refresh_memory(coordinator, refresh_now.as_millis());
     }
     let mut thawed = coordinator.thaw() > 0;
     coordinator.state.service_waits.clear();
@@ -255,7 +255,8 @@ pub(crate) fn tick_with_load<S: Store>(
         let deadline = coordinator
             .state
             .ledger
-            .start_confirmation_deadline(&wrq_core::JobId::new(&id));
+            .start_confirmation_deadline(&wrq_core::JobId::new(&id))
+            .map(wrq_core::UnixMillis::from_millis);
         tasks.insert(
             id,
             wrq_runner::spawn_named("job-start", move || {
@@ -291,7 +292,7 @@ pub(crate) fn tick_with_load<S: Store>(
         runner,
         tasks,
         polled,
-        launch.then_some(poll_every_ms),
+        launch.then_some(poll_interval),
     )
 }
 
@@ -343,11 +344,13 @@ fn poll_attempts<S: Store>(
     coordinator: &mut Manager<S>,
     runner: &Arc<Runner>,
     tasks: &mut BTreeMap<String, JoinHandle<Result<Attempt>>>,
-    polled: &mut u64,
-    poll_every_ms: Option<u64>,
+    polled: &mut Option<Instant>,
+    poll_interval: Option<Duration>,
 ) -> Result<()> {
-    let at = now();
-    let round_due = poll_every_ms.is_some_and(|ms| at.saturating_sub(*polled) >= ms);
+    let at = std_instant();
+    let round_due = poll_interval.is_some_and(|interval| {
+        polled.is_none_or(|last| at.saturating_duration_since(last) >= interval)
+    });
     // The Docker reads of this tick's polls, taken once for all of them when the first needs them.
     let round = Arc::new(runner.round());
     let mut polling = false;
@@ -359,20 +362,21 @@ fn poll_attempts<S: Store>(
         {
             let step = crate::overload_freeze::step(&coordinator.state.ledger, job);
             if matches!(step, Step::Poll) {
-                let Some(poll_every_ms) = poll_every_ms else {
+                if poll_interval.is_none() {
                     continue;
-                };
+                }
                 let note = runner.note_for_poll(&job.attempt_id());
                 let decision = if note.is_some() {
                     wrq_runner::FastSettle::FromNote
                 } else {
                     wrq_runner::FastSettle::UseRound(wrq_runner::Reason::NoNote)
                 };
-                if !poll_due(at, *polled, poll_every_ms, decision) {
+                if !poll_due(round_due, decision) {
                     continue;
                 }
                 if !round_due {
                     if let Some(note) = note {
+                        let at = now();
                         eprintln!(
                             "phase job={} name=poll_due_by_note ms={} since_exit_noted_ms={}",
                             job.id,
@@ -390,7 +394,7 @@ fn poll_attempts<S: Store>(
             let acknowledged = coordinator.store.acknowledged(&attempt_id)?;
             // A failed control can leave the same job eligible on the next pass.
             // Give each job one control call before maintenance, then retry afterward.
-            if poll_every_ms.is_none() {
+            if poll_interval.is_none() {
                 drain_controls.push(id.clone());
             }
             tasks.insert(
@@ -411,7 +415,7 @@ fn poll_attempts<S: Store>(
     }
     coordinator.upkeep_controls.extend(drain_controls);
     if polling {
-        *polled = at;
+        *polled = Some(at);
     }
     Ok(())
 }

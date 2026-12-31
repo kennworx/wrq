@@ -11,10 +11,11 @@ use crate::{
     pool_config::{ElasticGroupConfig, SpillDestination},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 use wrq_api::types::ElasticGroupTarget;
 use wrq_core::{
     size_elastic_group, ElasticDemandJob, ElasticGroupPolicy, ElasticGroupSnapshot, HostConfig,
-    Pool,
+    Pool, UnixMillis,
 };
 
 const MS_PER_SEC: u64 = 1_000;
@@ -27,9 +28,9 @@ pub(crate) struct ElasticDryRunTracker {
     groups: Vec<ElasticGroupConfig>,
     live_groups: BTreeSet<String>,
     spill_order: Vec<SpillDestination>,
-    idle_since_ms: BTreeMap<String, u64>,
+    idle_since: BTreeMap<String, UnixMillis>,
     daily_host_ms: BTreeMap<String, (u64, u64)>,
-    last_sample_ms: Option<u64>,
+    last_sample: Option<UnixMillis>,
     last_logged: BTreeMap<String, (u32, String)>,
 }
 
@@ -71,22 +72,23 @@ impl ElasticDryRunTracker {
         force_cap_shrink: bool,
         now_ms: u64,
     ) -> Vec<String> {
-        let mut idle_past: Vec<(u64, String)> = Vec::new();
-        let mut rest: Vec<(u64, String)> = Vec::new();
+        let now = UnixMillis::from_millis(now_ms);
+        let idle_threshold = Duration::from_secs(idle_secs);
+        let mut idle_past = Vec::new();
+        let mut rest = Vec::new();
         for h in enrolled
             .hosts
             .values()
             .filter(|h| h.group == group && h.effective_phase() == ElasticHostPhase::Serving)
         {
-            if let Some(&since_ms) = self.idle_since_ms.get(&h.host) {
-                let elapsed_secs = now_ms.saturating_sub(since_ms) / MS_PER_SEC;
-                if elapsed_secs >= idle_secs {
-                    idle_past.push((since_ms, h.host.clone()));
+            if let Some(&since) = self.idle_since.get(&h.host) {
+                if now.saturating_duration_since(since) >= idle_threshold {
+                    idle_past.push((since, h.host.clone()));
                 } else if force_cap_shrink {
-                    rest.push((since_ms, h.host.clone()));
+                    rest.push((since, h.host.clone()));
                 }
             } else if force_cap_shrink {
-                rest.push((u64::MAX, h.host.clone()));
+                rest.push((UnixMillis::from_millis(u64::MAX), h.host.clone()));
             }
         }
         idle_past.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -108,12 +110,13 @@ impl ElasticDryRunTracker {
         if self.groups.is_empty() {
             return;
         }
-        let today = now_ms / MS_PER_DAY;
-        let today_start_ms = today.saturating_mul(MS_PER_DAY);
-        if let Some(prev_ms) = self.last_sample_ms {
-            if now_ms >= prev_ms {
-                let window_start = prev_ms.max(today_start_ms);
-                let delta_ms = now_ms.saturating_sub(window_start);
+        let now = UnixMillis::from_millis(now_ms);
+        let today = utc_day(now);
+        let today_start = UnixMillis::from_millis(today.saturating_mul(MS_PER_DAY));
+        if let Some(prev) = self.last_sample {
+            if now >= prev {
+                let elapsed = now.saturating_duration_since(prev.max(today_start));
+                let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
                 for group in &self.groups {
                     let billed_hosts = enrolled
                         .hosts
@@ -137,15 +140,15 @@ impl ElasticDryRunTracker {
                     }
                     entry.1 = entry
                         .1
-                        .saturating_add(delta_ms.saturating_mul(billed_hosts));
+                        .saturating_add(elapsed_ms.saturating_mul(billed_hosts));
                 }
-                self.last_sample_ms = Some(now_ms);
+                self.last_sample = Some(now);
             }
         } else {
-            self.last_sample_ms = Some(now_ms);
+            self.last_sample = Some(now);
         }
 
-        self.idle_since_ms.retain(|host, _| {
+        self.idle_since.retain(|host, _| {
             enrolled
                 .hosts
                 .get(host)
@@ -156,11 +159,9 @@ impl ElasticDryRunTracker {
                 continue;
             }
             if host_active(&record.host) {
-                self.idle_since_ms.remove(&record.host);
+                self.idle_since.remove(&record.host);
             } else {
-                self.idle_since_ms
-                    .entry(record.host.clone())
-                    .or_insert(now_ms);
+                self.idle_since.entry(record.host.clone()).or_insert(now);
             }
         }
     }
@@ -178,12 +179,13 @@ impl ElasticDryRunTracker {
         if self.groups.is_empty() {
             return Vec::new();
         }
-        let today = now_ms / MS_PER_DAY;
+        let now = UnixMillis::from_millis(now_ms);
+        let today = utc_day(now);
         self.groups
             .iter()
             .map(|group| {
                 let waiting = if self.elastic_spill_enabled() {
-                    collect_waiting_demand(pool, jobs, peer_owner, &group.host_template, now_ms)
+                    collect_waiting_demand(pool, jobs, peer_owner, &group.host_template, now)
                 } else {
                     Vec::new()
                 };
@@ -200,13 +202,13 @@ impl ElasticDryRunTracker {
                 let mut serving_hosts = 0u32;
                 let mut draining_hosts = 0u32;
                 let mut idle_hosts_past_threshold = 0u32;
+                let idle_threshold = Duration::from_secs(group.idle_secs);
                 for record in enrolled.hosts.values().filter(|h| h.group == group.name) {
                     match record.effective_phase() {
                         ElasticHostPhase::Serving => {
                             serving_hosts = serving_hosts.saturating_add(1);
-                            if let Some(&since_ms) = self.idle_since_ms.get(&record.host) {
-                                let idle_secs = now_ms.saturating_sub(since_ms) / MS_PER_SEC;
-                                if idle_secs >= group.idle_secs {
+                            if let Some(&since) = self.idle_since.get(&record.host) {
+                                if now.saturating_duration_since(since) >= idle_threshold {
                                     idle_hosts_past_threshold =
                                         idle_hosts_past_threshold.saturating_add(1);
                                 }
@@ -281,12 +283,16 @@ impl ElasticDryRunTracker {
     }
 }
 
+fn utc_day(now: UnixMillis) -> u64 {
+    now.as_millis() / MS_PER_DAY
+}
+
 fn collect_waiting_demand(
     pool: Option<&Pool>,
     jobs: &Jobs,
     peer_owner: &PeerOwnerState,
     template: &HostConfig,
-    now_ms: u64,
+    now: UnixMillis,
 ) -> Vec<ElasticDemandJob> {
     let Some(pool) = pool.filter(|pool| pool.queue_hold().is_none()) else {
         return Vec::new();
@@ -299,8 +305,8 @@ fn collect_waiting_demand(
         })
         .map(|entry| {
             let id = entry.request.id.to_string();
-            let wait_secs = jobs.get(&id).map_or(0, |job| {
-                now_ms.saturating_sub(job.submitted_ms) / MS_PER_SEC
+            let wait = jobs.get(&id).map_or(Duration::ZERO, |job| {
+                now.saturating_duration_since(UnixMillis::from_millis(job.submitted_ms))
             });
             let cpus = entry.request.cpus.unwrap_or_else(|| {
                 entry
@@ -324,7 +330,7 @@ fn collect_waiting_demand(
                 memory_mib,
                 requires_privileged: entry.requires_privileged,
                 pinned: entry.pinned.is_some(),
-                wait_secs,
+                wait_secs: wait.as_secs(),
             }
         })
         .collect()

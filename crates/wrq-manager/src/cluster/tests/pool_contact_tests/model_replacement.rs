@@ -159,6 +159,7 @@ fn prove_fenced_non_start(rig: &mut Rig) {
     let fence = &mut rig.coordinator.pool_fence;
     *fence = crate::pool_image_fence::PoolFence::load(root).unwrap();
     let key = crate::pool_image_fence::RELEASE_TASK;
+    let start = wrq_runner::clock::std_instant();
     for (index, (host, not_accepted)) in [("1", true), ("0", false), ("0", true)]
         .into_iter()
         .enumerate()
@@ -168,7 +169,7 @@ fn prove_fenced_non_start(rig: &mut Rig) {
             &rig.coordinator.state.jobs,
             &rig.remotes,
             &mut rig.tasks,
-            now,
+            start + std::time::Duration::from_secs(index as u64),
         );
         let _ = rig.tasks.remove(key).unwrap().join().unwrap();
         let reply = RunnerReply {

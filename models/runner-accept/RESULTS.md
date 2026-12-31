@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-runner-accept` | passes | 78 | 358 | 8 | 3 s | `1238306e19ac` |
+| `model-runner-accept` | passes | 78 | 358 | 8 | 4 s | `e31fb5a9ff25` |
 
-<!-- models-results sha256: 7b5d6ee62dbdff826032ca7e5fa159e67a1f04b3ccac8bc5a1fa94f2c78aec62 2746552bc5ea36bfc49f2fff91195cd41598f90e8d2046e893516c53c72ddb2d 1238306e19acc4641efe3e3414d3905a242342289c559f87d8cea4c451a8710a -->
+<!-- models-results sha256: 7feb74933191f50afed282b6acefe1b70e7dcea05b5cdafea4c838e463dfcec1 e2ec488bc70a55402a0714f72d0dee7d971777f222d75c329d28d407da4504a8 e31fb5a9ff255c7430f071ef9b7631fd49fbe2814bcc7e5b270ffdc0ebe268b8 -->

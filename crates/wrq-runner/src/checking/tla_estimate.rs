@@ -1,6 +1,7 @@
 //! The TLA kind's `estimate`: the time a check has left, from its level series.
-use crate::LevelRecord;
+use crate::{model::MAX_ATTEMPT_DURATION, LevelRecord};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// Fewer levels than this and the growth of the search says nothing yet.
 pub const MIN_LEVELS: u64 = 6;
@@ -78,7 +79,7 @@ pub enum Estimate {
 const WINDOW_LEVELS: u64 = 4;
 /// ...and this many progress resolutions of running time, so that times known only to within
 /// one resolution still give a rate to within a sixth.
-const WINDOW_RESOLUTIONS: u64 = 6;
+const WINDOW_RESOLUTIONS: u32 = 6;
 
 /// States already expanded: found, and no longer waiting on the queue.
 fn expanded(sample: &Sample) -> u64 {
@@ -99,17 +100,19 @@ pub fn estimate_levels(samples: &[Sample]) -> Estimate {
     if earlier.is_empty() || last.depth < MIN_LEVELS {
         return withheld(Withheld::TooFewLevels);
     }
-    let need_ms = last.resolution_ms.saturating_mul(WINDOW_RESOLUTIONS);
+    let running = Duration::from_millis(last.running_ms);
+    let window =
+        (Duration::from_millis(last.resolution_ms) * WINDOW_RESOLUTIONS).min(MAX_ATTEMPT_DURATION);
     let start = earlier
         .iter()
         .rposition(|at| {
             last.depth.saturating_sub(at.depth) >= WINDOW_LEVELS
-                && last.running_ms.saturating_sub(at.running_ms) >= need_ms
+                && running.saturating_sub(Duration::from_millis(at.running_ms)) >= window
         })
         .unwrap_or(0);
     let first = earlier.get(start).unwrap_or(last);
-    let elapsed_ms = last.running_ms.saturating_sub(first.running_ms);
-    if elapsed_ms == 0 {
+    let elapsed = running.saturating_sub(Duration::from_millis(first.running_ms));
+    if elapsed.is_zero() {
         return withheld(Withheld::NoElapsedTime);
     }
     let found = last.distinct.saturating_sub(first.distinct);
@@ -117,7 +120,7 @@ pub fn estimate_levels(samples: &[Sample]) -> Estimate {
     let Some(shrink) = done.checked_sub(found).filter(|shrink| *shrink > 0) else {
         return withheld(Withheld::QueueGrowing);
     };
-    let eta_ms = u128::from(last.queue) * u128::from(elapsed_ms) / u128::from(shrink);
+    let eta_ms = u128::from(last.queue) * elapsed.as_millis() / u128::from(shrink);
     Estimate::Eta {
         eta_ms: u64::try_from(eta_ms).unwrap_or(u64::MAX),
         confidence: if earlier

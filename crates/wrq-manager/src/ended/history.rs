@@ -7,7 +7,14 @@
 use crate::{Job, Manager, Source, Store};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use wrq_core::UnixMillis;
 use wrq_runner::{Counts, LevelRecord, Outcome, Phase};
+
+/// The numeric history fields saturate at the largest `u64` millisecond span.
+pub(super) fn duration_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
 
 /// What a run's configuration is called: its project, the job file's job name and the
 /// configuration, as everywhere else in wrq.
@@ -18,11 +25,16 @@ pub struct RunKey {
     pub configuration: String,
 }
 
-/// One run of a configuration. Times are Unix milliseconds, sizes bytes. A run is `complete`
-/// when the engine finished (passed or unexpected); an entry is rewritten, not added, when a
-/// paused run resumes, so `paused_ms` is the time it spent waiting for that.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunEntry {
+use wrq_core::utc_millis;
+
+stored_record! {
+{
+    /// One run of a configuration. Start and end are Unix timestamps; sizes are bytes.
+    /// A run is `complete` when the engine finished (passed or unexpected).
+    /// Resuming a paused run rewrites the entry, including the time spent paused.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+}
+pub struct RunEntry as RunEntryRecord : "RunEntry" {
     /// The run's id: the attempt id of its first attempt.
     pub run: String,
     pub key: RunKey,
@@ -38,10 +50,13 @@ pub struct RunEntry {
     pub size: Option<wrq_core::Size>,
     pub host: String,
     pub source: Source,
+    @[serde(rename = "started_at", with = "utc_millis")]
     pub started_ms: u64,
+    @[serde(rename = "ended_at", with = "utc_millis")]
     pub ended_ms: u64,
     pub outcome: Outcome,
     pub complete: bool,
+    @[serde(rename = "running", with = "wrq_core::duration_text::millis")]
     pub running_ms: u64,
     pub counts: Counts,
     pub peak_memory: u64,
@@ -49,22 +64,32 @@ pub struct RunEntry {
     /// Final sampled bytes written, absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_bytes: Option<u64>,
+    @[serde(rename = "paused", with = "wrq_core::duration_text::millis")]
     pub paused_ms: u64,
 }
+}
 
-/// What a job remembers for its history entry that its current attempt does not hold: the
-/// hashes of its package, and the run so far across resumes.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct RunTrack {
+stored_record! {
+{
+    /// What a job remembers for its history entry that its current attempt does not hold: the
+    /// hashes of its package, and the run so far across resumes.
+    #[derive(Debug, Clone, Default)]
+}
+pub(crate) struct RunTrack as RunTrackRecord : "RunTrack" {
     /// The run id once a resume made it differ from the current attempt id; empty before.
     pub id: String,
     /// When the run's first attempt started, once a resume made it differ from the current one.
+    #[serde(default)]
+    @[serde(rename = "started_at", with = "utc_millis::optional")]
     pub started_ms: Option<u64>,
+    @[serde(rename = "paused", with = "wrq_core::duration_text::millis")]
     pub paused_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    @[serde(rename = "resumed_at", with = "utc_millis::optional")]
     pub resumed_ms: Option<u64>,
     pub spec_hash: Option<String>,
     pub config_hash: Option<String>,
+}
 }
 
 impl RunTrack {
@@ -106,10 +131,9 @@ impl Job {
             self.run.started_ms.get_or_insert(attempt.started_ms);
         }
         if let Some(paused_since) = self.ended_ms {
-            self.run.paused_ms = self
-                .run
-                .paused_ms
-                .saturating_add(now.saturating_sub(paused_since));
+            let pause = UnixMillis::from_millis(now)
+                .saturating_duration_since(UnixMillis::from_millis(paused_since));
+            self.run.paused_ms = duration_millis(Duration::from_millis(self.run.paused_ms) + pause);
         }
     }
 
@@ -120,7 +144,13 @@ impl Job {
         let outcome = self.outcome.clone()?;
         let series = attempt.level_series.clone();
         let last = series.last();
-        let elapsed = attempt.facts.as_ref().map_or(0, |facts| facts.elapsed_ms);
+        let elapsed = attempt.facts.as_ref().map_or(Duration::ZERO, |facts| {
+            Duration::from_millis(facts.elapsed_ms)
+        });
+        let recorded_running = last.map_or(Duration::ZERO, |record| {
+            Duration::from_millis(record.running_ms)
+        });
+        let running = Duration::from_millis(self.prior_running_ms) + elapsed;
         let counts = attempt
             .facts
             .as_ref()
@@ -152,10 +182,7 @@ impl Job {
             ended_ms: self.ended_ms.or(attempt.ended_ms)?,
             complete: matches!(outcome, Outcome::Passed | Outcome::Unexpected),
             outcome,
-            running_ms: self
-                .prior_running_ms
-                .saturating_add(elapsed)
-                .max(last.map_or(0, |record| record.running_ms)),
+            running_ms: duration_millis(running.max(recorded_running)),
             counts,
             peak_memory: attempt
                 .usage
@@ -180,7 +207,10 @@ impl<S: Store> Manager<S> {
             .and_then(Job::run_entry);
         if let Some((entry, series)) = settled {
             self.store.record_run(&entry, &series)?;
-            self.retain_history(&entry.key)?;
+            // Dropping a run also drops its committed facts and acknowledgement.
+            if !self.pending_history.contains(&entry.key) {
+                self.pending_history.push(entry.key);
+            }
         }
         Ok(())
     }

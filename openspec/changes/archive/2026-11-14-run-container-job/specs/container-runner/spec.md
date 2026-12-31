@@ -32,7 +32,7 @@ Persistent volumes SHALL be excluded from this sweep.
 - **THEN** its outcome and end time do not change, and interrupted cleanup can be repeated
 
 ### Requirement: Preserve output with retention
-Stdout and stderr SHALL remain distinct timestamped records that can be interleaved. Ruex step
+Stdout and stderr SHALL remain distinct timestamped records that can be interleaved. CI step
 markers SHALL be recognized. A capped log SHALL keep its head and tail and an omission marker.
 Retention SHALL evict only finished attempts, oldest first, when their age expires or free disk
 is below the host floor.

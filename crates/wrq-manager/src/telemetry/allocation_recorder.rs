@@ -6,7 +6,13 @@ use std::{
     time::Duration,
 };
 
-pub(crate) const INTERVAL_MS: i64 = 5_000;
+const INTERVAL: Duration = Duration::from_secs(5);
+/// Sample store window in signed milliseconds.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the interval is five seconds"
+)]
+pub(crate) const INTERVAL_MS: i64 = INTERVAL.as_millis() as i64;
 
 pub(crate) fn record_tick<S: SampleStore>(
     store: &S,
@@ -26,12 +32,7 @@ pub(crate) fn start(
     host: String,
     snapshots: Arc<arc_swap::ArcSwapOption<crate::jobs::ListSnapshot>>,
 ) -> mpsc::Sender<()> {
-    start_with_interval(
-        path,
-        host,
-        snapshots,
-        Duration::from_millis(INTERVAL_MS.unsigned_abs()),
-    )
+    start_with_interval(path, host, snapshots, INTERVAL)
 }
 
 pub(crate) fn start_with_interval(

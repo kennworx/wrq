@@ -1,5 +1,84 @@
 // Load brake tests; included in the original test module.
 
+// r[verify sched.load-readings]
+#[test]
+fn pool_load_keeps_the_exact_freshness_boundary_and_clamps_future_samples() {
+    let mut state = pooled("limit");
+    state.observe_cpu_loads_at(loads(14.0, 2.0), 10_000, 11_000);
+
+    let reading = state.pool_load(&[0], 10_000).unwrap();
+    assert_eq!(state.pool_load(&[0], 9_999), Some(reading));
+    assert_eq!(state.pool_load(&[0], 15_000), Some(reading));
+    assert_eq!(state.pool_load(&[0], 15_001), None);
+}
+
+#[test]
+fn load_accounting_restores_numeric_totals_and_adds_only_forward_brake_time() {
+    let mut state = pooled("limit");
+    let mut config = state.config().clone();
+    config.admit_by_load.enabled = true;
+    state.reload(config);
+    let mut saved = serde_json::to_value(state).unwrap();
+    saved["brake_held_ms"] = serde_json::json!(251);
+    saved["overbooked_ms"] = serde_json::json!(673);
+    let mut restored: Ledger = serde_json::from_value(saved).unwrap();
+    restored.observe_cpu_loads(loads(100.0, 100.0), 10_000);
+    restored.update_load_brake(9_000);
+    assert_eq!(restored.brake_totals(), (251, 0));
+    restored.update_load_brake(9_125);
+    assert_eq!(restored.brake_totals(), (376, 0));
+    assert_eq!(restored.overbooking_totals(), (673, 0));
+    let saved = serde_json::to_value(restored).unwrap();
+    assert_eq!(saved["brake_held_ms"], 376);
+    assert_eq!(saved["overbooked_ms"], 673);
+}
+
+#[test]
+fn load_accounting_caps_totals_at_the_numeric_snapshot_limit() {
+    let mut state = pooled("limit");
+    let mut config = state.config().clone();
+    config.admit_by_load.enabled = true;
+    state.reload(config);
+    let mut saved = serde_json::to_value(state).unwrap();
+    saved["brake_held_ms"] = serde_json::json!(u64::MAX - 1);
+    let mut restored: Ledger = serde_json::from_value(saved).unwrap();
+    restored.observe_cpu_loads(loads(100.0, 100.0), 0);
+    restored.update_load_brake(2);
+    assert_eq!(restored.brake_totals(), (u64::MAX, 0));
+    assert_eq!(
+        serde_json::to_value(restored).unwrap()["brake_held_ms"],
+        u64::MAX
+    );
+}
+
+#[test]
+fn load_hold_reason_reports_only_completed_seconds() {
+    let mut state = pooled("limit");
+    let mut config = state.config().clone();
+    config.admit_by_load.enabled = true;
+    config.admit_by_load.resume_pressure_pct = 75;
+    state.reload(config);
+    state.observe_cpu_loads(loads(0.0, 0.0), 0);
+    let job = id("frozen");
+    start(&mut state, container("frozen", 2, 1));
+    state.freeze_by_load(&job, 90.0, None, 1_000);
+
+    for (now, age) in [(999, 0), (1_999, 0), (2_000, 1)] {
+        assert_eq!(
+            state.load_freeze_reason(&job, now),
+            Some(format!(
+                "tests pool: job frozen by load at avg10 90.0%; load hold {age} s; thaws at avg10 75%, now 0.0%"
+            ))
+        );
+    }
+    let stale = state.load_freeze_reason(&job, 5_001).unwrap();
+    assert!(stale.ends_with("load hold 4 s; thaws at avg10 75%, waiting for a fresh reading"));
+    state.note_load_thaw_requested(&job);
+    let thaw = state.load_freeze_reason(&job, 5_001).unwrap();
+    assert!(thaw.ends_with("load hold 4 s; awaiting runner thaw confirmation"));
+}
+
+// r[verify sched.load-brake]
 #[test]
 fn load_brake_holds_admissions_and_releases_with_hysteresis() {
     let cpus = "[0,1,2,3,4,5,6,7]";
@@ -7,7 +86,7 @@ fn load_brake_holds_admissions_and_releases_with_hysteresis() {
         cpus,
         "[]",
         100,
-        "[admit_by_history]\ncpu=true\n[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup_secs=0\n",
+        "[admit_by_history]\ncpu=true\n[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup='0s'\n",
     ));
     state.observe_cpu_loads(loads(0.0, 0.0), 0);
     submit(&mut state, container("running", 6, 1));
@@ -73,7 +152,7 @@ fn load_brake_checks_host_declarations_for_lent_and_exclusive_ids() {
             "[0,1,2,3]",
             "[4,5,6,7]",
             100,
-            "[admit_by_history]\ncpu=true\n[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\ntarget_load_pct=100\nwarmup_secs=0\n",
+            "[admit_by_history]\ncpu=true\n[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\ntarget_load_pct=100\nwarmup='0s'\n",
         );
         config.lend_tla_as_pool = lent;
         let mut state = Ledger::new(config);

@@ -1,3 +1,4 @@
+// r[verify cluster.host-cpu-hold]
 #[test]
 fn pool_lent_cpus_stay_reserved_after_host_loss_until_runner_proof() {
     let mut rig = Rig::lending(None);
@@ -197,6 +198,7 @@ fn foreign_tools_pre_launch_refusal_after_host_loss_releases_only_the_hold() {
     }
 }
 
+// r[verify cluster.host-cpu-hold]
 #[test]
 fn pool_host_loss_holds_a_model_cpu_until_cleaned() {
     let mut rig = Rig::new(&["linux/amd64"]);

@@ -1,10 +1,144 @@
 //! Implements SQLite sample, rollup, profile and run-figure storage.
 //! Retention and writes use transactions; allocation operations delegate to their own module.
+use super::sqlite::{read_integer, read_optional_integer};
 use super::{
     AllocationRecord, ContainerId, RecentAttempt, Rollup, Sample, SampleStore, SqliteSampleStore,
     StoreError, WindowTotal,
 };
+use crate::run_figures::{FiguresKey, RunFigures};
 use crate::runner_usage::UsageMinute;
+use rusqlite::{params, OptionalExtension, Row};
+use std::time::Duration;
+use wrq_core::UnixMillis;
+
+const MINUTE_MS: i64 = super::MINUTE.as_secs().cast_signed() * 1000;
+const HOUR_MS: i64 = Duration::from_hours(1).as_secs().cast_signed() * 1000;
+
+macro_rules! figures_columns {
+    () => {
+        "cpu_mean, cpu_median, cpu_p90, cpu_peak, memory_peak,
+         throttled_usec, frozen_usec, contended_share, memory_summed"
+    };
+}
+
+const ATTEMPT_FIGURES: &str = concat!(
+    "SELECT ",
+    figures_columns!(),
+    " FROM run_figures WHERE job_id = ?1 AND attempt = ?2"
+);
+
+macro_rules! recent_figures {
+    ($columns:expr, $filters:literal) => {
+        concat!(
+            "SELECT ",
+            $columns,
+            " FROM run_figures
+             WHERE key_kind = ?1 AND key_project IS ?2 AND key_forge IS ?3
+               AND key_repo IS ?4 AND key_workflow IS ?5 AND key_job = ?6
+               AND outcome IN ('passed', 'failed', 'oom') ",
+            $filters,
+            " ORDER BY ended_ms DESC, job_id DESC, attempt DESC LIMIT ?7",
+        )
+    };
+}
+
+#[derive(Default)]
+struct KeyColumns<'a> {
+    kind: Option<&'static str>,
+    project: Option<&'a str>,
+    forge: Option<&'a str>,
+    repo: Option<i64>,
+    workflow: Option<&'a str>,
+    job: Option<&'a str>,
+}
+
+impl<'a> From<&'a FiguresKey> for KeyColumns<'a> {
+    fn from(key: &'a FiguresKey) -> Self {
+        match key {
+            FiguresKey::Container { project, job } => Self {
+                kind: Some("container"),
+                project: Some(project),
+                job: Some(job),
+                ..Self::default()
+            },
+            FiguresKey::Ci {
+                repo_id,
+                workflow,
+                job,
+            } => Self {
+                kind: Some("ci"),
+                repo: Some(repo_id.cast_signed()),
+                workflow: Some(workflow),
+                job: Some(job),
+                ..Self::default()
+            },
+            FiguresKey::NamedCi {
+                forge_name,
+                repo_id,
+                workflow,
+                job,
+            } => Self {
+                kind: Some("named_ci"),
+                forge: Some(forge_name),
+                repo: Some(repo_id.cast_signed()),
+                workflow: Some(workflow),
+                job: Some(job),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+impl<'a> KeyColumns<'a> {
+    fn query(&self, limit: u32, max_share: Option<f64>) -> impl rusqlite::Params + use<'a> {
+        (
+            self.kind,
+            self.project,
+            self.forge,
+            self.repo,
+            self.workflow,
+            self.job,
+            limit,
+            max_share,
+        )
+    }
+}
+
+// SQLite INTEGER is signed. Bit-preserving casts keep the full range of unsigned
+// values previously stored as JSON numbers; SQL does not do arithmetic on them.
+fn read_figures(row: &Row<'_>) -> rusqlite::Result<RunFigures> {
+    Ok(RunFigures {
+        cpu_mean: row.get(0)?,
+        cpu_median: row.get(1)?,
+        cpu_p90: row.get(2)?,
+        cpu_peak: row.get(3)?,
+        memory_peak: row.get::<_, i64>(4)?.cast_unsigned(),
+        throttled_usec: row.get::<_, i64>(5)?.cast_unsigned(),
+        frozen_usec: row.get::<_, i64>(6)?.cast_unsigned(),
+        contended_share: row.get(7)?,
+        memory_summed: row.get(8)?,
+    })
+}
+
+// Keep signed cutoffs: an age may extend before the Unix epoch.
+fn bucket_start(time: i64, bucket_ms: i64) -> i64 {
+    time.saturating_sub(time.rem_euclid(bucket_ms))
+}
+
+impl SqliteSampleStore {
+    pub(super) fn retain_ages(
+        &self,
+        now: UnixMillis,
+        raw_age: Duration,
+        rollup_age: Duration,
+    ) -> Result<(), StoreError> {
+        self.retain(
+            super::sqlite_millis(now),
+            i64::try_from(raw_age.as_millis())?,
+            i64::try_from(rollup_age.as_millis())?,
+        )
+    }
+}
 
 impl SampleStore for SqliteSampleStore {
     fn write_runner_usage(&self, minute: &UsageMinute<'_>) -> Result<(), StoreError> {
@@ -46,20 +180,41 @@ impl SampleStore for SqliteSampleStore {
         &self,
         job: &str,
         attempt: u64,
-        key: Option<&crate::run_figures::FiguresKey>,
+        key: Option<&FiguresKey>,
         outcome: &str,
         ended: u64,
-        figures: &crate::run_figures::RunFigures,
+        figures: &RunFigures,
     ) -> Result<(), StoreError> {
+        let key = key.map(KeyColumns::from).unwrap_or_default();
         self.0.execute(
-            "INSERT OR IGNORE INTO run_figures VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
+            "INSERT INTO run_figures (
+                job_id, attempt, key_kind, key_project, key_forge, key_repo, key_workflow, key_job,
+                outcome, ended_ms, cpu_mean, cpu_median, cpu_p90, cpu_peak, memory_peak,
+                throttled_usec, frozen_usec, contended_share, memory_summed
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
+             ) ON CONFLICT(job_id, attempt) DO NOTHING",
+            params![
                 job,
                 i64::try_from(attempt)?,
-                key.map(serde_json::to_string).transpose()?,
+                key.kind,
+                key.project,
+                key.forge,
+                key.repo,
+                key.workflow,
+                key.job,
                 outcome,
                 i64::try_from(ended)?,
-                serde_json::to_string(figures)?
+                figures.cpu_mean,
+                figures.cpu_median,
+                figures.cpu_p90,
+                figures.cpu_peak,
+                figures.memory_peak.cast_signed(),
+                figures.throttled_usec.cast_signed(),
+                figures.frozen_usec.cast_signed(),
+                figures.contended_share,
+                figures.memory_summed,
             ],
         )?;
         Ok(())
@@ -67,30 +222,38 @@ impl SampleStore for SqliteSampleStore {
 
     fn figures_below_contention(
         &self,
-        key: &crate::run_figures::FiguresKey,
+        key: &FiguresKey,
         limit: u32,
         max_share: Option<f64>,
-    ) -> Result<Vec<crate::run_figures::RunFigures>, StoreError> {
-        let mut statement = self.0.prepare(
-            "SELECT figures FROM run_figures WHERE grouping_key = ?1 AND outcome IN ('passed', 'failed', 'oom') AND (?3 IS NULL OR json_extract(figures, '$.contended_share') < ?3) ORDER BY ended_ms DESC, job_id DESC, attempt DESC LIMIT ?2",
-        )?;
-        let rows = statement.query_map(
-            rusqlite::params![serde_json::to_string(key)?, limit, max_share],
-            |row| row.get::<_, String>(0),
-        )?;
-        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    ) -> Result<Vec<RunFigures>, StoreError> {
+        let mut statement = self.0.prepare_cached(recent_figures!(
+            figures_columns!(),
+            "AND (?8 IS NULL OR contended_share < ?8)"
+        ))?;
+        let rows =
+            statement.query_map(KeyColumns::from(key).query(limit, max_share), read_figures)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     fn last_attempts(
         &self,
-        key: &crate::run_figures::FiguresKey,
+        key: &FiguresKey,
         limit: u32,
     ) -> Result<Vec<RecentAttempt>, StoreError> {
-        let mut statement = self.0.prepare(
-            "SELECT job_id, attempt, ended_ms FROM run_figures WHERE grouping_key = ?1 AND outcome IN ('passed', 'failed', 'oom') ORDER BY ended_ms DESC, job_id DESC, attempt DESC LIMIT ?2",
-        )?;
+        let mut statement = self
+            .0
+            .prepare_cached(recent_figures!("job_id, attempt, ended_ms", ""))?;
+        let key = KeyColumns::from(key);
         let rows = statement.query_map(
-            rusqlite::params![serde_json::to_string(key)?, limit],
+            params![
+                key.kind,
+                key.project,
+                key.forge,
+                key.repo,
+                key.workflow,
+                key.job,
+                limit
+            ],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -116,82 +279,90 @@ impl SampleStore for SqliteSampleStore {
         attempt: u64,
         profile: &[Option<f64>],
     ) -> Result<(), StoreError> {
-        self.0.execute(
-            "INSERT OR IGNORE INTO attempt_profiles VALUES (?1, ?2, ?3)",
-            rusqlite::params![
-                job,
-                i64::try_from(attempt)?,
-                serde_json::to_string(profile)?
-            ],
-        )?;
+        let attempt = i64::try_from(attempt)?;
+        let tx = self.0.unchecked_transaction()?;
+        if tx.execute(
+            "INSERT INTO attempt_profiles VALUES (?1, ?2)
+             ON CONFLICT(job_id, attempt) DO NOTHING",
+            params![job, attempt],
+        )? != 0
+            && !profile.is_empty()
+        {
+            let mut insert =
+                tx.prepare_cached("INSERT INTO attempt_profile_buckets VALUES (?1, ?2, ?3, ?4)")?;
+            for (index, cpus) in profile.iter().enumerate() {
+                insert.execute(params![job, attempt, i64::try_from(index)?, cpus])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
     fn profile_below_contention(
         &self,
-        key: &crate::run_figures::FiguresKey,
+        key: &FiguresKey,
         limit: u32,
         minimum: u32,
         percentile: wrq_core::CpuPercentile,
         declared_cpus: f64,
         max_share: Option<f64>,
     ) -> Result<Option<Vec<Option<f64>>>, StoreError> {
-        let mut statement = self.0.prepare(
-            "SELECT p.buckets FROM run_figures f LEFT JOIN attempt_profiles p ON p.job_id = f.job_id AND p.attempt = f.attempt WHERE f.grouping_key = ?1 AND f.outcome IN ('passed', 'failed', 'oom') AND (?3 IS NULL OR json_extract(f.figures, '$.contended_share') < ?3) ORDER BY f.ended_ms DESC, f.job_id DESC, f.attempt DESC LIMIT ?2"
-        )?;
-        let rows = statement.query_map(
-            rusqlite::params![serde_json::to_string(key)?, limit, max_share],
-            |row| row.get::<_, Option<String>>(0),
-        )?;
-        let mut profiles = Vec::new();
-        for row in rows {
-            if let Some(json) = row? {
-                profiles.push(serde_json::from_str::<Vec<Option<f64>>>(&json)?);
+        let mut statement = self.0.prepare_cached(concat!(
+            "WITH recent AS (",
+            recent_figures!(
+                "job_id, attempt",
+                "AND (?8 IS NULL OR contended_share < ?8)"
+            ),
+            ") SELECT b.ordinal, b.cpus FROM recent
+               JOIN attempt_profiles p USING (job_id, attempt)
+               LEFT JOIN attempt_profile_buckets b USING (job_id, attempt)"
+        ))?;
+        let key = KeyColumns::from(key);
+        let mut rows = statement.query(key.query(limit, max_share))?;
+        let mut count = 0;
+        let mut buckets: Vec<Vec<f64>> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let ordinal: Option<i64> = row.get(0)?;
+            if ordinal.is_none_or(|index| index == 0) {
+                count += 1;
+            }
+            if let Some(index) = ordinal {
+                let index = usize::try_from(index)?;
+                if buckets.len() <= index {
+                    buckets.resize_with(index + 1, Vec::new);
+                }
+                if let Some(cpus) = row.get(1)? {
+                    buckets[index].push(cpus);
+                }
             }
         }
-        if profiles.len() < usize::try_from(minimum)? || profiles.is_empty() {
+        if count < minimum || count == 0 {
             return Ok(None);
         }
-        let length = profiles.iter().map(Vec::len).max().unwrap_or(0);
-        let mut result = Vec::with_capacity(length);
-        for index in 0..length {
-            let mut values: Vec<_> = profiles
-                .iter()
-                .filter_map(|profile| profile.get(index).copied().flatten())
-                .collect();
-            values.sort_by(f64::total_cmp);
-            result.push((!values.is_empty()).then(|| {
-                crate::stats::percentile(
-                    &values,
-                    match percentile {
-                        wrq_core::CpuPercentile::Median => 50,
-                        wrq_core::CpuPercentile::P90 => 90,
-                        wrq_core::CpuPercentile::Peak => 100,
-                    },
-                )
-                .min(declared_cpus)
-            }));
-        }
-        Ok(Some(result))
+        let percentile = match percentile {
+            wrq_core::CpuPercentile::Median => 50,
+            wrq_core::CpuPercentile::P90 => 90,
+            wrq_core::CpuPercentile::Peak => 100,
+        };
+        Ok(Some(
+            buckets
+                .into_iter()
+                .map(|mut values| {
+                    (!values.is_empty()).then(|| {
+                        values.sort_by(f64::total_cmp);
+                        crate::stats::percentile(&values, percentile).min(declared_cpus)
+                    })
+                })
+                .collect(),
+        ))
     }
 
-    fn attempt_figures(
-        &self,
-        job: &str,
-        attempt: u64,
-    ) -> Result<Option<crate::run_figures::RunFigures>, StoreError> {
-        use rusqlite::OptionalExtension;
-        let value: Option<String> = self
-            .0
-            .query_row(
-                "SELECT figures FROM run_figures WHERE job_id = ?1 AND attempt = ?2",
-                rusqlite::params![job, i64::try_from(attempt)?],
-                |row| row.get(0),
-            )
-            .optional()?;
-        value
-            .map(|s| serde_json::from_str(&s).map_err(Into::into))
-            .transpose()
+    fn attempt_figures(&self, job: &str, attempt: u64) -> Result<Option<RunFigures>, StoreError> {
+        let attempt = i64::try_from(attempt)?;
+        let mut statement = self.0.prepare_cached(ATTEMPT_FIGURES)?;
+        Ok(statement
+            .query_row(params![job, attempt], read_figures)
+            .optional()?)
     }
 
     fn containers(&self, job_id: &str) -> Result<Vec<ContainerId>, StoreError> {
@@ -203,8 +374,8 @@ impl SampleStore for SqliteSampleStore {
     }
 
     fn retain(&self, now: i64, raw_ms: i64, rollup_ms: i64) -> Result<(), StoreError> {
-        let cutoff = now.saturating_sub(raw_ms).div_euclid(60_000) * 60_000;
-        let oldest = now.saturating_sub(rollup_ms).div_euclid(60_000) * 60_000;
+        let cutoff = bucket_start(now.saturating_sub(raw_ms), MINUTE_MS);
+        let oldest = bucket_start(now.saturating_sub(rollup_ms), MINUTE_MS);
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO sample_rollups (job_id, container_id, minute_ms, host, host_known, cpu_mean, cpu_max, cpu_count, memory_mean, memory_max, memory_count, duration_ms)
@@ -234,22 +405,23 @@ impl SampleStore for SqliteSampleStore {
                cpu = cpu + excluded.cpu, memory = memory + excluded.memory",
             [cutoff],
         )?;
-        tx.execute("INSERT INTO sample_retention SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM sample_retention)", [cutoff.saturating_sub(60_000)])?;
+        let watermark = cutoff.saturating_sub(MINUTE_MS);
+        tx.execute("INSERT INTO sample_retention SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM sample_retention)", [watermark])?;
         tx.execute(
             "UPDATE sample_retention SET watermark_ms = max(watermark_ms, ?1)",
-            [cutoff.saturating_sub(60_000)],
+            [watermark],
         )?;
         // Preserve the exact last-day Stats window even if job samples expire sooner.
         let runner_watermark = cutoff
-            .min((now.div_euclid(60_000) * 60_000).saturating_sub(crate::runner_usage::DAY_MS))
-            .saturating_sub(60_000);
+            .min(bucket_start(now, MINUTE_MS).saturating_sub(crate::runner_usage::DAY_MS))
+            .saturating_sub(MINUTE_MS);
         tx.execute(
             "INSERT INTO runner_usage_retention VALUES (1, ?1)
              ON CONFLICT(id) DO UPDATE SET watermark_ms = max(watermark_ms, excluded.watermark_ms)",
             [runner_watermark],
         )?;
         tx.execute_batch(include_str!("../runner_usage_retain.sql"))?;
-        let oldest_hour = oldest.div_euclid(3_600_000) * 3_600_000;
+        let oldest_hour = bucket_start(oldest, HOUR_MS);
         tx.execute(
             "DELETE FROM runner_path_usage_rollups WHERE hour_ms < ?1",
             [oldest_hour],
@@ -291,28 +463,22 @@ impl SampleStore for SqliteSampleStore {
         if from > to {
             return Ok(Vec::new());
         }
-        let first = from.div_euclid(60_000) * 60_000;
+        let first = bucket_start(from, MINUTE_MS);
         let mut query = self.0.prepare("SELECT minute_ms, cpu_mean, cpu_max, cpu_count, memory_mean, memory_max, memory_count, CASE WHEN host_known THEN host END FROM sample_rollups WHERE job_id = ?1 AND container_id = ?2 AND minute_ms >= ?3 AND minute_ms <= ?4 ORDER BY minute_ms")?;
         let rows = query
             .query_map(
                 rusqlite::params![id.job_id, id.container_id, first, to],
                 |row| {
-                    let unsigned = |index| -> rusqlite::Result<u64> {
-                        let value: i64 = row.get(index)?;
-                        u64::try_from(value).map_err(|_error| {
-                            rusqlite::Error::IntegralValueOutOfRange(index, value)
-                        })
-                    };
                     Ok(Rollup {
                         container: id.clone(),
                         host: row.get(7)?,
                         minute_start_ms: row.get(0)?,
                         cpu_mean: row.get(1)?,
                         cpu_max: row.get(2)?,
-                        cpu_count: unsigned(3)?,
+                        cpu_count: read_integer(row, 3)?,
                         memory_mean: row.get(4)?,
-                        memory_max: unsigned(5)?,
-                        memory_count: unsigned(6)?,
+                        memory_max: read_integer(row, 5)?,
+                        memory_count: read_integer(row, 6)?,
                     })
                 },
             )?
@@ -324,7 +490,9 @@ impl SampleStore for SqliteSampleStore {
         let transaction = self.0.unchecked_transaction()?;
         {
             let mut insert =
-                transaction.prepare("INSERT INTO samples (container_id, job_id, ts_ms, cpu_usage, memory_usage, final_cpu_usec, job_name, source_project, kind, host, service, cpu_throttled_usec, memory_peak, final_sample, interval_ms, cpu_max, memory_max, reading_count, cpu_pressure_usec, host_cpu_pressure, pool) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)")?;
+                transaction.prepare_cached("INSERT INTO samples (container_id, job_id, ts_ms, cpu_usage, memory_usage, final_cpu_usec, job_name, source_project, kind, host, service, cpu_throttled_usec, memory_peak, final_sample, interval_ms, cpu_max, memory_max, reading_count, cpu_pressure_usec, pool) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)")?;
+            let mut pressure = transaction
+                .prepare_cached("INSERT INTO sample_host_pressure VALUES (?1, ?2, ?3, ?4, ?5)")?;
             for sample in samples {
                 let memory = i64::try_from(sample.memory_usage)?;
                 let final_cpu = sample.final_cpu_usec.map(i64::try_from).transpose()?;
@@ -348,11 +516,18 @@ impl SampleStore for SqliteSampleStore {
                     sample.memory_max.map(i64::try_from).transpose()?,
                     sample.reading_count.map(i64::try_from).transpose()?,
                     sample.cpu_pressure_usec.map(i64::try_from).transpose()?,
-                    (!sample.host_cpu_pressure.is_empty())
-                        .then(|| serde_json::to_string(&sample.host_cpu_pressure))
-                        .transpose()?,
                     sample.pool,
                 ])?;
+                let sample_id = transaction.last_insert_rowid();
+                for (ordinal, segment) in sample.host_cpu_pressure.iter().enumerate() {
+                    pressure.execute(params![
+                        sample_id,
+                        i64::try_from(ordinal)?,
+                        segment.start_ms.cast_signed(),
+                        segment.end_ms.cast_signed(),
+                        segment.share_ppm,
+                    ])?;
+                }
             }
         }
         transaction.commit()?;
@@ -361,75 +536,55 @@ impl SampleStore for SqliteSampleStore {
 
     fn read(&self, id: &ContainerId, from: i64, to: i64) -> Result<Vec<Sample>, StoreError> {
         let mut statement = self.0.prepare_cached(
-            "SELECT ts_ms, cpu_usage, memory_usage, final_cpu_usec, job_name, source_project, kind, host, service, cpu_throttled_usec, memory_peak, final_sample, interval_ms, cpu_max, memory_max, reading_count, cpu_pressure_usec, host_cpu_pressure, pool FROM samples
-             WHERE job_id = ?1 AND container_id = ?2 AND ts_ms >= ?3 AND ts_ms <= ?4 ORDER BY ts_ms",
+            "SELECT ts_ms, cpu_usage, memory_usage, final_cpu_usec, job_name, source_project, kind, host, service, cpu_throttled_usec, memory_peak, final_sample, interval_ms, cpu_max, memory_max, reading_count, cpu_pressure_usec, pool,
+                    s.sample_id, p.start_ms, p.end_ms, p.share_ppm
+             FROM samples s LEFT JOIN sample_host_pressure p USING (sample_id)
+             WHERE job_id = ?1 AND container_id = ?2 AND ts_ms >= ?3 AND ts_ms <= ?4
+             ORDER BY ts_ms, s.sample_id, p.ordinal",
         )?;
-        let samples = statement
-            .query_map(
-                rusqlite::params![id.job_id, id.container_id, from, to],
-                |row| {
-                    let memory: i64 = row.get(2)?;
-                    let final_cpu: Option<i64> = row.get(3)?;
-                    let unsigned = |value: i64, index| {
-                        u64::try_from(value).map_err(|_error| {
-                            rusqlite::Error::IntegralValueOutOfRange(index, value)
-                        })
-                    };
-                    Ok(Sample {
-                        container: id.clone(),
-                        ts_ms: row.get(0)?,
-                        cpu_usage: row.get(1)?,
-                        memory_usage: unsigned(memory, 2)?,
-                        final_cpu_usec: final_cpu.map(|v| unsigned(v, 3)).transpose()?,
-                        job_name: row.get(4)?,
-                        source_project: row.get(5)?,
-                        kind: row.get(6)?,
-                        host: row.get(7)?,
-                        pool: row.get(18)?,
-                        service: row.get(8)?,
-                        cpu_throttled_usec: row
-                            .get::<_, Option<i64>>(9)?
-                            .map(|v| unsigned(v, 9))
-                            .transpose()?,
-                        memory_peak: row
-                            .get::<_, Option<i64>>(10)?
-                            .map(|v| unsigned(v, 10))
-                            .transpose()?,
-                        final_sample: row.get(11)?,
-                        interval_ms: row
-                            .get::<_, Option<i64>>(12)?
-                            .map(|v| unsigned(v, 12))
-                            .transpose()?,
-                        cpu_max: row.get(13)?,
-                        reading_count: row
-                            .get::<_, Option<i64>>(15)?
-                            .map(|v| unsigned(v, 15))
-                            .transpose()?,
-                        memory_max: row
-                            .get::<_, Option<i64>>(14)?
-                            .map(|v| unsigned(v, 14))
-                            .transpose()?,
-                        cpu_pressure_usec: row
-                            .get::<_, Option<i64>>(16)?
-                            .map(|v| unsigned(v, 16))
-                            .transpose()?,
-                        host_cpu_pressure: row
-                            .get::<_, Option<String>>(17)?
-                            .map(|json| {
-                                serde_json::from_str(&json).map_err(|error| {
-                                    rusqlite::Error::FromSqlConversionFailure(
-                                        17,
-                                        rusqlite::types::Type::Text,
-                                        Box::new(error),
-                                    )
-                                })
-                            })
-                            .transpose()?
-                            .unwrap_or_default(),
-                    })
-                },
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = statement.query(params![id.job_id, id.container_id, from, to])?;
+        let mut samples = Vec::new();
+        let mut last_id = None;
+        while let Some(row) = rows.next()? {
+            let sample_id: i64 = row.get(18)?;
+            if last_id != Some(sample_id) {
+                last_id = Some(sample_id);
+                samples.push(Sample {
+                    container: id.clone(),
+                    ts_ms: row.get(0)?,
+                    cpu_usage: row.get(1)?,
+                    memory_usage: read_integer(row, 2)?,
+                    final_cpu_usec: read_optional_integer(row, 3)?,
+                    job_name: row.get(4)?,
+                    source_project: row.get(5)?,
+                    kind: row.get(6)?,
+                    host: row.get(7)?,
+                    pool: row.get(17)?,
+                    service: row.get(8)?,
+                    cpu_throttled_usec: read_optional_integer(row, 9)?,
+                    memory_peak: read_optional_integer(row, 10)?,
+                    final_sample: row.get(11)?,
+                    interval_ms: read_optional_integer(row, 12)?,
+                    cpu_max: row.get(13)?,
+                    memory_max: read_optional_integer(row, 14)?,
+                    reading_count: read_optional_integer(row, 15)?,
+                    cpu_pressure_usec: read_optional_integer(row, 16)?,
+                    host_cpu_pressure: Vec::new(),
+                });
+            }
+            if let Some(start_ms) = row.get::<_, Option<i64>>(19)? {
+                samples
+                    .last_mut()
+                    .expect("current sample")
+                    .host_cpu_pressure
+                    .push(wrq_runner::HostPressureSegment {
+                        start_ms: start_ms.cast_unsigned(),
+                        end_ms: row.get::<_, i64>(20)?.cast_unsigned(),
+                        share_ppm: row.get(21)?,
+                    });
+            }
+        }
+        drop(rows);
         #[cfg(test)]
         super::count_sample_steps(&statement);
         Ok(samples)

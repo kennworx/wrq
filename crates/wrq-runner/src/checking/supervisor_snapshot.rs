@@ -14,6 +14,9 @@ use std::{
 };
 
 pub(crate) const POINTER: &str = "snapshot.json";
+const fn pointer_format() -> u8 {
+    2
+}
 /// The settlement deadline matches the state-copy limit in openspec/specs/tla-execution/spec.md.
 pub(crate) const CHECKPOINT_COPY_DEADLINE: Duration = Duration::from_secs(600);
 
@@ -81,26 +84,57 @@ impl FileStamp {
 /// The pointer is committed only after the copied inventory is verified and synced.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Snapshot {
+    #[serde(default = "pointer_format")]
+    format: u8,
     generation: u64,
-    pub(crate) elapsed_ms: u64,
+    elapsed_ms: u64,
 }
 
 impl Snapshot {
+    pub(crate) fn new(generation: u64, elapsed: Duration) -> Self {
+        Self {
+            format: pointer_format(),
+            generation,
+            elapsed_ms: millis(elapsed),
+        }
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> io::Result<Option<Self>> {
+        let snapshot: Option<Self> = serde_json::from_slice(bytes)?;
+        if snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.format != pointer_format())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported checkpoint pointer format",
+            ));
+        }
+        Ok(snapshot)
+    }
+
     pub(crate) fn directory(&self) -> PathBuf {
         format!("snapshot-{}", self.generation).into()
     }
 
     pub(crate) fn read(state: &Path) -> io::Result<Option<Self>> {
         match fs::read(state.join(POINTER)) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => Self::decode(&bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
 
     pub(crate) fn reason(&self, elapsed: Duration) -> String {
-        let age = millis(elapsed).saturating_sub(self.elapsed_ms);
-        format!("checkpoint {} ({age}ms old)", self.directory().display())
+        // Keep the legacy limit on elapsed milliseconds before subtracting the persisted stamp.
+        let age = elapsed
+            .min(crate::model::MAX_ATTEMPT_DURATION)
+            .saturating_sub(Duration::from_millis(self.elapsed_ms));
+        format!(
+            "checkpoint {} ({}ms old)",
+            self.directory().display(),
+            age.as_millis()
+        )
     }
 }
 
@@ -182,24 +216,14 @@ impl Snapshots {
             other => other?,
         }
         self.generation += 1;
-        let snapshot = Snapshot {
-            generation: self.generation,
-            elapsed_ms: millis(elapsed),
-        };
+        let snapshot = Snapshot::new(self.generation, elapsed);
         fs::File::open(&staging)?.sync_all()?;
         fs::rename(staging, state.join(snapshot.directory()))?;
         fs::File::open(state)?.sync_all()?;
         #[cfg(test)]
         publish_step("temp");
         let pointer = fs::File::create(state.join("snapshot.json.new"))?;
-        serde_json::to_writer(
-            &pointer,
-            &serde_json::json!({
-                "format": 2,
-                "generation": snapshot.generation,
-                "elapsed_ms": snapshot.elapsed_ms,
-            }),
-        )?;
+        serde_json::to_writer(&pointer, &snapshot)?;
         #[cfg(test)]
         publish_step("fsync");
         pointer.sync_all()?;
@@ -330,9 +354,11 @@ impl AsyncSnapshots {
 
     pub(crate) fn confirmed(&self) -> Option<Snapshot> {
         let generation = self.published_generation.load(Ordering::Acquire);
-        (generation != 0).then(|| Snapshot {
-            generation,
-            elapsed_ms: self.confirmed_elapsed.load(Ordering::Relaxed),
+        (generation != 0).then(|| {
+            Snapshot::new(
+                generation,
+                Duration::from_millis(self.confirmed_elapsed.load(Ordering::Relaxed)),
+            )
         })
     }
 }

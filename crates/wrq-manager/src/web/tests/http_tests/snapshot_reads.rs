@@ -258,7 +258,7 @@ fn active_detail_snapshot_matches_old_mixed_view() {
     let mut attempt = crate::AttemptStatus::from(&crate::level_facts_tests::attempt_after(
         "model", 0, &records,
     ));
-    attempt.last_output_ms = Some(7000);
+    attempt.last_output_at = Some(wrq_core::UnixMillis::from_millis(7000));
     model.attempt = Some(attempt);
     model.prior_running_ms = 4000;
     coordinator
@@ -408,25 +408,8 @@ fn loop_request_cost_names_http_path_and_client() {
 }
 
 #[test]
-fn runner_usage_stats_remain_compatible_with_previous_stats() {
-    use wrq_api::types::{
-        Stats, StatsChoices, StatsForge, StatsMetrics, StatsName, StatsOverview, StatsSize,
-        StatsTotals,
-    };
-    // The Stats wire shape on main before runner usage was added.
-    #[derive(serde::Serialize, serde::Deserialize)]
-    struct PreviousStats {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        ci_by_forge: Option<Vec<StatsForge>>,
-        window: String,
-        runs: u64,
-        names: Vec<StatsName>,
-        overview: Vec<StatsOverview>,
-        sizes: Vec<StatsSize>,
-        totals: StatsTotals,
-        choices: StatsChoices,
-        metrics: Option<StatsMetrics>,
-    }
+fn runner_usage_stats_read_numeric_samples_and_rollups() {
+    use wrq_api::types::Stats;
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(root.path()).unwrap();
     let mut http = crate::http::HttpServer::bind("127.0.0.1:0", root.path(), "fixture").unwrap();
@@ -459,9 +442,6 @@ fn runner_usage_stats_remain_compatible_with_previous_stats() {
     db.execute("INSERT INTO runner_path_usage_rollups VALUES (?1, '/api/v1/status', '2xx', 7, 600, 1000, 31, 127)", [hour]).unwrap();
     let (status, new) = request(&address, "GET", "/api/v1/stats?window=24h", "");
     assert_eq!(status, 200);
-    let previous: PreviousStats = serde_json::from_value(new.clone()).unwrap();
-    let old: Stats = serde_json::from_value(serde_json::to_value(previous).unwrap()).unwrap();
-    assert!(old.runner_usage.is_none());
     let new: Stats = serde_json::from_value(new).unwrap();
     let usage = new.runner_usage.unwrap();
     assert_eq!(
@@ -490,7 +470,12 @@ fn runner_usage_stats_remain_compatible_with_previous_stats() {
     assert_eq!(status, 200);
     let version: wrq_api::types::ClientVersion = serde_json::from_value(version).unwrap();
     let latest = version.runner_usage_minute.unwrap();
-    assert_eq!(latest.ts_ms, u64::try_from(minute).unwrap());
+    assert_eq!(
+        wrq_core::UnixMillis::from_utc_text(&latest.sampled_at)
+            .unwrap()
+            .as_millis(),
+        u64::try_from(minute).unwrap()
+    );
     assert_eq!(latest.process_cpu_ms, 4000);
     assert_eq!(latest.rss_mib, Some(128));
     assert_eq!(latest.open_connections, None);

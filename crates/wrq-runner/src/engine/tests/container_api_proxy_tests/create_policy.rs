@@ -1,3 +1,4 @@
+// r[verify ci.cpu-readback]
 #[test]
 fn gitea_cpu_readback_requires_a_bounded_quota() {
     for (report, confirmed) in [
@@ -30,6 +31,7 @@ fn gitea_cpu_readback_requires_a_bounded_quota() {
     }
 }
 
+// r[verify ci.task-limits]
 #[test]
 fn gitea_shrunk_grant_limits_late_docker_creates() {
     let fake = crate::MockEngine::install();
@@ -54,6 +56,9 @@ fn gitea_shrunk_grant_limits_late_docker_creates() {
     fake.docker(&["rm", "gitea-late-task"]);
 }
 
+// r[verify ci.task-limits]
+// r[verify ci.mount-policy]
+// r[verify ci.gitlab-volumes]
 #[test]
 fn github_ci_policy_blocks_escapes_and_enforces_allowed_volumes_and_limits() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -128,6 +133,7 @@ fn ci_socket_defers_move_without_cutting_off_create() {
     deferred_create(true);
 }
 
+// r[verify ci.create-fence]
 #[test]
 fn ci_socket_disconnected_create_still_defers_move() {
     deferred_create(false);
@@ -147,6 +153,7 @@ fn deferred_create(connected: bool) {
     }
 }
 
+// r[verify ci.create-fence]
 #[test]
 fn ci_socket_lost_create_reply_fences_moves() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -166,7 +173,7 @@ fn fixture(dir: &Path) -> (Runner, PathBuf, UnixListener) {
         .start_container_api_proxy("ci", &upstream, &[8])
         .unwrap()
         .join("docker.sock");
-    drop(accept(&listener));
+    discard_startup_probe(&listener);
     (runner, socket, listener)
 }
 

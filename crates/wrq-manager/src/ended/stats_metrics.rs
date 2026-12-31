@@ -1,5 +1,6 @@
 //! Windowed metric-store figures for the Stats API.
 use crate::sample_store::{AllocationRecord, SampleStore, SqliteSampleStore};
+use anyhow::Context;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -20,16 +21,22 @@ fn gauge(values: impl Iterator<Item = f64>) -> Option<Gauge> {
     })
 }
 
+fn utc(millis: i64) -> anyhow::Result<String> {
+    wrq_core::format_utc_millis(millis).context("metric timestamp is outside the UTC text range")
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "metric figures are approximate gauges"
 )]
-fn allocation(rows: &[AllocationRecord]) -> Option<serde_json::Value> {
-    let first = rows.first()?;
-    let last = rows.last()?;
+fn allocation(rows: &[AllocationRecord]) -> anyhow::Result<Option<serde_json::Value>> {
+    let Some((first, last)) = rows.first().zip(rows.last()) else {
+        return Ok(None);
+    };
+    let since = utc(i64::try_from(first.ts_ms)?)?;
     let delta = |first: u64, last: u64| if last < first { last } else { last - first };
-    Some(serde_json::json!({
-        "host": first.host_name, "scope": first.scope, "since_ms": first.ts_ms,
+    Ok(Some(serde_json::json!({
+        "host": first.host_name, "scope": first.scope, "since": since,
         "used_cpu_millis": gauge(rows.iter().map(|r| r.figures.used_cpu_millis as f64)),
         "used_memory": gauge(rows.iter().map(|r| r.figures.used_memory as f64)),
         "declared_cpus": gauge(rows.iter().map(|r| r.figures.declared_cpus as f64)),
@@ -45,7 +52,7 @@ fn allocation(rows: &[AllocationRecord]) -> Option<serde_json::Value> {
         "overbooked_admissions": delta(first.figures.overbooked_admissions, last.figures.overbooked_admissions),
         "freezes": delta(first.figures.freezes, last.figures.freezes),
         "frozen_usec": delta(first.figures.frozen_usec, last.figures.frozen_usec)
-    }))
+    })))
 }
 
 #[expect(
@@ -72,8 +79,10 @@ pub(crate) fn apply(
         })?;
     let sample_hosts: Vec<_> = sample_hosts
         .into_iter()
-        .map(|(host, since_ms)| serde_json::json!({ "host": host, "since_ms": since_ms }))
-        .collect();
+        .map(|(host, since_ms)| {
+            utc(since_ms).map(|since| serde_json::json!({ "host": host, "since": since }))
+        })
+        .collect::<anyhow::Result<_>>()?;
     let mut groups = BTreeMap::<(String, String), Vec<AllocationRecord>>::new();
     for record in records {
         groups
@@ -83,8 +92,8 @@ pub(crate) fn apply(
     }
     let allocations: Vec<_> = groups
         .values()
-        .filter_map(|rows| allocation(rows))
-        .collect();
+        .filter_map(|rows| allocation(rows).transpose())
+        .collect::<anyhow::Result<_>>()?;
     result["totals"]["used_cpu_h"] =
         serde_json::json!(totals.iter().map(|t| t.cpu_hours).sum::<f64>());
     let host_totals: Vec<_> = totals
@@ -101,16 +110,17 @@ pub(crate) fn apply(
     let pool_totals: Vec<_> = pool_totals
         .into_iter()
         .map(|total| {
-            serde_json::json!({
+            let since = utc(total.since_ms)?;
+            Ok(serde_json::json!({
                 "host": total.host,
                 "pool": total.pool,
-                "since_ms": total.since_ms,
+                "since": since,
                 "cpu_hours": total.cpu_hours,
                 "memory_gib_hours": total.memory_gib_hours,
                 "throttled_seconds": (!total.throttled_incomplete).then_some(total.throttled_seconds),
-            })
+            }))
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     let sampled_memory = (!totals.is_empty()).then(|| {
         totals
             .iter()
@@ -121,9 +131,9 @@ pub(crate) fn apply(
         "host_totals": host_totals,
         "pool_totals": pool_totals,
         "sampled_memory_gib_h": sampled_memory,
-        "samples_since_ms": samples_since,
+        "samples_since": samples_since.map(utc).transpose()?,
         "sample_hosts": sample_hosts,
-        "allocations_since_ms": allocations_since,
+        "allocations_since": allocations_since.map(utc).transpose()?,
         "throttled_seconds": totals.iter().all(|t| !t.throttled_incomplete)
             .then(|| totals.iter().map(|t| t.throttled_seconds).sum::<f64>()),
         "allocations": allocations,

@@ -5,13 +5,13 @@ fn fixture() -> Value {
         let siblings = if id < 16 { vec![id / 2 * 2, id / 2 * 2 + 1] } else { vec![id] };
         json!({"id": id, "kind": if id < 16 { "performance" } else { "efficiency" }, "core_id": if id < 16 { id / 2 } else { id }, "siblings":siblings})
     }).collect();
-    json!([{ "host":"pve", "topology_source":"sysfs", "topology":cpus, "general_cpus":(16..32).collect::<Vec<_>>(), "tla_cpus":(4..16).collect::<Vec<_>>(), "disk":[], "tests_pool":null, "cpus":[], "free_cpus":[], "free_memory_mib":0, "usable_memory_mib":0, "state":"up", "running":[], "frozen":[], "waiting":[] }])
+    json!([{ "host":"host", "topology_source":"sysfs", "topology":cpus, "general_cpus":(16..32).collect::<Vec<_>>(), "tla_cpus":(4..16).collect::<Vec<_>>(), "disk":[], "tests_pool":null, "cpus":[], "free_cpus":[], "free_memory_mib":0, "usable_memory_mib":0, "state":"up", "running":[], "frozen":[], "waiting":[] }])
 }
 
 #[test]
 fn hosts_text_and_json_show_topology() {
     let data = fixture();
-    assert_eq!(crate::hosts::render(&data).unwrap(), "pve (sysfs)\n  performance 0-15 (8 cores, siblings 0-1..14-15), efficiency 16-31\n  general 16-31 (efficiency)\n  tla 4-15 (performance)\n  disk: not configured\n  state volume: unknown\n");
+    assert_eq!(crate::hosts::render(&data).unwrap(), "host (sysfs)\n  performance 0-15 (8 cores, siblings 0-1..14-15), efficiency 16-31\n  general 16-31 (efficiency)\n  tla 4-15 (performance)\n  disk: not configured\n  state volume: unknown\n");
     let json = crate::hosts::output(&data, true).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), data);
 }
@@ -20,15 +20,15 @@ fn hosts_text_and_json_show_topology() {
 fn host_write_totals_show_ok_warn_unknown_and_unconfigured() {
     let cases = [
         (
-            json!({"device":"nvme0n1","written_today_bytes":1200000000000u64,"written_24h_bytes":3400000000000u64,"window_secs":86400,"approximate":true,"warn_bytes":6000000000000u64,"level":"ok"}),
+            json!({"device":"nvme0n1","written_today_bytes":1200000000000u64,"written_24h_bytes":3400000000000u64,"window":"1d","approximate":true,"warn_bytes":6000000000000u64,"level":"ok"}),
             "  disk nvme0n1: written today 1.2 TB (approx., from the sampled hours) (warn at 6 TB), last ~24 h 3.4 TB, level ok\n",
         ),
         (
-            json!({"device":"nvme0n1","written_today_bytes":6100000000000u64,"written_24h_bytes":null,"window_secs":null,"approximate":null,"warn_bytes":6000000000000u64,"level":"warn"}),
+            json!({"device":"nvme0n1","written_today_bytes":6100000000000u64,"written_24h_bytes":null,"window":null,"approximate":null,"warn_bytes":6000000000000u64,"level":"warn"}),
             "  disk nvme0n1: written today 6.1 TB (approx., from the sampled hours) (warn at 6 TB), last ~24 h unknown, level warn ALERT\n",
         ),
         (
-            json!({"device":"nvme0n1","written_today_bytes":null,"written_24h_bytes":null,"window_secs":null,"approximate":null,"warn_bytes":6000000000000u64}),
+            json!({"device":"nvme0n1","written_today_bytes":null,"written_24h_bytes":null,"window":null,"approximate":null,"warn_bytes":6000000000000u64}),
             "  disk nvme0n1: written today unknown (warn at 6 TB), last ~24 h unknown, level unknown\n",
         ),
         (Value::Null, "  disk: not configured\n"),
@@ -80,7 +80,7 @@ fn hosts_use_generated_http_client() {
         .to_string()
         .contains("configured coordinator URL"));
     let mut data = fixture();
-    data[0]["disk_writes"] = json!({"device":"nvme0n1", "written_today_bytes":1200000000000u64, "written_24h_bytes":3400000000000u64, "window_secs":86400, "approximate":true, "warn_bytes":6000000000000u64, "level":"ok", "text":"disk nvme0n1: written today 1.2 TB (approx., from the sampled hours) (warn at 6 TB), last ~24 h 3.4 TB, level ok"});
+    data[0]["disk_writes"] = json!({"device":"nvme0n1", "written_today_bytes":1200000000000u64, "written_24h_bytes":3400000000000u64, "window":"1d", "approximate":true, "warn_bytes":6000000000000u64, "level":"ok", "text":"disk nvme0n1: written today 1.2 TB (approx., from the sampled hours) (warn at 6 TB), last ~24 h 3.4 TB, level ok"});
     data[0]["tests_pool"] = json!({"cpus":[16], "size":1, "used":0, "jobs":[], "load":null});
     data[0]["state_volume"] = json!({"database_bytes":1024,"backups_bytes":2,"attempts_bytes":3,"archives_bytes":4,"samples_bytes":0,"partial":false});
     let mut wire = data.clone();
@@ -286,14 +286,14 @@ fn peer_queues_text_renders_fresh_and_stale_peers() {
         job_name: "gate".into(),
         branch: Some("main".into()),
         kind: "container".into(),
-        host: "pve1".into(),
+        host: "host1".into(),
         cpus: 4,
         memory_mib: 4096,
         stage: "running".into(),
     }]);
     assert!(ph_text
         .contains("stealing from friend-lab: https://github.com/martynovs/wrq / gate (main)"));
-    assert!(ph_text.contains("container, 4c, 4096 MiB on pve1 [running]"));
+    assert!(ph_text.contains("container, 4c, 4096 MiB on host1 [running]"));
     assert!(text.contains("peer silent-site (stale, 1 queued)\n"));
     assert!(text.contains("  local-proj test container linux/amd64 2c 2048MiB cap=600s wait=45s\n"));
 }
@@ -301,11 +301,11 @@ fn peer_queues_text_renders_fresh_and_stale_peers() {
 #[test]
 fn sizes_output_formats_single_and_multi_host_server_configs() {
     let common = json!({
-        "small":  {"cpus": 4,  "memory_mib": 15360, "time_cap_secs": 300,   "disk_cap_mib": null},
-        "medium": {"cpus": 8,  "memory_mib": 30720, "time_cap_secs": 1800,  "disk_cap_mib": 20480},
-        "big":    {"cpus": 12, "memory_mib": 71680, "time_cap_secs": 10800, "disk_cap_mib": null}
+        "small":  {"cpus": 4,  "memory_mib": 15360, "time_cap": "5m",   "disk_cap_mib": null},
+        "medium": {"cpus": 8,  "memory_mib": 30720, "time_cap": "30m",  "disk_cap_mib": 20480},
+        "big":    {"cpus": 12, "memory_mib": 71680, "time_cap": "3h", "disk_cap_mib": null}
     });
-    let single = json!({"host": "pve", "config": {"sizes": common}});
+    let single = json!({"host": "host", "config": {"sizes": common}});
     let text = crate::hosts::sizes_output(&single, false).unwrap();
     assert!(
         text.contains("small    4 CPUs    15 GiB  5m cap\n"),
@@ -326,33 +326,33 @@ fn sizes_output_formats_single_and_multi_host_server_configs() {
     // Multi-host with identical sizes collapses to one table.
     let multi_same = json!({
         "hosts": [
-            {"host": "pve1", "config": {"sizes": common}},
-            {"host": "pve2", "config": {"sizes": common}}
+            {"host": "host1", "config": {"sizes": common}},
+            {"host": "host2", "config": {"sizes": common}}
         ]
     });
     let same_text = crate::hosts::sizes_output(&multi_same, false).unwrap();
-    assert!(!same_text.contains("pve1:"));
+    assert!(!same_text.contains("host1:"));
     assert!(same_text.contains("big     12 CPUs    70 GiB  3h cap\n"));
 
     // Multi-host with differing sizes prints per-host sections.
     let custom = json!({
-        "small": {"cpus": 2, "memory_mib": 1536, "time_cap_secs": 90, "disk_cap_mib": null}
+        "small": {"cpus": 2, "memory_mib": 1536, "time_cap": "90s", "disk_cap_mib": null}
     });
     let multi_diff = json!({
         "hosts": [
-            {"host": "pve1", "config": {"sizes": common}},
-            {"host": "pve2", "config": {"sizes": custom}}
+            {"host": "host1", "config": {"sizes": common}},
+            {"host": "host2", "config": {"sizes": custom}}
         ]
     });
     let diff_text = crate::hosts::sizes_output(&multi_diff, false).unwrap();
-    assert!(diff_text.contains("pve1:\n"));
+    assert!(diff_text.contains("host1:\n"));
     assert!(
-        diff_text.contains("pve2:\n  small    2 CPUs   1.5 GiB  90s cap\n"),
+        diff_text.contains("host2:\n  small    2 CPUs   1.5 GiB  90s cap\n"),
         "{diff_text}"
     );
     let json_multi: Value =
         serde_json::from_str(&crate::hosts::sizes_output(&multi_diff, true).unwrap()).unwrap();
-    assert_eq!(json_multi["pve2"]["small"]["cpus"], 2);
+    assert_eq!(json_multi["host2"]["small"]["cpus"], 2);
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn tla_sizes_fetches_live_config_from_server_in_text_and_json() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.server_addr());
     let payload = serde_json::to_string(&wrq_api::types::SingleConfig {
-        host: "pve1".into(),
+        host: "host1".into(),
         loaded_ms: 0,
         startup_fallback: None,
         history: wrq_api::types::HistoryDisk {
@@ -385,21 +385,21 @@ fn tla_sizes_fetches_live_config_from_server_in_text_and_json() {
                 small: wrq_api::types::SizeSpec {
                     cpus: 4,
                     memory_mib: 15360,
-                    time_cap_secs: 300,
+                    time_cap: "5m".into(),
                     may_borrow: false,
                     disk_cap_mib: None,
                 },
                 medium: wrq_api::types::SizeSpec {
                     cpus: 8,
                     memory_mib: 30720,
-                    time_cap_secs: 1800,
+                    time_cap: "30m".into(),
                     may_borrow: false,
                     disk_cap_mib: None,
                 },
                 big: wrq_api::types::SizeSpec {
                     cpus: 12,
                     memory_mib: 71680,
-                    time_cap_secs: 10800,
+                    time_cap: "3h".into(),
                     may_borrow: false,
                     disk_cap_mib: None,
                 },
@@ -413,9 +413,9 @@ fn tla_sizes_fetches_live_config_from_server_in_text_and_json() {
                 max_entries: 0,
             },
             contact: wrq_api::types::ContactPolicy {
-                silent_after_secs: 30,
-                down_after_secs: 120,
-                lost_grace_secs: 600,
+                silent_after: "30s".into(),
+                down_after: "2m".into(),
+                lost_grace: "10m".into(),
             },
             history: wrq_api::types::HistoryPolicy {
                 keep_runs: 50,
@@ -484,6 +484,6 @@ fn tla_sizes_fetches_live_config_from_server_in_text_and_json() {
     );
     assert_eq!(json_code.unwrap(), 0);
     let parsed_val: Value = serde_json::from_slice(&out_json).unwrap();
-    assert_eq!(parsed_val["medium"]["time_cap_secs"], 1800);
+    assert_eq!(parsed_val["medium"]["time_cap"], "30m");
     responder.join().unwrap();
 }

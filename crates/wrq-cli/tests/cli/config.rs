@@ -37,7 +37,7 @@ fn a_call_executes_in_the_container_named_by_the_environment() {
             .args(["ls", "--all"])
             .env("PATH", &path)
             .env("FAKE_DOCKER_LOG", &log)
-            .env("WRQ_CONTEXT", "pve")
+            .env("WRQ_CONTEXT", "host")
             .env("XDG_CONFIG_HOME", dir.path())
             .env("WRQ_RECONNECT_SECS", "0")
             .env_remove("WRQ_RUNNER_CONTAINER");
@@ -50,7 +50,7 @@ fn a_call_executes_in_the_container_named_by_the_environment() {
             text.lines()
                 .last()
                 .unwrap()
-                .starts_with(&format!("--context pve exec -i {expected} wrq vm ")),
+                .starts_with(&format!("--context host exec -i {expected} wrq vm ")),
             "{text}"
         );
     }
@@ -84,7 +84,7 @@ fn config_show_names_where_each_value_came_from() {
     };
     assert_eq!(
         show(&["config", "show"], &[]),
-        "context = pve (from default)\nrunner = wrq-runner (from default)\nurl =  (from default)\nowner = client-user (from default)\n"
+        "context = default (from default)\nrunner = wrq-runner (from default)\nurl =  (from default)\nowner = client-user (from default)\n"
     );
     let set = configured(home.path(), &fake, &["config", "set", "context", "filed"])
         .output()
@@ -144,7 +144,7 @@ fn a_malformed_config_file_is_refused_naming_its_line() {
     std::fs::create_dir(home.path().join("wrq")).unwrap();
     std::fs::write(
         home.path().join("wrq/config.toml"),
-        "context = \"pve\"\nrunner =\n",
+        "context = \"host\"\nrunner =\n",
     )
     .unwrap();
     let out = configured(home.path(), &fake, &["config", "show"])
@@ -168,7 +168,7 @@ fn a_missing_runner_is_explained_with_the_context_its_source_and_the_daemon() {
     assert_eq!(out.status.code(), Some(69));
     let said = text(&out.stderr);
     assert!(
-        said.contains("context `pve` (from default) points at unix:///fake/docker.sock and has no container wrq-runner; set it with `wrq config set context <name>`"),
+        said.contains("context `default` (from default) points at unix:///fake/docker.sock and has no container wrq-runner; set it with `wrq config set context <name>`"),
         "{said}"
     );
     let out = configured(home.path(), &fake, &["--context", "far", "ls", "--all"])
@@ -203,7 +203,7 @@ fn config_check_says_in_words_whether_the_runner_was_found() {
     assert!(out.status.success());
     assert_eq!(
         text(&out.stdout),
-        "found container wrq-runner on context `pve` (from default)\n"
+        "found container wrq-runner on context `default` (from default)\n"
     );
     fake.clear_containers();
 }
@@ -250,7 +250,7 @@ fn config_check_reports_a_daemon_that_does_not_answer_and_set_needs_a_home() {
     );
     // Neither XDG_CONFIG_HOME nor HOME: there is no file to write.
     let out = Command::new(env!("CARGO_BIN_EXE_wrq"))
-        .args(["config", "set", "context", "pve"])
+        .args(["config", "set", "context", "host"])
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("HOME")
         .output()

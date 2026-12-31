@@ -76,6 +76,7 @@ fn image_only_refusal_keeps_the_staged_marker_and_records_the_bootstrap_instruct
     assert!(!root.join("ledger-backups").exists());
 }
 
+// r[verify storage.schema-confirmation]
 #[test]
 fn schema_change_needs_confirmation_before_backup() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -148,7 +149,7 @@ fn backup_has_a_consistent_ledger_and_retains_the_newest_three() {
         db.version_build_db()
             .execute_batch(&format!("CREATE TABLE canary{i}(value INT);"))
             .unwrap();
-        let path = backup(root, &format!("1.0.{i}"), 100).unwrap();
+        let path = backup(root, &format!("1.0.{i}"), wrq_core::UnixMillis::from_millis(100)).unwrap();
         assert!(path.join("state.sqlite").is_file());
     }
     let mut backups = fs::read_dir(root.join("ledger-backups"))

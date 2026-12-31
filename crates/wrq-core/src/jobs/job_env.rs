@@ -14,6 +14,12 @@ impl fmt::Debug for JobEnv {
     }
 }
 
+impl From<BTreeMap<String, String>> for JobEnv {
+    fn from(values: BTreeMap<String, String>) -> Self {
+        Self(values)
+    }
+}
+
 impl JobEnv {
     pub(crate) fn parse(value: &toml::Value) -> Result<Self, String> {
         let table = value.as_table().ok_or("env must be a string table")?;

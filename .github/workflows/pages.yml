@@ -5,6 +5,12 @@ on:
     branches: ["main"]
     paths:
       - "mdbook/**"
+      - "docker.compose/model-check-image-tag"
+      - ".vale/**"
+      - "justfile"
+      - "just/lib/mdbook-sections.jq"
+      - "just/scripts/api-fresh-check.sh"
+      - "just/tests/**"
       - "architecture/**"
       - "anchr.toml"
       - "models/**"
@@ -15,6 +21,12 @@ on:
   pull_request:
     paths:
       - "mdbook/**"
+      - "docker.compose/model-check-image-tag"
+      - ".vale/**"
+      - "justfile"
+      - "just/lib/mdbook-sections.jq"
+      - "just/scripts/api-fresh-check.sh"
+      - "just/tests/**"
       - "architecture/**"
       - "anchr.toml"
       - "models/**"
@@ -32,6 +44,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v3
+        with:
+          install: false
       - name: Install anchr
         run: |
           curl -fsSL https://github.com/martynovs/anchr/releases/download/v0.3.0/anchr-0.3.0-x86_64-unknown-linux-musl.tar.gz \
@@ -66,6 +81,23 @@ jobs:
             diff -u "$page" "$out"
           done
 
+      - name: Install mdBook
+        uses: taiki-e/install-action@mdbook
+      - name: Install mdbook-pele
+        run: |
+          curl -fsSL https://github.com/ld3z/mdbook-pele/releases/download/v0.1.2/mdbook-pele-v0.1.2-x86_64-unknown-linux-musl.tar.gz \
+            | sudo tar -xz -C /usr/local/bin mdbook-pele
+      - name: Install mdbook-termlink
+        run: cargo install --git https://github.com/martynovs/mdbook-termlink --rev 5f789905e739c3321a42b08c469e5eb01d67caef --locked
+      - name: Check prose, requirements and chapter structure
+        run: mise x just -- just mdbook
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: handbook
+          path: tmp/mdbook
+          if-no-files-found: error
+
   pages:
     needs: check
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -82,19 +114,10 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install mdBook
-        uses: taiki-e/install-action@mdbook
-      - name: Install mdbook-pele
-        run: |
-          curl -fsSL https://github.com/ld3z/mdbook-pele/releases/download/v0.1.2/mdbook-pele-v0.1.2-x86_64-unknown-linux-musl.tar.gz \
-            | sudo tar -xz -C /usr/local/bin mdbook-pele
-      - name: Install mdbook-termlink
-        run: cargo install --git https://github.com/martynovs/mdbook-termlink --rev 5f789905e739c3321a42b08c469e5eb01d67caef --locked
-      - name: Build mdBook (without anchr preprocessor)
-        run: |
-          mdbook-pele install mdbook
-          MDBOOK_PREPROCESSOR__ANCHR__RENDERERS='[]' \
-            mdbook build mdbook --dest-dir "$PWD/tmp/mdbook"
+      - uses: actions/download-artifact@v4
+        with:
+          name: handbook
+          path: tmp/mdbook
       - name: Build LikeC4 viewer
         run: |
           npx --yes likec4@1.62.0 build \

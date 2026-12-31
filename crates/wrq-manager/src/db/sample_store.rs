@@ -13,6 +13,15 @@ pub use model::{ContainerId, Rollup, Sample, WindowTotal};
 use crate::runner_usage::UsageMinute;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+use wrq_core::UnixMillis;
+
+const MINUTE: Duration = Duration::from_mins(1);
+const PROFILE_SPAN: Duration = Duration::from_hours(6);
+
+fn sqlite_millis(time: UnixMillis) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
+}
 
 /// A storage error.
 pub type StoreError = anyhow::Error;
@@ -47,8 +56,8 @@ pub(crate) fn persist_runner_usage(
 /// Starts a retention pass off the coordinator loop, at most once a minute.
 pub(crate) fn maintain<S: crate::Store>(
     coordinator: &crate::Manager<S>,
-    now: u64,
-    last: &mut u64,
+    now: UnixMillis,
+    last: &mut UnixMillis,
     task: &mut Option<std::thread::JoinHandle<()>>,
 ) {
     if coordinator.samples.is_some() {
@@ -56,8 +65,8 @@ pub(crate) fn maintain<S: crate::Store>(
         maintenance_tick(
             &coordinator.root,
             now,
-            policy.raw_days,
-            policy.rollup_days,
+            policy.raw_retention,
+            policy.rollup_retention,
             last,
             task,
         );
@@ -66,13 +75,15 @@ pub(crate) fn maintain<S: crate::Store>(
 
 fn maintenance_tick(
     root: &Path,
-    now: u64,
-    raw_days: u32,
-    rollup_days: u32,
-    last: &mut u64,
+    now: UnixMillis,
+    raw_age: Duration,
+    rollup_age: Duration,
+    last: &mut UnixMillis,
     task: &mut Option<std::thread::JoinHandle<()>>,
 ) {
-    if task.as_ref().is_some_and(|task| !task.is_finished()) || now.saturating_sub(*last) < 60_000 {
+    if task.as_ref().is_some_and(|task| !task.is_finished())
+        || now.saturating_duration_since(*last) < MINUTE
+    {
         return;
     }
     if let Some(finished) = task.take() {
@@ -84,14 +95,8 @@ fn maintenance_tick(
     let path = root.join(FILE);
     *task = Some(wrq_runner::spawn_named("sample-upkeep", move || {
         let timing = crate::upkeep_journal::Timing::start("sample prune");
-        let days = |n: u32| i64::from(n) * 86_400_000;
-        let result = SqliteSampleStore::open(&path).and_then(|store| {
-            store.retain(
-                i64::try_from(now).unwrap_or(i64::MAX),
-                days(raw_days),
-                days(rollup_days),
-            )
-        });
+        let result = SqliteSampleStore::open(&path)
+            .and_then(|store| store.retain_ages(now, raw_age, rollup_age));
         if let Err(error) = result {
             eprintln!("wrq: metric store retention failed: {error:#}");
         }
@@ -194,9 +199,10 @@ pub(crate) fn finish<S: SampleStore>(
     {
         return Ok(());
     }
-    let ended = attempt.ended_ms.unwrap_or_else(crate::service::now);
-    let from = i64::try_from(attempt.started_ms)?;
-    let to = i64::try_from(ended)?;
+    let started = UnixMillis::from_millis(attempt.started_ms);
+    let ended = UnixMillis::from_millis(attempt.ended_ms.unwrap_or_else(crate::service::now));
+    let from = i64::try_from(started.as_millis())?;
+    let to = i64::try_from(ended.as_millis())?;
     let mut samples = Vec::new();
     for id in store.containers(&job.id)? {
         samples.extend(store.read(&id, from, to)?);
@@ -217,13 +223,13 @@ pub(crate) fn finish<S: SampleStore>(
         crate::run_figures::contended_share(&samples, pool, from, to, history);
     figures.frozen_usec = attempt
         .overload_freeze
-        .elapsed_ms(ended)
+        .elapsed_ms(ended.as_millis())
         .saturating_mul(1000);
     let profile_attempt = crate::usage_profile::Attempt {
         job: job.id.clone(),
         attempt: job.attempt_number,
         start_ms: from,
-        end_ms: to.min(from.saturating_add(21_600_000)),
+        end_ms: sqlite_millis(ended.min(started.saturating_add(PROFILE_SPAN))),
         // The stored buckets are uncapped; the requesting job's quota applies on read.
         declared_cpus: f64::MAX,
     };
@@ -255,7 +261,7 @@ pub(crate) fn finish<S: SampleStore>(
         job.attempt_number,
         key.as_ref(),
         outcome,
-        ended,
+        ended.as_millis(),
         &figures,
     )
 }

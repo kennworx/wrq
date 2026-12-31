@@ -174,20 +174,20 @@ pub(crate) fn forgejo_task_name(name: &str) -> bool {
     digits > 0 && matches!(rest.as_bytes().get(digits), None | Some(b'_' | b'-'))
 }
 
-const COMMAND_BOUND: u64 = 600;
+const COMMAND_BOUND: Duration = Duration::from_secs(600);
 
 pub(crate) fn command(args: &[String]) -> Result<Output> {
     command_within(COMMAND_BOUND, args)
 }
 
-/// How long a read of Docker (`inspect`, `ps`, `info`, a listing) may take, as seconds: the polls
-/// wait on it.
-pub(crate) const READ_BOUND: u64 = 30;
+/// How long a read of Docker (`inspect`, `ps`, `info`, a listing) may take: the polls wait on it.
+pub(crate) const READ_BOUND: Duration = Duration::from_secs(30);
 const CLAIM_ATTEMPTS: u64 = 3;
 
 /// Docker time allowed to claim a Compose project name, including label checks, the existing
 /// retries if the volume disappears, and one timeout retry per call.
-pub const PROJECT_CLAIM_DOCKER_SECS: u64 = CLAIM_ATTEMPTS * 2 * (COMMAND_BOUND + READ_BOUND);
+pub const PROJECT_CLAIM_DOCKER_SECS: u64 =
+    CLAIM_ATTEMPTS * 2 * (COMMAND_BOUND.as_secs() + READ_BOUND.as_secs());
 
 /// An idempotent preparation call. `name` is a safe diagnostic, not the command's argv.
 pub(crate) fn preparation_output(
@@ -200,7 +200,7 @@ pub(crate) fn preparation_output(
         crate::runner::phase_mark_source(
             job,
             "docker_prepare_retry",
-            crate::runner::now(),
+            crate::clock::now_unix(),
             Some(name),
         );
         run()
@@ -249,7 +249,7 @@ pub(crate) fn create_named_volume(job: &str, name: &str, args: &[String]) -> Res
         if let Some(vol) = volume_name {
             return preparation_output(Some(job), name, || {
                 engine
-                    .create_volume(vol, &labels, Duration::from_secs(COMMAND_BOUND))
+                    .create_volume(vol, &labels, COMMAND_BOUND)
                     .map(|_| Output {
                         status: std::process::ExitStatus::default(),
                         stdout: Vec::new(),
@@ -269,9 +269,9 @@ pub(crate) fn create_named_volume(job: &str, name: &str, args: &[String]) -> Res
     preparation_command(job, name, COMMAND_BOUND, args).map(|_| ())
 }
 
-fn preparation_command(job: &str, name: &str, seconds: u64, args: &[String]) -> Result<Output> {
+fn preparation_command(job: &str, name: &str, bound: Duration, args: &[String]) -> Result<Output> {
     let mut docker_err = None;
-    let out = preparation_output(Some(job), name, || match command_within(seconds, args) {
+    let out = preparation_output(Some(job), name, || match command_within(bound, args) {
         Ok(out) => Ok(out),
         Err(Error::Io(err)) => Err(err),
         Err(err) => {
@@ -285,18 +285,15 @@ fn preparation_command(job: &str, name: &str, seconds: u64, args: &[String]) -> 
     }
 }
 
-/// A call that is killed after `seconds`, with KILL by the runner itself ([`crate::bounded`]).
-pub(crate) fn command_within(seconds: u64, args: &[String]) -> Result<Output> {
+/// A call bounded by `bound`, with KILL by the runner itself ([`crate::bounded`]).
+pub(crate) fn command_within(bound: Duration, args: &[String]) -> Result<Output> {
     if let Some(engine) = crate::engine::container_engine::active_engine() {
         if inventory_stopped() {
             return Err(Error::Cancelled);
         }
-        let bound = match CAP_DEADLINE.get() {
-            Some(deadline) => {
-                Duration::from_secs(seconds).min(deadline.saturating_duration_since(Instant::now()))
-            }
-            None => Duration::from_secs(seconds),
-        };
+        let bound = CAP_DEADLINE.get().map_or(bound, |deadline| {
+            bound.min(deadline.saturating_duration_since(Instant::now()))
+        });
         PROGRESS.with_borrow(|progress| {
             if let Some(counter) = progress {
                 counter.fetch_add(1, Ordering::Relaxed);
@@ -306,10 +303,7 @@ pub(crate) fn command_within(seconds: u64, args: &[String]) -> Result<Output> {
             return res;
         }
     }
-    let result = output(
-        Command::new("docker").args(args),
-        Duration::from_secs(seconds),
-    );
+    let result = output(Command::new("docker").args(args), bound);
     command_result(result, args, false)
 }
 
@@ -349,8 +343,9 @@ pub(crate) fn command_reaped(
             crate::bounded::OverLimit { unreaped: false },
         ));
     }
-    let secs = bound.as_secs().max(1);
-    let result = command_within(secs, args).map_err(|error| match error {
+    // Keep the existing whole-second command bound and check the exact copy limit below.
+    let command_bound = Duration::from_secs(bound.as_secs().max(1));
+    let result = command_within(command_bound, args).map_err(|error| match error {
         Error::Io(err) => err,
         other => io::Error::other(other.to_string()),
     })?;
@@ -374,8 +369,8 @@ pub(crate) fn text(args: &[String]) -> Result<String> {
     text_within(READ_BOUND, args)
 }
 
-pub(crate) fn text_within(seconds: u64, args: &[String]) -> Result<String> {
-    Ok(String::from_utf8_lossy(&command_within(seconds, args)?.stdout).into_owned())
+pub(crate) fn text_within(bound: Duration, args: &[String]) -> Result<String> {
+    Ok(String::from_utf8_lossy(&command_within(bound, args)?.stdout).into_owned())
 }
 
 pub(crate) fn words(args: &[&str]) -> Vec<String> {
@@ -600,7 +595,7 @@ impl Docker for Local {
 
     fn list_images(&self) -> Result<Vec<ImageInfo>> {
         if let Some(engine) = crate::engine::container_engine::active_engine() {
-            let raw = engine_list_images(engine, Duration::from_secs(READ_BOUND))?;
+            let raw = engine_list_images(engine, READ_BOUND)?;
             let json =
                 serde_json::to_string(&raw).map_err(|error| Error::Docker(error.to_string()))?;
             return parse_image_inspection(&json)
@@ -612,7 +607,7 @@ impl Docker for Local {
     fn dangling_images(&self) -> Result<BTreeSet<String>> {
         let engine = require_engine()?;
         let ids = engine
-            .dangling_image_ids(Duration::from_secs(READ_BOUND))
+            .dangling_image_ids(READ_BOUND)
             .map_err(|error| Error::Docker(error.to_string()))?;
         Ok(ids.into_iter().collect())
     }
@@ -623,7 +618,7 @@ impl Docker for Local {
             return Err(Error::Cancelled);
         }
         let containers = engine
-            .list_containers(true, Duration::from_secs(READ_BOUND))
+            .list_containers(true, READ_BOUND)
             .map_err(|error| Error::Docker(error.to_string()))?;
         let lines: Vec<String> = containers
             .iter()
@@ -632,7 +627,7 @@ impl Docker for Local {
         container_image_references(lines.iter().map(String::as_str), |names| {
             let mut ids = Vec::new();
             for name in names {
-                if let Ok(Some(img)) = engine.inspect_image(name, Duration::from_secs(READ_BOUND)) {
+                if let Ok(Some(img)) = engine.inspect_image(name, READ_BOUND) {
                     if let Some(id) = img.get("Id").and_then(serde_json::Value::as_str) {
                         ids.push(id.to_owned());
                     }
@@ -649,7 +644,7 @@ impl Docker for Local {
 
     fn remove_image_by_id(&self, id: &str) -> Result<ImageRemoval> {
         let engine = require_engine()?;
-        match engine.delete_image(id, Duration::from_secs(READ_BOUND)) {
+        match engine.delete_image(id, READ_BOUND) {
             Ok(false) => Ok(ImageRemoval::NotFound),
             Ok(true) => Ok(ImageRemoval::Removed),
             Err(error) => Err(Error::Docker(error.to_string())),
@@ -679,7 +674,7 @@ impl Docker for Local {
 
     fn inspect(&self, kind: &str, id: &str) -> Result<serde_json::Value> {
         if let Some(engine) = crate::engine::container_engine::active_engine() {
-            let bound = Duration::from_secs(READ_BOUND);
+            let bound = READ_BOUND;
             let value = match kind {
                 "image" => engine
                     .inspect_image(id, bound)
@@ -720,7 +715,7 @@ impl Docker for Local {
 
     fn remove(&self, kind: &str, id: &str) -> Result<()> {
         if let Some(engine) = crate::engine::container_engine::active_engine() {
-            let bound = Duration::from_secs(READ_BOUND);
+            let bound = READ_BOUND;
             let res = match kind {
                 "container" => engine.remove_container(id, true, true, bound).map(|_| ()),
                 "volume" => engine.remove_volume(id, true, bound).map(|_| ()),

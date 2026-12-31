@@ -22,6 +22,7 @@ restart_bind() {
     version=$(deploy_probe 5 "${docker[@]}" exec "$id" wrq version) || return 1
     [[ $version =~ \(protocol\ ([0-9]+)(,\ build\ .+)?\)$ ]] || return 1
     client_protocol=${BASH_REMATCH[1]}
+    [[ $client_protocol == 6 ]] || return 1
     name=$id
 }
 
@@ -34,7 +35,7 @@ restart_request() {
 
 restart_hold() {
     restart_request queue-status | jq -ec 'select(.code == 0 and .recovering == null and .progress == "") | .queue_hold
-        | select(.since_ms | type == "number") | select(.reason | type == "string")'
+        | select(.since | type == "string") | select(.reason | type == "string")'
 }
 
 restart_runner_info() {
@@ -82,7 +83,7 @@ restart_ready() {
 }
 
 [[ $# == 0 || $# == 2 ]] || restart_refuse 'use just runner-restart [COORDINATOR_CONTEXT COORDINATOR_CONTAINER]'
-restart_bind || restart_refuse 'run on the Podman host as the account that owns the running Quadlet unit'
+restart_bind || restart_refuse 'run on the Podman host as the account that owns the running Quadlet unit (requires protocol 6)'
 old_id=$name
 coordinator_id=
 pool_host=
@@ -94,14 +95,14 @@ if [[ $# == 2 ]]; then
         version=$(deploy_probe 5 "${coordinator[@]}" exec "$coordinator_id" wrq version) &&
         [[ $version =~ \(protocol\ ([0-9]+)(,\ build\ .+)?\)$ ]] || restart_refuse 'cannot identify the pool coordinator'
     coordinator_protocol=${BASH_REMATCH[1]}
+    [[ $coordinator_protocol == "$client_protocol" ]] || restart_refuse 'manager and runner protocols differ'
     runner_info=$(restart_runner_info) || restart_refuse 'cannot identify the standalone runner'
     pool_host=$(jq -r '.[0]' <<< "$runner_info")
     runner_instance=$(jq -r '.[1]' <<< "$runner_info")
     restart_pool_binding || restart_refuse 'the pool coordinator does not address this runner'
 fi
 hold_reason="planned runner restart $(date -u +%FT%TZ)"
-# Use a manual hold: an older fallback can read it, unlike a deploy hold. Never release
-# it from this script; the operator must also verify that the intended build/config ran.
+# Leave the manual hold in place until the operator verifies the running build and config.
 reply=$(restart_request queue-hold) && hold=$(restart_hold) &&
     jq -e --argjson hold "$hold" '.code == 0 and .queue_hold == $hold' <<< "$reply" >/dev/null ||
     restart_refuse 'cannot confirm a durable manual queue hold; check queue status before retrying'

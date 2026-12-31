@@ -1,3 +1,4 @@
+// r[verify cluster.placement-report]
 #[test]
 fn sealed_pool_attempt_reports_cleanup_without_settling() {
     use crate::runner_service_tests::placement_wire_call;
@@ -72,7 +73,7 @@ fn sealed_pool_attempt_reports_cleanup_without_settling() {
     for (field, value) in [
         ("instance", "other".into()),
         ("placement_cleaning_up", "other-attempt".into()),
-        ("placement_stop_ms", grant.deadline_ms.into()),
+        ("placement_stopped_at", serde_json::json!(wrq_core::UnixMillis::from_millis(grant.deadline_ms).to_utc_text().unwrap())),
     ] {
         let mut wrong = reply.clone();
         wrong[field] = value;
@@ -117,6 +118,7 @@ fn sealed_pool_attempt_reports_cleanup_without_settling() {
     assert!(rig.pool().hosts["0"].ledger.running().is_empty());
 }
 
+// r[verify cluster.placement-report]
 #[test]
 fn expired_or_mismatched_placement_reports_do_not_settle() {
     let (mut rig, peer) = rig(Some("runner"), true);

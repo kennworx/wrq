@@ -18,16 +18,13 @@ mod wait;
 include!("docker/fixture.rs");
 include!("docker/prepared_images.rs");
 include!("docker/job_helpers.rs");
-include!("docker/model_backstop.rs");
-include!("docker/model_facts.rs");
+#[path = "docker/mod.rs"]
+mod docker;
+#[cfg(target_os = "linux")]
+use docker::limits_and_restart::kernel_oom_source;
 include!("docker/state_copy.rs");
-include!("docker/resources_and_outputs.rs");
 include!("docker/image_receipts.rs");
 include!("docker/image_uses.rs");
 include!("docker/built_images.rs");
-include!("docker/limits_and_restart.rs");
-include!("docker/orphan_retention.rs");
-include!("docker/logging.rs");
-include!("docker/environment.rs");
 include!("docker/controls_and_identity.rs");
 include!("docker/wait_and_pool.rs");

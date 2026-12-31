@@ -8,9 +8,11 @@ use super::{
     PeerStatus, RefusalDetail, Renew, RestrictedIntakePolicy, RestrictedRefusal, StealPlaceholder,
     StealPlaceholderStage, MAX_PEER_GRANT_AHEAD_MS, PEER_CLOCK_STOP_BOUND_MS,
 };
+use std::time::Duration;
+use wrq_core::UnixMillis;
 
 impl PeerExecutorState {
-    /// Handle an inbound ordinary `Offer` RPC from authenticated `caller` per `docs/peer-contract.md`.
+    /// Handle an inbound ordinary `Offer` RPC from authenticated `caller` per `mdbook/reference/peer-contract.md`.
     /// Refuses unconditionally after cutover to restricted intake (never falls back).
     pub fn handle_offer(
         &mut self,
@@ -27,7 +29,7 @@ impl PeerExecutorState {
         self.accept_checked_offer(caller, offer, None, now_ms)
     }
 
-    /// Handle an inbound `Offer` RPC after cutover to restricted intake (`docs/guest-job-sandbox.md`),
+    /// Handle an inbound `Offer` RPC after cutover to restricted intake (`mdbook/reference/guest-job-sandbox.md`),
     /// validating the offered Compose YAML bytes, quota bounds, approved digest-pinned image, and
     /// opted-in sandbox host eligibility before admitting. Never falls back to the ordinary path.
     pub fn handle_restricted_offer(
@@ -63,7 +65,7 @@ impl PeerExecutorState {
             ));
         };
         let ph = &self.placeholders[&ph_id];
-        if let Some(reason) = validate_new_offer(offer, ph, now_ms) {
+        if let Some(reason) = validate_new_offer(offer, ph, UnixMillis::from_millis(now_ms)) {
             if reason == PeerReason::StaleLease {
                 return Err((
                     RefusalDetail {
@@ -164,7 +166,7 @@ impl PeerExecutorState {
         };
 
         let ph = &self.placeholders[&ph_id];
-        if let Some(reason) = validate_new_offer(offer, ph, now_ms) {
+        if let Some(reason) = validate_new_offer(offer, ph, UnixMillis::from_millis(now_ms)) {
             if reason == PeerReason::StaleLease {
                 return Err(RefusalDetail {
                     reason,
@@ -177,7 +179,8 @@ impl PeerExecutorState {
         let caller_str = caller.to_string();
         let local_host = ph.host.clone();
         let timeout_secs = ph.timeout_secs;
-        let max_expires_at_ms = now_ms.saturating_add(timeout_secs.saturating_mul(1000));
+        let max_expires_at_ms =
+            UnixMillis::from_millis(now_ms).saturating_add(Duration::from_secs(timeout_secs));
         let host_id = opaque_host_id(&self.local_mgr_id, &local_host);
         if let Some(ph_mut) = self.placeholders.get_mut(&ph_id) {
             ph_mut.stage = StealPlaceholderStage::Accepted;
@@ -220,7 +223,7 @@ impl PeerExecutorState {
                 decision_grant: None,
             });
         };
-        apply_grant_renewal(record, &renew.grant, now_ms)?;
+        apply_grant_renewal(record, &renew.grant, UnixMillis::from_millis(now_ms))?;
         Ok(record.held_grant.clone())
     }
 
@@ -238,7 +241,7 @@ impl PeerExecutorState {
                 decision_grant: None,
             });
         };
-        expire_if_past_deadline(record, now_ms);
+        expire_if_past_deadline(record, UnixMillis::from_millis(now_ms));
         Ok(PeerStatus {
             state: record.state.clone(),
             grant: record.held_grant.clone(),
@@ -264,7 +267,7 @@ impl PeerExecutorState {
                 decision_grant: None,
             });
         };
-        expire_if_past_deadline(record, now_ms);
+        expire_if_past_deadline(record, UnixMillis::from_millis(now_ms));
         if matches!(
             record.state,
             PeerState::Accepted | PeerState::Leased | PeerState::Running
@@ -294,14 +297,18 @@ fn handle_repeated_offer(
             decision_grant: None,
         });
     }
-    apply_grant_renewal(record, &offer.grant, now_ms)?;
+    apply_grant_renewal(record, &offer.grant, UnixMillis::from_millis(now_ms))?;
     Ok(Accepted {
         host_id: record.host_id.clone(),
         grant: record.held_grant.clone(),
     })
 }
 
-fn validate_new_offer(offer: &Offer, ph: &StealPlaceholder, now_ms: u64) -> Option<PeerReason> {
+fn validate_new_offer(offer: &Offer, ph: &StealPlaceholder, now: UnixMillis) -> Option<PeerReason> {
+    // Definitive refusals retain the offered grant, so validate its persisted time first.
+    let Some(deadline) = UnixMillis::from_utc_text(&offer.grant.expires_at) else {
+        return Some(PeerReason::StaleLease);
+    };
     if offer.kind != ph.kind {
         return Some(PeerReason::Unsupported);
     }
@@ -313,18 +320,21 @@ fn validate_new_offer(offer: &Offer, ph: &StealPlaceholder, now_ms: u64) -> Opti
     {
         return Some(PeerReason::Policy);
     }
-    let max_horizon = MAX_PEER_GRANT_AHEAD_MS.min(ph.timeout_secs.saturating_mul(1000));
-    let min_deadline = now_ms.saturating_add(PEER_CLOCK_STOP_BOUND_MS);
-    let max_deadline = now_ms.saturating_add(max_horizon);
-    if offer.grant.expires_at_ms <= min_deadline || offer.grant.expires_at_ms > max_deadline {
+    let max_horizon =
+        Duration::from_millis(MAX_PEER_GRANT_AHEAD_MS).min(Duration::from_secs(ph.timeout_secs));
+    let min_deadline = now.saturating_add(Duration::from_millis(PEER_CLOCK_STOP_BOUND_MS));
+    let max_deadline = now.saturating_add(max_horizon);
+    if deadline <= min_deadline || deadline > max_deadline {
         return Some(PeerReason::StaleLease);
     }
     None
 }
 
-fn expire_if_past_deadline(record: &mut ExecutorAttemptRecord, now_ms: u64) {
+fn expire_if_past_deadline(record: &mut ExecutorAttemptRecord, now: UnixMillis) {
+    let stop_by = now.saturating_add(Duration::from_millis(PEER_CLOCK_STOP_BOUND_MS));
     if !matches!(record.state, PeerState::Finished | PeerState::Lost)
-        && now_ms.saturating_add(PEER_CLOCK_STOP_BOUND_MS) >= record.held_grant.expires_at_ms
+        && UnixMillis::from_utc_text(&record.held_grant.expires_at)
+            .is_none_or(|deadline| stop_by >= deadline)
     {
         record.state = PeerState::Lost;
     }
@@ -333,7 +343,7 @@ fn expire_if_past_deadline(record: &mut ExecutorAttemptRecord, now_ms: u64) {
 fn apply_grant_renewal(
     record: &mut ExecutorAttemptRecord,
     grant: &Grant,
-    now_ms: u64,
+    now: UnixMillis,
 ) -> std::result::Result<(), RefusalDetail> {
     if matches!(record.state, PeerState::Cancelling | PeerState::Finished) {
         return Err(RefusalDetail {
@@ -341,8 +351,11 @@ fn apply_grant_renewal(
             decision_grant: None,
         });
     }
+    let held_deadline = UnixMillis::from_utc_text(&record.held_grant.expires_at);
     if record.state == PeerState::Lost
-        || now_ms.saturating_add(PEER_CLOCK_STOP_BOUND_MS) >= record.held_grant.expires_at_ms
+        || held_deadline.is_none_or(|deadline| {
+            now.saturating_add(Duration::from_millis(PEER_CLOCK_STOP_BOUND_MS)) >= deadline
+        })
     {
         record.state = PeerState::Lost;
         return Err(RefusalDetail {
@@ -353,14 +366,14 @@ fn apply_grant_renewal(
     if grant == &record.held_grant {
         return Ok(());
     }
-    let max_horizon = MAX_PEER_GRANT_AHEAD_MS.min(record.timeout_secs.saturating_mul(1000));
-    let mut max_deadline = now_ms.saturating_add(max_horizon);
-    if record.max_expires_at_ms > 0 {
-        max_deadline = max_deadline.min(record.max_expires_at_ms);
-    }
+    let max_horizon = Duration::from_millis(MAX_PEER_GRANT_AHEAD_MS)
+        .min(Duration::from_secs(record.timeout_secs));
+    let max_deadline = now
+        .saturating_add(max_horizon)
+        .min(record.max_expires_at_ms);
     if grant.sequence <= record.held_grant.sequence
-        || grant.expires_at_ms <= record.held_grant.expires_at_ms
-        || grant.expires_at_ms > max_deadline
+        || !UnixMillis::from_utc_text(&grant.expires_at)
+            .is_some_and(|deadline| Some(deadline) > held_deadline && deadline <= max_deadline)
     {
         return Err(RefusalDetail {
             reason: PeerReason::Conflict,

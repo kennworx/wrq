@@ -6,5 +6,5 @@
 
 ## 2. The operator notes (issue #254, step 4)
 
-- [x] 2.1 Document in `docs/pve-operator.md` how to read the disk use and the floor.
+- [x] 2.1 Document in the operator guide how to read the disk use and the floor.
 - [x] 2.2 Run the gate and strict OpenSpec validation; self-review.

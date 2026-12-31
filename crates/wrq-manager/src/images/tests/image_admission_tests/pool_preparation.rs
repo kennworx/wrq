@@ -95,6 +95,7 @@ fn stalled_image_reservation(refresh: bool) {
     assert!(coordinator.image_checks.probes.contains_key(&job.id));
 }
 
+// r[verify cluster.placement-inputs]
 #[test]
 fn placement_preflight_allowlists_create_inputs() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();

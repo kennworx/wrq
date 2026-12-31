@@ -97,6 +97,8 @@ fn foreign_tools_lost_reply_holds_reservation_when_the_daemon_launches_late() {
     assert!(runner.resources("probe").unwrap().is_empty());
 }
 
+// r[verify jobs.image-tools]
+// r[verify jobs.image-service]
 #[test]
 fn declared_foreign_tools_start_with_read_only_scripts_or_refuse_missing_tool() {
     let (fake, dir, runner, _) = fixture();
@@ -104,9 +106,10 @@ fn declared_foreign_tools_start_with_read_only_scripts_or_refuse_missing_tool() 
     let tree = dir.path().join("tree");
     fs::write(
         tree.join("compose.yml"),
-        "services:\n  job:\n    image: alpine\n    entrypoint: [/opt/wrq/bin/wrq-tools-exec]\n    command: [sleep, '300']\n    environment: {WRQ_TOOLS_PROJECT: sample}\n",
+        "services:\n  job:\n    image: alpine\n    entrypoint: [/opt/wrq/bin/wrq-tools-exec]\n    command: [sleep, '300']\n    environment: {WRQ_TOOLS_PROJECT: sample}\n    depends_on: [db]\n  db:\n    image: db:1\n    command: [sleep, '300']\n",
     )
     .unwrap();
+    let sidecar_image = fake.image("db:1", &tree);
     let file = JobFile::parse("[jobs.j]\nkind='container'\ncompose='compose.yml'\nservice='job'\ncpus=1\nmemory='1g'\ntimeout='1m'\nimage='minimal'\ntools=true\n[images.minimal]\ndockerfile='Dockerfile'\n").unwrap();
     let job = file.job("j").unwrap();
     fs::create_dir_all(root.join("bin")).unwrap();
@@ -185,6 +188,15 @@ fn declared_foreign_tools_start_with_read_only_scripts_or_refuse_missing_tool() 
             .iter()
             .any(|mount| mount["Destination"] == "/opt/wrq/tools"));
         if id == "compatible" {
+            let sidecar = runner
+                .resources(id)
+                .unwrap()
+                .into_iter()
+                .find(|other| other != container)
+                .unwrap();
+            let inspect = fake.docker(&["inspect", &sidecar]);
+            let inspected: serde_json::Value = serde_json::from_str(&inspect.text()).unwrap();
+            assert_eq!(inspected[0]["Image"], sidecar_image);
             let scripts = scripts.unwrap();
             assert_eq!(scripts["RW"], false);
             let source = Path::new(scripts["Source"].as_str().unwrap());
@@ -216,6 +228,7 @@ fn install_tools(root: &Path, tools: &str) {
     }
 }
 
+// r[verify jobs.image-tools]
 #[test]
 fn foreign_tools_checks_exact_images_and_settles_answered_launches() {
     let (fake, dir, runner, attempt) = fixture();

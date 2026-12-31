@@ -1,12 +1,12 @@
 ## Why
 
-Issue #51 records a fatal invalid-frame error on pve: Podman emits RFC3339 timestamps with
+Issue #51 records a fatal invalid-frame error on the job host: Podman emits RFC3339 timestamps with
 seconds and a numeric offset, while the reader assumes Docker's fixed nanosecond UTC prefix.
 The coordinator exits and leaves the attempt Running.
 
 ## What Changes
 
-- Keep raw responses from capped, labelled pve probes as regression fixtures.
+- Keep raw responses from capped, labelled Podman probes as regression fixtures.
 - Decode a bounded RFC3339 prefix within each frame, preserving streams and job payload.
 - Save log collection faults as the attempt's error outcome and diagnostic, then clean up.
 

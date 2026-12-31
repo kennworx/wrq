@@ -12,11 +12,11 @@ async function checkPhone(browser, width) {
           name: 'build-and-test-linux-x86_64', forgejo: { forge: 'forgejo', project: 'platform/integration-test-suite',
             ref: 'impl/1781-phone-layout-the-running-table', run_url: 'https://forge.example/runs/1' } }),
       }));
-      await route.fulfill({ response, json: jobs, headers: { ...response.headers(), 'x-wrq-snapshot-age-ms': '3000' } });
+      await route.fulfill({ response, json: jobs, headers: { ...response.headers(), 'x-wrq-snapshot-age-ms': '13000' } });
     });
     await page.route('**/api/v1/hosts', async route => {
       const response = await route.fetch();
-      const disk = [{ filesystem: '/work', free_bytes: 389 * 2 ** 30, total_bytes: 590 * 2 ** 30, floor_bytes: 59 * 2 ** 30, short: false }];
+      const disk = [{ filesystem: '/work', free_bytes: 38 * 2 ** 30, total_bytes: 590 * 2 ** 30, floor_bytes: 59 * 2 ** 30, short: true }];
       await route.fulfill({ response, json: (await response.json()).map(host => ({ ...host, disk })) });
     });
     await page.route('**/api/v1/history?*', async route => {
@@ -32,7 +32,7 @@ async function checkPhone(browser, width) {
     ]) {
       await page.goto(`http://127.0.0.1:8080${path}`, { waitUntil: 'domcontentloaded' });
       await page.locator(ready).first().waitFor();
-      await page.getByText(/snapshot: 3s old/).filter({ visible: true }).waitFor();
+      await page.locator('header summary').filter({ hasText: 'stale · 13s' }).waitFor();
       const problems = await page.evaluate(width => {
         const problems = [];
         const header = document.querySelector('header');
@@ -41,7 +41,7 @@ async function checkPhone(browser, width) {
         const [brand, hold, config] = ['a[href="/"]', 'button[aria-label$="the queue"]', 'a[href="/config"]']
           .map(selector => header.querySelector(selector));
         const tabs = [...header.querySelectorAll('nav a')];
-        const status = [...header.querySelectorAll('span, summary')].find(el => el.textContent.includes('snapshot:') && box(el).height);
+        const status = header.querySelector('summary');
         if (!hold || [hold, config].some(el => Math.abs(center(el) - center(brand)) > 1) ||
             new Set(tabs.map(el => box(el).top)).size !== 1 || box(status).bottom > box(tabs[0]).top ||
             [...tabs, config].some(el => box(el).right > width)) {
@@ -79,11 +79,13 @@ async function checkPhone(browser, width) {
       if (!problems.length && name === 'queue') {
         const status = page.locator('header summary');
         await status.tap();
-        await page.getByText(/389.0 GiB free.*floor 59 GiB/).filter({ visible: true }).first().waitFor();
+        await page.getByText('Last snapshot: 13s ago').waitFor();
+        await page.getByText(/38\.0 GiB free.*floor 59 GiB/).filter({ visible: true }).first().waitFor();
         await status.tap();
-        const job = page.locator('tr[data-job="job-1"]');
-        await job.getByText(/pool, limit 8 CPUs.*mem.*written 1.5 GiB/).filter({ visible: true }).waitFor();
-        await job.getByRole('img', { name: /CPU use over time/ }).waitFor();
+        const job = page.locator('.running-phone [data-job="job-1"]');
+        await job.getByTitle(/:general 8 CPUs/).waitFor();
+        await job.getByText(/mem .* GiB · disk 1\.5 GiB/).waitFor();
+        await job.getByRole('img', { name: /CPU use over time; dashed line at 8 CPUs/ }).waitFor();
       }
     }
     return failures;

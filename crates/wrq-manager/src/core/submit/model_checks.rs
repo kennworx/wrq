@@ -3,8 +3,9 @@
 
 use super::{
     ensure, Context, Engine, Job, JobFile, Kind, Manager, Outcome, Phase, Read, Result, Size,
-    Store, Submission, TlaContents, TlaFile, TlaLimits, STANDARD,
+    Store, Submission, SubmissionTime, TlaContents, TlaFile, TlaLimits, UnixMillis, STANDARD,
 };
+use std::time::Duration;
 
 impl<S: Store> Manager<S> {
     // Resubmission can update the cached job's references or replace its current attempt.
@@ -30,7 +31,7 @@ impl<S: Store> Manager<S> {
         &mut self,
         submission: &Submission,
         kind: Kind,
-        now: u64,
+        time: &SubmissionTime,
         job_file: &str,
         rerun_on_loss: bool,
         unseeded_simulate: bool,
@@ -46,14 +47,15 @@ impl<S: Store> Manager<S> {
                 if let Some(reference) = job.references.iter_mut().find(|reference| {
                     reference.source == submission.source && reference.name == submission.name
                 }) {
-                    changed |= reference.submitted_ms != Some(now);
-                    reference.submitted_ms = Some(now);
+                    changed |= reference.submitted_ms.map(UnixMillis::from_millis)
+                        != Some(time.received_at);
+                    reference.submitted_ms = Some(time.received_at.as_millis());
                 } else {
                     changed = true;
                     job.references.push(crate::JobReference {
                         source: submission.source.clone(),
                         name: submission.name.clone(),
-                        submitted_ms: Some(now),
+                        submitted_ms: Some(time.received_at.as_millis()),
                     });
                 }
                 let reusable_ended = !unseeded_simulate
@@ -69,14 +71,17 @@ impl<S: Store> Manager<S> {
                             job.lease.is_none() || job.lease == submission.lease,
                             "job already has a foreground owner; use wait"
                         );
-                        let window = job.lease_window_ms.max(submission.lease_window_ms);
-                        let deadline = now.saturating_add(self.grace_ms.max(window.unwrap_or(0)));
+                        let stored_window = job.lease_window_ms.map(Duration::from_millis);
+                        let window = stored_window.max(time.lease_window);
+                        let deadline = time.lease_deadline(window);
                         changed |= job.lease != submission.lease
-                            || job.lease_until != deadline
-                            || job.lease_window_ms != window;
+                            || UnixMillis::from_millis(job.lease_until) != deadline
+                            || stored_window != window;
                         job.lease.clone_from(&submission.lease);
-                        job.lease_window_ms = window;
-                        job.lease_until = deadline;
+                        if stored_window != window {
+                            job.lease_window_ms = submission.lease_window_ms;
+                        }
+                        job.lease_until = deadline.as_millis();
                     }
                     return Ok(Some((job.clone(), changed)));
                 }
@@ -292,7 +297,7 @@ impl<S: Store> Manager<S> {
             .runs(&key)?
             .into_iter()
             .filter(|run| run.complete)
-            .max_by_key(|run| run.ended_ms)
+            .max_by_key(|run| UnixMillis::from_millis(run.ended_ms))
             .map(|run| run.running_ms);
         Ok(self.state.ledger.config().start_size(last))
     }

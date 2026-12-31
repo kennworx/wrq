@@ -17,8 +17,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+use wrq_core::UnixMillis;
 use wrq_manager::{Request, Submission};
 use wrq_runner::{LogLine, Outcome, PauseKind, Stream};
 
@@ -104,12 +105,13 @@ pub(crate) fn switching_note(version: Option<String>) -> String {
     })
 }
 
-fn now_ms() -> u64 {
-    wrq_runner::clock::now_ms()
+fn now() -> UnixMillis {
+    UnixMillis::from_millis(wrq_runner::clock::now_ms())
 }
 
 /// A span of seconds as `45s`, `3m05s` or `2h10m`.
-fn span(seconds: u64) -> String {
+fn span(duration: Duration) -> String {
+    let seconds = duration.as_secs();
     match seconds {
         0..=59 => format!("{seconds}s"),
         60..=3599 => format!("{}m{:02}s", seconds / 60, seconds % 60),

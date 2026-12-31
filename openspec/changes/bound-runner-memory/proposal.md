@@ -24,7 +24,7 @@ page's snapshot of it grew with every ended job; and the job list opened every e
 ## Impact
 
 `crates/wrq-runner` (`retention.rs`, `model.rs`), `crates/wrq-coordinator` (`model.rs`, `coordinator.rs`, `http.rs`,
-`http_logs.rs`, `archive.rs`, `submit.rs`), `docker/runner.Dockerfile`, `docs/pve-operator.md`.
+`http_logs.rs`, `archive.rs`, `submit.rs`), `docker/runner.Dockerfile`, the operator guide.
 
 ## Non-goals
 

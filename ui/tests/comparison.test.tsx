@@ -19,7 +19,7 @@ const levels: TlaDetail["levels"] = Array.from({ length: 12 }, (_, i) => [(i + 1
 const job = (state: JobDetail["state"] = "running", over: Partial<JobDetail> = {}): JobDetail =>
   ({ id: "j", name: "model", kind: "tla", state, outcome: null, source: { project: "wrq", worktree: "/w" }, elapsed_s: 240, tla: { running_s: 240, levels, progress: null, estimate_note: null, coarse: false, cap_s: 3600, probe: null, run: { id: "now", configuration: "Spec.cfg", spec_hash: "s1", config_hash: "c1" } }, ...over }) as JobDetail;
 
-const entry = (run: string, over: Partial<RunEntry> = {}): RunEntry => ({ run, outcome: "Passed", complete: true, comparable: true, running_ms: 300_000, ended_ms: NOW - 3_600_000, engine: "tlx", peak_memory: 4 * GIB, peak_disk: 8 * GIB, ...over });
+const entry = (run: string, over: Partial<RunEntry> = {}): RunEntry => ({ run, outcome: "Passed", complete: true, comparable: true, running: "5m", ended_at: new Date(NOW - 3_600_000).toISOString(), engine: "tlx", peak_memory: 4 * GIB, peak_disk: 8 * GIB, ...over });
 
 const record = (from: number, to: number, seconds: number, coarse = false): RunRecord => ({ kind: "level", from_depth: from, to_depth: to, size: 1_000_000 * (to - from + 1), counts_known: true, running_ms: seconds * 1000, coarse, resources: { memory_current: 2 * GIB, memory_peak: null, disk_bytes: to * GIB } });
 
@@ -29,7 +29,7 @@ const SERIES: Record<string, RunRecord[]> = {
   coarse: [record(1, 4, 60, true), record(5, 8, 120, true), record(9, 12, 180, true), record(13, 16, 240, true)],
   changed: Array.from({ length: 30 }, (_, i) => record(i + 1, i + 1, (i + 1) * 5)),
 };
-const RUNS = [entry("fine"), entry("coarse", { engine: "tlc", ended_ms: NOW - 7_200_000 }), entry("changed", { comparable: false, ended_ms: NOW - 86_400_000 }), entry("now")];
+const RUNS = [entry("fine"), entry("coarse", { engine: "tlc", ended_at: new Date(NOW - 7_200_000).toISOString() }), entry("changed", { comparable: false, ended_at: new Date(NOW - 86_400_000).toISOString() }), entry("now")];
 
 const HEAD: ComparisonAnswer = {
   text: "level 12, 4m00s (prev 2m00s, +100%), est 3m00s ±30s from 2 runs",
@@ -73,7 +73,7 @@ test("the_selector_lists_the_other_runs_with_totals_and_marks_the_not_comparable
   expect(document.querySelector("[data-run='fine']")!.textContent).not.toContain("not comparable");
   const fine = document.querySelector("[data-run='fine']")!.textContent!;
   expect(fine).toContain("passed");
-  expect(fine).toContain("5m00s");
+  expect(fine).toContain("5m");
   expect(fine).toContain("4 GiB");
   expect(fine).toContain("8 GiB");
   // The list is asked for with this run's own hashes, so "comparable" is judged against it.

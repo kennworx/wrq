@@ -53,7 +53,15 @@ fn docker_maintenance_expiry_preserves_unobserved_outcome() {
     }
     assert!(task.is_finished());
     let mut tasks = BTreeMap::from([("job-1".into(), task)]);
-    crate::service::tick(&mut coordinator, &runner, &mut tasks, &mut 0, false, 1000).unwrap();
+    crate::service::tick(
+        &mut coordinator,
+        &runner,
+        &mut tasks,
+        &mut None,
+        false,
+        Duration::from_secs(1),
+    )
+    .unwrap();
     let job = &coordinator.state.jobs["job-1"];
     assert_eq!(job.phase, wrq_runner::Phase::Ended);
     assert_eq!(job.outcome, Some(wrq_runner::Outcome::Passed));

@@ -1,5 +1,5 @@
 //! Steal placeholder lifecycle, priority-tiered random-order entry selection, and executor intake
-//! state machine (P4) enforcing `docs/peer-contract.md` and `models/peer-steal`.
+//! state machine (P4) enforcing `mdbook/reference/peer-contract.md` and `models/peer-steal`.
 
 use crate::{
     archive::{store_archive_bytes, ArchiveLimits},
@@ -25,7 +25,7 @@ use wrq_api::{
     },
     types::{PeerQueueEntry, PeerQueueView, StealPlaceholderView},
 };
-use wrq_core::{JobKind, Pool};
+use wrq_core::{JobKind, Pool, UnixMillis};
 
 mod selection;
 use selection::checkpoint_key;
@@ -33,9 +33,9 @@ pub use selection::{select_steal_candidate, select_steal_candidate_for_sandbox};
 mod completion;
 mod intake;
 
-/// Maximum grant horizon ahead of current time permitted by `docs/peer-contract.md` (60 s).
+/// Maximum grant horizon ahead of current time permitted by `mdbook/reference/peer-contract.md` (60 s).
 pub const MAX_PEER_GRANT_AHEAD_MS: u64 = 60_000;
-/// Clock error and expiry-stop fencing bound from `docs/peer-contract.md` (5 s).
+/// Clock error and expiry-stop fencing bound from `mdbook/reference/peer-contract.md` (5 s).
 pub const PEER_CLOCK_STOP_BOUND_MS: u64 = 5_000;
 
 /// Lifecycle stage of a durable local steal placeholder.
@@ -166,88 +166,125 @@ impl ImmutableOfferFacts {
     }
 }
 
-/// Durable executor-side record of an accepted peer attempt and its lease state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ExecutorAttemptRecord {
-    /// Authenticated owner `EndpointId` string.
-    pub owner_id: String,
-    /// Bound attempt and lease identity.
-    pub attempt: Attempt,
-    /// Local steal placeholder identity backing this attempt.
-    pub placeholder_id: String,
-    /// Opaque host identity disclosed to the owner (never the raw local hostname).
-    pub host_id: String,
-    /// Local executing host name.
-    pub local_host: String,
-    /// Current contract state (`Leased`, `Running`, `Cancelling`, `Finished`, `Lost`).
-    pub state: PeerState,
-    /// Currently held lease grant.
-    pub held_grant: Grant,
-    /// Job timeout cap in seconds from the placeholder.
-    pub timeout_secs: u64,
-    /// Cumulative job-timeout deadline (`accepted_at_ms + timeout_secs * 1000`).
-    #[serde(default)]
-    pub max_expires_at_ms: u64,
-    facts: ImmutableOfferFacts,
-    /// Terminal execution outcome when `state == PeerState::Finished`.
-    pub outcome: Option<PeerOutcome>,
-    /// Checked restricted-intake values bound at admission (post-cutover P6 only).
-    #[serde(default)]
-    pub restricted_job: Option<CheckedRestrictedJob>,
+stored_record! {
+    {
+        /// Durable executor-side record of an accepted peer attempt and its lease state.
+        #[derive(Clone, Debug, PartialEq)]
+    }
+    pub struct ExecutorAttemptRecord as StoredExecutorAttemptRecord : "ExecutorAttemptRecord" {
+        /// Authenticated owner `EndpointId` string.
+        pub owner_id: String,
+        /// Bound attempt and lease identity.
+        pub attempt: Attempt,
+        /// Local steal placeholder identity backing this attempt.
+        pub placeholder_id: String,
+        /// Opaque host identity disclosed to the owner (never the raw local hostname).
+        pub host_id: String,
+        /// Local executing host name.
+        pub local_host: String,
+        /// Current contract state (`Leased`, `Running`, `Cancelling`, `Finished`, `Lost`).
+        pub state: PeerState,
+        /// Currently held lease grant.
+        ~[serde(with = "crate::db_records")]
+        pub held_grant: Grant,
+        /// Job timeout cap in seconds from the placeholder.
+        pub timeout_secs: u64,
+        /// Cumulative job-timeout deadline (`accepted_at_ms + timeout_secs * 1000`).
+        #[serde(default)]
+        pub max_expires_at_ms: UnixMillis,
+        facts: ImmutableOfferFacts,
+        /// Terminal execution outcome when `state == PeerState::Finished`.
+        pub outcome: Option<PeerOutcome>,
+        /// Checked restricted-intake values bound at admission (post-cutover P6 only).
+        #[serde(default)]
+        pub restricted_job: Option<CheckedRestrictedJob>,
+    }
 }
 
-/// Durable record of a definitive `Offer` refusal carrying its `decision_grant`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DefinitiveRefusal {
-    /// Authenticated owner `EndpointId` string.
-    pub owner_id: String,
-    /// Refused attempt identity.
-    pub attempt: Attempt,
-    /// Bounded refusal reason.
-    pub reason: PeerReason,
-    /// Grant recorded with the definitive refusal decision.
-    pub decision_grant: Grant,
-    facts: ImmutableOfferFacts,
+stored_record! {
+    {
+        /// Durable record of a definitive `Offer` refusal carrying its `decision_grant`.
+        #[derive(Clone, Debug, PartialEq)]
+    }
+    pub struct DefinitiveRefusal as DefinitiveRefusalRecord : "DefinitiveRefusal" {
+        /// Authenticated owner `EndpointId` string.
+        pub owner_id: String,
+        /// Refused attempt identity.
+        pub attempt: Attempt,
+        /// Bounded refusal reason.
+        pub reason: PeerReason,
+        /// Grant recorded with the definitive refusal decision.
+        ~[serde(with = "crate::db_records")]
+        pub decision_grant: Grant,
+        facts: ImmutableOfferFacts,
+    }
 }
 
-/// Durably retained pre-expiry completion waiting for `complete` acknowledgement from the owner.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RetainedCompletion {
-    /// Authenticated owner `EndpointId` string.
-    pub owner_id: String,
-    /// `complete` RPC payload pushed on completion and reconnect reconciliation.
-    pub request: CompleteRequest,
-    /// Local path of the bounded final job log blob (for `PeerBlobRegistry` authorization).
-    pub log_blob_path: Option<PathBuf>,
-    /// Unix milliseconds when execution finished.
-    pub finished_at_ms: u64,
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CompleteRequest")]
+struct CompleteRequestRecord {
+    attempt: Attempt,
+    #[serde(with = "crate::db_records")]
+    grant: Grant,
+    outcome: PeerOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    log_blob_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    log_blob_bytes: Option<u64>,
 }
 
-/// Durable executor-side state for steal placeholders, accepted peer attempts, definitive refusals,
-/// and retained completions.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PeerExecutorState {
-    /// Local mgr identity string (used to derive opaque `host_id` values).
-    #[serde(default)]
-    pub local_mgr_id: String,
-    /// One-way per-receiver intake mode (`Ordinary` or `Restricted`).
-    #[serde(default)]
-    intake_mode: PeerIntakeMode,
-    /// Steal placeholders keyed by `placeholder_id`.
-    #[serde(default)]
-    pub placeholders: BTreeMap<String, StealPlaceholder>,
-    /// Accepted attempts keyed by `"{owner_id}:{attempt_id}:{lease_id}"`.
-    #[serde(default)]
-    pub attempts: BTreeMap<String, ExecutorAttemptRecord>,
-    /// Definitive `Offer` refusals keyed by `"{owner_id}:{attempt_id}:{lease_id}"`.
-    #[serde(default)]
-    pub refusals: BTreeMap<String, DefinitiveRefusal>,
-    /// Durably retained pre-expiry completions keyed by `"{owner_id}:{attempt_id}"`.
-    #[serde(default)]
-    pub retained_completions: BTreeMap<String, RetainedCompletion>,
-    /// Local host pins for paused `tla`/`quint` checkpoints keyed by `"{owner_id}:{entry_id}"`.
-    #[serde(default)]
-    pub checkpoint_hosts: BTreeMap<String, String>,
+stored_record! {
+    {
+        /// Durably retained pre-expiry completion waiting for `complete` acknowledgement from the owner.
+        #[derive(Clone, Debug, PartialEq)]
+    }
+    pub struct RetainedCompletion as RetainedCompletionRecord : "RetainedCompletion" {
+        /// Authenticated owner `EndpointId` string.
+        pub owner_id: String,
+        /// `complete` RPC payload pushed on completion and reconnect reconciliation.
+        ~[serde(with = "CompleteRequestRecord")]
+        pub request: CompleteRequest,
+        /// Local path of the bounded final job log blob (for `PeerBlobRegistry` authorization).
+        pub log_blob_path: Option<PathBuf>,
+        /// Unix milliseconds when execution finished.
+        pub finished_at_ms: u64,
+    }
+}
+
+stored_record! {
+    {
+        /// Durable executor-side state for steal placeholders, accepted peer attempts, definitive refusals,
+        /// and retained completions.
+        #[derive(Clone, Debug, Default, PartialEq)]
+    }
+    pub struct PeerExecutorState as PeerExecutorStateRecord : "PeerExecutorState" {
+        /// Local mgr identity string (used to derive opaque `host_id` values).
+        #[serde(default)]
+        pub local_mgr_id: String,
+        /// One-way per-receiver intake mode (`Ordinary` or `Restricted`).
+        #[serde(default)]
+        intake_mode: PeerIntakeMode,
+        /// Steal placeholders keyed by `placeholder_id`.
+        #[serde(default)]
+        pub placeholders: BTreeMap<String, StealPlaceholder>,
+        /// Accepted attempts keyed by `"{owner_id}:{attempt_id}:{lease_id}"`.
+        #[serde(default)]
+        ~[serde(with = "crate::db_records::map")]
+        pub attempts: BTreeMap<String, ExecutorAttemptRecord>,
+        /// Definitive `Offer` refusals keyed by `"{owner_id}:{attempt_id}:{lease_id}"`.
+        #[serde(default)]
+        ~[serde(with = "crate::db_records::map")]
+        pub refusals: BTreeMap<String, DefinitiveRefusal>,
+        /// Durably retained pre-expiry completions keyed by `"{owner_id}:{attempt_id}"`.
+        #[serde(default)]
+        ~[serde(with = "crate::db_records::map")]
+        pub retained_completions: BTreeMap<String, RetainedCompletion>,
+        /// Local host pins for paused `tla`/`quint` checkpoints keyed by `"{owner_id}:{entry_id}"`.
+        #[serde(default)]
+        pub checkpoint_hosts: BTreeMap<String, String>,
+    }
 }
 
 fn attempt_key(owner: EndpointId, attempt: &Attempt) -> String {
@@ -306,7 +343,7 @@ impl PeerExecutorState {
     }
 
     /// Perform a one-way per-receiver cutover from ordinary peer intake to restricted guest intake
-    /// (`docs/guest-job-sandbox.md`). Fails if any ordinary peer attempt or steal placeholder is
+    /// (`mdbook/reference/guest-job-sandbox.md`). Fails if any ordinary peer attempt or steal placeholder is
     /// still active; idempotent once cut over.
     pub fn cut_over_to_restricted(&mut self) -> Result<()> {
         if self.intake_mode == PeerIntakeMode::Restricted {

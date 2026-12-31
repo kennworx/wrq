@@ -174,7 +174,7 @@ fn version_images_require_the_launcher_owner_and_readable_rollback_protection() 
     let _fake = MockEngine::install();
     let runner = Arc::new(Runner::open(root.join("attempts"), RunnerConfig::default()).unwrap());
     let mut sweep = ImageSweep::default();
-    sweep.tick_with_root(&runner, root, 100, None, None);
+    sweep.tick_with_root(&runner, root, UnixMillis::from_millis(100), None, None);
     sweep.task.take().unwrap().join().unwrap();
     fs::remove_file(root.join("update-switch.json")).unwrap();
     fs::remove_dir_all(root.join("versions")).unwrap();
@@ -263,7 +263,7 @@ fn image_sweep_keeps_serving_after_a_failed_pass() {
     let runner = Arc::new(Runner::open(attempts.clone(), RunnerConfig::default()).unwrap());
     fs::write(attempts.join("image-claims.json"), "broken").unwrap();
     let mut sweep = ImageSweep::default();
-    sweep.tick_with_root(&runner, root, 10, None, None);
+    sweep.tick_with_root(&runner, root, UnixMillis::from_millis(10), None, None);
     wait_for(|| {
         sweep
             .task
@@ -271,7 +271,7 @@ fn image_sweep_keeps_serving_after_a_failed_pass() {
             .is_some_and(thread::JoinHandle::is_finished)
     });
     fs::remove_file(attempts.join("image-claims.json")).unwrap();
-    sweep.tick_with_root(&runner, root, 600_010, None, None);
+    sweep.tick_with_root(&runner, root, UnixMillis::from_millis(600_010), None, None);
     wait_for(|| {
         sweep
             .task

@@ -1,3 +1,4 @@
+// r[verify sched.ci-freeze-cap]
 #[test]
 fn legacy_ci_freeze_cap_survives_adding_a_second_forge() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -63,17 +64,18 @@ fn legacy_ci_freeze_cap_survives_adding_a_second_forge() {
     assert!(c.state.jobs["newest"].ci_freeze_cap_reached);
 }
 
+// r[verify sched.ci-freeze-cap]
 #[test]
 fn pool_ci_load_freeze_ignores_wall_clock_offset() {
     for (runner_since, setting, cap_ms, named) in [
         (120_000, "", 120_000, false),
         (480_000, "", 120_000, false),
-        (480_000, "freeze_cap_secs=30\n", 30_000, false),
-        (480_000, "freeze_cap_secs=30\n", 30_000, true),
+        (480_000, "freeze_cap='30s'\n", 30_000, false),
+        (480_000, "freeze_cap='30s'\n", 30_000, true),
     ] {
         let dir = tempfile::tempdir_in("../../tmp").unwrap();
         let mut c = remote_pool(dir.path());
-        let host = pve_toml();
+        let host = example_toml();
         let mut forgejo = forgejo_config();
         forgejo.registration_secret = named.then(|| "card".into());
         let job = c.state.jobs.get_mut("newest").unwrap();

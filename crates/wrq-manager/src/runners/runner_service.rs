@@ -2,6 +2,7 @@
 //! waits for all operations to finish. Docker builds never hold another attempt's lock.
 use crate::{
     image_build_stop::{RUNNER_STATUS, RUNNER_STOP},
+    runner_events::RunnerEventLog,
     runner_transport::{RunnerReply, RunnerRequest, CLOSE_START},
     ArchiveLimits,
 };
@@ -131,6 +132,7 @@ pub fn serve_runner(
 
 /// Run one host's execution service, optionally maintaining an outbound `noq` QUIC link to a pool
 /// manager that forwards manager commands to the local runner socket with automatic reconnect.
+/// A managed runner refuses to start with an incompatible telemetry database.
 pub fn serve_runner_with_quic(
     root: &Path,
     config: RunnerConfig,
@@ -140,27 +142,32 @@ pub fn serve_runner_with_quic(
 ) -> Result<()> {
     crate::usage::begin();
     crate::service::name_tick();
-    let quic_stop = Arc::new(AtomicBool::new(false));
-    let quic_thread = quic.map(|opts| {
-        let sock_path = root.join("runner.sock");
-        let host = config.host.clone();
-        let stop = Arc::clone(&quic_stop);
-        wrq_runner::spawn_named("wrq-quic-runner", move || {
-            run_quic_bridge(&sock_path, &host, &opts, &stop);
-        })
-    });
-    let result = serve_inner(root, config, limits, shutdown, Duration::from_secs(180));
-    quic_stop.store(true, Ordering::Relaxed);
-    if let Some(handle) = quic_thread {
-        let _ = handle.join();
-    }
-    result
+    serve_with_interval(
+        root,
+        config,
+        limits,
+        quic,
+        shutdown,
+        Duration::from_secs(180),
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn serve_inner(
     root: &Path,
     config: RunnerConfig,
     limits: ArchiveLimits,
+    shutdown: &AtomicBool,
+    maintenance_interval: Duration,
+) -> Result<()> {
+    serve_with_interval(root, config, limits, None, shutdown, maintenance_interval)
+}
+
+fn serve_with_interval(
+    root: &Path,
+    config: RunnerConfig,
+    limits: ArchiveLimits,
+    quic: Option<QuicRunnerOptions>,
     shutdown: &AtomicBool,
     maintenance_interval: Duration,
 ) -> Result<()> {
@@ -176,6 +183,13 @@ pub(crate) fn serve_inner(
         .open(root.join("coordinator.lock"))?;
     lock.try_lock_exclusive()
         .context("another service owns this state directory")?;
+    Runner::check_combined_storage(root)?;
+    let quic = quic
+        .map(|opts| {
+            RunnerEventLog::open(&root.join("runner-events.sqlite"))
+                .map(|event_log| (opts, event_log))
+        })
+        .transpose()?;
     crate::image_retention::observe_configured(
         root,
         &crate::switch::running_version(),
@@ -188,6 +202,19 @@ pub(crate) fn serve_inner(
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
     let runner = Arc::new(Runner::open(root.join("attempts"), config)?);
+    let _bridge = quic.map(|(opts, event_log)| {
+        let sock_path = path.clone();
+        let host = runner.config().host.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let handle = wrq_runner::spawn_named("wrq-quic-runner", move || {
+            run_quic_bridge(&sock_path, &host, &opts, &flag, event_log);
+        });
+        BridgeGuard {
+            stop,
+            handle: Some(handle),
+        }
+    });
     let mut retry = crate::docker_retry::DockerRetry::default();
     maintain_until_ready(&runner, &mut retry, shutdown)?;
     // As in the combined service: readings every second for the polls and the samples.
@@ -259,6 +286,20 @@ pub(crate) fn serve_inner(
     runner.stop_exit_waiters();
     fs::remove_file(path)?;
     Ok(())
+}
+
+struct BridgeGuard {
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for BridgeGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 /// Retry the runner's first maintenance until it succeeds or the service is told to stop.

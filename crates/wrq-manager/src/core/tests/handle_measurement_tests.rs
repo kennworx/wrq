@@ -65,7 +65,7 @@ fn measure_handle_parts(verb: &str) {
         assert_eq!(TEST_CLONES.get(), 0);
         assert_eq!(TEST_STATE_SERIALIZATIONS.get(), 0);
     }
-    let written = usize::try_from(c.store.last_save_json_bytes()).unwrap();
+    let written = usize::try_from(c.store.last_save_bytes()).unwrap();
     assert!(
         (1..bound).contains(&written),
         "{verb} wrote {written} JSON bytes"

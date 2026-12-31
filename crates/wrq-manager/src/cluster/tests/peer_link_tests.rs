@@ -76,6 +76,7 @@ impl PeerHandler for StubPeerHandler {
     }
 }
 
+// r[verify cluster.peer-auth]
 #[tokio::test]
 async fn peer_link_round_trips_policy_and_queue_sync_with_mutual_allowlist() {
     let key_a = SecretKey::generate();
@@ -153,6 +154,9 @@ async fn peer_link_round_trips_policy_and_queue_sync_with_mutual_allowlist() {
     peer_b.shutdown().await;
 }
 
+// r[verify cluster.peer-auth]
+// r[verify cluster.peer-framing]
+// r[verify cluster.peer-errors]
 #[tokio::test]
 async fn peer_link_rejects_unallowlisted_wrong_alpn_and_sanitizes_failures() {
     let key_server = SecretKey::generate();

@@ -47,6 +47,8 @@ fn prepared_start_confirmation_receipt_cannot_survive_runner_restart() {
         .unwrap();
 }
 
+// r[verify cluster.placement-prepare]
+// r[verify cluster.placement-abandon]
 #[test]
 fn placement_prepare_creates_without_starting_and_survives_restart() {
     use crate::{Outcome, Phase, RunRequest, Runner};
@@ -72,13 +74,15 @@ fn placement_prepare_creates_without_starting_and_survives_restart() {
         owner: None,
         tests_pool: None,
     };
-    let prepared = runner.prepare_placement(request(), u64::MAX).unwrap();
+    let prepared = runner
+        .prepare_placement(request(), crate::runner::now() + 60_000)
+        .unwrap();
     let [container]: [String; 1] = runner.resources("prepared").unwrap().try_into().unwrap();
     let inspect = fake.docker(&["container", "inspect", &container]);
     let object: serde_json::Value = serde_json::from_str(&inspect.text()).unwrap();
     let runner = Runner::open(attempts, Default::default()).unwrap();
     let recovered = runner.poll("prepared").unwrap();
-    let replay = runner.prepare_placement(request(), u64::MAX);
+    let replay = runner.prepare_placement(request(), crate::runner::now() + 60_000);
     let started = fake.calls().iter().any(|call| call.contains(" start job"));
     let legacy = runner.start(request());
     let cancelled = runner.cancel("prepared").unwrap();
@@ -107,9 +111,9 @@ fn placement_prepare_creates_without_starting_and_survives_restart() {
     assert!(runner.prepare_placement(abandoned_request(), 1).is_err());
     assert!(runner.resources("abandoned").unwrap().is_empty());
     let mut abandoned = runner
-        .prepare_placement(abandoned_request(), u64::MAX)
+        .prepare_placement(abandoned_request(), crate::runner::now() + 60_000)
         .unwrap();
-    abandoned.placement_prepare_until_ms = Some(1);
+    abandoned.placement_prepare_until_ms = Some(wrq_core::UnixMillis::from_millis(1));
     runner.save(&abandoned).unwrap();
     let expired = runner.poll("abandoned").unwrap();
     assert!(expired.cleaned);
@@ -121,7 +125,7 @@ fn placement_prepare_creates_without_starting_and_survives_restart() {
         ..request()
     };
     runner
-        .prepare_placement(discarded_request, u64::MAX)
+        .prepare_placement(discarded_request, crate::runner::now() + 60_000)
         .unwrap();
     assert!(runner.discard_unlaunched_placement("discarded").unwrap());
     assert!(runner.resources("discarded").unwrap().is_empty());
@@ -136,8 +140,10 @@ fn placement_prepare_creates_without_starting_and_survives_restart() {
         id: "stale",
         ..request()
     };
-    let mut stale = runner.prepare_placement(expired_request, u64::MAX).unwrap();
-    stale.placement_prepare_until_ms = Some(1);
+    let mut stale = runner
+        .prepare_placement(expired_request, crate::runner::now() + 60_000)
+        .unwrap();
+    stale.placement_prepare_until_ms = Some(wrq_core::UnixMillis::from_millis(1));
     runner.save(&stale).unwrap();
     let rejected = runner
         .launch_placement("stale", runner.instance(), until)
@@ -173,6 +179,7 @@ fn placement_prepare_creates_without_starting_and_survives_restart() {
     );
 }
 
+// r[verify cluster.placement-create]
 #[test]
 fn placement_prepare_interrupted_create_is_cleaned_without_replay() {
     use crate::{model::PlacementPreparation, Outcome, RunRequest, Runner};
@@ -206,7 +213,9 @@ fn placement_prepare_interrupted_create_is_cleaned_without_replay() {
         }
         None
     });
-    let lost_reply = runner.prepare_placement(request(), u64::MAX).unwrap();
+    let lost_reply = runner
+        .prepare_placement(request(), crate::runner::now() + 60_000)
+        .unwrap();
     fake.clear_hook();
     let mut interrupted = lost_reply.clone();
     interrupted.phase = crate::Phase::Queued;
@@ -223,7 +232,9 @@ fn placement_prepare_interrupted_create_is_cleaned_without_replay() {
     );
     assert!(!attempt.prepared_create_settled);
     assert!(!lost_reply.cleaned);
-    let ended = runner.prepare_placement(request(), u64::MAX).unwrap();
+    let ended = runner
+        .prepare_placement(request(), crate::runner::now() + 60_000)
+        .unwrap();
     assert!(!fake
         .calls()
         .iter()
@@ -238,12 +249,14 @@ fn placement_prepare_interrupted_create_is_cleaned_without_replay() {
             &["create", "--no-build", "--pull", "never", "job"],
         )
         .unwrap();
-    let same_boot = runner.prepare_placement(request(), u64::MAX).unwrap();
+    let same_boot = runner
+        .prepare_placement(request(), crate::runner::now() + 60_000)
+        .unwrap();
     let live = runner.resources("interrupted").unwrap();
     let mut previous_boot = runner.attempt("interrupted").unwrap();
     previous_boot.boot_id = "previous-boot".into();
     runner.save(&previous_boot).unwrap();
-    let reconciled = runner.prepare_placement(request(), u64::MAX);
+    let reconciled = runner.prepare_placement(request(), crate::runner::now() + 60_000);
     let remaining = runner.resources("interrupted").unwrap();
     // Clean up explicitly on the broken implementation as well, so it fails on the proof.
     for container in &remaining {
@@ -289,7 +302,7 @@ fn placement_prepare_refuses_legacy_attempts_grants_and_foreign_tools_probes() {
         tests_pool: None,
     };
     runner.start(request("legacy")).unwrap();
-    let refusal = runner.prepare_placement(request("legacy"), u64::MAX);
+    let refusal = runner.prepare_placement(request("legacy"), crate::runner::now() + 60_000);
     let containers = runner.resources("legacy").unwrap();
     let disposable = runner.discard_unlaunched_placement("legacy");
     let remaining = runner.resources("legacy").unwrap();
@@ -309,14 +322,17 @@ fn placement_prepare_refuses_legacy_attempts_grants_and_foreign_tools_probes() {
     let _ = crate::SqliteAttemptDb::open(&root.join("attempts")).unwrap();
     let conn = rusqlite::Connection::open(root.join("attempts/attempts.sqlite")).unwrap();
     conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('corrupt-legacy', 'Running', 0, 0, 0, 1, 'not JSON')",
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms) VALUES ('corrupt-legacy', 'invalid', 0, 0, 0, 1)",
         [],
     )
     .unwrap();
     let error = runner
         .discard_unlaunched_placement("corrupt-legacy")
         .unwrap_err();
-    assert!(matches!(error, crate::Error::Json(_)), "{error}");
+    assert!(
+        error.to_string().contains("invalid attempt phase"),
+        "{error}"
+    );
     assert!(refusal
         .unwrap_err()
         .to_string()
@@ -345,7 +361,7 @@ fn placement_prepare_refuses_legacy_attempts_grants_and_foreign_tools_probes() {
     std::fs::write(expiry.join("granted.json"), grant.to_string()).unwrap();
     let calls = fake.calls();
     assert!(runner
-        .prepare_placement(request("granted"), u64::MAX)
+        .prepare_placement(request("granted"), crate::runner::now() + 60_000)
         .unwrap_err()
         .to_string()
         .contains("after installing a placement grant"));

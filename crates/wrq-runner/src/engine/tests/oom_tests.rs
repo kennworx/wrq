@@ -213,9 +213,49 @@ fn failed_rename_does_not_publish_staged_evidence() {
     assert_eq!(fs::read_dir(f.path().join("oom")).unwrap().count(), 1);
 }
 
-/// a container whose group is not found was searched for in the whole cgroup tree every
-/// 2 ms, the runner's CPU while it was nearly idle. The search now repeats at most every
-/// `LOCATE_EVERY`, except when a container is first observed.
+#[test]
+fn a_docker_oom_between_tree_searches_survives_cgroup_removal() {
+    let f = fixture();
+    let root = f.path().join("cgroups");
+    let directory = f.path().join("attempt");
+    fs::create_dir(&directory).unwrap();
+    let id = "a".repeat(64);
+    fs::create_dir(&root).unwrap();
+    let stat = root.join("cgroup.stat");
+    for (group, custom_parent) in [
+        (root.join(format!("system.slice/docker-{id}.scope")), false),
+        (root.join("docker").join(&id), false),
+        (
+            root.join(format!("jobs.slice/jobs-ci.slice/docker-{id}.scope")),
+            true,
+        ),
+        (root.join("docker/relative").join(&id), true),
+    ] {
+        fs::write(&stat, "nr_descendants 10\n").unwrap();
+        let observer = Observer::new(Some(root.clone()));
+        let mut containers = [container(&id)];
+        observer.observe(&directory, &mut containers);
+        {
+            // Run one background sample between create and cleanup, before
+            // another walk of the cgroup tree is due.
+            let mut state = observer.state.lock().unwrap();
+            fs::create_dir_all(&group).unwrap();
+            fs::write(group.join("memory.events"), "oom_kill 1\n").unwrap();
+            if custom_parent {
+                fs::write(&stat, "nr_descendants 11\n").unwrap();
+            }
+            state.located_at = Some(Instant::now());
+            state.sample(false);
+            fs::remove_dir_all(&group).unwrap();
+        }
+        observer.observe(&directory, &mut containers);
+        assert_eq!(decide(&attempt(), &containers, false), Some(Outcome::Oom));
+        fs::remove_dir_all(directory.join("oom")).unwrap();
+    }
+}
+
+/// Walking the whole tree every 2 ms consumed CPU even on nearly idle hosts.
+/// No new observation or change in the tree means no early search.
 #[test]
 fn a_group_not_found_is_searched_for_again_only_after_a_pause() {
     let f = fixture();
@@ -224,13 +264,11 @@ fn a_group_not_found_is_searched_for_again_only_after_a_pause() {
         root: Some(f.path().join("cgroups")),
         watches: BTreeMap::from([(
             id.clone(),
-            Watch {
-                directory: f.path().join("attempt"),
-                events: None,
-            },
+            Watch::new(&f.path().join("attempt"), &f.path().join("cgroups"), &id),
         )]),
         stopped: false,
         located_at: None,
+        descendants: None,
     };
     fs::create_dir_all(f.path().join("cgroups")).unwrap();
     state.sample(false);

@@ -20,7 +20,10 @@ fn gitea_poll_projects_pages_to_waiting_jobs_even_when_the_server_clamps_the_lim
         Gitea::poll_credentials(&settings).as_deref(),
         Some("secret-gitea-token")
     );
-    assert_eq!(Gitea::poll_interval_ms(&settings), 2_000);
+    assert_eq!(
+        Gitea::poll_interval(&settings),
+        std::time::Duration::from_secs(2)
+    );
     let coordinator = crate::fixtures::basic(dir.path()).unwrap();
     assert!(Gitea::settings(&coordinator.state).is_none());
     let (repository, job) = &jobs[0];
@@ -28,6 +31,7 @@ fn gitea_poll_projects_pages_to_waiting_jobs_even_when_the_server_clamps_the_lim
     server.join().unwrap();
 }
 
+// r[verify ci.poll-withdrawal]
 #[test]
 fn gitea_same_total_churn_is_not_authoritative_for_absence() {
     // Before page 2, 10 leaves and 13 joins: offset 2 in [11, 12, 13] skips 12.

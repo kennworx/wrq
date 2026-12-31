@@ -79,7 +79,7 @@ fn a_held_queue_is_the_reason_every_waiting_job_has_on_every_host() {
     pool.submit(job("first", 1)).unwrap();
     assert_eq!(pool.waiting_reason("a", &JobId::new("first")), None);
     pool.hold_queue(QueueHold {
-        since_ms: 7,
+        since: crate::UnixMillis::from_millis(7),
         reason: String::new(),
     });
     for name in ["a", "b"] {
@@ -93,6 +93,7 @@ fn a_held_queue_is_the_reason_every_waiting_job_has_on_every_host() {
     assert_eq!(pool.waiting_reason("a", &JobId::new("first")), None);
 }
 
+// r[verify sched.disk-floor]
 #[test]
 fn a_host_short_of_disk_takes_no_placement_and_a_job_goes_to_the_other() {
     let space = |free_gib: u64| crate::DiskSpace {
@@ -135,7 +136,7 @@ fn a_held_queue_places_nothing_on_any_host_and_keeps_the_order() {
     assert!(pool.admit_next(|_| true).is_some());
     pool.submit(job("first", 1)).unwrap();
     pool.hold_queue(QueueHold {
-        since_ms: 7,
+        since: crate::UnixMillis::from_millis(7),
         reason: "deploy".into(),
     });
     pool.submit(job("second", 1)).unwrap();
@@ -144,7 +145,7 @@ fn a_held_queue_places_nothing_on_any_host_and_keeps_the_order() {
         pool.waiting_ids(),
         [JobId::new("first"), JobId::new("second")]
     );
-    assert_eq!(pool.queue_hold().map(|hold| hold.since_ms), Some(7));
+    assert_eq!(pool.queue_hold().map(|hold| hold.since.as_millis()), Some(7));
     // A host that comes back, or joins, does not open the queue.
     pool.hosts.get_mut("a").unwrap().available = false;
     pool.hosts.get_mut("a").unwrap().available = true;
@@ -159,6 +160,7 @@ fn a_held_queue_places_nothing_on_any_host_and_keeps_the_order() {
     }
 }
 
+// r[verify sched.critical-order]
 #[test]
 fn critical_job_in_pool_bypasses_priority_and_blocks_skip_ahead() {
     let mut pool = Pool::new(vec![host("a", "linux/amd64")], 100).unwrap();

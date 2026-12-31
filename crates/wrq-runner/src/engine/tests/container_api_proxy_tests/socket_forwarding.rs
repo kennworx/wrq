@@ -21,6 +21,11 @@ fn headers(reader: &mut impl BufRead) -> String {
     }
 }
 
+fn discard_startup_probe(listener: &UnixListener) {
+    // The proxy has already closed this connection. macOS rejects setting a timeout on it.
+    drop(listener.accept().unwrap());
+}
+
 fn accept(listener: &UnixListener) -> BufReader<Client> {
     let (stream, _) = listener.accept().unwrap();
     stream
@@ -29,6 +34,7 @@ fn accept(listener: &UnixListener) -> BufReader<Client> {
     BufReader::new(stream)
 }
 
+// r[verify ci.container-proxy]
 #[test]
 fn ci_socket_keeps_jobs_separate_and_forwards_requests() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -43,8 +49,8 @@ fn ci_socket_keeps_jobs_separate_and_forwards_requests() {
         .start_container_api_proxy("ci-b", &upstream, &[6, 7])
         .unwrap()
         .join("docker.sock");
-    drop(accept(&listener));
-    drop(accept(&listener));
+    discard_startup_probe(&listener);
+    discard_startup_probe(&listener);
     let paths = [
         "POST /exec/id/start",
         "GET /containers/id/logs?follow=1",
@@ -134,6 +140,9 @@ fn ci_socket_keeps_jobs_separate_and_forwards_requests() {
     assert!(second.exists());
 }
 
+// r[verify ci.container-proxy]
+// r[verify ci.container-isolation]
+// r[verify ci.task-labels]
 #[test]
 fn create_uses_current_placement_and_rejects_conflicts() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

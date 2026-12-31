@@ -34,6 +34,7 @@ fn assert_reservation_reason(state: &Ledger, job: &str, snippets: &[&str]) {
     }
 }
 
+// r[verify sched.cpu-reservation]
 #[test]
 fn cpu_reservation_picks_oldest_then_priority_then_submission() {
     for (head_since, head_priority, expected) in
@@ -51,6 +52,24 @@ fn cpu_reservation_picks_oldest_then_priority_then_submission() {
     }
 }
 
+// r[verify sched.cpu-reservation]
+#[test]
+fn cpu_reservation_requires_an_age_strictly_past_its_threshold() {
+    let now = 660_001;
+    let head = id("head");
+    for (since, protects) in [
+        (now + 1, false),
+        (now - 600_000, false),
+        (now - 600_001, true),
+    ] {
+        let mut state = cpu_reservation_fixture("");
+        state.observe_cpu_loads(reservation_readings(35.0, 0.0), now);
+        state.refresh_reservations(now, |id| (id == &head).then_some(since));
+        assert_eq!(state.admit_matching(|id| id != &head).is_none(), protects);
+    }
+}
+
+// r[verify sched.reserved-bypass]
 #[test]
 fn cpu_reservation_protects_a_fitting_head_on_its_first_deferred_selection() {
     let mut state = cpu_reservation_fixture("");
@@ -71,6 +90,7 @@ fn cpu_reservation_protects_a_fitting_head_on_its_first_deferred_selection() {
     assert_eq!(state.admit_next().unwrap().id, id("head"));
 }
 
+// r[verify sched.reserved-bypass]
 #[test]
 fn cpu_reservation_can_use_lent_while_the_head_fits_tests() {
     let mut state = cpu_reservation_fixture("");
@@ -92,6 +112,7 @@ fn cpu_reservation_can_use_lent_while_the_head_fits_tests() {
     assert!(!state.admit_next().unwrap().tests_pool.unwrap().lent);
 }
 
+// r[verify sched.reserved-bypass]
 #[test]
 fn cpu_reservation_bypass_keeps_memory_and_log_room_for_the_head() {
     // At 34.375% the head fits tests (8.1 CPUs of room) and lent has
@@ -134,25 +155,18 @@ fn cpu_reservation_bypass_keeps_memory_and_log_room_for_the_head() {
 }
 
 #[test]
-fn cpu_reservation_setting_round_trips_without_a_strict_nested_key() {
-    let state = cpu_reservation_fixture("reserve_after_secs=124\n");
-    let mut saved = serde_json::to_value(&state).unwrap();
+fn cpu_reservation_setting_round_trips_through_the_saved_interval() {
+    let state = cpu_reservation_fixture("reserve_after='124s'\n");
+    let saved = serde_json::to_value(&state).unwrap();
+    assert_eq!(saved["config"]["saved_reserve_after_secs"], 124);
     assert!(saved["config"]["admit_by_load"]
         .get("reserve_after_secs")
         .is_none());
-    let restored: Ledger = serde_json::from_value(saved.clone()).unwrap();
+    let restored: Ledger = serde_json::from_value(saved).unwrap();
     assert_eq!(restored.config().admit_by_load.reserve_after_secs, 124);
-    saved["config"]
-        .as_object_mut()
-        .unwrap()
-        .remove("saved_reserve_after_secs");
-    let fallback_snapshot: Ledger = serde_json::from_value(saved).unwrap();
-    assert_eq!(
-        fallback_snapshot.config().admit_by_load.reserve_after_secs,
-        600
-    );
 }
 
+// r[verify sched.idle-pool]
 #[test]
 fn idle_empty_pool_can_start_a_whole_pool_job() {
     let mut state = load_aware_lending();

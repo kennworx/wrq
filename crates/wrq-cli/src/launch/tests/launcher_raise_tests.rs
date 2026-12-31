@@ -37,7 +37,7 @@ fn refuse_raise(handover: &str, expected: &str) {
         4,
         r#"#!/bin/sh
 if [ "$1" = version ]; then
-    printf '%s\n' '{"protocol":5,"ledger_schema":4,"handover":HANDOVER}'
+    printf '%s\n' '{"protocol":6,"ledger_schema":4,"handover":HANDOVER}'
     exit 0
 fi
 touch "$1/started"
@@ -51,7 +51,7 @@ exit 44
         "1.0.0",
         3,
         r#"#!/bin/sh
-printf '{"pid":%s,"token":"%s","version":"%s","step":"service up","since_ms":0}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" > "$1/startup.json"
+printf '{"pid":%s,"token":"%s","version":"%s","step":"service up","since":"1970-01-01T00:00:00.000Z"}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" > "$1/startup.json"
 exit 17
 "#,
     );
@@ -79,7 +79,7 @@ fn incomplete_facts_probe_does_not_block_fallback() {
         "2.0.0",
         4,
         r#"#!/bin/sh
-printf '%s' '{"protocol":5,"ledger_schema":4,'
+printf '%s' '{"protocol":6,"ledger_schema":4,'
 exit 0
 "#,
     );
@@ -97,7 +97,7 @@ exit 0
 }
 
 const FALLBACK: &str = r#"#!/bin/sh
-printf '{"pid":%s,"token":"%s","version":"%s","step":"service up","since_ms":0}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" > "$1/startup.json"
+printf '{"pid":%s,"token":"%s","version":"%s","step":"service up","since":"1970-01-01T00:00:00.000Z"}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" > "$1/startup.json"
 exit 17
 "#;
 
@@ -105,14 +105,14 @@ const COOPERATIVE: &str = r"#!/usr/bin/env python3
 import json, os, sqlite3, sys, time
 from pathlib import Path
 if sys.argv[1] == 'version':
-    print(json.dumps(dict(protocol=5, ledger_schema=4, handover=True, working_ledger=True)))
+    print(json.dumps(dict(protocol=6, ledger_schema=4, handover=True, working_ledger=True)))
     sys.exit(0)
 root, mode = Path(sys.argv[1]), sys.argv[2]
 original = root / 'state.sqlite'
 work = os.environ.get('WRQ_WORKING_LEDGER')
 def report(step, count=None, **overrides):
     fields = dict(pid=os.getpid(), token=os.environ['WRQ_STARTUP_TOKEN'],
-                  version=os.environ['WRQ_VERSION'], step=step, since_ms=0, count=count)
+                  version=os.environ['WRQ_VERSION'], step=step, since='1970-01-01T00:00:00.000Z', count=count)
     fields.update(overrides)
     temporary = root / 'fake-startup.tmp'
     temporary.write_text(json.dumps(fields))
@@ -245,16 +245,19 @@ fn isolated_progress_and_wal_publication() {
     exercise("progress", 4, "42,43,99", None);
 }
 
+// r[verify storage.schema-rollback]
 #[test]
 fn isolated_timeout_after_rename_reselects_against_the_published_ledger() {
     exercise("postcommit", 4, "42,43,99", Some("no startup progress"));
 }
 
+// r[verify storage.schema-publication]
 #[test]
 fn isolated_early_exit_preserves_original_jobs() {
     exercise("early", 3, "42,43", Some("status 23"));
 }
 
+// r[verify storage.schema-publication]
 #[test]
 fn isolated_stale_reports_and_service_up_do_not_authorize_rename() {
     exercise("stale", 3, "42,43", Some("no startup progress"));

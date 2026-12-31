@@ -133,7 +133,7 @@ fn socket_ls_snapshot_matches_loop_mixed_scope_and_pool() {
     coordinator.state.jobs.insert(second.id.clone(), second);
     coordinator.state.pool = Some(crate::pool_config_tests::pool(&["linux/amd64"]));
     coordinator.state.set_queue_hold(Some(wrq_core::QueueHold {
-        since_ms: 9,
+        since: wrq_core::UnixMillis::from_millis(9),
         reason: "held".into(),
     }));
     let snapshots = crate::http::ListSnapshots::shared("fixture");

@@ -4,4 +4,4 @@ Build the pool after sorting and validating the CPU lists. Keep the stored shape
 
 ## Migration Plan
 
-Rebuild the fallback before changing pve's file. Switch the file and build together during the #1547 deploy; roll back the pair together.
+Rebuild the fallback before changing the deployed file. Switch the file and build together during the #1547 deploy; roll back the pair together.

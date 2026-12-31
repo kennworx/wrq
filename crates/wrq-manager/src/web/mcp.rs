@@ -383,8 +383,8 @@ async fn job(router: &Router, args: &Args<'_>) -> Result<Value, String> {
             "log_error",
             "last_output_s_ago",
             "peak_mem_gib",
-            "submitted_ms",
-            "ended_ms",
+            "submitted_at",
+            "ended_at",
         ],
     ));
     if let Some(panel) = record.get("tla").filter(|panel| panel.is_object()) {

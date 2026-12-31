@@ -58,7 +58,7 @@ pub(crate) struct RunningJob {
 pub(crate) fn running_jobs(runner: &str) -> Result<Vec<RunningJob>> {
     if let Some(engine) = crate::engine::container_engine::active_engine() {
         let items = engine
-            .list_containers(false, Duration::from_secs(READ_BOUND))
+            .list_containers(false, READ_BOUND)
             .map_err(|error| Error::Docker(error.to_string()))?;
         let mut jobs = Vec::new();
         for item in items {
@@ -148,7 +148,7 @@ pub(crate) enum Seen {
 }
 
 pub(crate) fn inspect_one(id: &str) -> Seen {
-    inspect_one_within(id, Duration::from_secs(READ_BOUND))
+    inspect_one_within(id, READ_BOUND)
 }
 
 /// Keep the raw inspection for callers that need fields beyond `Container`, such as mounts.
@@ -242,7 +242,7 @@ pub(crate) fn inspect_with_context(
         return Ok(Vec::new());
     }
     let engine = require_engine()?;
-    let bound = Duration::from_secs(READ_BOUND);
+    let bound = READ_BOUND;
     let mut containers = Vec::with_capacity(ids.len());
     for id in ids {
         if let Some(bytes) = engine.inspect_container(id, bound).map_err(|error| {
@@ -341,7 +341,7 @@ pub(super) fn list_by_labels_via_engine(
     kind: &str,
     required: &[(&str, &str)],
 ) -> Result<Vec<String>> {
-    let bound = Duration::from_secs(READ_BOUND);
+    let bound = READ_BOUND;
     let (items, id_key, labels_ptr) = match kind {
         "container" => (
             engine
@@ -405,7 +405,7 @@ pub(crate) fn configured_image_references(names: &[String]) -> Result<Vec<String
 
 pub(crate) fn inspect_images(references: &[String]) -> Result<Vec<ImageInfo>> {
     if let Some(engine) = crate::engine::container_engine::active_engine() {
-        let bound = Duration::from_secs(READ_BOUND);
+        let bound = READ_BOUND;
         let mut raw = Vec::new();
         for reference in references {
             if let Some(found) = engine
@@ -431,7 +431,7 @@ pub(super) fn inventory_text(kind: &str, flags: &[&str], ids: &[String]) -> Resu
             .args([kind, "inspect"])
             .args(flags)
             .args(ids),
-        Duration::from_secs(READ_BOUND),
+        READ_BOUND,
     )
     .map_err(|error| Error::Docker(error.to_string()))?;
     if out.status.success() {

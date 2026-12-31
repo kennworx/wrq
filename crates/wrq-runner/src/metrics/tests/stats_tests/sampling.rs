@@ -138,7 +138,7 @@ fn slow_job_does_not_hold_the_other_reading() {
                     (
                         id.clone(),
                         Reading {
-                            cpu_sampled_at_ms: Some(crate::runner::now()),
+                            cpu_sampled_at: Some(crate::clock::now_unix()),
                             ..Reading::default()
                         },
                     )
@@ -176,28 +176,28 @@ fn slow_job_does_not_hold_the_other_reading() {
     let sample = |id: &str| runner.sampled_job(id, &[container_id(id)]);
     let initial = sample("slow").1;
     runner.sample_stats();
-    let last_slow = sample("slow").0[0].1.cpu_sampled_at_ms.unwrap();
+    let last_slow = sample("slow").0[0].1.cpu_sampled_at.unwrap();
     delay.store(true, Ordering::Relaxed);
     runner.sample_stats();
     assert_eq!(sample("slow").1, Some("read timed out"));
     assert_eq!(
-        sample("slow").0[0].1.cpu_sampled_at_ms,
+        sample("slow").0[0].1.cpu_sampled_at,
         Some(last_slow),
         "retain the timed-out job's last reading"
     );
     runner.sample_stats();
     assert_eq!(sample("slow").1, Some("sampler busy"));
-    let fast = sample("fast").0[0].1.cpu_sampled_at_ms.unwrap();
-    let now = crate::runner::now();
+    let fast = sample("fast").0[0].1.cpu_sampled_at.unwrap();
+    let now = crate::clock::now_unix();
     assert!(fast > last_slow);
     assert!(
-        now.saturating_sub(fast) < 2_000,
+        now.saturating_duration_since(fast) < Duration::from_secs(2),
         "the healthy job stays current"
     );
     release.send(()).unwrap();
     runner.sample_stats();
     let recovered = sample("slow");
-    let fast = sample("fast").0[0].1.cpu_sampled_at_ms.unwrap();
+    let fast = sample("fast").0[0].1.cpu_sampled_at.unwrap();
     fake.on_call(|_, op| {
         if op.starts_with("list_containers") {
             return Some(Err(std::io::Error::other("listing failed")));
@@ -205,7 +205,7 @@ fn slow_job_does_not_hold_the_other_reading() {
         None
     });
     runner.sample_stats();
-    assert!(sample("fast").0[0].1.cpu_sampled_at_ms >= Some(fast));
+    assert!(sample("fast").0[0].1.cpu_sampled_at >= Some(fast));
     assert_eq!(sample("fast").1, None);
     assert_eq!(
         runner.sampled_job("unlisted", &[]).1,
@@ -221,7 +221,7 @@ fn slow_job_does_not_hold_the_other_reading() {
         Some("container gone from sampler listing")
     );
     assert!(
-        recovered.0[0].1.cpu_sampled_at_ms > Some(last_slow),
+        recovered.0[0].1.cpu_sampled_at > Some(last_slow),
         "publish the late result"
     );
     assert_eq!(recovered.1, None);
@@ -256,7 +256,7 @@ fn a_stalled_listing_does_not_freeze_known_jobs() {
             .map(|c| {
                 runner.sampled_job(&c.job, std::slice::from_ref(&c.id)).0[0]
                     .1
-                    .cpu_sampled_at_ms
+                    .cpu_sampled_at
                     .unwrap()
             })
             .collect::<Vec<_>>()
@@ -286,7 +286,10 @@ fn a_stalled_listing_does_not_freeze_known_jobs() {
         .iter()
         .zip(before)
         .all(|(&after, before)| after > before));
-    assert!(after
-        .iter()
-        .all(|&at| crate::runner::now().saturating_sub(at) < 2_000));
+    assert!(
+        after
+            .iter()
+            .all(|&at| crate::clock::now_unix().saturating_duration_since(at)
+                < Duration::from_secs(2))
+    );
 }

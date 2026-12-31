@@ -4,7 +4,8 @@ use crate::forgejo_job::CiJobRequest;
 use crate::forgejo_registration::{Format, Registration};
 use anyhow::{Context, Result};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 /// Prepare a config without source metadata for existing tests.
 #[cfg(test)]
@@ -15,7 +16,7 @@ pub(crate) fn prepare(
     labels: (&str, &str, &str),
 ) -> Result<Prepared> {
     let mut request = request.clone();
-    let registration = resolve_registration(&mut request)?;
+    let registration = resolve_registration(&mut request, Path::new(""))?;
     prepare_with_source(
         &request,
         &registration,
@@ -28,29 +29,28 @@ pub(crate) fn prepare(
 }
 
 /// Read the registration before making any Docker resources. Only this local request gets the path.
-pub(crate) fn resolve_registration(request: &mut CiJobRequest) -> Result<Registration> {
+pub(crate) fn resolve_registration(
+    request: &mut CiJobRequest,
+    tree: &Path,
+) -> Result<Registration> {
+    if let Some((path, text)) = request.read_registration_snapshot(tree)? {
+        let registration =
+            Registration::parse_for_start(&text, "the Forgejo registration snapshot")?;
+        request.registration_file = path;
+        return Ok(registration);
+    }
     if let Some(secret) = &request.registration_bytes {
         let text = std::str::from_utf8(&secret.0)
             .map_err(|_error| anyhow::anyhow!("inline Forgejo registration is not valid UTF-8"))?;
-        let registration = Registration::parse(text)
-            .map_err(|_error| anyhow::anyhow!("cannot parse inline Forgejo registration"))?;
+        let registration = Registration::parse_for_start(text, "inline Forgejo registration")?;
         if registration.format != Format::Connections {
-            if let Some(dir) = request.config_file.parent() {
-                std::fs::create_dir_all(dir)
-                    .context("cannot create the Forgejo config directory")?;
-            }
-            let path = request.config_file.with_extension("runner");
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&path)
+            // The start guard must only unlink a file owned by this launch.
+            let file = private_file_for_launch(&request.config_file, &secret.0)?;
+            request.registration_file = file
+                .into_temp_path()
+                .keep()
+                .map_err(|error| error.error)
                 .context("cannot write inline Forgejo registration")?;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                .and_then(|()| file.write_all(&secret.0))
-                .context("cannot write inline Forgejo registration")?;
-            request.registration_file = path;
         }
         return Ok(registration);
     }
@@ -59,7 +59,23 @@ pub(crate) fn resolve_registration(request: &mut CiJobRequest) -> Result<Registr
         request.registration_file = path;
         return Ok(registration);
     }
-    Registration::read(&request.registration_file)
+    let text = Registration::read_text(&request.registration_file)?;
+    Registration::parse_for_start(&text, "the Forgejo registration file")
+}
+
+/// Stage private bytes in a fresh inode so a failed write leaves no partial credential.
+fn private_file_for_launch(config: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    let dir = config
+        .parent()
+        .context("missing Forgejo config directory")?;
+    std::fs::create_dir_all(dir).context("cannot create the Forgejo config directory")?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(dir).context("cannot create a private Forgejo file")?;
+    file.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(bytes)
+        .context("cannot write a private Forgejo file")?;
+    Ok(file)
 }
 
 /// Write the job's runner config for the CPU ids admission pinned it
@@ -106,19 +122,9 @@ pub(crate) fn prepare_with_source(
     } else {
         text
     };
-    if let Some(dir) = request.config_file.parent() {
-        std::fs::create_dir_all(dir).context("cannot create the Forgejo config directory")?;
-    }
-    // `mode` applies to a new file only; a config left by an earlier start keeps its own.
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&request.config_file)
-        .context("cannot write the Forgejo one-job config")?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .and_then(|()| file.write_all(text.as_bytes()))
+    private_file_for_launch(&request.config_file, text.as_bytes())?
+        .persist(&request.config_file)
+        .map_err(|error| error.error)
         .context("cannot write the Forgejo one-job config")?;
     Ok(Prepared {
         files: request.files(in_config),

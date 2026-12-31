@@ -50,6 +50,7 @@ fn the_prune_never_runs_while_the_same_image_is_being_admitted() {
     drop(admission);
 }
 
+// r[verify jobs.cancel-during-build]
 #[test]
 fn docker_runner_cancel_does_not_wait_for_an_unrelated_start_guard() {
     use std::{
@@ -157,13 +158,17 @@ fn docker_runner_reply_holds_only_facts_after_the_acknowledgement() {
 
 #[test]
 fn runner_load_freeze_reports_elapsed_duration_not_its_wall_clock() {
+    use wrq_core::UnixMillis;
+
     let mut clock = wrq_runner::FreezeTime::default();
-    crate::runner_service::report_frozen_duration(&mut clock, 480_000);
+    crate::runner_service::report_frozen_duration(&mut clock, UnixMillis::from_millis(480_000));
     assert_eq!(clock.observed_elapsed_ms, None);
     clock.since_ms = Some(480_000);
     clock.total_ms = 10_000;
-    crate::runner_service::report_frozen_duration(&mut clock, 590_000);
+    crate::runner_service::report_frozen_duration(&mut clock, UnixMillis::from_millis(590_000));
     assert_eq!(clock.observed_elapsed_ms, Some(120_000));
+    crate::runner_service::report_frozen_duration(&mut clock, UnixMillis::from_millis(470_000));
+    assert_eq!(clock.observed_elapsed_ms, Some(10_000));
 }
 
 #[test]
@@ -216,6 +221,7 @@ fn docker_runner_freeze_unfreeze_and_pause_are_runner_verbs_that_name_a_missing_
     }
 }
 
+// r[verify storage.checkpoint-retirement]
 #[test]
 fn docker_runner_pruning_drops_the_checkpoint_of_an_ended_attempt_the_coordinator_released() {
     let _docker = wrq_runner::MockEngine::install();

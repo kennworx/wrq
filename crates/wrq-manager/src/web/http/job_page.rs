@@ -13,7 +13,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    time::Duration,
 };
+use wrq_core::UnixMillis;
 
 /// `GET /api/v1/jobs` defaults to a bounded page; its array continuation is in `X-Wrq-Next-Before`.
 pub(crate) fn page_jobs(
@@ -63,28 +65,19 @@ pub(crate) fn page_jobs_in_snapshot(
         limit
     };
     #[cfg(not(test))]
-    let now = crate::service::now();
+    let now = crate::service::now_unix();
     #[cfg(test)]
     let now = context
         .page_now
         .lock()
         .unwrap()
-        .unwrap_or_else(crate::service::now);
+        .map_or_else(crate::service::now_unix, UnixMillis::from_millis);
     let mut records = Vec::new();
     let mut bytes = 2;
     let mut next = None;
-    let pending_state = std::cell::OnceCell::new();
     for (index, job) in jobs.iter().enumerate().take(limit) {
         let projected;
-        let compact = if job.pending {
-            let state = pending_state.get_or_init(|| snapshot.page_state());
-            projected = crate::jobs::compact_list(
-                state,
-                job.job.as_deref().context("missing pending job")?,
-                &snapshot.host,
-            )?;
-            &projected
-        } else if job.job.is_some() {
+        let compact = if job.job.is_some() {
             snapshot
                 .jobs
                 .get(&job.id)
@@ -93,7 +86,7 @@ pub(crate) fn page_jobs_in_snapshot(
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!(error.clone()))?
         } else {
-            projected = read_snapshot.read_page_job(snapshot, &job.id, now)?;
+            projected = read_snapshot.read_page_job(snapshot, &job.id, now.as_millis())?;
             &projected
         };
         let mut record = snapshot_record(context, snapshot, compact, now, false)?;
@@ -190,7 +183,13 @@ pub(super) fn snapshot_jobs(
                 .as_ref()
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!(error.clone()))?;
-            snapshot_record(context, snapshot, compact, now, false)
+            snapshot_record(
+                context,
+                snapshot,
+                compact,
+                UnixMillis::from_millis(now),
+                false,
+            )
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(crate::http_views::filter_records(records, query))
@@ -265,7 +264,7 @@ pub(super) fn snapshot_record(
     context: &ContextData,
     snapshot: &crate::jobs::ListSnapshot,
     compact: &crate::http_views::CommonListRecord,
-    now: u64,
+    now: UnixMillis,
     detail: bool,
 ) -> Result<serde_json::Value> {
     let mut value = serde_json::to_value(compact)?;
@@ -300,11 +299,11 @@ pub(super) fn snapshot_record(
                 job,
                 snapshot.client_jobs.iter().map(AsRef::as_ref),
                 &ledger.config().admit_by_history,
-                now,
+                now.as_millis(),
             );
         }
         if let Some(detail) = &compact.detail {
-            add_resource_figures(context, &mut value, &detail.figures, now);
+            add_resource_figures(context, &mut value, &detail.figures, now.as_millis());
         }
         if let Some(fields) = compact
             .detail
@@ -319,8 +318,8 @@ pub(super) fn snapshot_record(
         value["last_output_s_ago"] = serde_json::json!(compact
             .detail
             .as_ref()
-            .and_then(|detail| detail.last_output_ms)
-            .map(|time| now.saturating_sub(time) / 1000));
+            .and_then(|detail| detail.last_output_at)
+            .map(|time| now.saturating_duration_since(time).as_secs()));
     }
     crate::live_readings::snapshot_page(
         context.live_runner.get().map(Arc::as_ref),
@@ -332,20 +331,30 @@ pub(super) fn snapshot_record(
     let (elapsed, position, host) = crate::jobs::list_dynamic(snapshot, compact, now);
     let (memory, cpus, workers, cap, mut pause, note) =
         crate::jobs::list_config_figures(snapshot, compact);
-    if let (Some((prior, last)), Some(tla)) = (compact.cap_running, pause.get_mut("tla")) {
-        let elapsed_ms = compact
+    let running_s = compact.cap_running.map(|(prior, last)| {
+        let elapsed = compact
             .attempt_times
-            .map_or(0, |(start, end)| end.unwrap_or(now).saturating_sub(start));
-        tla["running_s"] = serde_json::json!(prior.saturating_add(elapsed_ms).max(last) / 1000);
+            .map_or(Duration::ZERO, |(start, end)| {
+                end.unwrap_or(now).saturating_duration_since(start)
+            });
+        prior
+            .saturating_add(elapsed)
+            .min(Duration::from_millis(u64::MAX))
+            .max(last)
+            .as_secs()
+    });
+    if let (Some(running_s), Some(tla)) = (running_s, pause.get_mut("tla")) {
+        tla["running_s"] = serde_json::json!(running_s);
     }
     value["elapsed_s"] = serde_json::json!(elapsed);
     value["position"] = serde_json::json!(position);
     value["host"] = serde_json::json!(host);
-    value["queued_s_ago"] =
-        serde_json::json!(now.saturating_sub(value["submitted_ms"].as_u64().unwrap_or(0)) / 1000);
+    value["queued_s_ago"] = serde_json::json!(now
+        .saturating_duration_since(compact.submitted_at)
+        .as_secs());
     value["stopping_s"] = serde_json::json!(compact
-        .stopping_ms
-        .map(|since| now.saturating_sub(since) / 1000));
+        .stopping_at
+        .map(|since| now.saturating_duration_since(since).as_secs()));
     value["mem_gib"] = serde_json::json!(memory);
     value["cpus"] = serde_json::json!(cpus);
     if detail && value["admitted_cpus"].is_null() {
@@ -367,12 +376,8 @@ pub(super) fn snapshot_record(
     value["memory_note"] = serde_json::json!(note);
     if detail {
         if let Some(tla) = value.get_mut("tla") {
-            if let Some((prior, last)) = compact.cap_running {
-                let elapsed_ms = compact
-                    .attempt_times
-                    .map_or(0, |(start, end)| end.unwrap_or(now).saturating_sub(start));
-                tla["running_s"] =
-                    serde_json::json!(prior.saturating_add(elapsed_ms).max(last) / 1000);
+            if let Some(running_s) = running_s {
+                tla["running_s"] = serde_json::json!(running_s);
             }
             tla["cap_s"] = serde_json::json!(compact
                 .detail

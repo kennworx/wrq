@@ -2,6 +2,7 @@
 //! Releases or retains reservations according to confirmed job state.
 
 use super::{move_ci_entry, pool_size, Admission, CpuId, Frozen, JobId, Ledger, Side, Waiting};
+use crate::UnixMillis;
 
 impl Ledger {
     /// Admit every job that may start now, in the order they were admitted.
@@ -127,7 +128,7 @@ impl Ledger {
         self.cpu_profiles.remove(old);
         self.load_demand.remove(old);
         self.load_profiles.remove(old);
-        self.update_load_brake(self.load_at_ms);
+        self.update_load_brake_at(self.load_at);
         true
     }
 
@@ -139,7 +140,7 @@ impl Ledger {
         let removed = self.running.len() + self.frozen.len() < before;
         if removed {
             self.forget_finished(id);
-            self.update_load_brake(self.load_at_ms);
+            self.update_load_brake_at(self.load_at);
         }
         removed
     }
@@ -223,7 +224,7 @@ impl Ledger {
             pause_confirmed,
             overload: None,
             load_pct: None,
-            load_hold_since_ms: None,
+            load_hold_since: None,
             load_thaw_requested: false,
             load_runner: None,
             withdrawing: false,
@@ -274,7 +275,7 @@ impl Ledger {
         self.freeze_overload(id);
         if let Some(frozen) = self.frozen.last_mut().filter(|f| &f.admission.id == id) {
             frozen.load_pct = Some(avg10);
-            frozen.load_hold_since_ms = Some(now);
+            frozen.load_hold_since = Some(UnixMillis::from_millis(now));
             frozen.load_runner = runner;
             self.mark_load_transition();
         }

@@ -1,3 +1,4 @@
+// r[verify storage.sample-rows]
 #[test]
 fn attributes_and_optional_counters_round_trip() {
     let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
@@ -23,16 +24,23 @@ fn attributes_and_optional_counters_round_trip() {
     ];
     value.memory_peak = Some(7 << 30);
     value.final_sample = true;
-    store.write(&value).unwrap();
+    let mut same_time = value.clone();
+    same_time.host_cpu_pressure.clear();
+    store
+        .write_batch(&[value.clone(), same_time.clone()])
+        .unwrap();
     assert_eq!(
         store.read(&value.container, 0, 200).unwrap(),
-        vec![value.clone()]
+        vec![value, same_time]
     );
-    store
+    store.retain(60_000, 0, 120_000).unwrap();
+    let remaining_segments: i64 = store
         .0
-        .execute("UPDATE samples SET host_cpu_pressure = 'invalid json'", [])
+        .query_row("SELECT count(*) FROM sample_host_pressure", [], |row| {
+            row.get(0)
+        })
         .unwrap();
-    store.read(&value.container, 0, 200).unwrap_err();
+    assert_eq!(remaining_segments, 0);
 }
 
 fn finish_test(
@@ -55,7 +63,7 @@ fn job() -> crate::Job {
     let submission = crate::manager_tests::tla_submission();
     coordinator.submit(&submission, 1).unwrap();
     let mut job = coordinator.state.jobs[&submission.id].clone();
-    job.host = Some("pve".into());
+    job.host = Some("host1".into());
     job
 }
 
@@ -104,7 +112,7 @@ fn a_wire_sample_is_stored_with_its_jobs_attributes() {
             1.5,
             Some(job.name.as_str()),
             Some(job.source.project.as_str()),
-            Some("pve"),
+            Some("host1"),
             Some("db"),
             Some(2 << 20),
             Some(40),
@@ -155,21 +163,109 @@ fn a_store_that_cannot_open_is_none() {
 }
 
 #[test]
-fn opens_existing_store() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("samples.sqlite");
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TABLE samples (container_id TEXT NOT NULL, job_id TEXT NOT NULL, ts_ms INTEGER NOT NULL, cpu_usage REAL NOT NULL, memory_usage INTEGER NOT NULL, final_cpu_usec INTEGER); INSERT INTO samples VALUES ('one', 'job', 100, 1.25, 42, NULL);").unwrap();
-    drop(db);
+fn concurrent_metric_initialization_preserves_the_first_writers_samples() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join(super::FILE);
+    let mut delayed = rusqlite::Connection::open(&path).unwrap();
+    SqliteSampleStore::check_existing_schema(&path).unwrap();
+
+    let first = SqliteSampleStore::open(&path).unwrap();
+    let value = sample("one", None);
+    first.write(&value).unwrap();
+    super::sqlite::initialize(&mut delayed).unwrap();
+    let reopened = SqliteSampleStore::open(&path).unwrap();
+    assert_eq!(reopened.read(&value.container, 0, 1000).unwrap(), [value]);
+}
+
+#[test]
+fn opening_a_read_only_metric_store_cannot_switch_journal_mode() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join(super::FILE);
     let store = SqliteSampleStore::open(&path).unwrap();
-    let mut new = sample("one", None);
-    new.ts_ms = 101;
-    new.service = Some("db".into());
-    store.write(&new).unwrap();
+    let value = sample("one", None);
+    store.write(&value).unwrap();
+    store.0.execute_batch("PRAGMA journal_mode=DELETE").unwrap();
+    drop(store);
+
+    let uri = format!("file:{}?mode=ro", path.display());
+    let error = SqliteSampleStore::open(std::path::Path::new(&uri)).err().unwrap();
     assert_eq!(
-        store.read(&new.container, 0, 200).unwrap(),
-        vec![sample("one", None), new]
+        error.downcast_ref::<rusqlite::Error>().unwrap().sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ReadOnly)
     );
+    let reopened = SqliteSampleStore::open(&path).unwrap();
+    assert_eq!(reopened.read(&value.container, 0, 1000).unwrap(), [value]);
+}
+
+#[test]
+fn opening_a_read_only_empty_metric_store_cannot_leave_a_partial_schema() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join(super::FILE);
+    std::fs::File::create(&path).unwrap();
+    let uri = format!("file:{}?mode=ro", path.display());
+    let error = SqliteSampleStore::open(std::path::Path::new(&uri))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error
+            .downcast_ref::<rusqlite::Error>()
+            .unwrap()
+            .sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ReadOnly)
+    );
+    assert_eq!(path.metadata().unwrap().len(), 0);
+
+    let store = SqliteSampleStore::open(&path).unwrap();
+    let value = sample("one", None);
+    store.write(&value).unwrap();
+    assert_eq!(store.read(&value.container, 0, 1000).unwrap(), [value]);
+}
+
+// r[verify storage.startup-preflight]
+#[test]
+fn rejects_legacy_sample_store_without_mutation() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("samples.sqlite");
+    let wal = dir.path().join("samples.sqlite-wal");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE attempt_profiles (job_id TEXT, attempt INTEGER, buckets TEXT);
+         INSERT INTO attempt_profiles VALUES ('job', 1, '[null,2]');",
+    )
+    .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    let before_wal = std::fs::read(&wal).unwrap();
+    let error = SqliteSampleStore::open(&path).err().unwrap();
+    assert!(error
+        .to_string()
+        .contains("use a fresh samples.sqlite database"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert_eq!(std::fs::read(wal).unwrap(), before_wal);
+}
+
+// r[verify storage.startup-preflight]
+#[test]
+fn rejects_an_incomplete_metric_store_with_the_current_version() {
+    for damage in ["DROP TABLE samples", "ALTER TABLE samples DROP COLUMN interval_ms"] {
+        let dir = tempfile::tempdir_in("../../tmp").unwrap();
+        let path = dir.path().join("samples.sqlite");
+        let store = SqliteSampleStore::open(&path).unwrap();
+        store.0.execute_batch(damage).unwrap();
+        drop(store);
+        let before = std::fs::read(&path).unwrap();
+        let error = SqliteSampleStore::check_existing_schema(&path).unwrap_err();
+        assert!(error.to_string().contains("invalid metric store schema"), "{error}");
+        let open_error = SqliteSampleStore::open(&path).err().unwrap();
+        assert_eq!(open_error.to_string(), error.to_string());
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
 }
 
 #[test]
@@ -197,13 +293,13 @@ fn reopen_preserves_identity() {
 fn window_totals_aggregate_one_job_and_empty_ranges() {
     let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
     let mut value = sample("one", None);
-    value.host = Some("pve".into());
+    value.host = Some("host1".into());
     value.cpu_usage = 2.0;
     value.memory_usage = 1 << 30;
     store.write(&value).unwrap();
     let totals = store.window_totals(100, 100).unwrap();
     assert_eq!(totals.len(), 1);
-    assert_eq!(totals[0].host.as_deref(), Some("pve"));
+    assert_eq!(totals[0].host.as_deref(), Some("host1"));
     assert!((totals[0].cpu_hours - 10.0 / 3600.0).abs() < 1e-9);
     assert!((totals[0].memory_gib_hours - 5.0 / 3600.0).abs() < 1e-9);
     assert_eq!(store.window_totals(101, 200).unwrap(), []);
@@ -220,7 +316,7 @@ fn window_totals_include_samples_from_more_than_500_jobs() {
         .map(|n| {
             let mut value = sample(&format!("container-{n}"), None);
             value.container.job_id = format!("job-{n}");
-            value.host = Some("pve".into());
+            value.host = Some("host1".into());
             value.cpu_usage = 1.0;
             value.memory_usage = 1 << 30;
             value
@@ -388,22 +484,30 @@ fn settlement_keeps_key_outcome_and_ignores_unfinished_attempts() {
         attempt.outcome = Some(outcome);
         finish_test(Some(&store), &job, &attempt).unwrap();
         let db = store.lock().unwrap();
-        let (key, stored): (String, String) =
+        let stored: String =
             db.0.query_row(
-                "SELECT grouping_key, outcome FROM run_figures WHERE job_id=?1 AND attempt=?2",
+                "SELECT outcome FROM run_figures WHERE job_id=?1 AND attempt=?2",
                 rusqlite::params![job.id, i64::try_from(number).unwrap()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .unwrap();
         assert_eq!(stored, expected);
-        assert_eq!(
-            serde_json::from_str::<crate::run_figures::FiguresKey>(&key).unwrap(),
-            crate::run_figures::FiguresKey::Container {
-                project: job.source.project.clone(),
-                job: job.name.clone()
-            }
-        );
     }
+    let container_key = crate::run_figures::FiguresKey::Container {
+        project: job.source.project.clone(),
+        job: job.name.clone(),
+    };
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .last_attempts(&container_key, 10)
+            .unwrap()
+            .iter()
+            .map(|attempt| attempt.attempt)
+            .collect::<Vec<_>>(),
+        [2, 1, 0]
+    );
     let config = wrq_core::HostConfig::parse("[cpus]\ngeneral=[0]\ntla=[1]\n[memory]\ntotal='8GiB'\nreserve='1GiB'\n[forges.forgejo]\nkind = 'forgejo'\napi_url='http://forgejo/api/v1'\nrepositories=['o/r']\ntoken_file='/t'\n").unwrap().only_forgejo().unwrap().clone();
     job.ci = Some(
         crate::forgejo_job::ci_job_request(
@@ -419,7 +523,7 @@ fn settlement_keeps_key_outcome_and_ignores_unfinished_attempts() {
     let db = store.lock().unwrap();
     let key: Option<String> =
         db.0.query_row(
-            "SELECT grouping_key FROM run_figures WHERE job_id=?1 AND attempt=4",
+            "SELECT key_kind FROM run_figures WHERE job_id=?1 AND attempt=4",
             [&job.id],
             |row| row.get(0),
         )
@@ -429,17 +533,10 @@ fn settlement_keeps_key_outcome_and_ignores_unfinished_attempts() {
     job.forgejo = Some(crate::http_tests::forgejo_source());
     job.ci.as_mut().unwrap().workflow_id = Some("checks.yml".into());
     job.attempt_number = 5;
+    attempt.outcome = Some(wrq_runner::Outcome::Passed);
     finish_test(Some(&store), &job, &attempt).unwrap();
     let db = store.lock().unwrap();
-    let key: String =
-        db.0.query_row(
-            "SELECT grouping_key FROM run_figures WHERE job_id=?1 AND attempt=5",
-            [&job.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        serde_json::from_str::<crate::run_figures::FiguresKey>(&key).unwrap(),
-        job.figures_key().unwrap()
-    );
+    let recent = db.last_attempts(&job.figures_key().unwrap(), 10).unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!((&recent[0].job, recent[0].attempt), (&job.id, 5));
 }

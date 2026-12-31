@@ -23,6 +23,7 @@ fn generated_replay_maps_cursor_and_chunk() {
     thread.join().unwrap();
 }
 
+// r[verify client.transport]
 #[test]
 fn generated_replay_refusal_is_not_a_connection_fault() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();

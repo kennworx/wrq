@@ -187,7 +187,7 @@ impl Seen {
         Some(Reading {
             written,
             cpu_millis,
-            cpu_sampled_at_ms: delta.map(|_| crate::runner::now()),
+            cpu_sampled_at: delta.map(|_| crate::clock::now_unix()),
             cpu_usage_usec: usec,
             cpu_throttled_usec: cpu_field("throttled_usec "),
             cpu_pressure_usec: fs::read_to_string(self.group.join("cpu.pressure"))

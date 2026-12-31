@@ -15,6 +15,7 @@ fn container_waits_for_general_cpus_even_when_tla_is_idle() {
     assert!(model.borrowed.is_empty());
 }
 
+// r[verify sched.exclusive-loan]
 #[test]
 fn container_lends_idle_tla_cpus_up_to_the_host_cap() {
     let mut state = Ledger::new(host_with(
@@ -130,6 +131,7 @@ fn a_model_waiting_for_busy_tla_cpus_blocks_container_lending() {
     assert!(state.admit_next().is_none());
 }
 
+// r[verify sched.exclusive-loan]
 #[test]
 fn full_tests_pool_lends_exclusive_tla_cpus() {
     let extra = "[container]\nmay_borrow_tla = true\nborrow_tla_max_cpus = 2\n";
@@ -251,7 +253,13 @@ fn start(ledger: &mut Ledger, request: JobRequest) -> Admission {
         [&name],
         "only {name} should start"
     );
-    ledger.confirm_pool_start(&name, ledger.cpu_loads.as_ref().map_or(0, |(at, _)| *at));
+    ledger.confirm_pool_start(
+        &name,
+        ledger
+            .cpu_loads
+            .as_ref()
+            .map_or(0, |(at, _)| at.as_millis()),
+    );
     admitted.into_iter().next().unwrap()
 }
 

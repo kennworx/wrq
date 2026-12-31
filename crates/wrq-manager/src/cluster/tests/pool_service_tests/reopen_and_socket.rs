@@ -36,7 +36,7 @@ fn unchanged_pool_reopen_does_not_save() {
     let mut coordinator = open();
     assert_eq!(
         coordinator.store.line(None),
-        "saves=0 bytes=na state_json_bytes=0 by=none"
+        "saves=0 bytes=na state_row_bytes=0 by=none"
     );
 }
 
@@ -83,7 +83,7 @@ fn empty_pool_tick_does_not_save() {
     .unwrap();
     assert_eq!(
         coordinator.store.line(None),
-        "saves=0 bytes=na state_json_bytes=0 by=none"
+        "saves=0 bytes=na state_row_bytes=0 by=none"
     );
 }
 
@@ -145,6 +145,7 @@ fn pool_socket_answers_a_queued_request() {
     assert!(response.error.is_none(), "{line}");
 }
 
+// r[verify jobs.reboot-checkpoint]
 #[test]
 fn pool_observes_restart_outcome_with_waiting_and_paused_jobs() {
     use crate::Store;

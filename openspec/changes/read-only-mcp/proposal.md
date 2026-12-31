@@ -2,7 +2,7 @@
 
 Manager and planning agents look at the queue and the hosts by scraping `docker exec` output and
 `tmp/ci-*.log`. The owner decided on 2026-11-16 that wrq gets a read-only MCP server for them
-([#182](https://git.pve.local/sergey/wrq/issues/182)). Agents that run jobs keep the CLI, which
+([#182](https://github.com/martynovs/wrq/issues/182)). Agents that run jobs keep the CLI, which
 streams, keeps the exit-code contract and prints the once-a-minute `wrq:` line.
 
 ## What Changes

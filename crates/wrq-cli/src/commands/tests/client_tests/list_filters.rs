@@ -2,9 +2,9 @@
 fn ls_summary_keeps_display_and_json_fields() {
     let mut running = serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
     running["attempt"] = serde_json::json!({
-        "host": "host", "started_ms": 1, "ended_ms": null, "memory_limit": 100,
+        "host": "host", "started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(), "ended_at":null, "memory_limit": 100,
         "usage": {"cpu_millis": 0, "peak_cpu_millis": 0, "memory": 1, "peak_memory": 1, "container_count": 1},
-        "last_output_ms": 42, "steps": [], "diagnostics": []
+        "last_output_at":"1970-01-01T00:00:00.042Z", "steps": [], "diagnostics": []
     });
     let running: wrq_manager::Job = serde_json::from_value(running).unwrap();
     for job in [running, paused_as("cap")] {
@@ -15,7 +15,7 @@ fn ls_summary_keeps_display_and_json_fields() {
         assert_eq!(json["source"]["worktree"], job.source.worktree);
         assert_eq!(json["phase"], format!("{:?}", job.phase));
         if json["phase"] == "Running" {
-            assert_eq!(json["attempt"]["last_output_ms"], 42);
+            assert_eq!(json["attempt"]["last_output_at"], "1970-01-01T00:00:00.042Z");
             assert!(json["attempt"].get("level_series").is_none());
         }
         assert!(json.get("prior_level_series").is_none());

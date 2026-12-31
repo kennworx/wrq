@@ -8,13 +8,12 @@
 //! ).
 
 use crate::{
+    clock::now_unix,
     docker::{self, Container, Docker},
-    runner::{detailed_mark, now, Result},
+    runner::{detailed_mark, Result},
 };
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc, OnceLock,
-};
+use std::sync::{Arc, OnceLock};
+use wrq_core::UnixMillis;
 
 /// The reads of one round of polls, taken when first asked for.
 #[derive(Clone)]
@@ -23,8 +22,8 @@ pub struct Round {
     host: String,
     job: Option<String>,
     containers: Arc<OnceLock<Vec<Container>>>,
-    started_ms: u64,
-    completed_ms: Arc<AtomicU64>,
+    started: UnixMillis,
+    completed: Arc<OnceLock<UnixMillis>>,
 }
 
 impl Round {
@@ -34,8 +33,8 @@ impl Round {
             host: host.into(),
             job: None,
             containers: Arc::new(OnceLock::new()),
-            started_ms: now(),
-            completed_ms: Arc::new(AtomicU64::new(0)),
+            started: now_unix(),
+            completed: Arc::new(OnceLock::new()),
         }
     }
 
@@ -46,8 +45,8 @@ impl Round {
         }
     }
 
-    pub(crate) fn times(&self) -> (u64, u64) {
-        (self.started_ms, self.completed_ms.load(Ordering::Relaxed))
+    pub(crate) fn times(&self) -> (UnixMillis, Option<UnixMillis>) {
+        (self.started, self.completed.get().copied())
     }
 
     /// The containers of this runner and host that belong to job `id`, as of the round's read; none
@@ -82,7 +81,7 @@ impl Round {
                 inspected
             };
             let containers = read().unwrap_or_default();
-            self.completed_ms.store(now(), Ordering::Relaxed);
+            self.completed.get_or_init(now_unix);
             containers
         })
     }

@@ -1,6 +1,8 @@
 //! Bounded recent container durations, retained with the coordinator state.
+//! Record elapsed time in whole seconds to match the history used for expected starts.
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
+use wrq_core::UnixMillis;
 
 const MAX_NAMES: usize = 256;
 const MAX_SAMPLES: usize = 20;
@@ -29,7 +31,9 @@ impl DurationHistory {
                 .as_ref()
                 .and_then(|attempt| attempt.ended_ms.map(|ended| (attempt.started_ms, ended)))
             {
-                self.record(&job.name, ended.saturating_sub(started) / 1000);
+                let elapsed = UnixMillis::from_millis(ended)
+                    .saturating_duration_since(UnixMillis::from_millis(started));
+                self.record(&job.name, elapsed.as_secs());
             }
         }
     }
@@ -61,3 +65,7 @@ impl DurationHistory {
         self.names.get(name).map_or(&[], |entry| &entry.durations)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/duration_history_tests.rs"]
+mod tests;

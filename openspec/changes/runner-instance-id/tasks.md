@@ -7,5 +7,5 @@
   `a_runner_keeps_its_instance_id_across_a_restart`, `legacy_objects_without_a_runner_label_are_not_swept`,
   `the_sweep_still_removes_this_runners_own_orphans`, and the Docker-backed
   `docker_runners_sharing_a_host_name_keep_each_others_resources`.
-- [x] Say it in `GLOSSARY.md`, `just/README.md` and `docs/pve-operator.md`.
+- [x] Say it in `GLOSSARY.md`, `just/README.md` and the operator guide.
 - [x] Validate the OpenSpec change and run project checks.

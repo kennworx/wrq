@@ -1,6 +1,6 @@
 use crate::{pick_cpus, CpuFacts, CpuKind, CpuSet, CpuTopology, KindPolicy};
 
-fn pve() -> CpuTopology {
+fn hybrid_topology() -> CpuTopology {
     let ids: Vec<_> = (0..32)
         .map(|id| {
             if id < 16 {
@@ -36,7 +36,7 @@ fn pve() -> CpuTopology {
 
 #[test]
 fn whole_performance_cores_and_odd_rounding() {
-    let topology = pve();
+    let topology = hybrid_topology();
     let free: CpuSet = (0..32).collect();
     let picked = pick_cpus(
         &topology,
@@ -67,7 +67,7 @@ fn whole_performance_cores_and_odd_rounding() {
 
 #[test]
 fn partial_siblings_cannot_be_split_or_mixed_when_forbidden() {
-    let topology = pve();
+    let topology = hybrid_topology();
     let free: CpuSet = (0..16).step_by(2).chain(16..32).collect();
     let error = pick_cpus(
         &topology,
@@ -86,7 +86,7 @@ fn partial_siblings_cannot_be_split_or_mixed_when_forbidden() {
 
 #[test]
 fn policy_preference_and_mix() {
-    let topology = pve();
+    let topology = hybrid_topology();
     let free: CpuSet = (0..6).chain(16..20).collect();
     let require = pick_cpus(
         &topology,
@@ -207,7 +207,7 @@ fn efficiency_cpus_do_not_need_siblings() {
 
 #[test]
 fn efficiency_and_legacy_any() {
-    let topology = pve();
+    let topology = hybrid_topology();
     let free: CpuSet = (0..32).collect();
     assert_eq!(
         pick_cpus(

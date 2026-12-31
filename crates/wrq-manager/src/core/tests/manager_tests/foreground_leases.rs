@@ -15,13 +15,29 @@ fn removing_a_settled_lease_tolerates_missing_and_unleased_jobs() {
 fn in_memory_lease_deadlines_are_keyed_and_removable() {
     let mut deadlines = crate::manager::LeaseDeadlines::default();
     assert_eq!(deadlines.deadline("one", "secret"), None);
-    deadlines.renew("one", "secret", 10, 20);
-    deadlines.renew("one", "other", 15, 20);
-    assert_eq!(deadlines.deadline("one", "secret"), Some(30));
-    assert_eq!(deadlines.deadline("one", "other"), Some(35));
+    let first = wrq_core::UnixMillis::from_millis(30);
+    let other = wrq_core::UnixMillis::from_millis(35);
+    deadlines.renew_until("one", "secret", first);
+    deadlines.renew_until("one", "other", other);
+    assert_eq!(deadlines.deadline("one", "secret"), Some(first));
+    assert_eq!(deadlines.deadline("one", "other"), Some(other));
     deadlines.remove("one", "secret");
     assert_eq!(deadlines.deadline("one", "secret"), None);
-    assert_eq!(deadlines.deadline("one", "other"), Some(35));
+    assert_eq!(deadlines.deadline("one", "other"), Some(other));
+}
+
+#[test]
+fn foreground_renewal_saturates_at_the_last_millisecond() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
+    let mut wait = Request::new("wait");
+    wait.id = Some("job-1".into());
+    wait.lease = Some("secret".into());
+    coordinator.state.jobs.get_mut("job-1").unwrap().lease = wait.lease.clone();
+    let reply = coordinator.handle(&wait, u64::MAX - 1).unwrap();
+    assert_eq!(reply.jobs[0].lease_until, u64::MAX);
+    assert!(coordinator.expired(u64::MAX - 1).is_empty());
+    assert_eq!(coordinator.expired(u64::MAX), ["job-1"]);
 }
 
 #[test]
@@ -72,7 +88,7 @@ fn renewals_do_not_save_and_restart_refreshes_lease() {
         120_000,
     )
     .unwrap();
-    let deadline = reopened.lease_deadlines.deadline(&id, "secret").unwrap();
+    let deadline = reopened.lease_deadlines.deadline(&id, "secret").unwrap().as_millis();
     assert_eq!(
         reopened
             .snapshot_with_leases()
@@ -119,6 +135,7 @@ fn renewals_do_not_save_and_restart_refreshes_lease() {
     assert!(reopened.store.line(None).starts_with("saves=0 "));
 }
 
+// r[verify api.lease-window]
 #[test]
 fn submit_bounds_client_lease_windows_and_requires_a_lease() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -145,6 +162,7 @@ fn submit_bounds_client_lease_windows_and_requires_a_lease() {
     assert_eq!(reply.jobs[0].lease_until, 3_600_001);
 }
 
+// r[verify api.lease-window]
 #[test]
 fn longer_foreground_window_survives_restart_and_is_renewed() {
     const SERVER: u64 = 120_000;

@@ -612,7 +612,8 @@ export function runConfig(
     outcome = `fails as headed (\`${propertyName}\`)`;
   }
   if (linksTrace) {
-    outcome += ` ([raw trace](${traceUrl}))`;
+    // Keep the configured manager address out of the committed evidence.
+    outcome += ` ([raw trace](https://wrq.example.test/api/v1/jobs/${jobId}/log/raw))`;
   }
   const [distinct, generated, depth] = figures(output, distinct0, generated0, depth0);
   const elapsed = seconds !== "—" ? `${seconds} s` : seconds;

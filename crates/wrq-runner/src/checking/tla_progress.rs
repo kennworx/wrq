@@ -46,8 +46,10 @@ fn count(n: u64) -> String {
 }
 
 /// A span in the coarsest unit that still reads well: `45s`, `9m`, `1h05m`.
-pub(crate) fn span(ms: u64) -> String {
-    let seconds = ms.div_ceil(1000);
+pub(crate) fn span(duration: std::time::Duration) -> String {
+    let seconds = duration
+        .as_secs()
+        .saturating_add(u64::from(duration.subsec_nanos() != 0));
     if seconds < 60 {
         return format!("{seconds}s");
     }
@@ -84,7 +86,7 @@ impl TlaProgress {
         match self.estimate {
             Estimate::Eta { eta_ms, confidence } => format!(
                 "{states}, eta {}{}",
-                span(eta_ms),
+                span(std::time::Duration::from_millis(eta_ms)),
                 if confidence == Confidence::Coarse {
                     " (coarse)"
                 } else {

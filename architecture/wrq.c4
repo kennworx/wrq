@@ -18,7 +18,7 @@ specification {
 
 model {
   developer = actor 'Developer / Agent' {
-    description 'Submits TLA+, Quint, and container jobs via wrq CLI or inspects queue state via wrq mcp and the Web UI.'
+    description 'Submits TLA+, Quint, and container jobs via the wrq CLI or inspects and controls jobs via MCP and the Web UI.'
   }
 
   operator = actor 'Operator' {
@@ -45,23 +45,76 @@ model {
     description 'One queue for every TLA+, Quint, and container/CI job across a host or pool of hosts.'
 
     cli = container 'wrq-cli' {
-      description 'CLI binary (run, submit, wait, status, ls, cancel, tla resume) and read-only MCP stdio server.'
+      description 'CLI binary (run, submit, wait, status, ls, cancel, tla resume).'
       metadata {
-        requirements ['client.foreground-lease']
+        requirements [
+          'ci.github-check',
+          'client.bulk-reply',
+          'client.context',
+          'client.exec-deadline',
+          'client.exit-status',
+          'client.foreground-lease',
+          'client.list-cursor',
+          'client.output-streams',
+          'client.reconnect',
+          'client.run-interrupt',
+          'client.snapshot-age',
+          'client.submit-receipt',
+          'client.transport',
+          'client.update-checksum',
+          'client.wait-interrupt',
+          'cluster.image-apply',
+          'cluster.restart-hold',
+          'cluster.restart-protocol',
+          'cluster.restart-readiness',
+          'jobs.container-id',
+          'jobs.recovery-status',
+          'storage.schema-backup',
+          'storage.schema-publication',
+          'storage.schema-rollback',
+          'storage.schema-selection'
+        ]
       }
     }
 
     web_ui = container 'Web UI' {
       description 'React dashboard embedded in the manager for queue, job logs, TLA progress, hosts, and stats.'
       metadata {
-        requirements ['ui.peer-views']
+        requirements [
+          'ui.attempt-viewer',
+          'ui.confirm-control',
+          'ui.control-errors',
+          'ui.copy-job-id',
+          'ui.ended-jobs',
+          'ui.host-allocation',
+          'ui.host-disk',
+          'ui.icon-labels',
+          'ui.job-cell',
+          'ui.job-controls',
+          'ui.log-reset',
+          'ui.log-retention',
+          'ui.log-services',
+          'ui.log-severity',
+          'ui.model-progress',
+          'ui.peer-views',
+          'ui.queue-snapshot',
+          'ui.resume-form',
+          'ui.sample-freshness',
+          'ui.snapshot-age',
+          'ui.stats-coverage',
+          'ui.steal-progress'
+        ]
       }
     }
 
     api = container 'wrq-api' {
       description 'TypeSpec-generated Axum routes, HTTP client, and irpc wire models for client, runner, and peer contracts.'
       metadata {
-        requirements ['client.api-contracts']
+        requirements [
+          'api.duration',
+          'api.utc-time',
+          'client.api-contracts'
+        ]
       }
     }
 
@@ -69,23 +122,135 @@ model {
       description 'Pure job model, ledger, CPU/memory admission policies, lent pool reclaim, overload freeze, and sans-IO state machines.'
       metadata {
         requirements [
+          'ci.claim-conflict',
+          'ci.claim-placement',
+          'ci.claim-transfer',
+          'jobs.container-request',
+          'jobs.env-validation',
+          'jobs.model-identity',
+          'jobs.privilege-resolution',
+          'jobs.privilege-selectors',
+          'jobs.resume-order',
+          'jobs.service-set',
+          'jobs.sidecar-caps',
+          'jobs.tmpfs-size',
           'sched.admission',
+          'sched.ci-lending',
+          'sched.counted-cpu',
+          'sched.counted-memory',
+          'sched.cpu-reservation',
+          'sched.cpu-sets',
+          'sched.critical-order',
+          'sched.critical-policy',
+          'sched.disk-floor',
+          'sched.exclusive-loan',
+          'sched.freeze-accounting',
+          'sched.idle-pool',
           'sched.lend-reclaim',
-          'sched.load-freeze'
+          'sched.lent-pool',
+          'sched.load-brake',
+          'sched.load-entry',
+          'sched.load-freeze',
+          'sched.load-readings',
+          'sched.load-room',
+          'sched.load-routing',
+          'sched.load-settle',
+          'sched.loan-topology',
+          'sched.memory-cap',
+          'sched.memory-expiry',
+          'sched.memory-fit',
+          'sched.memory-reservation',
+          'sched.model-memory',
+          'sched.overbooking',
+          'sched.overload-thaw',
+          'sched.pinning',
+          'sched.pool-capacity',
+          'sched.pool-wait',
+          'sched.priority',
+          'sched.priority-change',
+          'sched.profile-fit',
+          'sched.ramp',
+          'sched.reload',
+          'sched.reserved-bypass',
+          'sched.reserved-pool',
+          'sched.resource-request',
+          'sched.skip-ahead',
+          'sched.tmpfs-cap',
+          'sched.tmpfs-memory',
+          'sched.warmup'
         ]
       }
     }
 
     manager = container 'Manager (wrq-manager)' {
       description 'Global queue, multi-host placement, durable store, forge pollers, peer-site stealing, and Axum HTTP server.'
+      metadata {
+        requirements [
+          'storage.schema-confirmation',
+          'storage.split-image-fence',
+          'storage.split-preservation',
+          'storage.split-publication',
+          'storage.startup-preflight'
+        ]
+      }
 
       queue_placement = component 'Queue & Placement' {
         description 'Schedules waiting jobs onto eligible hosts, manages ledger ownership, and drains elastic hosts.'
         metadata {
           requirements [
-            'sched.placement',
+            'client.model-submission',
+            'cluster.elastic-demand',
+            'cluster.elastic-idle',
+            'cluster.elastic-scale',
+            'jobs.admission-record',
+            'jobs.bulk-scope',
+            'jobs.cleanup-hold',
+            'jobs.container-controls',
+            'jobs.credential-isolation',
+            'jobs.env-privacy',
+            'jobs.lease-expiry',
+            'jobs.lease-scope',
             'jobs.ledger-ownership',
-            'cluster.elastic-scale'
+            'jobs.manager-override',
+            'jobs.manual-freeze',
+            'jobs.model-cache',
+            'jobs.model-hold',
+            'jobs.model-size',
+            'jobs.pause-request',
+            'jobs.privilege-consent',
+            'jobs.privilege-record',
+            'jobs.queue-hold',
+            'jobs.reboot-queue',
+            'jobs.reload',
+            'jobs.reservation-recovery',
+            'jobs.worktree-scope',
+            'sched.capacity',
+            'sched.ci-freeze-cap',
+            'sched.cpu-estimate',
+            'sched.direct-start',
+            'sched.freeze-opt-in',
+            'sched.history-key',
+            'sched.host-reclaim',
+            'sched.lending-disable',
+            'sched.lent-growth',
+            'sched.lent-uncertainty',
+            'sched.load-confirm',
+            'sched.memory-estimate',
+            'sched.memory-target',
+            'sched.model-fit',
+            'sched.model-pin',
+            'sched.placement',
+            'sched.platforms',
+            'sched.privileged',
+            'sched.profile-history',
+            'sched.reclaim-failure',
+            'sched.reclaim-loss',
+            'sched.spread',
+            'sched.start-confirm',
+            'sched.volume-affinity',
+            'storage.archive-expiry',
+            'storage.archive-sharing',
+            'storage.input-independent-reads'
           ]
         }
       }
@@ -94,9 +259,66 @@ model {
         description 'Polls GitHub, GitLab, Forgejo, and Gitea; claims CI jobs; snapshots inline credentials and sizing profiles.'
         metadata {
           requirements [
+            'ci.attempt-failure',
+            'ci.demand-key',
             'ci.forge-claim',
+            'ci.forge-conclusion',
+            'ci.forge-identity',
+            'ci.freeze-opt-in',
+            'ci.gitea-claim',
+            'ci.gitea-conflict',
+            'ci.gitea-grant',
+            'ci.gitea-head',
+            'ci.gitea-idle-exit',
+            'ci.gitea-offer',
+            'ci.gitea-reconcile',
+            'ci.gitea-registration',
+            'ci.gitea-result',
+            'ci.gitea-withdrawal',
+            'ci.github-advisory',
+            'ci.github-attempt',
+            'ci.github-auth',
+            'ci.github-backoff',
+            'ci.github-bootstrap',
+            'ci.github-cache',
+            'ci.github-cleanup',
+            'ci.github-jit',
+            'ci.github-origin',
+            'ci.github-policy',
+            'ci.github-rerun',
+            'ci.github-result',
+            'ci.github-scope',
+            'ci.gitlab-claim',
+            'ci.gitlab-cleanup',
+            'ci.gitlab-launch',
+            'ci.gitlab-policy',
+            'ci.host-loss',
+            'ci.intake-rollback',
+            'ci.invalid-freeze-label',
+            'ci.invalid-size',
+            'ci.named-pollers',
+            'ci.named-registration',
+            'ci.no-task',
+            'ci.poll-requeue',
+            'ci.poll-withdrawal',
+            'ci.pool-lending',
             'ci.pool-placement',
-            'ci.sizing-labels'
+            'ci.priority-labels',
+            'ci.private-launch',
+            'ci.registration-cleanup',
+            'ci.registration-files',
+            'ci.registration-redaction',
+            'ci.registration-refusal',
+            'ci.registration-snapshot',
+            'ci.replay-identity',
+            'ci.reservation-release',
+            'ci.restart-adoption',
+            'ci.routing-label',
+            'ci.runner-timeout',
+            'ci.settings-pin',
+            'ci.shared-ledger',
+            'ci.sizing-labels',
+            'ci.workflow-ca'
           ]
         }
       }
@@ -105,9 +327,38 @@ model {
         description 'Accepts LAN QUIC (noq :9443), iroh QUIC (wrq/runner/1), and local Unix socket (runner.sock) runners; manages placement leases and host-loss recovery.'
         metadata {
           requirements [
-            'cluster.runner-accept',
+            'cluster.host-answer',
+            'cluster.host-contact',
+            'cluster.host-cpu-hold',
+            'cluster.host-grace',
+            'cluster.host-load-hold',
+            'cluster.host-silence',
+            'cluster.placement-abandon',
+            'cluster.placement-cleanup',
+            'cluster.placement-eligibility',
+            'cluster.placement-inputs',
+            'cluster.placement-launch',
             'cluster.placement-lease',
-            'cluster.host-contact'
+            'cluster.placement-loss-limit',
+            'cluster.placement-renewal',
+            'cluster.placement-report',
+            'cluster.placement-successor',
+            'cluster.placement-successor-runner',
+            'cluster.placement-timing',
+            'cluster.runner-accept',
+            'cluster.runner-auth',
+            'cluster.runner-binding',
+            'cluster.runner-enrollment',
+            'cluster.runner-iroh',
+            'cluster.runner-register',
+            'cluster.runner-relay',
+            'cluster.runner-telemetry-replay',
+            'cluster.runner-token',
+            'jobs.attempt-facts',
+            'jobs.manager-recovery',
+            'jobs.stale-report',
+            'storage.checkpoint-references',
+            'storage.retention-refresh'
           ]
         }
       }
@@ -115,12 +366,83 @@ model {
       peer_link = component 'Peer Link (iroh)' {
         description 'Authenticated manager-to-manager iroh link pushing queue_sync snapshots/deltas/heartbeats (wrq/peer/1) and SHA-256 archives/logs (wrq/peer-blob/1).'
         metadata {
-          requirements ['cluster.peer-steal']
+          requirements [
+            'cluster.manager-key',
+            'cluster.peer-auth',
+            'cluster.peer-blob-access',
+            'cluster.peer-blob-integrity',
+            'cluster.peer-completion',
+            'cluster.peer-config',
+            'cluster.peer-decision',
+            'cluster.peer-errors',
+            'cluster.peer-expiry',
+            'cluster.peer-failures',
+            'cluster.peer-filter',
+            'cluster.peer-framing',
+            'cluster.peer-freshness',
+            'cluster.peer-offer',
+            'cluster.peer-placeholder',
+            'cluster.peer-privacy',
+            'cluster.peer-renewal',
+            'cluster.peer-selection',
+            'cluster.peer-steal',
+            'cluster.peer-sync',
+            'cluster.peer-take-back',
+            'cluster.peer-transport'
+          ]
         }
       }
 
       http_api = component 'HTTP & UI Server' {
-        description 'Serves generated /api/v1 endpoints, windowed logs, and the embedded React Web UI.'
+        description 'Serves generated /api/v1 endpoints, windowed logs, the HTTP MCP server and the embedded React Web UI.'
+        metadata {
+          requirements [
+            'api.allocation-counters',
+            'api.attempt-log',
+            'api.ci-source',
+            'api.critical',
+            'api.download-identity',
+            'api.ended-page',
+            'api.job-detail',
+            'api.job-order',
+            'api.lease-renewal',
+            'api.lease-window',
+            'api.log-availability',
+            'api.log-expiry',
+            'api.log-raw',
+            'api.log-search',
+            'api.log-tail',
+            'api.log-window',
+            'api.model-comparison',
+            'api.model-expectation',
+            'api.model-size',
+            'api.page-input',
+            'api.page-limit',
+            'api.pool-state',
+            'api.replay-attempt',
+            'api.replay-completion',
+            'api.replay-cursor',
+            'api.replay-pressure',
+            'api.row-truncation',
+            'api.run-history',
+            'api.sample-coverage',
+            'api.service-state',
+            'api.snapshot-age',
+            'api.stats-choices',
+            'api.stats-filter',
+            'api.stats-groups',
+            'api.stats-totals',
+            'api.step-links',
+            'api.submit-body',
+            'api.submit-model',
+            'api.submit-query',
+            'api.submit-retry',
+            'api.wait',
+            'mcp.access',
+            'mcp.requests',
+            'mcp.tools'
+          ]
+        }
       }
     }
 
@@ -130,46 +452,188 @@ model {
       execution = component 'Container Execution' {
         description 'Unpacks job trees, applies Compose overrides, enforces quotas, writes lease deadlines, and manages the shared tools volume.'
         metadata {
-          requirements ['jobs.tools-lock']
+          requirements [
+            'ci.refusal-evidence',
+            'ci.runner-limits',
+            'ci.task-cleanup',
+            'ci.task-control',
+            'cluster.placement-create',
+            'cluster.placement-preflight',
+            'cluster.placement-prepare',
+            'cluster.placement-readiness',
+            'cluster.placement-settlement',
+            'jobs.bind-sources',
+            'jobs.cancel-during-build',
+            'jobs.cleanup-ownership',
+            'jobs.compose-directory',
+            'jobs.container-exit',
+            'jobs.container-oom',
+            'jobs.cpu-quota',
+            'jobs.engine-logs',
+            'jobs.env-redaction',
+            'jobs.env-scope',
+            'jobs.interrupted-container',
+            'jobs.memory-quota',
+            'jobs.model-compose',
+            'jobs.orphan-coverage',
+            'jobs.orphan-grace',
+            'jobs.orphan-identity',
+            'jobs.orphan-scope',
+            'jobs.outputs',
+            'jobs.privilege-limits',
+            'jobs.project-cleanup',
+            'jobs.project-name',
+            'jobs.resource-labels',
+            'jobs.runner-recovery',
+            'jobs.scratch-cleanup',
+            'jobs.start-number',
+            'jobs.start-replay',
+            'jobs.sweep-retry',
+            'jobs.timeout',
+            'jobs.tools-cap',
+            'jobs.tools-lock',
+            'jobs.tools-paths',
+            'jobs.tools-selector',
+            'jobs.tools-verification',
+            'jobs.tools-volume',
+            'jobs.unreadable-attempt',
+            'jobs.volume-generation',
+            'jobs.volume-reuse',
+            'jobs.volumes',
+            'storage.attempt-replacement',
+            'storage.event-replay',
+            'storage.log-expiry',
+            'storage.runner-preflight',
+            'storage.volume-commit'
+          ]
         }
       }
 
       model_checking = component 'TLA & Quint Supervisor' {
         description 'Expands TLA+ and Quint jobs, runs tlx/TLC, tracks level curves, and preserves checkpoints for resume.'
         metadata {
-          requirements ['jobs.tla-resume']
+          requirements [
+            'jobs.checker-exit',
+            'jobs.checkpoint-retention',
+            'jobs.model-backstop',
+            'jobs.model-disk-cap',
+            'jobs.model-estimate',
+            'jobs.model-no-checkpoint',
+            'jobs.model-oom',
+            'jobs.model-progress',
+            'jobs.model-time-cap',
+            'jobs.model-verdict',
+            'jobs.quint-invariants',
+            'jobs.quint-prepare',
+            'jobs.reboot-checkpoint',
+            'jobs.resume-retry',
+            'jobs.resume-state',
+            'jobs.resume-workers',
+            'jobs.supervisor-exit',
+            'jobs.tla-resume',
+            'storage.checkpoint-protection',
+            'storage.checkpoint-retirement'
+          ]
         }
       }
 
       ci_proxy = component 'Container API Proxy' {
         description 'Filtering Docker/Podman socket proxy enforcing cpusets and delivering scoped CA certs to CI workflow containers.'
         metadata {
-          requirements ['ci.container-proxy']
+          requirements [
+            'ci.container-isolation',
+            'ci.container-proxy',
+            'ci.cpu-readback',
+            'ci.create-fence',
+            'ci.gitlab-volumes',
+            'ci.live-placement',
+            'ci.mount-policy',
+            'ci.placement-ca',
+            'ci.task-labels',
+            'ci.task-limits',
+            'ci.workflow-tools'
+          ]
         }
       }
 
       image_upkeep = component 'Image Builds & Sweeps' {
         description 'Builds declared base images, tracks prepared claims, and sweeps obsolete images fail-closed using synced build keys.'
         metadata {
-          requirements ['cluster.image-sweep']
+          requirements [
+            'cluster.image-cleanup',
+            'cluster.image-hygiene',
+            'cluster.image-preview',
+            'cluster.image-reservation',
+            'cluster.image-sweep',
+            'jobs.image-alias',
+            'jobs.image-build',
+            'jobs.image-declaration',
+            'jobs.image-failure',
+            'jobs.image-idle',
+            'jobs.image-ignore',
+            'jobs.image-log',
+            'jobs.image-quota',
+            'jobs.image-service',
+            'jobs.image-sources',
+            'jobs.image-tools',
+            'jobs.image-version'
+          ]
         }
       }
 
       sampling = component 'Cgroup Sampler' {
         description 'Reads container CPU, memory, and disk telemetry and pushes RunnerTelemetryBatchV1 streams to the manager.'
+        metadata {
+          requirements ['ci.task-sampling']
+        }
       }
     }
 
     watchdog = container 'wrq-watchdog' {
       description 'Independent host-local placement expiry enforcer (wrqd watchdog) that stops expired leased containers even if wrq-runner crashes.'
+      metadata {
+        requirements [
+          'cluster.placement-expiry',
+          'cluster.placement-retain',
+          'cluster.placement-stop-proof'
+        ]
+      }
     }
 
     store = datastore 'Durable Store' {
       description 'SQLite (or Postgres) store holding queue state, ledger, ended-job projections, and run history.'
+      metadata {
+        requirements [
+          'storage.attempt-history',
+          'storage.ended-projection',
+          'storage.ended-reads',
+          'storage.fact-recovery',
+          'storage.fact-replay',
+          'storage.fresh-ledger',
+          'storage.history-count',
+          'storage.history-space',
+          'storage.ledger-commit',
+          'storage.level-commit',
+          'storage.postgres-compatibility',
+          'storage.relational-ledger',
+          'storage.run-history'
+        ]
+      }
     }
 
     metrics = datastore 'Metric Store' {
       description 'Separate SQLite file storing 10-second cgroup samples, 1-minute rollups, and usage profiles.'
+      metadata {
+        requirements [
+          'storage.clickhouse-columns',
+          'storage.clickhouse-compatibility',
+          'storage.metric-windows',
+          'storage.sample-commit',
+          'storage.sample-rollup',
+          'storage.sample-rows',
+          'storage.sample-separation'
+        ]
+      }
     }
   }
 

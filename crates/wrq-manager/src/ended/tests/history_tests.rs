@@ -3,12 +3,15 @@ use crate::{Manager, RunKey, SqliteStore, Store, Submission};
 use wrq_core::{HostConfig, JobId};
 use wrq_runner::{Attempt, Checkpoint, Outcome, Phase, Recovery};
 
+fn config() -> HostConfig {
+    HostConfig::parse("[cpus]\ntla=[0,1,2,3]\ngeneral=[]\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'").unwrap()
+}
+
 fn open(root: &std::path::Path) -> Manager<SqliteStore> {
-    let config = HostConfig::parse("[cpus]\ntla=[0,1,2,3]\ngeneral=[]\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'").unwrap();
     Manager::open(
         SqliteStore::open(&root.join("state.sqlite")).unwrap(),
         root.into(),
-        config,
+        config(),
         1000,
     )
     .unwrap()
@@ -46,6 +49,73 @@ fn settled(id: &str, after: usize, depths: &[u64], outcome: Outcome, times: (u64
         .unwrap(),
     );
     attempt
+}
+
+pub(crate) fn receipts_until_commit<S: Store>(
+    open_store: impl Fn(&std::path::Path) -> S,
+    ended_table: &str,
+) {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = root.path().join("state.sqlite");
+    let reopen = || {
+        let mut config = config();
+        config.history.max_disk_mib = 1;
+        Manager::open(open_store(&path), root.path().into(), config, 1000).unwrap()
+    };
+    let mut manager = reopen();
+    let submission = crate::manager_tests::tla_submission();
+    let id = &submission.id;
+    manager.submit(&submission, 1).unwrap();
+    manager.state.withdraw(&JobId::new(id));
+    manager
+        .observed(id, Ok(attempt_after(id, 0, &[])), false)
+        .unwrap();
+
+    // The protected run alone fills the cap. A shorter timeout cannot keep even its entry.
+    let mut longest = crate::store_tests::run("longest", "Spec.cfg", 100);
+    longest.key = key(&submission);
+    longest.running_ms = 9_000;
+    longest.source.worktree = "x".repeat(1 << 20);
+    manager.store.record_run(&longest, &[]).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuse_end BEFORE INSERT ON {ended_table}
+         BEGIN SELECT RAISE(ABORT,'test fault'); END;"
+    ))
+    .unwrap();
+    let report = settled(id, 0, &[1], Outcome::Timeout, (1000, 2000));
+    assert!(manager.observed(id, Ok(report), false).is_err());
+    drop(manager);
+
+    let mut manager = reopen();
+    let status = manager.state.jobs[id].attempt.as_ref().unwrap();
+    assert_eq!(status.level_series, [record("level", 1)]);
+    assert_eq!(status.level_sequence, 1);
+    // Another settlement can run retention before the runner replies after restart.
+    manager.retain_history(&longest.key).unwrap();
+    assert_eq!(manager.store.acknowledged(id).unwrap(), 1);
+    assert_eq!(manager.store.levels(id).unwrap(), [(1, record("level", 1))]);
+
+    let empty = settled(id, 1, &[], Outcome::Timeout, (1000, 2000));
+    assert!(manager.observed(id, Ok(empty), false).is_err());
+    db.execute_batch("DROP TRIGGER refuse_end").unwrap();
+    manager.save_when_due(false, 3000).unwrap();
+    let saved = manager.store.load().unwrap().unwrap();
+    let job = &saved.jobs[id];
+    assert_eq!(job.phase, Phase::Ended);
+    assert_eq!(
+        job.attempt.as_ref().unwrap().level_series,
+        [record("level", 1)]
+    );
+    assert_eq!(manager.store.acknowledged(id).unwrap(), 0);
+    assert!(manager.store.levels(id).unwrap().is_empty());
+    assert_eq!(manager.store.runs(&longest.key).unwrap(), [longest]);
+}
+
+// r[verify storage.fact-recovery]
+#[test]
+fn sqlite_keeps_level_receipts_until_settlement_commits() {
+    receipts_until_commit(|path| SqliteStore::open(path).unwrap(), "ended_jobs");
 }
 
 #[test]
@@ -168,6 +238,43 @@ fn a_resumed_run_is_one_entry_with_its_pause_time() {
     );
     let series = coordinator.store.run_series(&entry.run).unwrap().unwrap();
     assert_eq!(series.len(), 4, "one series across the resume");
+}
+
+#[test]
+fn history_spans_keep_millisecond_precision_and_saturate_at_the_numeric_boundary() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = open(root.path());
+    let submission = crate::manager_tests::tla_submission();
+    let id = &submission.id;
+    coordinator.submit(&submission, 1).unwrap();
+    let job = coordinator.state.jobs.get_mut(id).unwrap();
+    let attempt = settled(id, 0, &[], Outcome::Passed, (1000, 1003));
+    job.attempt = Some(crate::AttemptStatus::from(&attempt));
+    job.outcome = Some(Outcome::Passed);
+    job.ended_ms = attempt.ended_ms;
+    let mut level = record("level", 1);
+    level.running_ms = 9;
+    job.attempt.as_mut().unwrap().level_series.push(level);
+
+    job.run.paused_ms = u64::MAX - 2;
+    job.track_resume(1002);
+    assert_eq!(job.run.paused_ms, u64::MAX - 2, "backwards clock");
+    job.track_resume(1004);
+    assert_eq!(job.run.paused_ms, u64::MAX - 1, "one millisecond later");
+    job.track_resume(1006);
+    assert_eq!(job.run.paused_ms, u64::MAX);
+
+    job.prior_running_ms = 2;
+    assert_eq!(job.run_entry().unwrap().0.running_ms, 9, "series is ahead");
+    job.prior_running_ms = 8;
+    assert_eq!(job.run_entry().unwrap().0.running_ms, 11);
+    job.prior_running_ms = u64::MAX - 1;
+    let entry = serde_json::to_value(job.run_entry().unwrap().0).unwrap();
+    assert_eq!(entry["started_at"], "1970-01-01T00:00:01.000Z");
+    assert_eq!(entry["ended_at"], "1970-01-01T00:00:01.003Z");
+    let saturated = format!("{}ms", u64::MAX);
+    assert_eq!(entry["running"], saturated);
+    assert_eq!(entry["paused"], saturated);
 }
 
 #[test]

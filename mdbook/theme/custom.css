@@ -159,6 +159,10 @@ html {
   transition: background-color 0.12s ease, color 0.12s ease;
 }
 
+.on-this-page .header-in-summary {
+  overflow-wrap: anywhere;
+}
+
 .chapter li.chapter-item a:hover {
   background: var(--theme-hover, rgba(127, 127, 127, 0.12));
 }
@@ -168,9 +172,19 @@ html {
   font-weight: 600;
 }
 
+/* Keep long test names and source paths readable at narrow widths. */
+.anchr-req {
+  overflow-wrap: anywhere;
+}
+
+.anchr-req-head {
+  flex-wrap: wrap;
+}
+
 /* Code blocks & inline code */
 :not(pre) > .hljs,
 :not(pre) > code {
+  overflow-wrap: anywhere;
   font-family: var(--mono-font);
   font-size: 0.88em;
   padding: 0.15em 0.42em;
@@ -210,10 +224,23 @@ table thead th {
   border-bottom: 1px solid var(--table-border-color);
 }
 
+/* Let wide tables scroll inside mdBook's wrapper before columns become slivers. */
+table :is(th, td) {
+  min-width: 10ch;
+  vertical-align: top;
+}
+
 table td {
   padding: 10px 14px;
   border: 0;
   border-bottom: 1px solid var(--table-border-color);
+}
+
+@media (max-width: 600px) {
+  table thead th,
+  table td {
+    padding-inline: 8px;
+  }
 }
 
 table tbody tr:last-child td {

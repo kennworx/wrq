@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { Disk, Host, ImageReport, Job, TestsPool } from "../api/api";
 import { diskFigures } from "../lib/disk";
 import { dur, usageContainers, writtenText } from "../lib/format";
@@ -252,11 +253,12 @@ function hostAlerts(host: Host, queueHeld?: boolean) {
 }
 
 /** The hosts' ledgers: each CPU set/pool summary, dedicated CPU runs, and host resource metrics. */
-export function Hosts({ hosts, jobs, queueHeld, usage, version }: { hosts: Host[]; jobs?: Job[] | undefined; queueHeld?: boolean; usage?: string | null | undefined; version?: string | undefined }) {
+export function Hosts({ hosts, jobs, queueHeld, usage, version, connectionDetails }: { hosts: Host[]; jobs?: Job[] | undefined; queueHeld?: boolean; usage?: string | null | undefined; version?: string | undefined; connectionDetails?: ReactNode }) {
   const byId = new Map((jobs ?? []).map((job) => [job.id, job]));
   return (
     <div className="space-y-5">
       <h1 className="text-xl font-semibold">Hosts and ledger</h1>
+      {connectionDetails}
       {hosts.map((host) => {
         const size = host.state_volume;
         const held = holdings(host);

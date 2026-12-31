@@ -1,4 +1,4 @@
-//! Order active, pending and projected rows before rendering either HTTP jobs list.
+//! Order live and projected rows before rendering either HTTP jobs list.
 
 use std::{
     cmp::Reverse,
@@ -16,9 +16,8 @@ pub(crate) struct Entry {
     pub(crate) id: String,
     phase: u8,
     time: u64,
-    /// Only active, not-yet-durable, and pending jobs use the full record.
+    /// Only active or not-yet-durable jobs use the full record.
     pub(crate) job: Option<Arc<Job>>,
-    pub(crate) pending: bool,
 }
 
 impl Entry {
@@ -43,7 +42,6 @@ impl Entry {
             phase,
             time,
             job: Some(job),
-            pending: false,
         }
     }
 
@@ -127,18 +125,6 @@ pub(crate) fn rows(
             rows.push(Entry::legacy(Arc::clone(job), filter));
         }
     }
-    for key in ended_read::pending(db)?
-        .into_iter()
-        .filter(|key| !shadowed.contains(key.as_str()) && id.is_none_or(|id| id == key))
-    {
-        let job = ended_read::legacy(db, &key)?;
-        if filter.matches(&job)? {
-            rows.push(Entry {
-                pending: true,
-                ..Entry::legacy(Arc::new(job), filter)
-            });
-        }
-    }
     let cursor = if let Some(key) = before {
         if let Some(index) = rows.iter().position(|row| row.id == key) {
             Some(rows.swap_remove(index))
@@ -199,11 +185,9 @@ fn ready(
     } else {
         "AND ?5 IS NULL AND ?6 IS NULL AND ?7 IS NULL"
     };
-    // The projection refresh trigger publishes a cursor only with a checksum.
     let mut statement = db.prepare_cached(&format!(
         "SELECT k.job_id,k.cursor_ms AS time FROM ended_job_keys k
-         WHERE k.cursor_ms IS NOT NULL {key} {after}
-         AND (?2 IS NULL OR k.worktree=?2 {references}) {parent}
+         WHERE (?2 IS NULL OR k.worktree=?2 {references}) {parent} {key} {after}
          AND (?3 IS NULL OR k.cursor_ms<?3 OR (k.cursor_ms=?3 AND k.job_id>?4))
          ORDER BY k.cursor_ms DESC,k.job_id"
     ))?;
@@ -229,7 +213,6 @@ fn ready(
                 phase: 4,
                 time: ended_read::unsigned(row, "time")?.context("missing cursor time")?,
                 job: None,
-                pending: false,
             });
         }
     }

@@ -23,7 +23,7 @@ fn host_config_with_placement() -> HostConfig {
          strategy = 'spread'\n\
          ci_priority_boost = 10\n\
          age_threshold_ms = 60000\n\
-         [placement.owners.sergey]\n\
+         [placement.owners.alice]\n\
          priority_boost = 50\n\
          max_cpus = 8\n",
     )
@@ -82,12 +82,7 @@ fn standalone_and_single_host_pool_produce_identical_plan_order_and_actions() {
     assert_eq!(config.placement.strategy, PlacementStrategy::Spread);
     assert_eq!(config.placement.ci_priority_boost, 10);
     assert_eq!(
-        config
-            .placement
-            .owners
-            .get("sergey")
-            .unwrap()
-            .priority_boost,
+        config.placement.owners.get("alice").unwrap().priority_boost,
         50
     );
 
@@ -105,7 +100,7 @@ fn standalone_and_single_host_pool_produce_identical_plan_order_and_actions() {
     standalone.jobs.insert("run-1".into(), running_job.clone());
 
     let q_other = make_job(&base, "q-other", Some("other"), Some(10), 2000);
-    let q_owner = make_job(&base, "q-owner", Some("sergey"), Some(0), 3000);
+    let q_owner = make_job(&base, "q-owner", Some("alice"), Some(0), 3000);
     let mut q_tla = make_job(&base, "q-tla", Some("other"), Some(0), 4000);
     q_tla.size = Some(wrq_core::Size::Small);
     standalone.jobs.insert("q-other".into(), q_other.clone());
@@ -133,8 +128,8 @@ fn standalone_and_single_host_pool_produce_identical_plan_order_and_actions() {
     let _ = pool_ledger.admit_next();
     let mut pool = Pool::new(
         vec![PoolHost {
-            name: "pve".into(),
-            context: "pve".into(),
+            name: "host1".into(),
+            context: "host1".into(),
             container: "wrq-runner".into(),
             platform: "linux/amd64".into(),
             kinds: vec![JobKind::Container, JobKind::Tla, JobKind::Quint],
@@ -172,9 +167,9 @@ fn standalone_and_single_host_pool_produce_identical_plan_order_and_actions() {
         ..crate::store_tests::state()
     };
 
-    let loads = BTreeMap::from([("pve".to_owned(), 130u32)]);
-    let standalone_plan = plan_state(&standalone, "pve", &loads, &config.placement, 5000);
-    let managed_plan = plan_state(&managed, "pve", &loads, &config.placement, 5000);
+    let loads = BTreeMap::from([("host1".to_owned(), 130u32)]);
+    let standalone_plan = plan_state(&standalone, "host1", &loads, &config.placement, 5000);
+    let managed_plan = plan_state(&managed, "host1", &loads, &config.placement, 5000);
 
     // Exact consistency between standalone runner and 1-host pool manager.
     assert_eq!(standalone_plan, managed_plan);
@@ -189,27 +184,27 @@ fn standalone_and_single_host_pool_produce_identical_plan_order_and_actions() {
     );
     // Live load 130% >= freeze_percent 120% emits Freeze for run-1.
     assert!(standalone_plan.actions.contains(&PlanAction::Freeze {
-        host: "pve".into(),
+        host: "host1".into(),
         job: JobId::new("run-1"),
     }));
-    // q-owner is placed in TestsPool on pve.
+    // q-owner is placed in TestsPool on host1.
     assert!(standalone_plan.actions.contains(&PlanAction::Place {
         job: JobId::new("q-owner"),
-        host: "pve".into(),
+        host: "host1".into(),
         target: PlacementTarget::TestsPool { cpus: 2 },
     }));
 
     // Also exercise ordered_waiting_ids helper and default (no freeze) config.
     let mut policy = PlacementPolicy::default();
     policy.owners.insert(
-        "sergey".into(),
+        "alice".into(),
         OwnerPolicy {
             priority_boost: 100,
             ..Default::default()
         },
     );
-    let order = ordered_waiting_ids(&managed, "pve", &policy, 5000);
+    let order = ordered_waiting_ids(&managed, "host1", &policy, 5000);
     assert_eq!(order.first(), Some(&JobId::new("q-owner")));
-    let standalone_order = ordered_waiting_ids(&standalone, "pve", &policy, 5000);
+    let standalone_order = ordered_waiting_ids(&standalone, "host1", &policy, 5000);
     assert_eq!(standalone_order, order);
 }

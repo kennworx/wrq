@@ -223,7 +223,7 @@ fn hosts_report_only_the_load_of_its_pool_cpus() {
         let ledger = &mut coordinator.state.ledger;
         ledger.reload(wrq_core::HostConfig::parse("lend_tla_as_pool=true\n[cpus]\ntla=[8,9]\ngeneral=[0,1]\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n").unwrap());
         ledger.cpu_loads = Some((
-            crate::service::now(),
+            crate::service::now_unix(),
             [
                 (0, [20.0, 30.0]),
                 (1, [60.0, 70.0]),
@@ -339,13 +339,25 @@ fn running_jobs_report_elapsed_time_from_admitted_ms_before_attempt_starts() {
     job.admitted_ms = Some(now.saturating_sub(60_000));
     job.attempt = Some(
         serde_json::from_value(json!({
-            "host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0,
+            "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0,
             "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-            "last_output_ms":null, "steps":[], "diagnostics":[]
+            "last_output_at":null, "steps":[], "diagnostics":[]
         }))
         .unwrap(),
     );
-    assert_eq!(job.active_times(), Some((now.saturating_sub(60_000), None)));
+    assert_eq!(
+        job.active_timestamps(),
+        Some((
+            wrq_core::UnixMillis::from_millis(now.saturating_sub(60_000)),
+            None
+        ))
+    );
     job.attempt.as_mut().unwrap().started_ms = now.saturating_sub(10_000);
-    assert_eq!(job.active_times(), Some((now.saturating_sub(10_000), None)));
+    assert_eq!(
+        job.active_timestamps(),
+        Some((
+            wrq_core::UnixMillis::from_millis(now.saturating_sub(10_000)),
+            None
+        ))
+    );
 }

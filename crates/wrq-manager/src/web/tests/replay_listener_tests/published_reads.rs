@@ -117,7 +117,7 @@ fn direct_published_client_reads_preserve_legacy_wire() {
     assert_eq!(queue(None).jobs, []);
     fixture.configure(|coordinator| {
         coordinator.state.set_queue_hold(Some(wrq_core::QueueHold {
-            since_ms: 1000,
+            since: wrq_core::UnixMillis::from_millis(1000),
             reason: "maintenance".into(),
         }));
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();

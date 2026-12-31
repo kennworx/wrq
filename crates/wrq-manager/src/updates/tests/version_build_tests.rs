@@ -65,7 +65,11 @@ fn version_build_request_does_not_read_slots_during_promotion() {
         rusqlite::TransactionBehavior::Immediate,
     )
     .unwrap();
-    tx.execute("UPDATE runner_version_queue SET json=json_set(json, '$.active', json_extract(json, '$.pending'), '$.pending', NULL)", []).unwrap();
+    tx.execute_batch(
+        "DELETE FROM runner_version_build_slots WHERE slot = 'active';
+         UPDATE runner_version_build_slots SET slot = 'active' WHERE slot = 'pending';",
+    )
+    .unwrap();
     assert!(queue.request(request('a', 10)).is_err());
     tx.commit().unwrap();
     assert_eq!(queue.request(request('b', 12)).unwrap(), pending);

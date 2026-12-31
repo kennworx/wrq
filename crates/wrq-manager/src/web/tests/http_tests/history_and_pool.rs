@@ -1,3 +1,4 @@
+// r[verify api.run-history]
 #[test]
 fn run_history_contract_matches_http_answers() {
     use crate::history_query_tests::hashed;
@@ -43,6 +44,7 @@ fn run_history_contract_matches_http_answers() {
     }
 }
 
+// r[verify api.run-history]
 #[test]
 fn http_history_lists_a_keys_runs_with_filters_and_fetches_a_series() {
     use crate::history_query_tests::hashed;
@@ -132,6 +134,7 @@ fn http_history_lists_a_keys_runs_with_filters_and_fetches_a_series() {
     );
 }
 
+// r[verify api.pool-state]
 #[test]
 fn http_pool_config_lists_every_host_beside_the_history_disk() {
     let fixture = Fixture::with_state(|coordinator| {
@@ -167,6 +170,7 @@ fn http_pool_hosts_lists_every_host_of_the_pool() {
     assert_eq!(hosts[1]["host"], "1");
 }
 
+// r[verify api.pool-state]
 #[test]
 fn http_pool_hosts_say_whether_a_host_is_up_silent_or_down() {
     let fixture = Fixture::with_state(|coordinator| {
@@ -187,7 +191,12 @@ fn the_http_queue_hold_is_the_cli_s_queue_hold() {
     let (status, held) = fixture.json("POST", "/api/v1/queue/hold", "{\"reason\":\"deploying\"}");
     assert_eq!(status, 200, "{held}");
     assert_eq!(held["queue_hold"]["reason"], "deploying");
-    assert!(held["queue_hold"]["since_ms"].as_u64().unwrap() > 0);
+    assert!(
+        wrq_core::UnixMillis::from_utc_text(held["queue_hold"]["since"].as_str().unwrap())
+            .unwrap()
+            .as_millis()
+            > 0
+    );
     // The CLI's verbs see the same hold, and release it.
     let listed = fixture.call(Request::new("ls")).unwrap();
     assert_eq!(

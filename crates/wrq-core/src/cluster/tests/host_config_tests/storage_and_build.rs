@@ -7,11 +7,13 @@ fn aging_reservation_durations_must_be_positive_and_use_duration_units() {
         "reserve_max='bad'",
         "reserve_max='18446744073709551615s'",
     ] {
-        let error = HostConfig::parse(&format!("{PVE}\n[admission]\n{invalid}\n")).unwrap_err();
-        assert!(error.to_string().contains("admission.reserve_"));
+        let error = HostConfig::parse(&format!("{CFG}\n[admission]\n{invalid}\n")).unwrap_err();
+        let field = invalid.split_once('=').unwrap().0;
+        assert!(error.to_string().contains(field), "{error}");
     }
 }
 
+// r[verify jobs.image-quota]
 #[test]
 fn image_build_quota_defaults_and_overrides() {
     let base = "[cpus]\ngeneral=[0]\ntla=[]\n[memory]\ntotal='16GiB'\nreserve='1GiB'\n";
@@ -38,7 +40,7 @@ fn image_build_quota_defaults_and_overrides() {
 #[test]
 fn a_scratch_dir_is_parsed_and_must_be_absolute() {
     let config = HostConfig::parse(&format!(
-        "{PVE}\n[storage]\nscratch_dir = '/srv/ci/scratch'\n"
+        "{CFG}\n[storage]\nscratch_dir = '/srv/ci/scratch'\n"
     ))
     .unwrap();
     assert_eq!(
@@ -46,7 +48,7 @@ fn a_scratch_dir_is_parsed_and_must_be_absolute() {
         Some(std::path::Path::new("/srv/ci/scratch"))
     );
     let error =
-        HostConfig::parse(&format!("{PVE}\n[storage]\nscratch_dir = 'relative'\n")).unwrap_err();
+        HostConfig::parse(&format!("{CFG}\n[storage]\nscratch_dir = 'relative'\n")).unwrap_err();
     assert!(error.to_string().contains("storage.scratch_dir"));
 }
 
@@ -54,13 +56,13 @@ fn a_scratch_dir_is_parsed_and_must_be_absolute() {
 fn log_directory_defaults_and_accepts_only_absolute_host_paths() {
     let logs =
         |s| serde_json::to_value(HostConfig::parse(s).unwrap()).unwrap()["logs"]["dir"].clone();
-    assert_eq!(logs(PVE), "/dev/shm/wrq");
+    assert_eq!(logs(CFG), "/dev/shm/wrq");
     assert_eq!(
-        logs(&format!("{PVE}\n[logs]\ndir = '/var/log-tmpfs/wrq'\n")),
+        logs(&format!("{CFG}\n[logs]\ndir = '/var/log-tmpfs/wrq'\n")),
         "/var/log-tmpfs/wrq"
     );
     assert!(
-        HostConfig::parse(&format!("{PVE}\n[logs]\ndir = 'relative'\n"))
+        HostConfig::parse(&format!("{CFG}\n[logs]\ndir = 'relative'\n"))
             .unwrap_err()
             .to_string()
             .contains("logs.dir")
@@ -69,15 +71,15 @@ fn log_directory_defaults_and_accepts_only_absolute_host_paths() {
 
 #[test]
 fn a_host_without_scratch_dir_is_unchanged() {
-    assert_eq!(HostConfig::parse(PVE).unwrap().storage.scratch_dir, None);
+    assert_eq!(HostConfig::parse(CFG).unwrap().storage.scratch_dir, None);
 }
 use crate::job::{JobKind, Side, Size};
 
-fn pve_toml() -> &'static str {
+fn example_toml() -> &'static str {
     include_str!("../../../../../../examples/mgr-host/host.toml")
 }
 
-const PVE: &str = r#"
+const CFG: &str = r#"
 [cpus]
 tla = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
 general = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]

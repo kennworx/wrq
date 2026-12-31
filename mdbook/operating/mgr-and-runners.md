@@ -1,6 +1,6 @@
 # Manager ↔ Runner & Iroh Setup
 
-A `wrq` pool has one **manager** (`wrqd manager`, also accepted as `wrqd coordinate`) and any number of execution hosts running `wrqd runner` (plus `wrqd watchdog`, also accepted as `wrqd placement-expiry`). Runners always connect **outbound** to the manager, self-registering their CPU layout, memory, platform, and allowed job kinds without requiring a manager restart.
+A `wrq` pool has one **manager** (`wrqd manager`, also accepted as `wrqd coordinate`) and execution hosts running `wrqd runner` plus `wrqd watchdog` (also accepted as `wrqd placement-expiry`). QUIC runners connect **outbound**. For a pool using Docker contexts instead, see [Operating a pool](pool-operator.md#configure-the-pool).
 
 ## Transport modes
 
@@ -14,14 +14,23 @@ A `wrq` pool has one **manager** (`wrqd manager`, also accepted as `wrqd coordin
 
 ## How the manager ↔ runner link works
 
-1. **Handshake (`Hello` → `Welcome`):** When a runner connects, it opens a bidirectional stream and sends `Hello` containing its host label, auth token (or cloud enrollment credential), CPU/memory `HostConfig`, platform, and capabilities. The manager authenticates the runner, binds it to its host slot, and replies with `Welcome`.
-2. **Manager → Runner RPCs:** The manager opens streams to dispatch placement preparations, launch authorizations, status observations, cancellations, lent-pool reclaim moves, and `runner-info` polls (which carry the manager's current protected queued build keys for image sweeps).
-3. **Runner → Manager telemetry:** In parallel, the runner pushes sequenced telemetry batches (`RunnerTelemetryBatchV1` containing cgroup CPU/memory samples and pool load) and receives `ManagerTelemetryAckV1 { ack_seq }`.
-4. **Async accept (`runner.sock`):** For local Unix-socket runners, the manager uses an async `tokio::net::UnixListener` driven by the sans-IO `RunnerAcceptState` state machine in `wrq-core`, dispatching connection bursts up to its concurrency bound immediately without tick-delay starvation and draining in-flight handlers cleanly on shutdown.
+A QUIC runner opens a bidirectional stream and sends `Hello` with its host label, credential, CPU and memory layout, platform, and capabilities. The manager replies with `Welcome`. It opens streams for preparation, launch, observation, cancellation, lent-pool reclaim and `runner-info` polls.
+
+#### `cluster.runner-register`
+
+The manager registers an authenticated QUIC runner in a live pool without a restart. Reconnecting replaces the connection for that host without redirecting requests for other hosts.
+
+#### `cluster.runner-auth`
+
+LAN QUIC rejects an invalid shared token or incompatible protocol version. A runner configured with `--manager-cert-sha256` refuses a manager whose certificate does not match the pin.
+
+#### `cluster.runner-telemetry-replay`
+
+After reconnecting, the runner replays buffered telemetry only after the manager's acknowledged sequence number. The manager acknowledges `RunnerTelemetryBatchV1` batches with `ManagerTelemetryAckV1 { ack_seq }`.
 
 #### `cluster.runner-accept`
 
-The manager's runner socket accepts concurrent connection bursts asynchronously up to its concurrency bound without tick-delay starvation, and drains in-flight handlers cleanly on stop.
+The runner's local `runner.sock` accepts concurrent requests up to its concurrency limit without waiting for a service tick. On shutdown it drains in-flight handlers.
 
 ## Setting up LAN QUIC (manager ↔ runner)
 
@@ -38,6 +47,10 @@ printf '%s' "$WRQ_RUNNER_TOKEN" | podman secret create wrq-runner-token -
 ```
 
 You can also store the token in OpenBao and pass `--auth-token-openbao secret/wrq/runner#token` (or `WRQ_RUNNER_QUIC_TOKEN_OPENBAO`) instead of a secret file.
+
+#### `cluster.runner-token`
+
+For an OpenBao KV v2 token source, wrq reads the selected field (`token` by default) and refuses a missing field or failed lookup.
 
 ### 2. Start `wrqd manager` on the manager
 
@@ -121,30 +134,51 @@ wrqd runner \
 Environment variable equivalents: `WRQ_MANAGER_IROH`, `WRQ_IROH_KEY_FILE` (defaults to `$WRQ_ROOT/runner-iroh.key`), `WRQ_IROH_RELAY` (defaults to `"default"`), `WRQ_ENROLLMENT_CREDENTIAL_FILE`, and `WRQ_RUNNER_QUIC_TOKEN_FILE`.
 
 - On first boot, the runner atomically creates a mode-`0600` key file at `--iroh-key-file` if absent and logs `wrq: runner iroh endpoint identity <id>`.
-- **Static remote hosts:** copy that `<id>` into `endpoint_id = "..."` under `[[hosts]]` in `pool.toml`. The manager verifies the authenticated `EndpointId` matches the claimed host before accepting `Hello`.
-- **Elastic cloud hosts:** pass `--enrollment-credential-file` (e.g. a GCE instance identity JWT) so the manager verifies the VM against the matching `[[elastic]]` group and enrolls its `EndpointId` dynamically.
-- **Self-hosted relay:** set `relay = "https://relay.example.com"` under `[iroh]` on the manager and `--iroh-relay https://relay.example.com` on runners; `wrq` attaches the relay URL to bare `EndpointAddr`s on dial so no external DNS lookup is required.
+- **Static remote hosts:** copy that `<id>` into `endpoint_id = "..."` under `[[hosts]]` in `pool.toml`.
+- **Elastic cloud hosts:** pass `--enrollment-credential-file` with a VM identity credential such as a GCE instance identity JWT.
+- **Self-hosted relay:** set `relay = "https://relay.example.com"` under `[iroh]` on the manager and `--iroh-relay https://relay.example.com` on runners.
+
+#### `cluster.runner-iroh`
+
+A static iroh runner must present the configured `EndpointId` for the host named in `Hello`, a valid token and a compatible protocol version.
+
+#### `cluster.runner-relay`
+
+When dialing a bare iroh address, wrq adds the configured custom relay URL. An address that already specifies a relay keeps it.
+
+#### `cluster.runner-enrollment`
+
+The manager enrolls a new elastic host only with a valid credential for its group. The group's platform, capacity and allowed job kinds override the runner's claims.
+
+#### `cluster.runner-binding`
+
+An enrolled VM and its `EndpointId` stay bound across manager restarts. The manager rejects conflicting bindings and revokes access when the VM departs.
 
 ## Fenced placement leases and host loss
 
-When a runner goes silent or a spot VM is preempted, the manager must never open duplicate capacity on that host while old containers could still be running:
-
-- **Placement lease:** a durable, renewable grant from the manager to a lease-capable runner for one attempt. The host-local **placement expiry enforcer** (`wrq-watchdog`) enforces the deadline independently of `wrq-runner` and records stop proof only after the container engine confirms the attempt's containers no longer exist.
-- **Placement take-back:** after the last issued lease plus post-expiry grace (or after an unlaunched preparation expires), the attempt ends `error: host lost` by default. Jobs opted into `rerun_on_loss = true` instead requeue under a fresh attempt identity as a **fenced successor** while the old host's reservation stays held until cleanup proof arrives.
+A placement lease gives one attempt a renewable execution deadline. The independent watchdog enforces it even if the runner crashes. See [Placement leases and independent expiry](pool-operator.md#placement-leases-and-independent-expiry) for setup and timing.
 
 #### `cluster.placement-lease`
 
-Fenced placement leases bound execution on silent or preempted hosts; after lease expiry and grace, opted-in `rerun_on_loss` jobs requeue as fenced successors while holding the old host's reservation until cleanup proof.
-
-- **Legacy host loss & contact replay:** on hosts without fenced leases, a running job stays `lost contact` until either a runner reply or an expiry tick wins (processing order breaks ties). A returning host with unresolved shared capacity takes no new placements until observation or recovery proves the attempt ended and was cleaned up.
+After the last issued lease plus grace, or loss of an unlaunched preparation, the manager takes back the attempt without freeing the old host's reservation. Only jobs with `rerun_on_loss` can get a new fenced attempt.
 
 #### `cluster.host-contact`
 
-Host-loss tracking and contact replay settle silent hosts deterministically without opening duplicate capacity before the owning runner proves cleanup or non-start.
+For an unleased attempt, the first event processed wins: a runner answer restores observation, while an expiry tick at or after the grace deadline makes `host lost` final. Silence alone never authorizes a rerun.
+
+See [Host loss and recovery](state-and-restarts.md#host-loss-and-recovery) for grace-period ordering, retained reservations, and what happens after a host reboots.
 
 ## Elastic hosts and scale-in drain
 
-Elastic groups (`[[elastic]]` in `pool.toml`) provision cloud VMs on demand when unmet queue wait exceeds `scale_out_after_secs` and drain them after `idle_secs` (bounded by `min_hosts`, `max_hosts`, and `max_host_hours_per_day`). Draining immediately blocks new placements and refuses VM removal while any admitted or cleaning-up attempt remains.
+Configure VM groups under `[[elastic]]` in `pool.toml`.
+
+#### `cluster.elastic-demand`
+
+The manager scales out for unmet demand after `scale_out_after_secs`, counting booting VMs toward the target and respecting `min_hosts`, `max_hosts` and `max_host_hours_per_day`.
+
+#### `cluster.elastic-idle`
+
+The manager drains surplus VMs after `idle_secs`. If demand returns before deletion, it can return a draining host to service instead of creating another VM.
 
 #### `cluster.elastic-scale`
 
@@ -152,11 +186,18 @@ Draining an elastic host blocks new placements immediately and refuses scale-in 
 
 ## Image builds, sweeps, and hygiene
 
-`wrq-runner` builds declared base images and Compose images (`localhost/wrq-build/<instance>:<key>`) and runs periodic **image sweeps** to keep host disk and image counts bounded without ever deleting an in-use or queued image:
-- **Fail-closed remote protection:** the manager attaches its protected queued build keys to `runner-info` polls. Standalone runners store that snapshot with a 60-second staleness expiry and fail closed (skipping removal of prepared build images) whenever keys are absent, unresolved, or stale.
-- **Delete reservations:** before issuing a delete, the sweep writes a durable **image sweep reservation**. A failed or lost delete reply blocks new claims and retries for that image ID until engine quiescence is confirmed.
-- **Hygiene reporting:** runners report total images, `wrq.managed=true` count, dangling count, and keep reasons; exceeding `image_count_warn` surfaces a warning in `wrq status` and the Hosts UI without blocking admission.
+`wrq-runner` builds declared base images and tags each prepared Compose image by runner instance and build key. For manual cleanup, see [Runner maintenance](runner-maintenance.md#clean-up-job-images-on-a-single-host).
 
 #### `cluster.image-sweep`
 
-Scheduled image sweeps and one-time cleanups protect active, claimed, and manager-synced build keys fail-closed (expiring stale remote snapshots) and retain reservations on failed deletes.
+Scheduled sweeps keep images in use, claimed images and protected builds. A standalone runner skips prepared build removal when the manager's queued build keys from `runner-info` are missing, unresolved or more than 60 seconds old.
+
+#### `cluster.image-reservation`
+
+Before deleting an image, the runner reserves its ID. If the result is uncertain, that reservation blocks new claims and further deletes even after restart until engine quiescence is confirmed.
+
+#### `cluster.image-hygiene`
+
+The runner reports unique image counts, including managed and dangling images, removals and reasons for keeping images. It warns when the total exceeds `image_count_warn`.
+
+The warning appears in `wrq status` and the Hosts UI without blocking admission.

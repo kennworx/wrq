@@ -19,4 +19,4 @@ Step 2 of #292 switches the runner to a newer `wrq` in the volume with nothing b
 
 ## Impact
 
-`wrq-coordinator` (`switch_check`, `switch_guard`, `Switch` knows how to go back, the store refuses a newer schema, `serve` is guarded), `wrq-cli` (`version --check`), `wrq-core` (`accepts_from` is public), `GLOSSARY.md`, `docs/pve-operator.md`. No protocol bump.
+`wrq-coordinator` (`switch_check`, `switch_guard`, `Switch` knows how to go back, the store refuses a newer schema, `serve` is guarded), `wrq-cli` (`version --check`), `wrq-core` (`accepts_from` is public), `GLOSSARY.md`, the operator guide. No protocol bump.

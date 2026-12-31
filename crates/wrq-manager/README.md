@@ -3,7 +3,7 @@
 Build `wrq` with `cargo build -p wrq-cli`. In the `wrq-runner` container, run:
 
 ```sh
-WRQ_ROOT=/var/lib/wrq wrq serve --config /etc/wrq/host.toml --host pve
+WRQ_ROOT=/var/lib/wrq wrq serve --config /etc/wrq/host.toml --host build-01
 ```
 
 Keep `WRQ_ROOT` on durable storage. The process needs local Docker, Compose, GNU `timeout` and
@@ -25,7 +25,10 @@ wrq cancel JOB_ID # explicit id can address any worktree
 wrq priority JOB_ID 75 # queued jobs only; higher numbers go first
 ```
 
-The Docker context and the container come from the client config (`wrq config show`: the `--context` flag, `WRQ_CONTEXT` and `WRQ_RUNNER_CONTAINER`, `~/.config/wrq/config.toml`, then `pve` and `wrq-runner`; `wrq config set context NAME` writes it). Each call executes
+Use `wrq config show` to inspect the Docker context and runner container.
+`wrq config set context NAME` saves the context in `~/.config/wrq/config.toml`.
+`WRQ_CONTEXT` and `WRQ_RUNNER_CONTAINER` override the file, and `--context` takes precedence over `WRQ_CONTEXT`.
+The default container is `wrq-runner`. Each call executes
 `docker --context HOST exec -i CONTAINER wrq vm VERB`, with a versioned JSON request and response; CLI calls need no network port. The job
 file is `.wrq.toml` in the current directory or nearest parent up to the git root, or `-f FILE`.
 Compose paths are relative to the git root. Git supplies the source inventory and repository name;
@@ -75,16 +78,13 @@ between passes, in addition to the time it spends doing work.
 The storage trait atomically loads/saves the ledger, sources and results. SQLite is the default;
 `store_tests.rs` contains the shared conformance suite for a future Postgres implementation.
 TLA checking uses the [pinned checker image](../../docker.compose/TLA.md). For multi-host
-placement and runner operation, see the [pool operator instructions](../../docs/pool-operator.md).
-Quint checking, the web page and deployment remain later work.
+placement and runner operation, see the [pool operator instructions](../../mdbook/operating/pool-operator.md).
 
-The coordinator also serves the [HTTP API](API.md) on `WRQ_HTTP_ADDR` (default
-`0.0.0.0:8080`), for the LAN reverse proxy. It exposes read-only jobs, host config and ledger,
-windowed logs/search/downloads/SSE, cancellation and queued priority changes. CLI transport
-continues to use Docker contexts and the local socket.
+The manager serves the [HTTP API](../../mdbook/reference/job-list-api.md) and Web UI
+on `WRQ_HTTP_ADDR` (default `0.0.0.0:8080`).
 
-See [the pve operator notes](../../docs/pve-operator.md) for rootless Podman startup,
-the example host config and reading status during the manual deployment on.
+For rootless Podman, `just runner-up` generates a Quadlet unit and prints the startup commands.
+Use `just runner-status` to check the unit and `wrq status --json` to inspect the coordinator.
 
 TLA inputs run in the pinned checker image and pause at a checkpoint when their cap is reached.
 Declare a named job, with paths relative to the job file and EXTENDS paths relative to the model:
@@ -131,7 +131,7 @@ refuse_run = true # TLA and Quint use submit + wait by default
 max_bytes = 16777216 # uncompressed input file bytes
 max_entries = 2000 # files in one configuration's package
 history_factor = 1 # multiplier on the last complete run's running time
-# On pve `just runner-up` writes these two from the repo pins (`just/scripts/engine-identity.sh`).
+# `just runner-up` writes these two from the repo pins (`just/scripts/engine-identity.sh`).
 # tlx_rev = "<immutable revision built into the host's image>"
 # jar_version = "<SHA-256 of the TLC jars; jar_version computes it>"
 ```
@@ -155,7 +155,7 @@ when the next run settles.
 `GET /api/v1/history/runs` and `wrq tla runs --json` list a key's runs with filters (outcome,
 complete, engine, comparability) and flag each run whose spec or configuration hash differs from
 the reference as not comparable; `GET /api/v1/history/runs/:run/series` and `wrq tla series` fetch one
-run's level series on demand. See [API.md](API.md).
+run's level series on demand. See [Model run history](../../mdbook/reference/job-list-api.md#model-run-history).
 
 Only `.tla` files from the model directory and listed EXTENDS directories travel, plus the
 selected configuration as `model/job.cfg`. Hidden files and TLC trace modules are excluded;

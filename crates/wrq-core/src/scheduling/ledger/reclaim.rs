@@ -4,6 +4,7 @@
 use super::{
     Admission, AdmissionLimit, CpuId, JobId, Ledger, ReclaimPlan, Side, SmallestBlocked, Waiting,
 };
+use crate::UnixMillis;
 use std::collections::BTreeSet;
 
 impl Ledger {
@@ -23,14 +24,15 @@ impl Ledger {
         let mut ranked: Vec<_> = self.load_freeze_order.iter().collect();
         ranked.sort_unstable_by_key(|(_, order)| **order);
         let ranked_time = |id: &JobId| {
-            reclaimed
-                .get(id)
-                .copied()
-                .unwrap_or_else(|| self.pool_starts.get(id).and_then(|&(at, _)| at))
+            reclaimed.get(id).map_or_else(
+                || self.pool_starts.get(id).and_then(|&(at, _)| at),
+                |at| at.map(UnixMillis::from_millis),
+            )
         };
         let mut missing = Vec::new();
         for (id, &at) in reclaimed {
             if !self.load_freeze_order.contains_key(id) {
+                let at = at.map(UnixMillis::from_millis);
                 let index = ranked
                     .iter()
                     .position(
@@ -327,11 +329,15 @@ impl Ledger {
 
     /// Commit a still-current plan after the runner has moved all borrowers, and count it.
     pub fn apply_reclaim(&mut self, plan: &ReclaimPlan) -> bool {
-        self.apply_reclaim_at(plan, self.load_at_ms)
+        self.apply_reclaim_timed(plan, self.load_at)
     }
 
     /// Commit a reclaim with the coordinator time by which all moves were confirmed.
     pub fn apply_reclaim_at(&mut self, plan: &ReclaimPlan, now_ms: u64) -> bool {
+        self.apply_reclaim_timed(plan, UnixMillis::from_millis(now_ms))
+    }
+
+    fn apply_reclaim_timed(&mut self, plan: &ReclaimPlan, moved_at: UnixMillis) -> bool {
         if self.thaw_reclaim().as_ref() != Some(plan)
             && self.reclaim_plan(&plan.job).as_ref() != Some(plan)
         {
@@ -343,7 +349,8 @@ impl Ledger {
                 if let Some(share) = admission.tests_pool.as_mut() {
                     share.ids.clone_from(&plan.general_cpus);
                     share.lent = false;
-                    self.tests_reclaimed_at.insert(admission.id.clone(), now_ms);
+                    self.tests_reclaimed_at
+                        .insert(admission.id.clone(), moved_at);
                 }
             }
         }

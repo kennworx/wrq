@@ -89,7 +89,7 @@ export function QueueBanner({ hold, jobs, drain }: { hold: QueueHold; jobs: Job[
     <div role="status" className="border-b border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-6 py-2 text-sm">
         <span>
-          Queue held since {clock(hold.since_ms)}: {running} running, {waiting} waiting across all hosts
+          Queue held since {clock(Date.parse(hold.since))}: {running} running, {waiting} waiting across all hosts
           {hold.reason && <span className="font-medium"> · {hold.reason}</span>}
         </span>
         <Button className="ml-auto" disabled={busy} onClick={() => void run(api.releaseQueue)}>Release</Button>

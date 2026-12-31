@@ -59,7 +59,7 @@ pub fn check(config: &ForgejoConfig, out: &mut impl Write) -> Result<bool> {
     Ok(registered && accepted && repository_scope && reachable)
 }
 
-/// The host of an address: `git.pve.local` of `https://git.pve.local:3000/api/v1`.
+/// The host of an address: `git.example.test` of `https://git.example.test:3000/api/v1`.
 pub(crate) fn instance_host(address: &str) -> &str {
     let authority = address.split_once("://").map_or(address, |(_, rest)| rest);
     let authority = authority.split('/').next().unwrap_or_default();
@@ -70,7 +70,7 @@ pub(crate) fn instance_host(address: &str) -> &str {
 /// With a `network` configured, say whether the host of the registration's address (the one a
 /// one-job dials, which need not be the `api_url`'s) answers there, as the one-job that joins the
 /// network will find it, and start nothing: a running container on the network has the host
-/// as its name or alias (Traefik's, on pve), or the network or the name is missing and Docker's
+/// as its name or alias, or the network or the name is missing and Docker's
 /// own error or `no such host` is said. It tests the network's DNS only: an `extra_hosts` entry for
 /// the host is not looked at. Without a network, nothing is said.
 fn reach(

@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-pool-load-freeze` | passes | 792 | 493183 | 20 | 10 s | `473c8b1dcb91` |
+| `model-pool-load-freeze` | passes | 792 | 493183 | 20 | 4 s | `f0bbb5be3105` |
 
-<!-- models-results sha256: 4707c851c1daedff9600542277bc4c8252fd3a63c856f48a0ccbf4b4d335b0cf 808f1eac31c247b8d112370761b99ba623cabb1b673beac3c9e010a40e1d4669 473c8b1dcb919ede6213c4c8c8cc013b511fa3db62c65613f2aff145048a37e2 -->
+<!-- models-results sha256: 0ba3abb1cb143b7b2964990cae2b8a0cd4da3b0f3f1561494d411fed51718421 809dd0dcd09d894491d7b0da4c84af55b8dbf4c2c5d402bb2eeeb3be26318e5d f0bbb5be3105a7384963ee9a7eadcf1dabdd963ebf511b7b82a1e13a4c354939 -->

@@ -1,54 +1,49 @@
 # Jobs, Models & Checkpoints
 
-Every unit of work in `wrq` is a **job** with a built-in kind (`container`, `tla`, or `quint`), a numeric priority, source metadata (project, worktree, branch, and owner label), and a resource quota.
+<a id="job-kinds-and-identity"></a>
+Every job has a numeric priority, a CPU and memory request, and source metadata
+(project, worktree, branch and owner label). Its kind determines how wrq
+identifies the work and tracks each attempt.
 
-## Container jobs
+- **Container jobs** (`container`) get a new ID with every submission. The runner
+  observes the Compose project through the container engine. It records the exit
+  code, `OOMKilled` flag, CPU and memory use, and time since the last output.
+  The image needs no wrq supervisor.
+- **Model checks** (`tla` and `quint`) run a supervisor (`wrq exec`) inside
+  the container. It enforces the timeout and records the result in a common
+  format with checker-specific details.
 
-A container job is a Compose project declared in `.wrq.toml`. The client filters the working tree with git ignore rules and `.dockerignore`, uploads a compressed archive (recording both `archive_sha256` and `source_tree_sha256` as a **source archive receipt**), and the runner unpacks it as the build context on the execution host.
+| If you want to… | Read |
+|---|---|
+| Run a command or a Compose project | [Container jobs](container-jobs.md) |
+| Interpret the result of `wrq run` or `wrq wait` | [Outcomes and exit codes](cli-commands.md#outcomes-and-exit-codes) |
+| Choose a model size or resume a paused check | [TLA+ and Quint model checking](model-checking.md) |
+| Reuse an installed toolchain across runs | [Shared tools volume](container-jobs.md#shared-tools-volume) |
+| Understand how a runner recovers running jobs after a restart | [Attempt identities and ledger ownership](attempts.md) |
 
-At launch, `wrq` generates a **Compose override** that:
-- pins every service (main service and sidecars) to the admitted `cpuset` and enforces the shared CPU and memory **job quota**;
-- attaches `wrq.*` management labels (`wrq.managed=true`, `wrq.job`, `wrq.host`, `wrq.runner`, `wrq.kind`, `wrq.source`) so orphan sweeps and cleanup find every container, network, and volume by label;
-- rejects bind mounts of the job tree, validates literal `tmpfs` sizes (added to the job's memory quota as a **tmpfs reservation**), and requires both job-file consent and host `allow_privileged = true` for privileged services.
+For a worked example, start with [a Compose job with a database](compose-db.md). If your job needs a custom image or extra host permissions, see [Job base images](job-base-images.md) and [Privileged containers](privileged-jobs.md).
 
-Jobs may also declare `[images.<name>]` base images (built on demand before admission, versioned by Dockerfile and literal `COPY`/`ADD` inputs) and `env = { ... }` overrides (reserving `WRQ_*`, `DOCKER_*`, `HOME`, and `PATH`).
+#### `jobs.container-id`
 
-### Outcomes and exit codes
+Submitting the same container job twice creates two distinct job IDs. This differs from [retrying a request with the same ID](../reference/job-list-api.md#submitting-a-job).
 
-| Outcome | CLI exit code | Meaning |
-|---|---|---|
-| `passed` | `0` | Main container or model check succeeded |
-| `failed` | container code | Non-zero exit code from the job |
-| `paused` | `75` | TLA+ or Quint job reached its time cap with a retained checkpoint |
-| `timeout` | `124` | Container job exceeded its time cap and was stopped/killed |
-| `cancelled` | `130` | Job was cancelled by its owner or foreground lease expiry |
-| `oom` | `137` | Killed by its memory limit (Docker `OOMKilled` or kernel cgroup `oom_kill`) |
-| `error` | `70` | Host, runner, or `wrq` fault |
+<a id="model-identity-and-reuse"></a>
+**Model identity and reuse**
 
-## TLA+ and Quint model checking
+#### `jobs.model-identity`
 
-TLA+ and Quint jobs share one unified image (`ghcr.io/martynovs/wrq-model-check:<tag>`) and run under the in-container **supervisor** (`wrq exec`), which enforces time caps, streams level curves and ETA estimates, and writes structured attempt facts.
+The model content ID covers inputs, checker identity, options and pass/fail expectation. wrq rejects a submission whose ID or checker identity does not match. For Quint the identity includes the Quint commit and Apalache version, so a pin change invalidates earlier verdicts.
 
-- **Sizes:** `small` (4 CPUs, 20 GiB, 5 m), `medium` (8 CPUs, 45 GiB, 30 m), and `big` (16 CPUs, 90 GiB, 3 h), configurable per host. When omitted, start size is inferred from the last complete run's duration in run history, defaulting to `small`.
-- **Quint:** runs patched upstream `quint verify --emit-dir` as an in-container prepare step, emitting a self-contained TLA+ directory checked by `tlx` (default) or TLC. The optional `must_fail` field asserts a specific violated invariant (`q_inv_<Name>`) or temporal property.
-- **Checkpoints and resume:** reaching the time cap pauses the run at a checkpoint rather than killing it, returning exit code `75` and a ready-to-run `wrq tla resume` command. Resuming recovers the search state, accumulated running time, level series, and Quint emitted files. Because TLC only recovers with the exact thread count that wrote the checkpoint, a TLC resume holds its checkpoint CPUs and refuses a `--size` with a different CPU count (`--timeout` and `--memory` remain adjustable).
+#### `jobs.model-cache`
 
-#### `jobs.tla-resume`
+For the same model ID, wrq can reuse a finished verdict across worktrees. It starts another attempt after a timeout, cancellation, OOM or host error, or when the submitter bypasses the cache.
 
-A paused or out-of-memory TLA+ or Quint job resumes from its retained checkpoint ahead of normal queue order; a TLC checkpoint preserves its original CPU count and refuses a `--size` with a different CPU count, while running, queued, or container jobs cannot be resumed.
+**Job lifecycle.** The core manages the queue, ledger, container
+lifecycle, logs and retention. Each kind supplies pure functions to expand the
+declaration into a container job (`expand`), request resources at admission
+(`request`), estimate completion time (`estimate`) and present results in the
+CLI and Web UI (`render`).
 
-## Shared tools volume
-
-Container jobs with `tools = true` and Forgejo/GitHub CI jobs mount the host's persistent `wrq-tools` volume at `/opt/wrq/tools`. Each project isolates its `mise` state and Rust homes under `/opt/wrq/tools/projects/<project>` (`WRQ_TOOLS_PROJECT`). `wrq-tools-exec` validates the namespace and invokes `wrq-tools-install` under a per-namespace `flock` with completion verification so concurrent jobs never race on toolchain installation.
-
-#### `jobs.tools-lock`
-
-Shared tools volume installations serialize per tools namespace under `flock` with completion verification, preventing concurrent CI or container jobs from corrupting or observing half-installed toolchains.
-
-## Attempt identities and ledger ownership
-
-Jobs run as **sibling containers** that survive a `wrq-runner` restart. On startup, the runner enters the `Recovering` state and reconciles every admitted attempt idempotently from its inspected containers and durable attempt files. Every attempt carries a unique, monotonically advancing identity committed before admission so late replies, retries, and orphan sweeps can never double-start a job or delete another attempt's resources.
-
-#### `jobs.ledger-ownership`
-
-Durable attempt identities and ledger ownership prevent double-starts, stale completion reports, and cross-attempt resource cleanup races across manager and runner restarts.
+After an attempt, `settle` uses the recorded facts to end, retry or pause the
+job. If wrq stops before it finishes that decision, it can safely repeat it
+on the next start.

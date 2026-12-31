@@ -1,6 +1,6 @@
 use super::Fixture;
 use crate::{ended_client_list, ended_jobs, ended_list, ended_read, Job, Request};
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -37,9 +37,9 @@ struct OldJob {
     written_bytes: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     log_bytes: Option<u64>,
-    submitted_ms: u64,
+    submitted_at: String,
     #[serde(deserialize_with = "nullable")]
-    ended_ms: Option<u64>,
+    ended_at: Option<String>,
     #[serde(deserialize_with = "nullable")]
     host: Option<String>,
     #[serde(deserialize_with = "nullable")]
@@ -120,7 +120,7 @@ fn records(count: u64, template: &Job) -> Vec<Job> {
 
 fn enrich(job: &mut Job) {
     job.source.owner = Some("job owner".into());
-    job.ended_ms = Some(u64::MAX);
+    job.ended_ms = Some(253_402_300_799_999);
     job.references = [None, Some(3), None]
         .into_iter()
         .enumerate()
@@ -137,7 +137,9 @@ fn enrich(job: &mut Job) {
     job.forgejo = Some(super::forgejo_source());
     job.host = Some("fixture".into());
     job.privileged_services.push("init".into());
-    job.contact = wrq_core::JobContact::LostContact { since_ms: u64::MAX };
+    job.contact = wrq_core::JobContact::LostContact {
+        since_ms: 253_402_300_799_999,
+    };
     job.grace_left_secs = Some(15);
     job.priority = Some(41);
     job.held = Some("waiting for owner".into());
@@ -154,7 +156,7 @@ fn enrich(job: &mut Job) {
     let mut attempt =
         crate::AttemptStatus::from(&crate::level_facts_tests::attempt_after(&job.id, 1, &[]));
     attempt.scratch_dir = Some("/scratch/path".into());
-    attempt.last_output_ms = Some(8);
+    attempt.last_output_at = Some(wrq_core::UnixMillis::from_millis(8));
     attempt.ended_ms = Some(3_000);
     attempt.usage.written_bytes = Some(38);
     job.attempt = Some(attempt);
@@ -162,7 +164,7 @@ fn enrich(job: &mut Job) {
     job.attempt_lines = Some(3);
     job.attempts = ["Exited","Cap","Paused","StoppedByWrq","Cancelled","Recovered"].iter().enumerate().map(|(i,reason)| {
         serde_json::from_value(json!({"attempt":i,"exit_code":-1,"signal":match i { 0=>json!({"Named":"SIGTERM"}),1=>json!("None"),_=>json!("Unknown") },
-            "oom_killed":false,"error":null,"reason":reason,"ran_s":30,"started_at":1,"ended_at":31,"waited_s":25})).unwrap()
+            "oom_killed":false,"error":null,"reason":reason,"ran_s":30,"started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(),"ended_at":wrq_core::UnixMillis::from_millis(31).to_utc_text().unwrap(),"waited_s":25})).unwrap()
     }).collect();
 }
 
@@ -183,7 +185,7 @@ fn seed(count: u64) -> Fixture {
     })
 }
 
-fn persist(fixture: &Fixture, count: usize, project: bool) {
+fn persist(fixture: &Fixture, count: usize) {
     // Move the exact in-memory oracle jobs into the ledger without invoking retention.
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     fixture.configure(move |coordinator| {
@@ -201,37 +203,13 @@ fn persist(fixture: &Fixture, count: usize, project: bool) {
     });
     let jobs = receive.recv().unwrap();
     assert_eq!(jobs.len(), count);
-    write_jobs(&ledger(fixture), &jobs, project);
+    write_jobs(&ledger(fixture), &jobs);
 }
 
-fn write_jobs(db: &Connection, jobs: &[Job], project: bool) {
-    use sha2::{Digest as _, Sha256};
-
+fn write_jobs(db: &Connection, jobs: &[Job]) {
     let tx = db.unchecked_transaction().unwrap();
-    // These list fixtures share a declaration. Build ready rows through the real
-    // writer without re-parsing the declaration or committing per batch here.
-    let file = project.then(|| wrq_core::JobFile::parse_saved(&jobs[0].job_file).unwrap());
-    {
-        let mut insert = tx
-            .prepare("INSERT INTO ended_jobs(id,json) VALUES(?1,?2)")
-            .unwrap();
-        for job in jobs {
-            let json = serde_json::to_string(job).unwrap();
-            insert.execute(params![job.id, json]).unwrap();
-            if let Some(file) = &file {
-                let summary = crate::EndedJobSummary::from_job(job, Some(file));
-                assert!(crate::ended_projection::write(
-                    &tx,
-                    job,
-                    Some(file),
-                    &summary,
-                    &json,
-                    &Sha256::digest(json.as_bytes()),
-                    Some(&job.run),
-                )
-                .unwrap());
-            }
-        }
+    for job in jobs {
+        ended_jobs::project(&tx, job).unwrap();
     }
     tx.commit().unwrap();
 }
@@ -353,7 +331,7 @@ fn compare_client_pages(pages: std::ops::Range<usize>) {
     );
     let db = Connection::open(root.path().join("state.sqlite")).unwrap();
     db.pragma_update(None, "synchronous", "OFF").unwrap();
-    write_jobs(&db, &jobs, true);
+    write_jobs(&db, &jobs);
     http.publish_list_snapshot(&mut coordinator);
     if let Some(old_first) = old_first {
         let new_first = median_first_page(get);
@@ -372,7 +350,7 @@ fn compare_client_pages(pages: std::ops::Range<usize>) {
 }
 
 #[test]
-fn ended_client_list_preserves_order_in_a_half_backfilled_snapshot() {
+fn ended_client_list_preserves_order_in_a_durable_snapshot() {
     let fixture = seed(128);
     let legacy = pages(|path| fixture.get(path));
     let scoped = format!("{CLIENT}?worktree=%2Falias&id=history-00000");
@@ -385,18 +363,10 @@ fn ended_client_list_preserves_order_in_a_half_backfilled_snapshot() {
     assert_eq!(row["pause_requested"], false);
     assert_eq!(row["image_build_warning"], "build logs incomplete");
     assert_eq!(row["main_service"], "job");
-    persist(&fixture, 128, false);
-    let mut db = ledger(&fixture);
-    // Schema-9 rows at the scan frontier may not have any key yet.
-    db.execute_batch(
-        "DELETE FROM ended_job_keys WHERE job_id>='history-00064';
-        UPDATE ended_job_scan SET after_id='history-00063',last_id='history-00127'",
-    )
-    .unwrap();
-    assert_eq!(ended_jobs::backfill_batch(&mut db).unwrap(), 64);
-    let mixed = pages(|path| fixture.get(path));
-    assert_eq!(mixed, legacy);
-    for job in mixed
+    persist(&fixture, 128);
+    let projected = pages(|path| fixture.get(path));
+    assert_eq!(projected, legacy);
+    for job in projected
         .iter()
         .flat_map(|(_, jobs)| jobs)
         .filter(|job| job["phase"] == "Ended")
@@ -419,30 +389,6 @@ fn ended_client_list_preserves_order_in_a_half_backfilled_snapshot() {
         fixture.get(&format!("{scoped}&before=history-00001")).0,
         200
     );
-
-    let reader = ledger(&fixture);
-    let snapshot = reader.unchecked_transaction().unwrap();
-    let pending = ended_read::pending(&snapshot).unwrap();
-    assert_eq!(pending.len(), 64);
-    assert_eq!(ended_jobs::backfill_batch(&mut db).unwrap(), 64);
-    assert_eq!(ended_read::pending(&snapshot).unwrap(), pending);
-    let ready_count = |connection: &Connection| {
-        connection
-            .query_row(
-                "SELECT count(*) FROM ended_job_keys WHERE cursor_ms IS NOT NULL",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap()
-    };
-    assert_eq!(ready_count(&snapshot), 64);
-    assert_eq!(ready_count(&db), 128);
-    assert_eq!(
-        ended_read::legacy(&snapshot, &pending[0]).unwrap().id,
-        pending[0]
-    );
-    snapshot.commit().unwrap();
-    assert_eq!(ended_read::pending(&reader).unwrap(), [] as [String; 0]);
 }
 
 #[test]
@@ -473,31 +419,28 @@ fn ended_client_list_reads_zero_payload_bytes_over_100000_ready_rows() {
     db.pragma_update(None, "synchronous", "OFF").unwrap();
     db.execute_batch("BEGIN;
         WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<100000)
-        INSERT INTO ended_jobs (id,json,name,project,worktree,outcome,submitted_ms,cursor_ms,contact,
+        INSERT INTO ended_jobs (id,name,project,worktree,outcome,submitted_ms,cursor_ms,contact,
             frozen,pause_requested,attempt_number,has_progress,main_service)
-        SELECT printf('ended-%06d',n),'not a payload','gate','wrq','/tree','passed',n,n,'running',0,0,0,0,'' FROM ids;
-        UPDATE ended_jobs SET projection_sha256=zeroblob(32); COMMIT;").unwrap();
+        SELECT printf('ended-%06d',n),'gate','wrq','/tree','passed',n,n,'running',0,0,0,0,'' FROM ids;
+        INSERT INTO ended_job_keys SELECT id,cursor_ms,worktree,cursor_ms,outcome FROM ended_jobs; COMMIT;").unwrap();
     assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM ended_job_keys WHERE cursor_ms IS NOT NULL",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
+        db.query_row("SELECT count(*) FROM ended_job_keys", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
         100_000
     );
     let read = ended_read::open(root.path()).unwrap();
     // A successful query under this authorizer cannot even prepare a statement reading a payload.
     read.authorizer(Some(|context: AuthContext<'_>| match context.action {
         AuthAction::Read {
-            column_name: "json",
+            table_name: "ledger_job",
             ..
         } => Authorization::Deny,
         _ => Authorization::Allow,
     }))
     .unwrap();
     let _denied = read
-        .prepare("SELECT json FROM ended_jobs LIMIT 1")
+        .prepare("SELECT record_id FROM ledger_job LIMIT 1")
         .unwrap_err();
     let mut snapshot =
         crate::jobs::ListViewCache::default().publish(&mut coordinator.state, "fixture");

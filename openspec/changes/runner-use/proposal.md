@@ -19,4 +19,4 @@ The runner took 360 MB and 28 percent CPU nearly idle (#384). The fixes of #407 
 
 ## Impact
 
-`wrq-coordinator` (`usage.rs`, the `version` verb, `/api/status`), `wrq-cli` (`status --runner`), `ui` (Hosts footer), `GLOSSARY.md`, `docs/pve-operator.md`, `crates/wrq-coordinator/API.md`. No protocol bump (`runner_usage` is an optional field of the response).
+`wrq-coordinator` (`usage.rs`, the `version` verb, `/api/status`), `wrq-cli` (`status --runner`), `ui` (Hosts footer), `GLOSSARY.md`, the operator guide, `crates/wrq-coordinator/API.md`. No protocol bump (`runner_usage` is an optional field of the response).

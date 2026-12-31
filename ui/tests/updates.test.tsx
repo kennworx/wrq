@@ -136,14 +136,14 @@ test("links a retained failed Job, then clears the panel after a newer successfu
 test("shows fleet hosts, version mismatch, and graceful restart controls", async () => {
   page({
     hosts: [
-      { host: "pve", role: "coordinator", version: current, available: true },
-      { host: "pve1", role: "runner", version: current, available: true },
-      { host: "pve2", role: "runner", version, available: false },
+      { host: "host", role: "coordinator", version: current, available: true },
+      { host: "host1", role: "runner", version: current, available: true },
+      { host: "host2", role: "runner", version, available: false },
     ],
   });
   const fleet = await screen.findByRole("region", { name: "Fleet" });
-  expect(fleet.textContent).toContain("pve1");
-  expect(fleet.textContent).toContain("pve2");
+  expect(fleet.textContent).toContain("host1");
+  expect(fleet.textContent).toContain("host2");
   expect(fleet.textContent).toContain("Mismatch");
   expect(fleet.textContent).toContain("Down");
   fireEvent.click(screen.getByRole("button", { name: "Restart" }));

@@ -1,7 +1,7 @@
 #[test]
 fn startup_reconcile_reports_the_coordinator_counts() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let mut since_ms = None;
+    let mut since = None;
     let mut previous = None;
     for (checked, total, expected) in [
         (Some(0), Some(3), 0),
@@ -16,11 +16,11 @@ fn startup_reconcile_reports_the_coordinator_counts() {
         assert_eq!(
             step.to_string(),
             format!(
-                "reconcile ({expected} completed), since {} Unix ms",
-                step.since_ms
+                "reconcile ({expected} completed), since {}",
+                step.since.to_utc_text().unwrap()
             )
         );
-        assert_eq!(step.since_ms, *since_ms.get_or_insert(step.since_ms));
+        assert_eq!(step.since, *since.get_or_insert(step.since));
     }
 }
 
@@ -150,7 +150,7 @@ fn settlement_write_error_names_attempt_path() {
     active.phase = wrq_runner::Phase::Running;
     wrq_runner::save_attempt_to_db(&dir.path().join("attempts"), &active).unwrap();
     let db = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
-    db.execute_batch("CREATE TRIGGER refuse_recovery BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT,'write refused'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_recovery BEFORE INSERT ON ledger_job BEGIN SELECT RAISE(ABORT,'write refused'); END;").unwrap();
     let mut task = finished_recovery(vec![(
         "job-1".into(),
         Err(anyhow::anyhow!("recovery fault")),

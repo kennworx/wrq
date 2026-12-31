@@ -15,11 +15,11 @@ fn image_hygiene_output_shows_the_sweep_and_warning() {
     };
     let render = |report| {
         let mut out = Vec::new();
-        crate::client::write_image_reports(&mut out, &[("pve".into(), report)].into()).unwrap();
+        crate::client::write_image_reports(&mut out, &[("host".into(), report)].into()).unwrap();
         String::from_utf8(out).unwrap()
     };
     let text = render(report.clone());
-    assert!(text.contains("pve images: 301 (123 wrq-produced), 456 bytes estimated"));
+    assert!(text.contains("host images: 301 (123 wrq-produced), 456 bytes estimated"));
     assert!(text.contains("last sweep: 789 Unix ms; removed 0; sweep stopped"));
     assert!(text.contains("warning: image count 301 exceeds image_count_warn (300)"));
     assert!(text.contains("kept 178: not managed by wrq"));
@@ -53,7 +53,7 @@ fn image_hygiene_output_propagates_write_failures() {
         kept: [("used by a container".into(), 301)].into(),
         ..Default::default()
     };
-    let reports = [("pve".into(), report)].into();
+    let reports = [("host".into(), report)].into();
     for chunks in 0..100 {
         match crate::client::write_image_reports(&mut BrokenAfter(chunks), &reports) {
             Ok(()) => return,
@@ -80,16 +80,16 @@ fn status_without_a_job_id_lists_the_job_and_its_missing_cpu_reading() {
 #[test]
 fn status_and_ls_show_host_state_and_lost_contact_grace() {
     let mut value = serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
-    value["host"] = serde_json::json!("pve");
+    value["host"] = serde_json::json!("host");
     value["host_state"] = serde_json::json!("silent");
-    value["contact"] = serde_json::json!({"LostContact":{"since_ms":1000}});
+    value["contact"] = serde_json::json!({"LostContact":{"since":"1970-01-01T00:00:01.000Z"}});
     value["grace_left_secs"] = serde_json::json!(42);
     let job: wrq_manager::Job = serde_json::from_value(value).unwrap();
     let mut out = Vec::new();
     write_jobs(std::slice::from_ref(&job), false, &mut out).unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "abc model Running test /a written unknown host=pve (silent) lost contact (42s left)\n"
+        "abc model Running test /a written unknown host=host (silent) lost contact (42s left)\n"
     );
     let mut out = Vec::new();
     write_jobs(&[job], true, &mut out).unwrap();
@@ -233,10 +233,10 @@ fn overload_freeze_failure_explanation_notes_a_recent_unfreeze() {
     let mut job = job_with("Ended", &serde_json::json!(null));
     job.attempt = Some(
         serde_json::from_value(serde_json::json!({
-            "host":"h", "started_ms":1, "ended_ms":61000, "memory_limit":1024,
+            "host":"h", "started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(61000).to_utc_text().unwrap(), "memory_limit":1024,
             "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-            "last_output_ms":null, "steps":[], "diagnostics":[],
-            "overload_freeze":{"since_ms":null,"total_ms":400,"last_unfreeze_ms":1000}
+            "last_output_at":null, "steps":[], "diagnostics":[],
+            "overload_freeze":{"since":null,"total":"400ms","last_unfreeze_at":"1970-01-01T00:00:01.000Z"}
         }))
         .unwrap(),
     );
@@ -275,9 +275,9 @@ fn a_job_whose_containers_passed_the_quota_together_says_so_and_names_the_larges
     let mut job = job_with("Ended", &serde_json::json!(null));
     job.attempt = Some(
         serde_json::from_value(serde_json::json!({
-            "host":"h", "started_ms":1, "ended_ms":2, "memory_limit":1024,
+            "host":"h", "started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(2).to_utc_text().unwrap(), "memory_limit":1024,
             "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-            "last_output_ms":null, "steps":[], "diagnostics":[],
+            "last_output_at":null, "steps":[], "diagnostics":[],
             "oom_reason":"the job passed its memory quota of 8 GiB (largest: `db`, 5 GiB)"
         }))
         .unwrap(),
@@ -296,9 +296,9 @@ fn a_quota_reason_keeps_the_note_of_the_host_cap_that_lowered_the_quota() {
     );
     job.attempt = Some(
         serde_json::from_value(serde_json::json!({
-            "host":"h", "started_ms":1, "ended_ms":2, "memory_limit":1024,
+            "host":"h", "started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(2).to_utc_text().unwrap(), "memory_limit":1024,
             "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-            "last_output_ms":null, "steps":[], "diagnostics":[],
+            "last_output_at":null, "steps":[], "diagnostics":[],
             "oom_reason":"the job passed its memory quota of 8 GiB (largest: `db`, 5 GiB)"
         }))
         .unwrap(),
@@ -315,9 +315,9 @@ fn kernel_oom_readings_keep_container_and_checkpoint_resume_advice() {
     let reason =
         "kernel OOM; last sampled container memory: `db` (anon 1 MiB, file 2 MiB, current 3 MiB)";
     let attempt = serde_json::from_value(serde_json::json!({
-        "host":"h", "started_ms":1, "ended_ms":2, "memory_limit":1024,
+        "host":"h", "started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(2).to_utc_text().unwrap(), "memory_limit":1024,
         "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-        "last_output_ms":null, "steps":[], "diagnostics":[], "oom_reason":reason
+        "last_output_at":null, "steps":[], "diagnostics":[], "oom_reason":reason
     }))
     .unwrap();
     let mut container = job_with("Ended", &serde_json::json!(null));
@@ -349,10 +349,12 @@ fn recovering_is_said_in_words_and_counts_the_jobs() {
 #[test]
 fn a_held_queue_is_said_with_its_time_its_age_and_its_reason() {
     let hold = |reason: &str| wrq_core::QueueHold {
-        since_ms: (14 * 3600 + 2 * 60 + 11) * 1000,
+        since: wrq_core::UnixMillis::from_millis((14 * 3600 + 2 * 60 + 11) * 1000),
         reason: reason.into(),
     };
-    let at = |seconds_later: u64| (14 * 3600 + 2 * 60 + 11 + seconds_later) * 1000;
+    let at = |seconds_later: u64| {
+        UnixMillis::from_millis((14 * 3600 + 2 * 60 + 11 + seconds_later) * 1000)
+    };
     assert_eq!(
         queue_hold_note(&hold("deploying 3f2a9c1"), at(190)),
         "queue held since 14:02:11 UTC (3m ago): deploying 3f2a9c1"
@@ -364,5 +366,19 @@ fn a_held_queue_is_said_with_its_time_its_age_and_its_reason() {
     assert_eq!(
         queue_hold_note(&hold(""), at(9)),
         "queue held since 14:02:11 UTC (9s ago)"
+    );
+}
+
+#[test]
+fn queue_hold_age_counts_displayed_seconds_and_clamps_future_times() {
+    let hold = wrq_core::QueueHold { since: wrq_core::UnixMillis::from_millis(999), reason: String::new() };
+    assert_eq!(
+        queue_hold_note(&hold, UnixMillis::from_millis(1000)),
+        "queue held since 00:00:00 UTC (1s ago)"
+    );
+    let future = wrq_core::QueueHold { since: wrq_core::UnixMillis::from_millis(2_500), ..hold };
+    assert_eq!(
+        queue_hold_note(&future, UnixMillis::from_millis(1000)),
+        "queue held since 00:00:02 UTC (0s ago)"
     );
 }

@@ -46,6 +46,7 @@ fn autosymmetry_omitted_preserves_the_legacy_tlx_command() {
     );
 }
 
+// r[verify jobs.resume-workers]
 #[test]
 fn tla_command_matches_admitted_resources() {
     let request = ExecRequest {
@@ -157,27 +158,42 @@ fn the_interval_never_exceeds_ten_minutes() {
 fn the_grace_is_one_interval_plus_a_minute_to_write() {
     use crate::supervisor::checkpoint_grace;
     use std::time::Duration;
-    assert_eq!(checkpoint_grace(300), Duration::from_mins(2));
-    assert_eq!(checkpoint_grace(1800), Duration::from_mins(7));
-    assert_eq!(checkpoint_grace(10 * 3600), Duration::from_mins(11));
+    assert_eq!(
+        checkpoint_grace(Duration::from_mins(5)),
+        Duration::from_mins(2)
+    );
+    assert_eq!(
+        checkpoint_grace(Duration::from_mins(30)),
+        Duration::from_mins(7)
+    );
+    assert_eq!(
+        checkpoint_grace(Duration::from_hours(10)),
+        Duration::from_mins(11)
+    );
 }
 
 #[test]
 fn a_small_job_gets_more_than_one_checkpoint_before_its_cap() {
     use crate::supervisor::{checkpoint_grace, checkpoint_interval};
+    use std::time::Duration;
     // A fake engine writes a checkpoint at each interval of its command line.
     let checkpoints_before = |cap_secs: u64| {
         let interval = checkpoint_flag(cap_secs) * 60;
-        assert_eq!(interval, checkpoint_interval(cap_secs).as_secs());
+        assert_eq!(
+            interval,
+            checkpoint_interval(Duration::from_secs(cap_secs)).as_secs()
+        );
         cap_secs / interval
     };
     assert!(checkpoints_before(300) >= 4, "small");
     assert!(checkpoints_before(1800) >= 4, "medium");
     assert!(checkpoints_before(3 * 3600) >= 4, "big");
     // And the wait after the cap covers the next one, written.
-    assert!(checkpoint_grace(300) > checkpoint_interval(300));
+    let cap = Duration::from_mins(5);
+    assert!(checkpoint_grace(cap) > checkpoint_interval(cap));
 }
 
+// r[verify jobs.model-time-cap]
 #[test]
 fn a_small_job_reaching_its_cap_pauses_with_a_retained_checkpoint() {
     use std::{fs, os::unix::fs::PermissionsExt};
@@ -214,7 +230,7 @@ fn a_small_job_reaching_its_cap_pauses_with_a_retained_checkpoint() {
 
 #[test]
 fn tlx_command_asks_for_progress_with_a_ten_second_heartbeat() {
-    use crate::supervisor::{progress_resolution_ms, HEARTBEAT};
+    use crate::supervisor::{progress_resolution, HEARTBEAT};
     let (_, args) = engine_command(&request(), Path::new("/job"), &[]);
     assert!(args.contains(&"-progress".into()), "{args:?}");
     let (_, tlc) = engine_command(
@@ -229,8 +245,14 @@ fn tlx_command_asks_for_progress_with_a_ten_second_heartbeat() {
     // tlx prints progress every ten seconds with `-progress`, and the supervisor's heartbeat is
     // the same ten seconds, so a level time is known to about that.
     assert_eq!(HEARTBEAT, std::time::Duration::from_secs(10));
-    assert_eq!(progress_resolution_ms(Engine::Tlx), 10_000);
-    assert_eq!(progress_resolution_ms(Engine::Tlc), 60_000);
+    assert_eq!(
+        progress_resolution(Engine::Tlx),
+        std::time::Duration::from_secs(10)
+    );
+    assert_eq!(
+        progress_resolution(Engine::Tlc),
+        std::time::Duration::from_secs(60)
+    );
 }
 
 #[test]

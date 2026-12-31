@@ -1,7 +1,7 @@
 ## Why
 
-On the page of a ruex CI job (`dtest`, a compose project with Postgres and ClickHouse sidecars) the
-owner asked why the tests print to stderr ([#351](https://git.pve.local/sergey/wrq/issues/351)). The
+On the page of an external project's CI job (`dtest`, a compose project with Postgres and ClickHouse sidecars) the
+owner asked why the tests print to stderr ([#351](https://github.com/martynovs/wrq/issues/351)). The
 lines marked stderr were the sidecars' own logs (Postgres writes its normal log there), and cargo
 and nextest write their progress there. The label is truthful, but the page painted every stderr
 line red, so a healthy checkpoint looked like a failure, and no line said which container wrote it.

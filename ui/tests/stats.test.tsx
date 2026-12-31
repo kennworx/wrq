@@ -34,7 +34,7 @@ const OVERVIEW: StatsOverview[] = [
   { ...WASTES, kind: "container", project: "other", name: "gate / lint", latest_job: "other-last", waste_gib_h: 0.2 },
   { ...FITS, kind: "container", project: "org/wrq" },
 ];
-const ANSWER: StatsAnswer = { window: "all", runs: 25, names: [OOM, FITS, CAPPED, WASTES], overview: OVERVIEW, sizes: SIZES, totals: TOTALS, metrics: { samples_since_ms: 1000, sample_hosts: [{ host: "pve", since_ms: 1000 }], allocations_since_ms: null, throttled_seconds: 0, sampled_memory_gib_h: null, host_totals: [], allocations: [] } };
+const ANSWER: StatsAnswer = { window: "all", runs: 25, names: [OOM, FITS, CAPPED, WASTES], overview: OVERVIEW, sizes: SIZES, totals: TOTALS, metrics: { samples_since: "1970-01-01T00:00:01.000Z", sample_hosts: [{ host: "host", since: "1970-01-01T00:00:01.000Z" }], allocations_since: null, throttled_seconds: 0, sampled_memory_gib_h: null, host_totals: [], allocations: [] } };
 
 test("wrq itself shows CPU, unattributed share and top endpoints for both windows", async () => {
   const hour = { minutes: 60, process_cpu_ms: 4000, exited_cpu_ms: 1000, thread_groups: [{ thread: "tick", cpu_ms: 3000 }], top_paths: [{ path: "/api/v1/jobs/{id}", cpu_us: 530000 }] };
@@ -53,10 +53,10 @@ test("wrq itself shows CPU, unattributed share and top endpoints for both window
 
 test("allocation figures show gauges, counter deltas and missing data with their span", async () => {
   const gauge = (mean: number, max: number) => ({ mean, max });
-  vi.spyOn(api, "stats").mockResolvedValue({ ...ANSWER, metrics: { ...ANSWER.metrics!, samples_since_ms: 1000, sample_hosts: [{ host: "pve", since_ms: 1000 }], allocations_since_ms: 2000, throttled_seconds: 42, allocations: [{ host: "pve", scope: "host", since_ms: 2000, used_cpu_millis: gauge(1500, 2000), used_memory: gauge(1073741824, 2147483648), declared_cpus: gauge(4, 6), declared_memory_mib: gauge(2048, 4096), ratio: gauge(1.2, 1.5), cpu_waiting: gauge(1, 2), memory_waiting: null, reclaims: 3, failed_reclaims: 7, freezes: 2, frozen_usec: 5000000 }] } } as StatsAnswer);
+  vi.spyOn(api, "stats").mockResolvedValue({ ...ANSWER, metrics: { ...ANSWER.metrics!, samples_since: "1970-01-01T00:00:01.000Z", sample_hosts: [{ host: "host", since: "1970-01-01T00:00:01.000Z" }], allocations_since: "1970-01-01T00:00:02.000Z", throttled_seconds: 42, allocations: [{ host: "host", scope: "host", since: "1970-01-01T00:00:02.000Z", used_cpu_millis: gauge(1500, 2000), used_memory: gauge(1073741824, 2147483648), declared_cpus: gauge(4, 6), declared_memory_mib: gauge(2048, 4096), ratio: gauge(1.2, 1.5), cpu_waiting: gauge(1, 2), memory_waiting: null, reclaims: 3, failed_reclaims: 7, freezes: 2, frozen_usec: 5000000 }] } } as StatsAnswer);
   render(page());
   const allocation = await screen.findByRole("region", { name: "Allocation figures" });
-  expect(allocation.textContent).toContain("pve · host");
+  expect(allocation.textContent).toContain("host · host");
   expect(allocation.textContent).toContain("samples: no data in this window");
   expect(allocation.textContent).toContain("1.2× / 1.5×");
   expect(allocation.textContent).toContain("no data");
@@ -66,12 +66,12 @@ test("allocation figures show gauges, counter deltas and missing data with their
 });
 
 test("sampled host and overall figures distinguish missing data and pool attribution", async () => {
-  vi.spyOn(api, "stats").mockResolvedValue({ ...ANSWER, metrics: { ...ANSWER.metrics!, sampled_memory_gib_h: 7.3, throttled_seconds: null, host_totals: [{ host: "pve", cpu_hours: 2.2, memory_gib_hours: 7.3, throttled_seconds: 42 }, { host: "other", cpu_hours: 0, memory_gib_hours: 0, throttled_seconds: null }] } } as StatsAnswer);
+  vi.spyOn(api, "stats").mockResolvedValue({ ...ANSWER, metrics: { ...ANSWER.metrics!, sampled_memory_gib_h: 7.3, throttled_seconds: null, host_totals: [{ host: "host", cpu_hours: 2.2, memory_gib_hours: 7.3, throttled_seconds: 42 }, { host: "other", cpu_hours: 0, memory_gib_hours: 0, throttled_seconds: null }] } } as StatsAnswer);
   render(page());
   await screen.findAllByText("gate / lint");
   expect(figure("Memory used")).toContain("7.3 GiB·h");
   const allocation = screen.getByRole("region", { name: "Allocation figures" });
-  expect(allocation.textContent).toContain("pve");
+  expect(allocation.textContent).toContain("host");
   expect(allocation.textContent).toContain("2.2 CPU·h");
   expect(allocation.textContent).toContain("7.3 GiB·h");
   expect(allocation.textContent).toContain("42s");
@@ -79,20 +79,22 @@ test("sampled host and overall figures distinguish missing data and pool attribu
   expect(allocation.textContent).toContain("Throttled: no data");
 });
 
+// r[verify ui.stats-coverage]
 test("sampled pool figures show both pools and when pool coverage starts", async () => {
-  const since = 5000;
+  const since = "1970-01-01T00:00:05.000Z";
   vi.spyOn(api, "stats").mockResolvedValue({ ...ANSWER, metrics: { ...ANSWER.metrics!, pool_totals: [
-    { host: "pve", pool: "tests", since_ms: since, cpu_hours: 2.2, memory_gib_hours: 7.3, throttled_seconds: 42 },
-    { host: "pve", pool: "lent", since_ms: since, cpu_hours: 1.5, memory_gib_hours: 2.8, throttled_seconds: null },
+    { host: "host", pool: "tests", since, cpu_hours: 2.2, memory_gib_hours: 7.3, throttled_seconds: 42 },
+    { host: "host", pool: "lent", since, cpu_hours: 1.5, memory_gib_hours: 2.8, throttled_seconds: null },
   ] } } as StatsAnswer);
   render(page());
   const allocation = await screen.findByRole("region", { name: "Allocation figures" });
-  expect(within(allocation).getByText(/^pve · tests:/).textContent).toContain(`2.2 CPU·h, 7.3 GiB·h, throttled 42s; samples since ${new Date(since).toLocaleString()}`);
-  expect(within(allocation).getByText(/^pve · lent:/).textContent).toContain("1.5 CPU·h, 2.8 GiB·h, throttled no data");
+  expect(within(allocation).getByText(/^host · tests:/).textContent).toContain(`2.2 CPU·h, 7.3 GiB·h, throttled 42s; samples since ${new Date(since).toLocaleString()}`);
+  expect(within(allocation).getByText(/^host · lent:/).textContent).toContain("1.5 CPU·h, 2.8 GiB·h, throttled no data");
   expect(allocation.textContent).toContain("Samples without a pool are included only in host totals.");
   expect(allocation.textContent).not.toContain("Per-pool samples: no data in this window.");
 });
 
+// r[verify ui.stats-coverage]
 test("missing metric store does not present ledger CPU hours as sampled use", async () => {
   vi.spyOn(api, "stats").mockResolvedValue({ ...ANSWER, metrics: null });
   render(page());
@@ -102,7 +104,7 @@ test("missing metric store does not present ledger CPU hours as sampled use", as
 });
 
 test("bounded sample span starts with the first included host sample", async () => {
-  vi.spyOn(api, "stats").mockResolvedValue({ ...ANSWER, metrics: { ...ANSWER.metrics!, samples_since_ms: 1000, sample_hosts: [{ host: "pve", since_ms: 5000 }, { host: "other", since_ms: 4000 }], allocations_since_ms: null, throttled_seconds: 0, allocations: [] } });
+  vi.spyOn(api, "stats").mockResolvedValue({ ...ANSWER, metrics: { ...ANSWER.metrics!, samples_since: "1970-01-01T00:00:01.000Z", sample_hosts: [{ host: "host", since: "1970-01-01T00:00:05.000Z" }, { host: "other", since: "1970-01-01T00:00:04.000Z" }], allocations_since: null, throttled_seconds: 0, allocations: [] } });
   render(page());
   const allocation = await screen.findByRole("region", { name: "Allocation figures" });
   fireEvent.change(screen.getByLabelText("Window"), { target: { value: "1h" } });

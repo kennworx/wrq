@@ -4,13 +4,34 @@ use crate::forge_adapter::{
 };
 use crate::{Job, State};
 use anyhow::Result;
-use wrq_core::{Admission, HostConfig, JobId};
+use std::time::Duration;
+use wrq_core::{Admission, HostConfig, JobId, UnixMillis};
 use wrq_runner::{Attempt, Outcome, Phase, RunRequest, Runner, RunnerConfig};
 
 #[test]
 fn forge_poller_name_fits_the_kernel_name() {
     assert_eq!(poller_thread_name("LOCAL_Forge"), "poller-local-fo");
     assert_eq!(poller_thread_name("pvé\0"), "poller-pv--");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cadence_uses_virtual_elapsed_time_and_handles_oversized_intervals() {
+    use crate::forge_adapter::{poll_interval_from_secs, PollCadence};
+    use wrq_runner::clock::instant;
+
+    let mut cadence = PollCadence::default();
+    assert!(cadence.due(instant()));
+    cadence.schedule(instant(), Duration::from_secs(1));
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert!(!cadence.due(instant()));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(cadence.due(instant()));
+
+    let oversized = poll_interval_from_secs(u64::MAX);
+    assert_eq!(oversized, Duration::from_millis(u64::MAX));
+    cadence.schedule(instant(), oversized);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!cadence.due(instant()));
 }
 
 struct FakeForge;
@@ -25,8 +46,8 @@ impl ForgeAdapter for FakeForge {
         name.is_none().then_some(((), None))
     }
 
-    fn poll_interval_ms((): &()) -> u64 {
-        1_000
+    fn poll_interval((): &()) -> Duration {
+        Duration::from_secs(1)
     }
 
     fn poll_credentials((): &()) {}
@@ -103,6 +124,7 @@ impl ForgeLifecycle for FakeForge {
     }
 }
 
+// r[verify ci.priority-labels]
 #[test]
 fn forgejo_background_label_lowers_only_the_labelled_job() {
     let config = crate::forgejo_ci_tests::host("http://unused", "/t", "/cfg")
@@ -130,6 +152,7 @@ fn forgejo_background_label_lowers_only_the_labelled_job() {
         .contains(&format!("priority-low:docker://{}", config.job_image)));
 }
 
+// r[verify ci.freeze-opt-in]
 #[test]
 fn existing_freeze_ready_routing_label_does_not_opt_in_to_freeze() {
     let mut config = crate::forgejo_ci_tests::host("http://unused", "/t", "/cfg")
@@ -216,7 +239,13 @@ fn fake_forge_uses_the_same_durable_queueing_path() {
     assert_eq!(job.source.worktree, "fake:team/project");
     assert_eq!(job.forgejo.as_ref().unwrap().forge, "fake");
     assert!(coordinator
-        .apply_named_ci_poll::<FakeForge>(None, &waiting, complete, 2, 100)
+        .apply_named_ci_poll::<FakeForge>(
+            None,
+            &waiting,
+            complete,
+            UnixMillis::from_millis(2),
+            Duration::from_millis(100),
+        )
         .unwrap()
         .is_none());
     assert_eq!(coordinator.state.jobs.len(), 1);
@@ -244,7 +273,13 @@ fn fake_forge_uses_the_same_durable_queueing_path() {
     assert_eq!(stopping.stopping_ms, Some(3));
     assert_eq!(stopping.manager_note.as_deref(), Some("fake cancellation"));
     coordinator
-        .apply_named_ci_poll::<FakeForge>(None, &[], complete, 5, 100)
+        .apply_named_ci_poll::<FakeForge>(
+            None,
+            &[],
+            complete,
+            UnixMillis::from_millis(5),
+            Duration::from_millis(100),
+        )
         .unwrap();
     assert_eq!(
         coordinator.state.jobs["fake-job"].outcome,

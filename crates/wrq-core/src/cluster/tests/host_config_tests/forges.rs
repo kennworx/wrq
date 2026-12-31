@@ -4,7 +4,7 @@
 fn named_forges_validate_the_table_and_kind() {
     let section = "\n[forges.first]\nkind = 'forgejo'\napi_url = 'http://first.invalid/api/v1'\nrepositories = ['owner/repo']\ntoken_file = '/unused'\n";
     let second = section.replace("first", "second");
-    let config = HostConfig::parse(&format!("{PVE}{section}{second}")).unwrap();
+    let config = HostConfig::parse(&format!("{CFG}{section}{second}")).unwrap();
     assert_eq!(config.forges.len(), 2);
     assert!(config.only_forgejo().is_none());
     for (name, url) in [
@@ -31,19 +31,19 @@ fn named_forges_validate_the_table_and_kind() {
             "forges.first`: kind `forgejo`: unknown field `github_only`",
         ),
     ] {
-        assert!(refused(&format!("{PVE}{tail}"))
+        assert!(refused(&format!("{CFG}{tail}"))
             .to_string()
             .contains(expected));
     }
 }
 
 const GITHUB: &str = "\n[forges.cloud]\nkind='github'\nrepositories=['owner/repo']\ntoken_file='/unused/github'\njob_label='wrq-ci'\nimage='example.invalid/actions-runner:current'\n";
-const GITHUB_APP: &str = "\n[forges.enterprise]\nkind='github'\napi_url='https://github.example.invalid/api/v3/'\norganization='example-org'\napp_id=42\ninstallation_id=43\napp_key_file='/unused/app.pem'\njob_label='wrq-ci'\nimage='example.invalid/actions-runner:current'\nnetwork='ci'\ncpu_values=[2,4]\nmemory_values_gib=[4,8]\ndefault_cpus=2\ndefault_memory_gib=4\nci_cap='30m'\ngrace='1m'\nfreeze_cap_secs=90\n";
+const GITHUB_APP: &str = "\n[forges.enterprise]\nkind='github'\napi_url='https://github.example.invalid/api/v3/'\norganization='example-org'\napp_id=42\ninstallation_id=43\napp_key_file='/unused/app.pem'\njob_label='wrq-ci'\nimage='example.invalid/actions-runner:current'\nnetwork='ci'\ncpu_values=[2,4]\nmemory_values_gib=[4,8]\ndefault_cpus=2\ndefault_memory_gib=4\nci_cap='30m'\ngrace='1m'\nfreeze_cap='90s'\n";
 
 #[test]
 fn github_forge_retains_two_named_configs_without_masking_forgejo() {
     use crate::{ForgeConfig, GithubAuth, GithubScope};
-    let mut config = HostConfig::parse(&format!("{PVE}{GITHUB}{GITHUB_APP}{FORGEJO}")).unwrap();
+    let mut config = HostConfig::parse(&format!("{CFG}{GITHUB}{GITHUB_APP}{FORGEJO}")).unwrap();
     let ForgeConfig::Github(cloud) = &config.forges["cloud"] else {
         panic!("expected GitHub settings");
     };
@@ -84,7 +84,7 @@ fn github_forge_retains_two_named_configs_without_masking_forgejo() {
         config.only_forgejo().unwrap(),
         config.forges["forgejo"].as_forgejo().unwrap()
     );
-    let single = HostConfig::parse(&format!("{PVE}{GITHUB}")).unwrap();
+    let single = HostConfig::parse(&format!("{CFG}{GITHUB}")).unwrap();
     assert!(single.only_forgejo().is_none());
     let stored = serde_json::to_string(&config).unwrap();
     let restored: HostConfig = serde_json::from_str(&stored).unwrap();
@@ -101,17 +101,37 @@ fn github_forge_ledger_keeps_the_predecessors_forgejo_map_readable() {
     // every value in this field to decode as ForgejoConfig.
     #[derive(serde::Deserialize)]
     struct PreGithubConfig {
-        forges: std::collections::BTreeMap<String, crate::ForgejoConfig>,
+        forges: std::collections::BTreeMap<String, PreGithubForge>,
     }
-    let config = HostConfig::parse(&format!("{PVE}{FORGEJO}{GITHUB}{GITHUB_APP}")).unwrap();
-    let stored = serde_json::to_vec(&crate::Ledger::new(config.clone())).unwrap();
-    let old: PreGithubLedger = serde_json::from_slice(&stored).unwrap();
+    #[derive(serde::Deserialize)]
+    struct PreGithubForge {
+        poll_interval_secs: u64,
+        ci_cap_secs: u64,
+        grace_secs: u64,
+        freeze_cap_secs: std::num::NonZeroU32,
+    }
+    // A forge name can coincide with a duration field.
+    let forgejo = FORGEJO.replace("[forges.forgejo]", "[forges.poll_interval]");
+    let config = HostConfig::parse(&format!("{CFG}{forgejo}{GITHUB}{GITHUB_APP}")).unwrap();
+    let stored = serde_json::to_value(crate::Ledger::new(config.clone())).unwrap();
+    let old: PreGithubLedger = serde_json::from_value(stored.clone()).unwrap();
     assert_eq!(old.config.forges.len(), 1);
+    let forge = &old.config.forges["poll_interval"];
     assert_eq!(
-        &old.config.forges["forgejo"],
-        config.forges["forgejo"].as_forgejo().unwrap()
+        (
+            forge.poll_interval_secs,
+            forge.ci_cap_secs,
+            forge.grace_secs,
+            forge.freeze_cap_secs.get()
+        ),
+        (2, 10_800, 120, 120)
     );
-    let restored: crate::Ledger = serde_json::from_slice(&stored).unwrap();
+    let enterprise = &stored["config"]["saved_github_forges"]["enterprise"]["github"];
+    assert_eq!(enterprise["poll_interval_secs"], 5);
+    assert_eq!(enterprise["ci_cap_secs"], 1800);
+    assert_eq!(enterprise["grace_secs"], 60);
+    assert_eq!(enterprise["freeze_cap_secs"], 90);
+    let restored: crate::Ledger = serde_json::from_value(stored).unwrap();
     assert_eq!(restored.config(), &config);
 }
 
@@ -128,7 +148,7 @@ fn github_forge_refuses_invalid_keys_without_printing_values() {
         ("freeze_ready=[]", "freeze_ready"),
         ("unknown=true", "unknown"),
     ] {
-        let error = refused(&format!("{PVE}{GITHUB}{tail}\n")).to_string();
+        let error = refused(&format!("{CFG}{GITHUB}{tail}\n")).to_string();
         for part in ["forges.cloud", "github", &format!("`{key}`")] {
             assert!(error.contains(part), "{error}");
         }
@@ -176,7 +196,7 @@ fn github_forge_refuses_invalid_values_without_printing_them() {
         (config("memory_values_gib", "[0]"), "memory_values_gib"),
         (config("default_cpus", "0"), "default_cpus"),
         (config("default_memory_gib", "0"), "default_memory_gib"),
-        (config("freeze_cap_secs", "0"), "freeze_cap_secs"),
+        (config("freeze_cap", "'0s'"), "freeze_cap"),
         (config("ci_cap", "'0s'"), "ci_cap"),
         (config("grace", "'REDACT-ME'"), "grace"),
         (config("extra_hosts", "['two words']"), "extra_hosts"),
@@ -210,7 +230,7 @@ fn github_forge_refuses_invalid_values_without_printing_them() {
         } else {
             "enterprise"
         };
-        let error = refused(&format!("{PVE}{section}")).to_string();
+        let error = refused(&format!("{CFG}{section}")).to_string();
         assert!(
             error.contains(&format!("`forges.{name}`: kind `github`: `{key}`")),
             "{error}"
@@ -221,7 +241,7 @@ fn github_forge_refuses_invalid_values_without_printing_them() {
 
 #[test]
 fn github_forge_refuses_a_duplicate_name() {
-    let error = refused(&format!("{PVE}{GITHUB}{GITHUB}")).to_string();
+    let error = refused(&format!("{CFG}{GITHUB}{GITHUB}")).to_string();
     assert!(
         error.contains("cloud") && error.contains("duplicate"),
         "{error}"
@@ -233,7 +253,7 @@ fn invalid_forgejo_values_name_the_second_table_and_key() {
     let instance = "\n[forges.second]\nkind='forgejo'\napi_url='http://second.invalid'\ntoken_file='/unused'\nscope='instance'\n";
     for (setting, key) in [
         ("repositories=[]", "repositories"),
-        ("poll_interval_secs=0", "poll_interval_secs"),
+        ("poll_interval='0s'", "poll_interval"),
         ("cpu_values=[0]", "cpu_values"),
         ("default_memory_gib=0", "default_memory_gib"),
         ("extra_hosts=['two words']", "extra_hosts"),
@@ -241,7 +261,7 @@ fn invalid_forgejo_values_name_the_second_table_and_key() {
         ("ci_cap='0s'", "ci_cap"),
         ("grace='soon'", "grace"),
     ] {
-        let error = refused(&format!("{PVE}{FORGEJO}{instance}{setting}\n")).to_string();
+        let error = refused(&format!("{CFG}{FORGEJO}{instance}{setting}\n")).to_string();
         assert!(
             error.contains(&format!("`forges.second`: `{key}`"))
                 || error.contains(&format!("`forges.second.{key}`")),
@@ -252,7 +272,7 @@ fn invalid_forgejo_values_name_the_second_table_and_key() {
 
 #[test]
 fn forgejo_config_defaults_the_poll_interval() {
-    let config = HostConfig::parse(&format!("{PVE}\n[forges.forgejo]\nkind = 'forgejo'\napi_url = \"http://forgejo/api/v1/\"\nrepositories = [\"owner/repo\"]\ntoken_file = \"/run/secrets/forgejo\"\n")).unwrap();
+    let config = HostConfig::parse(&format!("{CFG}\n[forges.forgejo]\nkind = 'forgejo'\napi_url = \"http://forgejo/api/v1/\"\nrepositories = [\"owner/repo\"]\ntoken_file = \"/run/secrets/forgejo\"\n")).unwrap();
     let forgejo = config.only_forgejo().unwrap();
     assert_eq!(forgejo.poll_interval_secs, 2);
     assert_eq!(forgejo.repositories, ["owner/repo"]);
@@ -266,7 +286,7 @@ const FORGEJO: &str = "\n[forges.forgejo]\nkind = 'forgejo'\napi_url = \"http://
 #[test]
 fn pool_forgejo_named_registration_is_not_a_path() {
     for path in ["", "../card", "/secrets/card"] {
-        let error = refused(&format!("{PVE}{FORGEJO}registration_secret={path:?}\n"));
+        let error = refused(&format!("{CFG}{FORGEJO}registration_secret={path:?}\n"));
         assert!(error
             .to_string()
             .contains("`registration_secret` must be a name"));
@@ -275,7 +295,7 @@ fn pool_forgejo_named_registration_is_not_a_path() {
 
 #[test]
 fn forgejo_ci_fields_default_above_container_and_tla_jobs() {
-    let forgejo = HostConfig::parse(&format!("{PVE}{FORGEJO}"))
+    let forgejo = HostConfig::parse(&format!("{CFG}{FORGEJO}"))
         .unwrap()
         .only_forgejo()
         .unwrap()
@@ -299,14 +319,14 @@ fn forgejo_ci_fields_default_above_container_and_tla_jobs() {
 #[test]
 fn forgejo_sizing_config_is_checked() {
     let extra = "cpu_values = [2, 6]\nmemory_values_gib = [3, 9]\ndefault_cpus = 6\ndefault_memory_gib = 9\n";
-    let config = HostConfig::parse(&format!("{PVE}{FORGEJO}{extra}"))
+    let config = HostConfig::parse(&format!("{CFG}{FORGEJO}{extra}"))
         .unwrap()
         .only_forgejo()
         .unwrap()
         .clone();
     assert_eq!((config.default_cpus, config.default_memory_gib), (6, 9));
     let independent = HostConfig::parse(&format!(
-        "{PVE}{FORGEJO}cpu_values = []\ndefault_cpus = 3\n"
+        "{CFG}{FORGEJO}cpu_values = []\ndefault_cpus = 3\n"
     ))
     .unwrap()
     .only_forgejo()
@@ -314,11 +334,11 @@ fn forgejo_sizing_config_is_checked() {
     .clone();
     assert_eq!(independent.default_cpus, 3);
     assert!(matches!(
-        refused(&format!("{PVE}{FORGEJO}cpu_values = [0, 4]\n")),
+        refused(&format!("{CFG}{FORGEJO}cpu_values = [0, 4]\n")),
         ConfigError::InvalidForge { reason, .. } if reason.starts_with("`cpu_values`")
     ));
     assert!(matches!(
-        refused(&format!("{PVE}{FORGEJO}default_cpus = 0\n")),
+        refused(&format!("{CFG}{FORGEJO}default_cpus = 0\n")),
         ConfigError::InvalidForge { reason, .. } if reason.starts_with("`default_cpus`")
     ));
 }
@@ -326,7 +346,7 @@ fn forgejo_sizing_config_is_checked() {
 #[test]
 fn forgejo_ci_fields_can_be_set_and_are_checked() {
     let set = "priority = 300\nci_cap = \"45m\"\ngrace = \"30s\"\nimage = \"runner:1\"\nregistration_file = \"/r\"\nconfig_dir = \"/c\"\n";
-    let forgejo = HostConfig::parse(&format!("{PVE}{FORGEJO}{set}"))
+    let forgejo = HostConfig::parse(&format!("{CFG}{FORGEJO}{set}"))
         .unwrap()
         .only_forgejo()
         .unwrap()
@@ -341,18 +361,36 @@ fn forgejo_ci_fields_can_be_set_and_are_checked() {
     );
     assert_eq!(forgejo.config_dir, "/c");
     assert!(matches!(
-        refused(&format!("{PVE}{FORGEJO}ci_cap = \"0s\"\n")),
+        refused(&format!("{CFG}{FORGEJO}ci_cap = \"0s\"\n")),
         ConfigError::InvalidForge { reason, .. } if reason.starts_with("`ci_cap`")
     ));
     assert!(matches!(
-        refused(&format!("{PVE}{FORGEJO}grace = \"soon\"\n")),
+        refused(&format!("{CFG}{FORGEJO}grace = \"soon\"\n")),
         ConfigError::Unit { field, .. } if field == "forges.forgejo.grace"
     ));
 }
 
 #[test]
+fn numeric_forge_settings_distinguish_a_named_forge_from_a_single_forge() {
+    use crate::stored_host_config;
+
+    let config = HostConfig::parse(&format!("{CFG}{FORGEJO}grace='37s'\n")).unwrap();
+    let mut saved = stored_host_config::serialize(&config, serde_json::value::Serializer).unwrap();
+    let single = saved["forges"]["forgejo"].take();
+    assert_eq!(single["grace_secs"], 37);
+    saved["forges"] = serde_json::json!({"token_file": single});
+    let named = stored_host_config::deserialize(&saved).unwrap();
+    assert_eq!(named.forges["token_file"], config.forges["forgejo"]);
+
+    saved.as_object_mut().unwrap().remove("forges").unwrap();
+    saved["forgejo"] = single;
+    let restored = stored_host_config::deserialize(saved).unwrap();
+    assert_eq!(restored.forges, config.forges);
+}
+
+#[test]
 fn a_snapshot_from_before_the_ci_fields_still_reads() {
-    let config = HostConfig::parse(&format!("{PVE}{FORGEJO}")).unwrap();
+    let config = HostConfig::parse(&format!("{CFG}{FORGEJO}")).unwrap();
     let mut old = toml::Value::try_from(config.clone()).unwrap();
     assert_eq!(old.clone().try_into::<HostConfig>().unwrap(), config);
     let table = old.as_table_mut().unwrap();
@@ -369,8 +407,8 @@ fn a_snapshot_from_before_the_ci_fields_still_reads() {
         "default_cpus",
         "default_memory_gib",
         "priority",
-        "ci_cap_secs",
-        "grace_secs",
+        "ci_cap",
+        "grace",
         "image",
         "registration_file",
         "config_dir",

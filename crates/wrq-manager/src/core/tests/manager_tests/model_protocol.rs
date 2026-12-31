@@ -1,3 +1,4 @@
+// r[verify jobs.model-identity]
 #[test]
 fn quint_submission_is_checked_and_admitted_with_its_expected_invariant() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -52,6 +53,7 @@ fn quint_submission_is_checked_and_admitted_with_its_expected_invariant() {
         .contains("submit and wait"));
 }
 
+// r[verify jobs.lease-scope]
 #[test]
 fn lease_wait_checks_worktree_but_plain_wait_is_open() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -92,16 +94,17 @@ fn lease_wait_checks_worktree_but_plain_wait_is_open() {
 }
 
 #[test]
-fn a_protocol_three_or_four_client_is_refused_and_told_to_update() {
+fn a_numeric_protocol_client_is_refused_and_told_to_update() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
-    for version in [3, 4] {
+    for version in [3, 4, 5] {
         let mut wait = Request::new("wait");
         wait.version = version;
         assert_eq!(
             coordinator.handle(&wait, 0).unwrap_err().to_string(),
             format!(
-                "protocol mismatch: client {version}, coordinator 5; update the client to protocol 5"
+                "protocol mismatch: client {version}, coordinator {}; update the client to protocol {}",
+                wrq_core::PROTOCOL_VERSION, wrq_core::PROTOCOL_VERSION
             )
         );
     }
@@ -144,6 +147,8 @@ fn paused_unexpected_and_oom_outcomes_reach_a_current_client() {
     assert_eq!(reply.jobs[0].outcome, Some(Outcome::Oom));
 }
 
+// r[verify jobs.model-identity]
+// r[verify jobs.model-cache]
 #[test]
 fn tla_submission_uses_size_identity_and_only_terminal_cache_results() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

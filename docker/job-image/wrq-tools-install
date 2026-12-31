@@ -57,7 +57,7 @@ locked_rust() {
         function flush_row() {
             if (!in_rust || ver == "") return
             check_name(ver)
-            # ruex\x27s contract-write runs rustfmt when mise selects this locked nightly.
+            # Contract generation needs rustfmt when mise selects this locked nightly.
             if (ver == "nightly-2026-11-23") comps = comps ",rustfmt"
             print ver, dedup_csv(comps), dedup_csv(targs)
             ver = ""; comps = ""; targs = ""

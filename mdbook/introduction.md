@@ -3,7 +3,7 @@
 Imagine you have a fast Linux server—or a small fleet of them—shared by developers, coding agents, and CI. On any given afternoon, three very different kinds of work land on that hardware at the same time:
 
 - **Test suites and builds** launched by developers or agents from local worktrees.
-- **CI jobs** triggered by pushes and pull requests on GitHub, GitLab, Forgejo, or Gitea.
+- **CI jobs** triggered by pushes and pull requests on a [forge](reference/glossary.md#forge).
 - **Formal model checks** ([TLA+](https://lamport.azurewebsites.net/tla/tla.html) with [tlx](https://github.com/tlaplus-x/tlx) or [TLC](https://github.com/tlaplus/tlaplus), and [Quint](https://quint-lang.org/)) that want 8–16 dedicated cores and 45–90 GiB of memory for anywhere from a few minutes to several hours.
 
 If you run all of those directly on Docker or Podman, they fight blindly over the same CPUs and RAM. A burst of CI jobs starves a deployment test into timing out; a heavy model check pushes the host into swap or gets OOM-killed hours into a search; and nobody can tell what is running or why everything is slow.
@@ -26,7 +26,7 @@ No. When no TLA+ or Quint job is waiting, `wrq` can temporarily lend those idle 
 
 `wrq` ships as two small binaries:
 
-- **`wrq`** is the client CLI that developers and coding agents install on their laptop or workstation (`wrq run`, `wrq submit`, `wrq wait`, `wrq status`, `wrq tla resume`, and `wrq mcp`).
+- **`wrq`** is the client CLI that developers and coding agents install on their laptop or workstation (`wrq run`, `wrq submit`, `wrq wait`, `wrq status` and `wrq tla resume`).
 - **`wrqd`** is the server daemon shipped in `ghcr.io/martynovs/wrq:latest` for your Linux hosts. The same binary runs in three roles: the **manager** (`wrqd manager`), the **runner** (`wrqd runner`), and the **watchdog** (`wrqd watchdog`).
 
 ## From one machine to a fleet
@@ -44,19 +44,23 @@ You can start on a single host, then add more machines without changing how deve
 | **Container** | Any Compose project declared in `.wrq.toml` | Packs your git-filtered working tree, applies a generated cpuset/quota override, streams logs, and cleans up every container, network, and volume by label |
 | **TLA+** | A TLA+ specification checked with `tlx` (default) or TLC | Runs under an in-container supervisor (`wrq exec`), tracks state-space progress and ETA, caches verdicts by content, and pauses cleanly at its time cap with a resumable checkpoint |
 | **Quint** | A Quint model compiled via `quint verify --emit-dir` and checked by `tlx` or TLC | Inherits TLA+ sizing, checkpoints, pause/resume, progress curves, and content-addressed caching |
-| **Forge CI** | Waiting jobs polled from GitHub Actions, GitLab CI, Forgejo, or Gitea | Launches a single-use ephemeral runner container inside the tests/lent pool behind a filtering container API proxy |
+| **Forge CI** | Waiting workflow jobs on a configured forge | Launches a single-use runner in the tests or lent pool behind a filtering container API proxy |
 
 ## Reading this handbook
 
 - **Using wrq** — start here if you submit or monitor jobs:
-  - [CLI, API & Web UI](using/client-and-ui.md) — `wrq run`, `submit`, `wait`, `status`, `tla resume`, the embedded Web UI, and the read-only `wrq mcp` server.
-  - [Jobs, Models & Checkpoints](using/jobs.md) — writing container jobs, TLA+/Quint sizes and checkpoints, exit codes, and the shared tools volume.
+  - [Quick start](using/quick-start.md) — define a job, submit it, follow its progress and connect CI.
+  - [CLI, MCP & Web UI](using/client-and-ui.md) — CLI commands, [exit codes](using/cli-commands.md#outcomes-and-exit-codes), the manager's MCP server and the embedded Web UI.
+  - [Jobs, Models & Checkpoints](using/jobs.md) — writing container jobs, TLA+/Quint sizes and checkpoints, and the shared tools volume.
 - **Operating wrq** — start here if you run a host or pool:
+  - [Bring up a job host](operating/job-host-operator.md), [operate a pool](operating/pool-operator.md) or [manage state and restarts](operating/state-and-restarts.md).
   - [Scheduling & Pools](operating/scheduling.md) — how CPU sets, priorities, warmup, history/load admission, lent-pool reclaim, and overload freeze work.
   - [Manager ↔ Runner & Iroh](operating/mgr-and-runners.md) — LAN QUIC, `iroh` setup for remote/cloud hosts, fenced placement leases, watchdogs, and image sweeps.
   - [Manager ↔ Manager (Peer Sites)](operating/peer-sites.md) — connecting two managers over `iroh` for cross-site work stealing.
-  - [Forges & CI](operating/forges-and-ci.md) — polling GitHub, GitLab, Forgejo, and Gitea, sizing labels, and the filtering container API proxy.
+  - [Forges & CI](operating/forges-and-ci.md) — polling for workflow jobs, sizing labels and the filtering container API proxy.
+- **Development** — [job image probes](development/generic-image.md), [acceptance checks](development/acceptance.md) and [Web UI](development/ui-requirements.md).
+- **Formal models** — [check a model and read its results](https://github.com/martynovs/wrq/blob/main/models/README.md).
 - **Reference**
   - [Architecture](reference/architecture.md) — C4 system context, container, networking, and component diagrams generated from [`architecture/wrq.c4`](https://github.com/martynovs/wrq/blob/main/architecture/wrq.c4), plus the [interactive LikeC4 viewer](c4/).
 
-Throughout the chapters, you will see live requirement cards generated by [`anchr`](https://github.com/martynovs/anchr). Each card links a requirement directly to its owning C4 component and to the Quint/`tlx` proofs, TypeSpec contracts, and automated tests that verify it. For the full design notes and exact definitions of every term, see [`DESIGN.md`](https://github.com/martynovs/wrq/blob/main/DESIGN.md) and the [Glossary](reference/glossary.md).
+[`anchr`](https://github.com/martynovs/anchr) cards link a requirement to its [architecture owner](reference/architecture.md#system-design) and its evidence. **Recorded** links point to a model, contract or scripted check. They are not test results. **Not evaluated** means the book has no result for a linked test. See [Acceptance checks](development/acceptance.md) for how to run the checks and the [Glossary](reference/glossary.md) for definitions.

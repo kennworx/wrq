@@ -152,11 +152,7 @@ impl Runner {
         let mut volumes = BTreeMap::new();
         for id in ids {
             // Another attempt's cleanup may remove a named task after this listing.
-            let Some(bytes) = docker::inspect_container_output(
-                id,
-                std::time::Duration::from_secs(docker::READ_BOUND),
-            )?
-            else {
+            let Some(bytes) = docker::inspect_container_output(id, docker::READ_BOUND)? else {
                 continue;
             };
             let value: serde_json::Value = serde_json::from_slice(&bytes)?;

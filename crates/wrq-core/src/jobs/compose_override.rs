@@ -1,6 +1,6 @@
 //! The compose override: the second compose file wrq runs a job with. It pins each service to CPU
 //! ids, limits its CPUs and memory, and labels everything the project creates with the job's id and
-//! host, so cleanup can find it however the job ends (`DESIGN.md`, sections 3 and 7).
+//! host, so cleanup can find it however the job ends (book: `using/jobs.md`).
 //!
 //! The output is data: nothing is run here, and the base file is not rewritten. The services it
 //! limits are the one the job names and every service that one needs started (see

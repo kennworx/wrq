@@ -1,59 +1,3 @@
-// r[verify ci.sizing-labels]
-#[test]
-fn sizing_labels_select_a_profile() {
-    let config = forgejo("");
-    assert_eq!(
-        crate::forgejo_job::registration_labels(&config),
-        [
-            "cpu-1", "cpu-2", "cpu-4", "cpu-8", "cpu-16", "mem-2", "mem-4", "mem-8", "mem-16",
-            "mem-32"
-        ]
-    );
-    for (labels, expected) in [
-        (vec!["docker"], profile(4, 8)),
-        (vec!["cpu-8", "mem-16"], profile(8, 16)),
-        (vec!["cpu-2"], profile(2, 8)),
-        (vec!["mem-4"], profile(4, 4)),
-    ] {
-        assert_eq!(
-            crate::forgejo_job::profile_for_labels(&labels, &config).unwrap(),
-            (expected, false)
-        );
-    }
-    for labels in [
-        vec!["cpu-3"],
-        vec!["mem-99"],
-        vec!["cpu-x"],
-        vec!["mem-"],
-        vec!["cpu-2", "cpu-2"],
-        vec!["mem-4", "mem-8"],
-        vec!["cpu-02"],
-    ] {
-        crate::forgejo_job::profile_for_labels(&labels, &config).unwrap_err();
-    }
-}
-
-// r[verify ci.sizing-labels]
-#[test]
-fn malformed_and_duplicate_freeze_ready_labels_are_refused() {
-    let config = forgejo("");
-    for (labels, reason) in [
-        (
-            vec!["freeze-ready", "freeze-ready"],
-            "duplicate freeze-ready label: freeze-ready",
-        ),
-        (
-            vec!["freeze-ready=yes"],
-            "malformed freeze-ready label: freeze-ready=yes",
-        ),
-    ] {
-        assert_eq!(
-            crate::forgejo_job::profile_for_labels(&labels, &config).unwrap_err(),
-            reason
-        );
-    }
-}
-
 const HOST: &str = "[cpus]\ngeneral = [0,1,2,3,4,5,6,7]\ntla = [8,9,10,11,12,13,14,15]\n\
                     [memory]\ntotal = \"101GiB\"\nreserve = \"1GiB\"\n";
 const SECRET: &str = "s3cret-registration-uuid-and-token";
@@ -144,6 +88,7 @@ fn the_request_runs_one_job_in_the_runner_image() {
 const LABELS: &str = "--label wrq.managed=true --label wrq.component=ci-task \
                       --label wrq.job=ci-j --label wrq.runner=r1 --label wrq.host=host";
 
+// r[verify ci.task-labels]
 #[test]
 fn task_options_include_available_source_labels() {
     let request = ci_job_request("h", "o/r", CiProfile::DEFAULT, &forgejo("")).unwrap();
@@ -159,7 +104,7 @@ fn task_options_include_available_source_labels() {
     let options = value["container"]["options"].as_str().unwrap();
     assert!(options.contains(LABELS), "{options}");
     assert!(
-        options.contains("--label wrq.source.project=sergey/ruex"),
+        options.contains("--label wrq.source.project=team/demo"),
         "{options}"
     );
     assert!(
@@ -342,6 +287,7 @@ fn the_default_profile_is_four_cpus_and_eight_gib() {
     );
 }
 
+// r[verify ci.runner-timeout]
 #[test]
 fn the_timeout_is_the_ci_cap_plus_the_grace_and_the_runner_gets_the_cap() {
     for (extra, cap, grace) in [

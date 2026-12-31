@@ -55,6 +55,32 @@ command = ["gate"]
 volumes = ["cargo-registry", "sccache", "pnpm-store"]
 tools = true
 
+# Disposable VM for real engines. The regular gate never invokes this job.
+[jobs.e2e]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 8
+memory = "8GiB"
+timeout = "2h"
+compose = "docker.compose/e2e.yml"
+service = "job"
+command = ["bash", "just/scripts/e2e-vm.sh"]
+volumes = ["cargo-registry", "sccache"]
+tools = true
+
+# Same guest for hosts that cannot pass through a KVM device.
+[jobs.e2e-tcg]
+kind = "container"
+platforms = ["linux/amd64"]
+cpus = 8
+memory = "8GiB"
+timeout = "2h"
+compose = "docker.compose/e2e.yml"
+service = "software"
+command = ["bash", "just/scripts/e2e-vm.sh"]
+volumes = ["cargo-registry", "sccache"]
+tools = true
+
 [jobs.coverage]
 kind = "container"
 platforms = ["linux/amd64"]

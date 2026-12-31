@@ -156,6 +156,6 @@ impl SqliteRunnerUsageReader {
 
 impl RunnerUsageReader for SqliteRunnerUsageReader {
     fn latest(&self) -> Result<Option<RunnerUsageMinute>> {
-        Ok(runner_usage_read::latest(&self.root)?)
+        runner_usage_read::latest(&self.root)
     }
 }

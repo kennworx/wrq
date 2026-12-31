@@ -11,7 +11,7 @@ fn fixture(path: &Path, sequences: &[u64], padding: usize) {
         .iter()
         .map(|sequence| {
             serde_json::json!({
-                "sequence": sequence, "newline": true, "timestamp_ms": 0, "service": "job",
+                "sequence": sequence, "newline": true, "timestamp": "1970-01-01T00:00:00.000Z", "service": "job",
                 "stream": "Stdout", "text": "output"
             })
         })

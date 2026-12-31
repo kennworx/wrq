@@ -9,9 +9,9 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use wrq_core::{ForgejoScope, HostConfig, JobId};
+use wrq_core::{ForgejoScope, HostConfig, JobId, UnixMillis};
 use wrq_runner::Phase;
 
 const HOST: &str =
@@ -21,7 +21,7 @@ pub(crate) fn host(api_url: &str, token_file: &str, config_dir: &str) -> HostCon
     HostConfig::parse(&format!(
         "{HOST}[forges.forgejo]\nkind = 'forgejo'\napi_url = {api_url:?}\nrepositories = [\"owner/repo\"]\n\
          token_file = {token_file:?}\nconfig_dir = {config_dir:?}\nimage = \"runner:1\"\n\
-         registration_file = {token_file:?}\npoll_interval_secs = 1\n"
+         registration_file = {token_file:?}\npoll_interval = '1s'\n"
     ))
     .unwrap()
 }
@@ -58,6 +58,27 @@ pub(crate) fn waiting(handles: &[&str]) -> Vec<(String, WaitingJob)> {
 
 fn root() -> tempfile::TempDir {
     tempfile::tempdir_in("../../tmp").unwrap()
+}
+
+fn fixture_instant(ms: u64) -> tokio::time::Instant {
+    static BASE: OnceLock<tokio::time::Instant> = OnceLock::new();
+    *BASE.get_or_init(wrq_runner::clock::instant) + Duration::from_millis(ms)
+}
+
+fn poll_at(poller: &mut CiPoller, coordinator: &mut Manager<SqliteStore>, ms: u64) {
+    poller.step(
+        coordinator,
+        UnixMillis::from_millis(ms),
+        fixture_instant(ms),
+    );
+}
+
+fn resolve_at(poller: &mut CiPoller, coordinator: &mut Manager<SqliteStore>, ms: u64) {
+    poller.resolve_step(
+        coordinator,
+        UnixMillis::from_millis(ms),
+        fixture_instant(ms),
+    );
 }
 
 include!("forgejo_ci_tests/poll_persistence_and_logs.rs");

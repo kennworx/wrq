@@ -211,6 +211,7 @@ fn every_ending(check: impl Fn(&MockEngine, &str)) {
     check(&fake, "crash");
 }
 
+// r[verify jobs.project-cleanup]
 #[test]
 fn a_job_that_ends_in_any_way_leaves_nothing_labelled_with_it() {
     every_ending(|fake, id| {
@@ -222,6 +223,7 @@ fn a_job_that_ends_in_any_way_leaves_nothing_labelled_with_it() {
     });
 }
 
+// r[verify jobs.project-cleanup]
 #[test]
 fn the_shared_caches_survive_every_ending() {
     every_ending(|fake, id| {
@@ -246,7 +248,10 @@ fn a_volume_of_an_ended_job_is_swept_after_ten_minutes() {
         finish(&runner, id);
     }
     edit_state(&runner, "long-ago", |state| {
-        state["ended_ms"] = (now_ms() - 11 * MINUTE).into();
+        state["ended_at"] = wrq_core::UnixMillis::from_millis(now_ms() - 11 * MINUTE)
+            .to_utc_text()
+            .unwrap()
+            .into();
     });
     leftover(&fake, &runner, "old", "long-ago", 11 * MINUTE);
     leftover(&fake, &runner, "young", "long-ago", 9 * MINUTE);

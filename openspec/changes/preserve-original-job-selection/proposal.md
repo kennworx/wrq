@@ -1,6 +1,6 @@
 ## Why
 
-A model result can have references from more than one worktree or declaration name. A scoped read can show the reference, which does not necessarily select the same inputs. See [#1672](https://git.pve.local/sergey/wrq/issues/1672).
+A model result can have references from more than one worktree or declaration name. A scoped read can show the reference, which does not necessarily select the same inputs. See [#1672](https://github.com/martynovs/wrq/issues/1672).
 
 ## What Changes
 

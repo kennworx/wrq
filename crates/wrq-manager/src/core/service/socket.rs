@@ -19,8 +19,11 @@ pub fn proxy(
     } else {
         "coordinator.sock"
     }))?;
-    let reply_secs = wrq_core::INTAKE_REPLY_SECS + if verb == "submit" { 15 } else { 0 };
-    socket.set_read_timeout(Some(Duration::from_secs(reply_secs)))?;
+    let mut reply_timeout = Duration::from_secs(wrq_core::INTAKE_REPLY_SECS);
+    if verb == "submit" {
+        reply_timeout += Duration::from_secs(15);
+    }
+    socket.set_read_timeout(Some(reply_timeout))?;
     socket.write_all(verb.as_bytes())?;
     socket.write_all(b"\n")?;
     // The service enforces its configured cap while reading. Forward an early refusal even if
@@ -115,6 +118,8 @@ impl SocketAcceptor {
                     Ok((mut socket, _)) => {
                         let mut peer_version = wrq_core::PROTOCOL_VERSION;
                         let result = (|| -> Result<Request> {
+                            // macOS inherits the listener's nonblocking mode. Peer I/O uses deadlines.
+                            socket.set_nonblocking(false)?;
                             socket.set_read_timeout(Some(timeout))?;
                             socket.set_write_timeout(Some(timeout))?;
                             let mut input = BufReader::new(DeadlineReader {
@@ -256,7 +261,7 @@ fn handle_parsed<S: Store>(
         request.id.as_deref(),
         std::io::stderr(),
         || {
-            let mut response = coordinator.handle(request, now())?;
+            let mut response = coordinator.handle_at(request, super::now_unix())?;
             response.recovering = coordinator.recovering;
             response.recovery_checked = coordinator.recovery_checked;
             if request.verb == "wait" {

@@ -1,3 +1,5 @@
+use wrq_core::UnixMillis;
+
 #[test]
 fn sample_pool_does_not_gate_moves_on_telemetry_files() {
     use crate::sample_pool::SamplePool;
@@ -67,7 +69,8 @@ fn sample_outbox_splits_at_pool_changes_before_it_is_drained() {
     use crate::sample_pool::SamplePool::{Launch, Moved};
     let tests = Some(Moved("tests", 1));
     for (at, placement) in (1..).zip([Some(Launch("lent")), tests, tests]) {
-        outbox.record(&container, &Reading::default(), at * 1000, None, placement);
+        let at = UnixMillis::from_millis(at * 1000);
+        outbox.record(&container, &Reading::default(), at, None, placement);
     }
     outbox.finish_job("ci");
     let samples = outbox.drain("ci");
@@ -92,11 +95,12 @@ fn sample_outbox_averages_ten_readings() {
     };
     let start = Instant::now();
     let mut clock = crate::cpu_pressure::HostClock::default();
-    clock.observe(Some(0), start, 0);
+    let ms = UnixMillis::from_millis;
+    clock.observe(Some(0), start, ms(0));
     for n in 1..=10 {
         let elapsed = if n == 10 { 19 } else { n };
         let total = if n == 10 { 2_000_000 } else { 0 };
-        let at = elapsed * 1000;
+        let at = ms(elapsed * 1000);
         outbox.record(
             &container,
             &Reading {
@@ -138,10 +142,10 @@ fn sample_outbox_averages_ten_readings() {
                 memory: n * 10,
                 ..Reading::default()
             },
-            (19 + n) * 1000,
+            ms((19 + n) * 1000),
             (n != 2).then_some(crate::cpu_pressure::HostInterval {
-                start_ms: (18 + n) * 1000,
-                end_ms: (19 + n) * 1000,
+                start: ms((18 + n) * 1000),
+                end: ms((19 + n) * 1000),
                 stalled_usec: if n == 1 { 0 } else { 200_000 },
                 elapsed_usec: 1_000_000,
             }),
@@ -183,6 +187,7 @@ fn sample_outbox_averages_ten_readings() {
 #[test]
 fn final_sample_keeps_host_pressure_when_the_last_read_is_missing() {
     use crate::{cpu_pressure::HostInterval, docker::RunningJob, stats::SampleOutbox};
+    let ms = UnixMillis::from_millis;
     let outbox = SampleOutbox::default();
     let container = RunningJob {
         id: "c".into(),
@@ -194,16 +199,16 @@ fn final_sample_keeps_host_pressure_when_the_last_read_is_missing() {
     outbox.record(
         &container,
         &Reading::default(),
-        8_000,
+        ms(8_000),
         Some(HostInterval {
-            start_ms: 1_000,
-            end_ms: 8_000,
+            start: ms(1_000),
+            end: ms(8_000),
             elapsed_usec: 7_000_000,
             stalled_usec: 1_400_000,
         }),
         None,
     );
-    outbox.record(&container, &Reading::default(), 9_000, None, None);
+    outbox.record(&container, &Reading::default(), ms(9_000), None, None);
     outbox.finish_job("job");
     let samples = outbox.drain("job");
     assert_eq!(samples.len(), 1);
@@ -235,7 +240,7 @@ fn final_marker_at_interval_boundary_has_no_duration() {
                 cpu_usage_usec: Some(at),
                 ..Reading::default()
             },
-            at * 1000,
+            UnixMillis::from_millis(at * 1000),
             None,
             None,
         );
@@ -277,10 +282,11 @@ fn sample_outbox_counts_each_container_and_drains_each_job() {
         ..Reading::default()
     };
     for at in 1..=12 {
-        outbox.record(&a, &reading, at, None, None);
+        let stamp = UnixMillis::from_millis(at);
+        outbox.record(&a, &reading, stamp, None, None);
         if at <= 10 {
-            outbox.record(&b, &reading, at, None, None);
-            outbox.record(&unknown, &reading, at, None, None);
+            outbox.record(&b, &reading, stamp, None, None);
+            outbox.record(&unknown, &reading, stamp, None, None);
         }
     }
     let first = outbox.drain("one");
@@ -322,8 +328,9 @@ fn sample_outbox_emits_last_reading_once_when_container_disappears() {
         cpu_usage_usec: Some(20),
         ..Reading::default()
     };
-    outbox.record(&container, &reading, 1, None, None);
-    outbox.record(&container, &reading, 2, None, None);
+    let ms = UnixMillis::from_millis;
+    outbox.record(&container, &reading, ms(1), None, None);
+    outbox.record(&container, &reading, ms(2), None, None);
     outbox.finish_missing(&[]);
     let samples = outbox.drain("job");
     assert_eq!(samples.len(), 1);

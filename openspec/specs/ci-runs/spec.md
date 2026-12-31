@@ -10,7 +10,7 @@ and report compact step results while isolating and cleaning each CI run's resou
 ### Requirement: Remote recipes use the same local recipe
 
 `just ci gate`, `just ci test <filterset>` and `just ci clippy` SHALL execute the
-root recipe in a source image on `WRQ_CI_DOCKER_CONTEXT` (default pve). CPU and
+root recipe in a source image on `WRQ_CI_DOCKER_CONTEXT` (default `default`). CPU and
 memory caps SHALL default to 4 and 8g. `just ci image <rust>-<revision>` SHALL
 build the tool image on that host, and pins SHALL reject a Rust/tag mismatch.
 Only Docker, just and the Mac's standard shell tools SHALL be needed locally.

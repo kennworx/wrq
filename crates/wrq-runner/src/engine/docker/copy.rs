@@ -4,7 +4,9 @@
 use super::{fs, io, ok_empty_output, Duration, Error, Output, Path, Result};
 
 pub(crate) fn cp_target_dir(src: &str, dest_path: &str) -> String {
-    if src.ends_with("/.") || Path::new(src).is_dir() || dest_path.ends_with('/') {
+    // PUT /archive requires an existing directory. For an explicit destination name,
+    // extract into its parent and include the name in the tar, even for directories.
+    if src.ends_with("/.") || dest_path.ends_with('/') {
         return dest_path.to_owned();
     }
     Path::new(dest_path)
@@ -25,27 +27,18 @@ pub(crate) fn write_tar_for_cp_to_container<W: io::Write>(
         return builder.finish();
     }
     let src_path = Path::new(src);
-    if src_path.is_dir() {
-        let entry_root = if dest_path.ends_with('/') {
-            src_path.file_name().and_then(|n| n.to_str()).unwrap_or(".")
-        } else {
-            "."
-        };
-        builder.append_dir_all(entry_root, src_path)?;
-        return builder.finish();
-    }
-    let file_name = if dest_path.ends_with('/') {
+    let name = if dest_path.ends_with('/') {
         src_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file")
     } else {
         Path::new(dest_path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file")
-    };
-    builder.append_path_with_name(src_path, file_name)?;
+    }
+    .file_name()
+    .and_then(|n| n.to_str());
+    if src_path.is_dir() {
+        builder.append_dir_all(name.unwrap_or("."), src_path)?;
+    } else {
+        builder.append_path_with_name(src_path, name.unwrap_or("file"))?;
+    }
     builder.finish()
 }
 

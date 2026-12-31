@@ -73,7 +73,9 @@ check_one() {
     printf 'Model passed: %s\n' "$model"
 }
 
-jobs=${WRQ_MODELS_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+# The models job has one CPU of quota, even when nproc sees the whole pool.
+# The larger gate sets WRQ_MODELS_JOBS explicitly.
+jobs=${WRQ_MODELS_JOBS:-1}
 if (( jobs > 4 )); then jobs=4; fi
 pids=()
 logs=()

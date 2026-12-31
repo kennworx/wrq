@@ -1,5 +1,5 @@
 //! Gate tests for P4 steal placeholders, priority-tiered random-order entry selection,
-//! local ledger reservation respect, executor intake contract rules (`docs/peer-contract.md`),
+//! local ledger reservation respect, executor intake contract rules (`mdbook/reference/peer-contract.md`),
 //! self-sufficient archive unpack & execution, durable completion retention + restart recovery,
 //! `/api/v1/status` display, and end-to-end `PeerLink` RPC + blob transfer round trips.
 
@@ -80,7 +80,9 @@ fn sample_offer(
         },
         grant: Grant {
             sequence: seq,
-            expires_at_ms,
+            expires_at: wrq_core::UnixMillis::from_millis(expires_at_ms)
+                .to_utc_text()
+                .unwrap(),
         },
         claim_id: claim_id.map(str::to_owned),
         kind: PeerKind::Container,

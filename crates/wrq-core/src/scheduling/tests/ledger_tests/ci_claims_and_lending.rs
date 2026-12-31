@@ -1,5 +1,6 @@
 // Ci claims and lending tests; included in the original test module.
 
+// r[verify ci.claim-transfer]
 #[test]
 fn ci_claim_moves_the_reservation_and_frees_only_the_confirmed_excess() {
     let mut state = Ledger::new(host("[0,1,2,3]", "[]", 8));
@@ -37,6 +38,8 @@ fn ci_claim_can_still_reduce_a_legacy_exclusive_grant() {
     assert_eq!(grant.memory_mib, 2048);
 }
 
+// r[verify ci.claim-conflict]
+// r[verify ci.claim-placement]
 #[test]
 fn ci_claim_keeps_pool_placement_and_rejects_existing_attempts() {
     let mut state = Ledger::new(host("[0,1,2,3,4,5]", "[]", 10));
@@ -59,6 +62,7 @@ fn ci_claim_keeps_pool_placement_and_rejects_existing_attempts() {
     assert_eq!(state.admit_next(), None);
 }
 
+// r[verify ci.claim-placement]
 #[test]
 fn ci_claim_transfers_a_direct_lent_start_without_offering_its_cpu_ids() {
     let mut config = host("[0,1]", "[8,9]", 10);
@@ -90,6 +94,7 @@ fn lent_pool_accepts_a_container_when_the_tests_pool_is_full() {
     assert!(share.lent);
 }
 
+// r[verify sched.freeze-accounting]
 #[test]
 fn overload_freeze_blocks_tests_starts_but_not_direct_lent_starts() {
     let mut config = host_with("[0,1]", "[8,9]", 10, "");
@@ -121,6 +126,7 @@ fn overload_freeze_blocks_tests_starts_but_not_direct_lent_starts() {
     assert!(!state.admit_next().unwrap().tests_pool.unwrap().lent);
 }
 
+// r[verify sched.skip-ahead]
 #[test]
 fn blocked_ci_does_not_keep_an_ordinary_container_off_the_idle_lent_pool() {
     let mut config = host_with("[0,1]", "[8,9]", 10, "");
@@ -184,6 +190,7 @@ fn lent_pool_admission_uses_counted_memory() {
     assert!(state.admit_next().unwrap().tests_pool.unwrap().lent);
 }
 
+// r[verify sched.lent-pool]
 #[test]
 fn lent_pool_counts_its_shares_and_requires_idle_ids() {
     let mut config = host_with("[0,1]", "[8,9]", 10, "");
@@ -206,7 +213,7 @@ fn profile_admission_applies_to_lent_pool() {
     config.lend_tla_as_pool = true;
     config.admit_by_history.cpu = true;
     config.admit_by_history.cpu_profile = true;
-    config.admit_by_history.cpu_profile_horizon_secs = 10;
+    config.admit_by_history.cpu_profile_horizon = std::time::Duration::from_secs(10);
     let mut state = Ledger::new(config);
     start(&mut state, container("general", 2, 1));
     start(&mut state, container("borrower", 2, 1));
@@ -218,6 +225,7 @@ fn profile_admission_applies_to_lent_pool() {
     assert!(state.admit_next().unwrap().tests_pool.unwrap().lent);
 }
 
+// r[verify sched.lent-pool]
 #[test]
 fn lent_pool_ignores_held_models_and_exclusive_lending_cap() {
     let mut config = host_with("[0,1]", "[8,9]", 10, "");
@@ -231,6 +239,7 @@ fn lent_pool_ignores_held_models_and_exclusive_lending_cap() {
     assert!(borrower.tests_pool.unwrap().lent);
 }
 
+// r[verify sched.lending-disable]
 #[test]
 fn lent_pool_reclaim_still_works_after_switch_off() {
     let mut config = host_with("[0,1]", "[8,9]", 10, "");
@@ -264,6 +273,7 @@ fn lent_pool_reclaim_still_works_after_switch_off() {
     assert!(!share.lent);
 }
 
+// r[verify sched.lend-reclaim]
 #[test]
 fn lent_pool_reclaim_requires_a_runnable_unheld_model() {
     let mut config = host_with("[0,1]", "[8,9]", 3, "");
@@ -277,7 +287,7 @@ fn lent_pool_reclaim_requires_a_runnable_unheld_model() {
     assert!(state.reclaim_plan(&id("model")).is_none());
     assert!(state.release(&id("model")));
     state.hold_queue(QueueHold {
-        since_ms: 0,
+        since: crate::UnixMillis::from_millis(0),
         reason: String::new(),
     });
     assert!(state.reclaim_plan(&id("model")).is_none());

@@ -496,12 +496,7 @@ fn version_build_poll_replays_an_existing_job_after_a_queue_read_error() {
     };
     let job = commit(&mut coordinator, &quota, staged.path(), &submission).unwrap();
     let db = store.version_build_db();
-    let slots: String = db
-        .query_row("SELECT json FROM runner_version_queue", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    db.execute("UPDATE runner_version_queue SET json='broken'", [])
+    db.execute_batch("ALTER TABLE runner_version_build_slots RENAME TO unavailable_slots")
         .unwrap();
     let mut task = None;
     let mut next = Instant::now();
@@ -525,7 +520,7 @@ fn version_build_poll_replays_an_existing_job_after_a_queue_read_error() {
         .version_build_db()
         .execute_batch("CREATE TEMP TABLE connection_canary (id INTEGER)")
         .unwrap();
-    db.execute("UPDATE runner_version_queue SET json=?1", [&slots])
+    db.execute_batch("ALTER TABLE unavailable_slots RENAME TO runner_version_build_slots")
         .unwrap();
     let revision = coordinator.revision;
     let mut replay = Builds::start(dir.path(), Arc::clone(&database), |_, _, _, _, _| {
@@ -592,7 +587,7 @@ fn version_build_commit_rolls_back_a_refused_ledger_write_and_can_retry() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
     let db = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
-    db.execute_batch("CREATE TRIGGER refuse_build BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'refused build'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_build BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'refused build'); END;").unwrap();
     let id = "runner-version-rollback";
     let build = VersionBuild::new(
         "https://forge.invalid/wrq",

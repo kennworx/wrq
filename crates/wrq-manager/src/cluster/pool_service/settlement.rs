@@ -2,14 +2,17 @@
 //! Verifies runner ownership and cleanup proof before releasing held capacity.
 
 use super::{
-    is_departed_elastic_host, observe, observe_load, observe_retention, settle_retired_placement,
-    Context, Error, Job, Manager, Phase, Result, RunnerFault, RunnerReply, Store,
+    is_departed_elastic_host, observe, observe_load, observe_retention,
+    settle_retired_placement_at, Context, Error, Job, Manager, Phase, Result, RunnerFault,
+    RunnerReply, Store,
 };
+
+use wrq_core::UnixMillis;
 
 fn settle_image_release<S: Store>(
     coordinator: &mut Manager<S>,
     result: Result<RunnerReply>,
-    now: u64,
+    now: UnixMillis,
 ) -> Result<()> {
     if let Some((id, proved)) = held_release(coordinator, &result, now) {
         // Older runners may close the epoch without reporting whether the start was accepted.
@@ -18,7 +21,7 @@ fn settle_image_release<S: Store>(
         }
         crate::pool_contact::release_lost_cpu_hold(coordinator, &id);
         // Replay the runner proof after a crash until the ledger release is durable.
-        coordinator.save_now(now, "host_loss_image_release")?;
+        coordinator.save_now(now.as_millis(), "host_loss_image_release")?;
     }
     coordinator.pool_fence.released(&coordinator.root, result)
 }
@@ -26,14 +29,14 @@ fn settle_image_release<S: Store>(
 fn held_release<S: Store>(
     coordinator: &Manager<S>,
     result: &Result<RunnerReply>,
-    now: u64,
+    now: UnixMillis,
 ) -> Option<(String, bool)> {
     let (attempt, host) = coordinator.pool_fence.release_target()?;
     let job = coordinator.state.jobs.values().find(|job| {
         job.host_lost_cpu_hold
             && job.host.as_deref() == Some(host)
             && job.attempt_id() == attempt
-            && !coordinator.start_proof_due(job, now)
+            && !coordinator.start_proof_due(job, now.as_millis())
     })?;
     let proved = result.as_ref().is_ok_and(|reply| {
         reply.host.as_deref() == Some(host) && reply.error.is_none() && reply.not_accepted
@@ -63,18 +66,28 @@ fn rejects_start_reply<S: Store>(
 }
 
 /// Count a finished runner call as contact, after settling any hold on an ended host-lost job.
+#[cfg(test)]
 pub(crate) fn settle_task<S: Store>(
     coordinator: &mut Manager<S>,
     id: &str,
     result: Result<RunnerReply>,
     now: u64,
 ) -> Result<()> {
+    settle_task_at(coordinator, id, result, UnixMillis::from_millis(now))
+}
+
+pub(super) fn settle_task_at<S: Store>(
+    coordinator: &mut Manager<S>,
+    id: &str,
+    result: Result<RunnerReply>,
+    now: UnixMillis,
+) -> Result<()> {
     if let Some(key) = id.strip_prefix('^') {
-        crate::pool_growth::settle(coordinator, key, result, now);
+        crate::pool_growth::settle(coordinator, key, result, now.as_millis());
         return Ok(());
     }
     if let Some(attempt) = id.strip_prefix("!lost:") {
-        return settle_retired_placement(coordinator, attempt, result, now);
+        return settle_retired_placement_at(coordinator, attempt, result, now);
     }
     if rejects_start_reply(coordinator, id, result.as_ref().ok()) {
         // Do not let an old reply record execution or a fault on the successor.
@@ -154,7 +167,7 @@ pub(crate) fn settle_task<S: Store>(
             if ended_host_lost {
                 cleanup_host = Some(host);
             } else {
-                coordinator.host_answered(&host, now);
+                coordinator.host_answered_at(&host, now);
             }
         } else {
             coordinator.retention_policies.remove(&host);
@@ -164,7 +177,7 @@ pub(crate) fn settle_task<S: Store>(
         .state
         .jobs
         .get(id)
-        .is_some_and(|job| coordinator.start_proof_due(job, now))
+        .is_some_and(|job| coordinator.start_proof_due(job, now.as_millis()))
     {
         return Ok(());
     }
@@ -172,7 +185,7 @@ pub(crate) fn settle_task<S: Store>(
         settle_ended_host_lost(coordinator, id, result, dispatch_refused);
         // Use the ledger after cleanup to decide whether this answer enables placement.
         if let Some(host) = cleanup_host {
-            coordinator.host_answered(&host, now);
+            coordinator.host_answered_at(&host, now);
         }
         return Ok(());
     }
@@ -200,7 +213,7 @@ pub(crate) fn settle_task<S: Store>(
         .and_then(|reply| Some((reply, reply.placement_cleaning_up.as_deref()?)))
     {
         if coordinator.state.jobs.get(id).is_some_and(|job| {
-            crate::pool_placement_lease::cleanup_visible(job, reply, attempt, now)
+            crate::pool_placement_lease::cleanup_visible(job, reply, attempt, now.as_millis())
         }) {
             coordinator
                 .state
@@ -215,7 +228,11 @@ pub(crate) fn settle_task<S: Store>(
     }
 }
 
-fn retry_prepared_start<S: Store>(coordinator: &mut Manager<S>, id: &str, now: u64) -> Result<()> {
+fn retry_prepared_start<S: Store>(
+    coordinator: &mut Manager<S>,
+    id: &str,
+    now: UnixMillis,
+) -> Result<()> {
     use crate::image_admission::MAX_PREPARED_START_RETRIES;
 
     let job = coordinator
@@ -249,7 +266,7 @@ fn retry_prepared_start<S: Store>(coordinator: &mut Manager<S>, id: &str, now: u
     job.stopping_ms = None;
     if stopping {
         job.progress = None;
-        coordinator.cancel(id, now)?;
+        coordinator.cancel(id, now.as_millis())?;
     } else {
         let retry = retries + 1;
         job.prepared_start_retries = Some(retry);
@@ -261,7 +278,7 @@ fn retry_prepared_start<S: Store>(coordinator: &mut Manager<S>, id: &str, now: u
         });
     }
     // Commit the restored queue entry and released grant together, including during drain.
-    coordinator.save_now(now, "retry_prepared_start")
+    coordinator.save_now(now.as_millis(), "retry_prepared_start")
 }
 
 /// Cleanup can release a ledger hold but cannot change the terminal outcome.

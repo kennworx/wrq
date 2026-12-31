@@ -73,10 +73,9 @@ impl DockerStub {
 
 include!("cli/wait_diagnostics.rs");
 include!("cli/version_transport.rs");
-include!("cli/exec_deadline.rs");
-include!("cli/job_controls.rs");
+#[path = "cli/mod.rs"]
+mod cli;
 include!("cli/read_transport.rs");
-include!("cli/list_pages.rs");
 include!("cli/read_retry.rs");
 include!("cli/config.rs");
 include!("cli/login.rs");

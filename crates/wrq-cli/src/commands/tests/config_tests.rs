@@ -17,12 +17,13 @@ fn file_with(text: &str) -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn nothing_set_gives_the_defaults() {
     let settings = resolve(None, &env(&[]), None).unwrap();
-    assert_eq!(settings.context.value, "pve");
+    assert_eq!(settings.context.value, "default");
     assert_eq!(settings.runner.value, "wrq-runner");
     assert_eq!(settings.context.source, Source::Default);
     assert_eq!(settings.runner.source, Source::Default);
 }
 
+// r[verify client.context]
 #[test]
 fn the_flag_beats_the_environment_beats_the_file_beats_the_default() {
     let (_dir, path) = file_with("context = \"from-file\"\nrunner = \"runner-file\"\n");
@@ -85,7 +86,7 @@ fn a_missing_file_is_fine() {
 
 #[test]
 fn a_malformed_file_is_an_error_that_names_the_line() {
-    let (_dir, path) = file_with("context = \"pve\"\nrunner = = oops\n");
+    let (_dir, path) = file_with("context = \"host\"\nrunner = = oops\n");
     let error = format!("{:#}", resolve(None, &env(&[]), Some(&path)).unwrap_err());
     assert!(error.contains(&path.display().to_string()), "{error}");
     assert!(error.contains("line 2"), "{error}");
@@ -93,7 +94,7 @@ fn a_malformed_file_is_an_error_that_names_the_line() {
 
 #[test]
 fn an_unknown_key_or_a_bad_name_is_an_error() {
-    let (_dir, unknown) = file_with("contxt = \"pve\"\n");
+    let (_dir, unknown) = file_with("contxt = \"host\"\n");
     let error = format!(
         "{:#}",
         resolve(None, &env(&[]), Some(&unknown)).unwrap_err()
@@ -125,7 +126,7 @@ fn an_unreadable_file_is_an_error() {
 fn set_writes_the_file_and_resolve_reads_it_back() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let path = dir.path().join("deeper/wrq/config.toml");
-    set(&path, "context", "pve").unwrap();
+    set(&path, "context", "host").unwrap();
     set(&path, "runner", "wrq-two").unwrap();
     set(&path, "context", "ssh-host").unwrap();
     let settings = resolve(None, &env(&[]), Some(&path)).unwrap();
@@ -159,13 +160,13 @@ fn owner_defaults_to_the_client_user_and_can_be_set() {
 fn url_can_be_set_and_shown() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let path = dir.path().join("config.toml");
-    set(&path, "url", "https://wrq.pve.local").unwrap();
+    set(&path, "url", "https://wrq.example.test").unwrap();
     let settings = resolve(None, &env(&[]), Some(&path)).unwrap();
     let mut output = Vec::new();
     super::show(&settings, false, &mut output).unwrap();
     assert!(String::from_utf8(output)
         .unwrap()
-        .contains("https://wrq.pve.local"));
+        .contains("https://wrq.example.test"));
 }
 
 #[test]
@@ -180,7 +181,7 @@ fn set_refuses_a_bad_key_or_value_and_a_malformed_file_and_writes_nothing() {
     assert!(set(&path, "context", "a\"b").is_err());
     assert!(!path.exists());
     std::fs::write(&path, "context = = x\n").unwrap();
-    assert!(set(&path, "context", "pve").is_err());
+    assert!(set(&path, "context", "host").is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "context = = x\n");
 }
 
@@ -206,7 +207,7 @@ fn the_missing_runner_message_names_the_context_its_source_the_daemon_and_the_fi
     let settings = resolve(None, &env(&[]), None).unwrap();
     assert_eq!(
         missing_runner(&settings, Some("unix:///run/podman.sock")),
-        "context `pve` (from default) points at unix:///run/podman.sock and has no container wrq-runner; set it with `wrq config set context <name>`"
+        "context `default` (from default) points at unix:///run/podman.sock and has no container wrq-runner; set it with `wrq config set context <name>`"
     );
     let flagged = resolve(Some("far".into()), &env(&[]), None).unwrap();
     assert!(missing_runner(&flagged, None)

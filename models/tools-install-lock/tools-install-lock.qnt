@@ -250,7 +250,7 @@ module tools_install_lock {
     inv_bounded_wait and
     inv_rust_entries_restored
 
-  // Trace 1: Stalled download in namespace 1 (wrq) never blocks namespace 2 (ruex).
+  // Trace 1: A stalled download in namespace 1 never blocks namespace 2.
   run crossNamespaceIsolationTest = {
     init
       .then(startOrWait(1))

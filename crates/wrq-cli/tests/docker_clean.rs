@@ -152,7 +152,7 @@ fn fixture() -> Vec<(&'static str, Value)> {
                 container("c-young", &wrq("ci-run", 0), false, "sha256:i-young", None),
                 container(
                     "c-tenant",
-                    &json!({"com.example.tenant": "ruex"}),
+                    &json!({"com.example.tenant": "demo"}),
                     true,
                     "sha256:i-tenant",
                     Some("v-tenant-used")

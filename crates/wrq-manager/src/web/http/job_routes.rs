@@ -227,11 +227,11 @@ pub(in crate::web) fn page_config(config: &wrq_core::HostConfig) -> serde_json::
     if let Some(host) = value.as_object_mut() {
         host.remove("build");
         host.remove("image_keep_base_versions");
-        host.remove("image_sweep_interval_secs");
+        host.remove("image_sweep_interval");
         host.remove("image_inspect_batch");
-        host.remove("image_job_min_age_secs");
-        host.remove("image_prepared_min_age_secs");
-        host.remove("image_teardown_grace_secs");
+        host.remove("image_job_min_age");
+        host.remove("image_prepared_min_age");
+        host.remove("image_teardown_grace");
         host.remove("logs"); // Deployment-only path; the host view exposes the charge.
         host.remove("retention");
         host.remove("update");
@@ -524,21 +524,30 @@ pub(super) fn scan_view_log(
     match file {
         Ok(Some(file)) => {
             let facts = crate::http_logs::scan(file, |index, line| {
-                if let Some(steps) = value["steps"].as_array_mut() {
-                    if let Some(marker) =
-                        wrq_runner::parse_step(&line).filter(|marker| marker.status == "started")
-                    {
-                        for step in steps {
-                            if step["line"].is_null()
-                                && step["timestamp_ms"] == marker.timestamp_ms
-                                && step["depth"] == marker.depth
-                                && step["name"] == marker.name
-                            {
-                                step["line"] = serde_json::json!(index);
-                                break;
-                            }
-                        }
-                    }
+                let Some(steps) = value
+                    .get_mut("steps")
+                    .and_then(serde_json::Value::as_array_mut)
+                    .filter(|steps| !steps.is_empty())
+                else {
+                    return Ok(());
+                };
+                let Some(marker) =
+                    wrq_runner::parse_step(&line).filter(|marker| marker.status == "started")
+                else {
+                    return Ok(());
+                };
+                let Some(timestamp) =
+                    wrq_core::UnixMillis::from_millis(marker.timestamp_ms).to_utc_text()
+                else {
+                    return Ok(());
+                };
+                if let Some(step) = steps.iter_mut().find(|step| {
+                    step["line"].is_null()
+                        && step["timestamp"].as_str() == Some(timestamp.as_str())
+                        && step["depth"] == marker.depth
+                        && step["name"] == marker.name
+                }) {
+                    step["line"] = serde_json::json!(index);
                 }
                 Ok(())
             });

@@ -65,11 +65,11 @@ fn protected<'a>(runs: impl Iterator<Item = &'a RunEntry> + Clone) -> BTreeSet<&
 }
 
 /// The runs of one key, newest first, that fall outside the newest `keep` and are not protected.
-pub(crate) fn beyond_keep(runs: &[RunEntry], keep: usize) -> Vec<String> {
+fn beyond_keep(runs: &[RunEntry], keep: usize, active: &BTreeSet<String>) -> Vec<String> {
     let safe = protected(runs.iter());
     runs.iter()
         .skip(keep)
-        .filter(|entry| !safe.contains(entry.run.as_str()))
+        .filter(|entry| !safe.contains(entry.run.as_str()) && !active.contains(entry.run.as_str()))
         .map(|entry| entry.run.clone())
         .collect()
 }
@@ -77,7 +77,7 @@ pub(crate) fn beyond_keep(runs: &[RunEntry], keep: usize) -> Vec<String> {
 /// What to drop so the stored bytes fit `cap`: the series of the oldest unprotected runs first,
 /// and only when none is left, their entries, oldest first. Protected runs stay whole, so a cap
 /// below what they take cannot be met.
-pub(crate) fn over_cap(stored: &[StoredRun], cap: u64) -> Eviction {
+fn over_cap(stored: &[StoredRun], cap: u64, active: &BTreeSet<String>) -> Eviction {
     let mut total: u64 = stored
         .iter()
         .map(|run| {
@@ -115,6 +115,9 @@ pub(crate) fn over_cap(stored: &[StoredRun], cap: u64) -> Eviction {
         if total <= cap {
             break;
         }
+        if active.contains(run.entry.run.as_str()) {
+            continue;
+        }
         total = total.saturating_sub(run.entry_bytes);
         plan.entries.push(run.entry.run.clone());
     }
@@ -137,12 +140,25 @@ impl<S: Store> Manager<S> {
         cap: u64,
     ) -> Result<()> {
         let runs = self.store.runs(key)?;
-        let stale = beyond_keep(&runs, usize::try_from(keep)?);
+        // A run can already have an entry after a pause or a crash between recording
+        // the run and saving the job. The live attempt still needs its receipts.
+        let active: BTreeSet<_> = self
+            .state
+            .jobs
+            .values()
+            .filter(|job| {
+                job.phase != wrq_runner::Phase::Ended
+                    && (!job.run.id.is_empty()
+                        || (job.tla.is_some() && job.phase != wrq_runner::Phase::Paused))
+            })
+            .map(crate::Job::run_id)
+            .collect();
+        let stale = beyond_keep(&runs, usize::try_from(keep)?, &active);
         if !stale.is_empty() {
             self.store.drop_runs(&stale)?;
         }
         if self.store.history_use()?.bytes > cap {
-            let plan = over_cap(&self.store.stored_runs()?, cap);
+            let plan = over_cap(&self.store.stored_runs()?, cap, &active);
             self.store.drop_series(&plan.series)?;
             self.store.drop_runs(&plan.entries)?;
         }

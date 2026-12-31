@@ -6,6 +6,14 @@
 
 The model lives in [architecture/wrq.c4](https://github.com/martynovs/wrq/blob/main/architecture/wrq.c4) (LikeC4). Each container and component declares the requirement IDs it owns in `metadata { requirements [...] }`. Because `anchr.toml` includes `"architecture/**/*.c4"` in `sources`, `anchr` parses that file directly with `tree-sitter-likec4`, renders `owner:` on every requirement card in this book, and fails `anchr check` if the `.c4` model ever references a missing or renamed requirement.
 
+## System design
+
+- **Hosts and the pool.** A pool is a configured list of any number of hosts, each with its own `wrq-runner`, CPU layout, memory, platform, and allowed job kinds. A smaller host can be limited to container jobs.
+- **Manager.** One manager (`wrq-manager`) holds the global queue, the ledger of what each host has free, and durable results. It normally chooses the least-loaded host that fits the job’s kind, platform, and capacity needs. For a container job, it prefers an eligible host that holds all declared persistent volumes if its load is within `volume_margin` of the lowest eligible load. Runners execute and report. Clients talk to the manager.
+- **Cooperation, not enforcement.** wrq is the documented path; it does not wrap or block the container engine daemon.
+
+See [placement policy](../operating/scheduling.md#multi-host-placement), [client transport](../using/cli-commands.md#connection-and-fallback), [runner transport](../operating/mgr-and-runners.md#transport-modes), and [persistent state](../operating/state-and-restarts.md).
+
 ## System Context
 
 <!-- generated:begin architecture-index -->

@@ -9,7 +9,8 @@ use crate::storage::RunnerUsageReader;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use wrq_api::types::RunnerUsageMinute;
+use wrq_api::types::{HttpRouteCost, RunnerThreadMinute, RunnerUsageMinute};
+use wrq_core::UnixMillis;
 
 /// Connection settings for a ClickHouse HTTP endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,67 +56,106 @@ impl ClickHouseConfig {
     }
 }
 
-/// ClickHouse DDL executed by [`ClickHouseClient::ensure_schema`].
-pub const CLICKHOUSE_SCHEMA_SQL: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS wrq_container_samples ( \
-        ts_ms Int64, \
-        job_id String, \
-        container_id String, \
-        host String, \
-        pool String, \
-        service String, \
-        kind String, \
-        job_name String, \
-        source_project String, \
-        cpu_usage Float64, \
-        memory_usage UInt64, \
-        interval_ms UInt64, \
-        reading_count UInt32, \
-        final_sample UInt8 \
-    ) ENGINE = MergeTree() ORDER BY (job_id, container_id, ts_ms)",
-    "CREATE TABLE IF NOT EXISTS wrq_runner_usage_minutes ( \
-        ts_ms UInt64, \
-        build String, \
-        process_cpu_ms UInt64, \
-        rss_mib Nullable(UInt64), \
-        threads UInt64, \
-        open_connections Nullable(UInt64), \
-        queue_waiting Nullable(UInt64), \
-        queue_running Nullable(UInt64), \
-        payload_json String \
-    ) ENGINE = MergeTree() ORDER BY ts_ms",
-];
+macro_rules! metric_schema {
+    ($($table:ident ($first:ident: $first_ty:literal $(, $name:ident: $ty:literal)+)
+        order_by $order:literal;) +) => {
+        /// ClickHouse DDL executed by [`ClickHouseClient::ensure_schema`].
+        pub const CLICKHOUSE_SCHEMA_SQL: &[&str] = &[
+            $(concat!("CREATE TABLE IF NOT EXISTS ", stringify!($table), " (",
+                stringify!($first), " ", $first_ty,
+                $(", ", stringify!($name), " ", $ty,)+
+                ") ENGINE = MergeTree() ORDER BY ", $order)),+
+        ];
+
+        const METRIC_TABLES: &[(&str, &str, &[&str])] = &[
+            $((stringify!($table), $order, &[
+                concat!(stringify!($table), "\t", stringify!($first), "\t", $first_ty),
+                $(concat!(stringify!($table), "\t", stringify!($name), "\t", $ty)),+
+            ])),+
+        ];
+    };
+}
+
+// Keep tables in name order to match the system.columns preflight result.
+metric_schema! {
+    wrq_container_samples (
+        ts_ms: "Int64",
+        job_id: "String",
+        container_id: "String",
+        host: "Nullable(String)",
+        pool: "Nullable(String)",
+        service: "Nullable(String)",
+        kind: "Nullable(String)",
+        job_name: "Nullable(String)",
+        source_project: "Nullable(String)",
+        cpu_usage: "Float64",
+        memory_usage: "UInt64",
+        interval_ms: "Nullable(UInt64)",
+        reading_count: "Nullable(UInt64)",
+        cpu_max: "Nullable(Float64)",
+        memory_max: "Nullable(UInt64)",
+        cpu_throttled_usec: "Nullable(UInt64)",
+        cpu_pressure_usec: "Nullable(UInt64)",
+        host_cpu_pressure: "Array(Tuple(start_ms UInt64, end_ms UInt64, share_ppm UInt32))",
+        memory_peak: "Nullable(UInt64)",
+        final_cpu_usec: "Nullable(UInt64)",
+        final_sample: "UInt8"
+    ) order_by "(job_id, container_id, ts_ms)";
+    wrq_runner_usage_minutes (
+        ts_ms: "UInt64",
+        build: "String",
+        process_cpu_ms: "UInt64",
+        rss_mib: "Nullable(UInt64)",
+        threads: "UInt64",
+        open_connections: "Nullable(UInt64)",
+        queue_waiting: "Nullable(UInt64)",
+        queue_running: "Nullable(UInt64)",
+        thread_groups: "Array(Tuple(thread String, cpu_ms UInt64, threads UInt64))",
+        paths: "Array(Tuple(route String, status_class String, requests UInt64, cpu_us UInt64, \
+                            response_bytes UInt64, p50_us UInt64, p99_us UInt64))"
+    ) order_by "ts_ms";
+}
 
 #[derive(Serialize)]
 struct SampleRow<'a> {
     ts_ms: i64,
     job_id: &'a str,
     container_id: &'a str,
-    host: &'a str,
-    pool: &'a str,
-    service: &'a str,
-    kind: &'a str,
-    job_name: &'a str,
-    source_project: &'a str,
+    host: Option<&'a str>,
+    pool: Option<&'a str>,
+    service: Option<&'a str>,
+    kind: Option<&'a str>,
+    job_name: Option<&'a str>,
+    source_project: Option<&'a str>,
     cpu_usage: f64,
     memory_usage: u64,
-    interval_ms: u64,
-    reading_count: u32,
+    interval_ms: Option<u64>,
+    reading_count: Option<u64>,
+    cpu_max: Option<f64>,
+    memory_max: Option<u64>,
+    cpu_throttled_usec: Option<u64>,
+    cpu_pressure_usec: Option<u64>,
+    host_cpu_pressure: &'a [wrq_runner::HostPressureSegment],
+    memory_peak: Option<u64>,
+    final_cpu_usec: Option<u64>,
     final_sample: u8,
 }
 
 #[derive(Serialize, Deserialize)]
-struct UsageMinuteRow {
-    ts_ms: u64,
-    build: String,
+struct UsageRow<Build, Threads, Paths> {
+    ts_ms: UnixMillis,
+    build: Build,
     process_cpu_ms: u64,
     rss_mib: Option<u64>,
     threads: u64,
     open_connections: Option<u64>,
     queue_waiting: Option<u64>,
     queue_running: Option<u64>,
-    payload_json: String,
+    thread_groups: Threads,
+    paths: Paths,
 }
+
+type StoredUsageRow = UsageRow<String, Vec<RunnerThreadMinute>, Vec<HttpRouteCost>>;
 
 /// Synchronous ClickHouse HTTP client for telemetry ingestion and runner-usage queries.
 #[derive(Clone)]
@@ -136,10 +176,45 @@ impl ClickHouseClient {
         Self { config, agent }
     }
 
-    /// Ensure the `wrq_container_samples` and `wrq_runner_usage_minutes` tables exist.
+    /// Ensure the metric tables exist, rejecting legacy schemas before issuing DDL.
     pub fn ensure_schema(&self) -> Result<()> {
+        // The left join distinguishes a missing table from an existing table with no columns.
+        let schema = self.post_query(
+            "WITH ['wrq_container_samples', 'wrq_runner_usage_minutes'] AS metric_tables \
+             SELECT t.name, c.name, c.type, c.default_kind, t.engine, t.sorting_key \
+             FROM (SELECT name, engine, sorting_key FROM system.tables \
+                   WHERE database = currentDatabase() AND has(metric_tables, name)) AS t \
+             LEFT JOIN (SELECT table, name, type, default_kind, position FROM system.columns \
+                        WHERE database = currentDatabase() AND has(metric_tables, table)) AS c \
+             ON t.name = c.table ORDER BY t.name, c.position FORMAT TabSeparated",
+            b"",
+        )?;
+        let mut rows = schema.lines().peekable();
+        for &(table, order_by, columns) in METRIC_TABLES {
+            let belongs_to_table =
+                |row: &&str| row.split_once('\t').is_some_and(|(name, _)| name == table);
+            if !rows.peek().is_some_and(belongs_to_table) {
+                continue;
+            }
+
+            // system.tables lists composite keys without the DDL's outer parentheses.
+            let sorting_key = order_by.trim_matches(['(', ')']);
+            anyhow::ensure!(
+                columns.iter().all(|&column| {
+                    let Some((fields, key)) = rows.next().and_then(|row| row.rsplit_once("\tMergeTree\t")) else {
+                        return false;
+                    };
+                    key == sorting_key && matches!(fields.rsplit_once('\t'), Some((field, "" | "DEFAULT")) if field == column)
+                }) && !rows.peek().is_some_and(belongs_to_table),
+                "unsupported ClickHouse metric schema ({table}); use a fresh ClickHouse database",
+            );
+        }
+        anyhow::ensure!(
+            rows.next().is_none(),
+            "unexpected ClickHouse metric schema metadata; use a fresh ClickHouse database",
+        );
         for ddl in CLICKHOUSE_SCHEMA_SQL {
-            self.post_query(ddl, "")?;
+            self.post_query(ddl, b"")?;
         }
         Ok(())
     }
@@ -149,29 +224,38 @@ impl ClickHouseClient {
         if samples.is_empty() {
             return Ok(());
         }
-        let mut body = String::new();
+        let mut body = Vec::new();
         for sample in samples {
             let row = SampleRow {
                 ts_ms: sample.ts_ms,
                 job_id: &sample.container.job_id,
                 container_id: &sample.container.container_id,
-                host: sample.host.as_deref().unwrap_or(""),
-                pool: sample.pool.as_deref().unwrap_or(""),
-                service: sample.service.as_deref().unwrap_or(""),
-                kind: sample.kind.as_deref().unwrap_or(""),
-                job_name: sample.job_name.as_deref().unwrap_or(""),
-                source_project: sample.source_project.as_deref().unwrap_or(""),
+                host: sample.host.as_deref(),
+                pool: sample.pool.as_deref(),
+                service: sample.service.as_deref(),
+                kind: sample.kind.as_deref(),
+                job_name: sample.job_name.as_deref(),
+                source_project: sample.source_project.as_deref(),
                 cpu_usage: sample.cpu_usage,
                 memory_usage: sample.memory_usage,
-                interval_ms: sample.interval_ms.unwrap_or(0),
-                reading_count: u32::try_from(sample.reading_count.unwrap_or(0)).unwrap_or(u32::MAX),
+                interval_ms: sample.interval_ms,
+                reading_count: sample.reading_count,
+                cpu_max: sample.cpu_max,
+                memory_max: sample.memory_max,
+                cpu_throttled_usec: sample.cpu_throttled_usec,
+                cpu_pressure_usec: sample.cpu_pressure_usec,
+                host_cpu_pressure: &sample.host_cpu_pressure,
+                memory_peak: sample.memory_peak,
+                final_cpu_usec: sample.final_cpu_usec,
                 final_sample: u8::from(sample.final_sample),
             };
-            body.push_str(&serde_json::to_string(&row)?);
-            body.push('\n');
+            serde_json::to_writer(&mut body, &row)?;
+            body.push(b'\n');
         }
         self.post_query(
-            "INSERT INTO wrq_container_samples FORMAT JSONEachRow",
+            "INSERT INTO wrq_container_samples \
+             SETTINGS input_format_json_named_tuples_as_objects=1, input_format_skip_unknown_fields=0 \
+             FORMAT JSONEachRow",
             &body,
         )?;
         Ok(())
@@ -179,21 +263,25 @@ impl ClickHouseClient {
 
     /// Insert one 1-minute runner usage rollup into `wrq_runner_usage_minutes`.
     pub fn insert_runner_usage(&self, full: &RunnerUsageMinute) -> Result<()> {
-        let row = UsageMinuteRow {
-            ts_ms: full.ts_ms,
-            build: full.build.clone(),
+        let row = UsageRow {
+            ts_ms: UnixMillis::from_utc_text(&full.sampled_at)
+                .context("invalid UTC runner usage timestamp")?,
+            build: &full.build,
             process_cpu_ms: full.process_cpu_ms,
             rss_mib: full.rss_mib,
             threads: full.threads,
             open_connections: full.open_connections,
             queue_waiting: full.queue_waiting,
             queue_running: full.queue_running,
-            payload_json: serde_json::to_string(full)?,
+            thread_groups: &full.thread_groups,
+            paths: &full.paths,
         };
-        let mut body = serde_json::to_string(&row)?;
-        body.push('\n');
+        let mut body = serde_json::to_vec(&row)?;
+        body.push(b'\n');
         self.post_query(
-            "INSERT INTO wrq_runner_usage_minutes FORMAT JSONEachRow",
+            "INSERT INTO wrq_runner_usage_minutes \
+             SETTINGS input_format_json_named_tuples_as_objects=1, input_format_skip_unknown_fields=0 \
+             FORMAT JSONEachRow",
             &body,
         )?;
         Ok(())
@@ -203,21 +291,35 @@ impl ClickHouseClient {
     pub fn latest_runner_usage(&self) -> Result<Option<RunnerUsageMinute>> {
         let raw = self.post_query(
             "SELECT ts_ms, build, process_cpu_ms, rss_mib, threads, open_connections, \
-             queue_waiting, queue_running, payload_json \
-             FROM wrq_runner_usage_minutes ORDER BY ts_ms DESC LIMIT 1 FORMAT JSONEachRow",
-            "",
+                    queue_waiting, queue_running, thread_groups, paths \
+             FROM wrq_runner_usage_minutes ORDER BY ts_ms DESC LIMIT 1 \
+             SETTINGS output_format_json_quote_64bit_integers=0, output_format_json_named_tuples_as_objects=1 \
+             FORMAT JSONEachRow",
+            b"",
         )?;
         let Some(line) = raw.lines().find(|line| !line.trim().is_empty()) else {
             return Ok(None);
         };
-        let row: UsageMinuteRow =
+        let row: StoredUsageRow =
             serde_json::from_str(line).context("decode ClickHouse runner usage row")?;
-        let parsed: RunnerUsageMinute = serde_json::from_str(&row.payload_json)
-            .context("decode ClickHouse runner usage payload_json")?;
-        Ok(Some(parsed))
+        Ok(Some(RunnerUsageMinute {
+            sampled_at: row
+                .ts_ms
+                .to_utc_text()
+                .context("ClickHouse runner usage timestamp is outside the UTC text range")?,
+            build: row.build,
+            process_cpu_ms: row.process_cpu_ms,
+            rss_mib: row.rss_mib,
+            threads: row.threads,
+            open_connections: row.open_connections,
+            queue_waiting: row.queue_waiting,
+            queue_running: row.queue_running,
+            thread_groups: row.thread_groups,
+            paths: row.paths,
+        }))
     }
 
-    fn post_query(&self, query: &str, body: &str) -> Result<String> {
+    fn post_query(&self, query: &str, body: &[u8]) -> Result<String> {
         let encoded_query: String = form_urlencoded::byte_serialize(query.as_bytes()).collect();
         let encoded_db: String =
             form_urlencoded::byte_serialize(self.config.database.as_bytes()).collect();
@@ -225,14 +327,17 @@ impl ClickHouseClient {
             "{}/?database={encoded_db}&query={encoded_query}",
             self.config.url
         );
-        let mut req = self.agent.post(&url);
+        let mut req = self
+            .agent
+            .post(&url)
+            .set("Content-Type", "text/plain; charset=utf-8");
         if let Some(user) = &self.config.username {
             req = req.set("X-ClickHouse-User", user);
         }
         if let Some(pass) = &self.config.password {
             req = req.set("X-ClickHouse-Key", pass);
         }
-        match req.send_string(body) {
+        match req.send_bytes(body) {
             Ok(resp) => resp
                 .into_string()
                 .context("read ClickHouse HTTP response body"),

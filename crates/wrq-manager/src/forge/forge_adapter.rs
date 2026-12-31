@@ -2,7 +2,9 @@
 use crate::forgejo_job::CiJobRequest;
 use crate::{ForgeSource, Job, Manager, Source, SqliteStore, State};
 use anyhow::Result;
-use wrq_core::{Admission, ForgejoConfig, JobId, JobRequest};
+use std::time::Duration;
+use tokio::time::Instant;
+use wrq_core::{Admission, ForgejoConfig, JobId, JobRequest, UnixMillis};
 use wrq_runner::{Attempt, PreparedImages, RunRequest, Runner};
 
 /// A waiting CI job and its requested labels.
@@ -69,7 +71,7 @@ pub(crate) trait ForgeAdapter {
     fn default_name(_state: &State) -> Option<&str> {
         None
     }
-    fn poll_interval_ms(settings: &Self::Settings) -> u64;
+    fn poll_interval(settings: &Self::Settings) -> Duration;
     /// Snapshot the credentials whose rotation invalidates a poll in flight.
     fn poll_credentials(settings: &Self::Settings) -> Self::PollCredentials;
     /// Waiting jobs and whether omissions are authoritative for withdrawal.
@@ -84,6 +86,7 @@ pub(crate) trait ForgeAdapter {
 
 /// The poller selected with a coordinator's lifecycle binding.
 pub(crate) trait ForgePolling {
+    /// `now` is the manager tick's event timestamp, in Unix milliseconds.
     fn step(&mut self, coordinator: &mut Manager<SqliteStore>, now: u64);
     fn finish(self: Box<Self>);
 }
@@ -109,8 +112,31 @@ pub(crate) trait ForgeLifecycle: Sync {
     fn cancel_running(&self, job: &mut Job, now: u64);
 }
 
-/// How long a handle that no poll sees waiting any more stays recorded, in milliseconds.
-pub(crate) const FORGET_AFTER_MS: u64 = 10 * 60 * 1000;
+/// How long a handle that no poll sees waiting any more stays recorded.
+pub(crate) const FORGET_AFTER: Duration = Duration::from_mins(10);
+
+#[cfg(test)]
+pub(crate) const FORGET_AFTER_MS: u64 = FORGET_AFTER.as_secs() * 1000;
+
+pub(super) fn poll_interval_from_secs(seconds: u64) -> Duration {
+    // Keep the old millisecond ceiling for an oversized configured interval.
+    Duration::from_secs(seconds).min(Duration::from_millis(u64::MAX))
+}
+
+/// Start-to-start cadence. Keep the span separate to avoid overflowing an instant.
+#[derive(Default)]
+pub(super) struct PollCadence(Option<(Instant, Duration)>);
+
+impl PollCadence {
+    pub(super) fn due(&self, now: Instant) -> bool {
+        self.0
+            .is_none_or(|(started, interval)| now.saturating_duration_since(started) >= interval)
+    }
+
+    pub(super) fn schedule(&mut self, now: Instant, interval: Duration) {
+        self.0 = Some((now, interval));
+    }
+}
 
 pub(crate) fn poller_thread_name(forge: &str) -> String {
     let mut name = String::from("poller-");
@@ -130,7 +156,7 @@ type PollResult<A> = (
 
 /// Poll off the coordinator loop, and apply a result only under the settings it used.
 pub(crate) struct CiPoller<A: ForgeAdapter> {
-    next_ms: u64,
+    cadence: PollCadence,
     running: Option<std::thread::JoinHandle<PollResult<A>>>,
     problem: Option<String>,
 }
@@ -138,7 +164,7 @@ pub(crate) struct CiPoller<A: ForgeAdapter> {
 impl<A: ForgeAdapter> Default for CiPoller<A> {
     fn default() -> Self {
         Self {
-            next_ms: 0,
+            cadence: PollCadence::default(),
             running: None,
             problem: None,
         }
@@ -150,7 +176,8 @@ impl<A: ForgeAdapter> CiPoller<A> {
         &mut self,
         coordinator: &mut Manager<S>,
         name: Option<&str>,
-        now: u64,
+        now: UnixMillis,
+        instant: Instant,
     ) {
         if let Some(task) = self.running.take_if(|task| task.is_finished()) {
             let polled = task
@@ -169,7 +196,7 @@ impl<A: ForgeAdapter> CiPoller<A> {
             let problem = match polled {
                 Ok((waiting, complete)) => {
                     let problem = coordinator
-                        .apply_named_ci_poll::<A>(name, &waiting, complete, now, FORGET_AFTER_MS)
+                        .apply_named_ci_poll::<A>(name, &waiting, complete, now, FORGET_AFTER)
                         .unwrap_or_else(Some);
                     match (complete, A::INCOMPLETE_POLL) {
                         (false, Some(incomplete)) => Some(match problem {
@@ -186,9 +213,9 @@ impl<A: ForgeAdapter> CiPoller<A> {
                 eprintln!("{line}");
             }
         }
-        if self.running.is_none() && now >= self.next_ms {
+        if self.running.is_none() && self.cadence.due(instant) {
             if let Some((settings, pin)) = A::settings_for(&coordinator.state, name) {
-                self.next_ms = now.saturating_add(A::poll_interval_ms(&settings));
+                self.cadence.schedule(instant, A::poll_interval(&settings));
                 let name = name.or_else(|| A::default_name(&coordinator.state));
                 let thread_name = poller_thread_name(name.unwrap_or(A::NAME));
                 self.running = Some(wrq_runner::spawn_named(thread_name, move || {
@@ -244,7 +271,12 @@ impl<A: ForgeAdapter> CiPoller<A> {
 
 impl<A: ForgeAdapter> ForgePolling for CiPoller<A> {
     fn step(&mut self, coordinator: &mut Manager<SqliteStore>, now: u64) {
-        self.step_for(coordinator, None, now);
+        self.step_for(
+            coordinator,
+            None,
+            UnixMillis::from_millis(now),
+            wrq_runner::clock::instant(),
+        );
     }
 
     fn finish(self: Box<Self>) {
@@ -403,7 +435,7 @@ impl Forgejo {
     pub(crate) fn uses_registration_secret(job: &Job) -> bool {
         job.ci
             .as_ref()
-            .is_some_and(|ci| ci.registration_secret.is_some() || ci.registration_bytes.is_some())
+            .is_some_and(CiJobRequest::has_pool_registration)
     }
 
     pub(crate) fn job_config<'a>(state: &'a State, job: &Job) -> Option<&'a ForgejoConfig> {
@@ -435,8 +467,8 @@ impl ForgeAdapter for Forgejo {
         single_forge_name(Self::host_config(state)?.0)
     }
 
-    fn poll_interval_ms(settings: &ForgejoConfig) -> u64 {
-        settings.poll_interval_secs.saturating_mul(1000)
+    fn poll_interval(settings: &ForgejoConfig) -> Duration {
+        poll_interval_from_secs(settings.poll_interval_secs)
     }
 
     fn poll_credentials(settings: &ForgejoConfig) -> Self::PollCredentials {

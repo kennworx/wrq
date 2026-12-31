@@ -14,7 +14,7 @@ done
 work="$(pwd)/tmp/job-image-pins-test"
 rm -rf "$work"
 mkdir -p "$work/just/scripts" "$work/just/deps" "$work/docker" "$work/.github/workflows"
-cp just/scripts/ci-pins.sh "$work/just/scripts/"
+cp just/scripts/{ci-pins,wrq-context}.sh "$work/just/scripts/"
 printf '3.0.0\n' >"$work/just/deps/mise.version"
 printf 'FROM example\n' >"$work/docker/job.Dockerfile"
 printf 'name=wrq-job\ntag=old\ninputs="docker/job.Dockerfile just/deps/mise.version"\n' >"$work/just/deps/job-image"

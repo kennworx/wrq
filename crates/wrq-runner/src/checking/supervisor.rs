@@ -24,15 +24,15 @@ const MAX_CHECKPOINT_MINUTES: u64 = 10;
 /// The interval at which the engine checkpoints: a fifth of the running time cap, in whole
 /// minutes, at least one and at most ten, so that every job has several checkpoints before its
 /// cap. The verdict does not depend on it.
-pub(crate) fn checkpoint_interval(cap_secs: u64) -> Duration {
+pub(crate) fn checkpoint_interval(cap: Duration) -> Duration {
     // A fifth of the cap in minutes is `cap_secs / 300`; add half a minute's worth to round.
-    let minutes = (cap_secs.saturating_add(150) / 300).clamp(1, MAX_CHECKPOINT_MINUTES);
+    let minutes = (cap.as_secs().saturating_add(150) / 300).clamp(1, MAX_CHECKPOINT_MINUTES);
     Duration::from_mins(minutes)
 }
 
 /// How long after the cap a checkpoint is awaited: one interval, plus one minute to write its files.
-pub(crate) fn checkpoint_grace(cap_secs: u64) -> Duration {
-    checkpoint_interval(cap_secs) + Duration::from_mins(1)
+pub(crate) fn checkpoint_grace(cap: Duration) -> Duration {
+    checkpoint_interval(cap) + Duration::from_mins(1)
 }
 
 /// How often the supervisor records resources through a long level; tlx's `-progress` prints at
@@ -67,11 +67,11 @@ fn container_cgroup() -> PathBuf {
 
 /// The interval at which an engine prints progress, which is how coarse a level time is. TLC
 /// prints once a minute and has no flag for more.
-pub(crate) fn progress_resolution_ms(engine: Engine) -> u64 {
+pub(crate) fn progress_resolution(engine: Engine) -> Duration {
     if engine == Engine::Tlx {
-        u64::try_from(HEARTBEAT.as_millis()).unwrap_or(u64::MAX)
+        HEARTBEAT
     } else {
-        60_000
+        Duration::from_mins(1)
     }
 }
 
@@ -253,7 +253,7 @@ fn exec_inner(root: &Path, engines: &Path, tlc_interval: Duration) -> std::io::R
         &mut command,
         started,
         preparation_truncated,
-        checkpoint_grace(request.cap_secs),
+        checkpoint_grace(Duration::from_secs(request.cap_secs)),
         tlc_interval,
     )
 }
@@ -280,16 +280,15 @@ fn wait_recording(
     started: Instant,
 ) -> std::io::Result<(ExitStatus, bool)> {
     let state = root.join("state");
-    let resolution = progress_resolution_ms(request.engine);
+    let resolution = progress_resolution(request.engine);
+    let prior = Duration::from_millis(request.prior_running_ms);
     let cgroup = container_cgroup();
     let mut beat = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok((status, false));
         }
-        if Duration::from_millis(request.prior_running_ms).saturating_add(started.elapsed())
-            >= Duration::from_secs(request.cap_secs)
-        {
+        if prior.saturating_add(started.elapsed()) >= Duration::from_secs(request.cap_secs) {
             child.kill()?;
             return Ok((child.wait()?, true));
         }
@@ -306,9 +305,8 @@ fn wait_recording(
                     disk_cap_text(cap, reached)
                 )));
             }
-            let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             if let Err(error) =
-                series.heartbeat(request.prior_running_ms.saturating_add(elapsed), resolution)
+                series.heartbeat(prior.saturating_add(started.elapsed()), resolution)
             {
                 let _killed = child.kill();
                 let _reaped = child.wait();
@@ -326,7 +324,12 @@ pub(crate) fn supervise(
     root: &Path,
     command: &mut Command,
 ) -> std::io::Result<()> {
-    supervise_with_grace(request, root, command, checkpoint_grace(request.cap_secs))
+    supervise_with_grace(
+        request,
+        root,
+        command,
+        checkpoint_grace(Duration::from_secs(request.cap_secs)),
+    )
 }
 
 #[cfg(test)]
@@ -418,7 +421,8 @@ pub(crate) fn supervise_started(
         }
     };
     let cgroup = &container_cgroup();
-    let resolution = progress_resolution_ms(request.engine);
+    let resolution = progress_resolution(request.engine);
+    let prior = Duration::from_millis(request.prior_running_ms);
     let mut sample = crate::series::resources(cgroup, &state, &state.join("scratch"), child.id());
     series.set_resources(sample.clone());
     let mut exhausted = false;
@@ -428,7 +432,7 @@ pub(crate) fn supervise_started(
     let result = (|| -> std::io::Result<ExitStatus> {
         if request.recovery.is_some() {
             series
-                .resume(request.prior_running_ms, resolution)
+                .resume(prior, resolution)
                 .map_err(std::io::Error::other)?;
         }
         let mut heartbeat = Instant::now();
@@ -436,27 +440,18 @@ pub(crate) fn supervise_started(
             let finished = child.try_wait()?;
             let log_checkpointed = checkpoint_completed(&mut tail, &mut pending, &mut |line| {
                 if let Some(counts) = crate::tla_result::progress_counts(line) {
-                    let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let running = prior.saturating_add(start.elapsed());
                     crate::series::memory(&mut sample, cgroup, child.id());
                     series.set_resources(sample.clone());
                     series
-                        .level(
-                            counts,
-                            request.prior_running_ms.saturating_add(elapsed),
-                            resolution,
-                        )
+                        .level(counts, running, resolution)
                         .map_err(std::io::Error::other)?;
                 } else if request.engine == Engine::Tlx {
                     if let Some(bytes) = crate::series::accounted(line) {
                         sample.engine_accounted = Some(bytes);
                         series.set_resources(sample.clone());
-                        let elapsed =
-                            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                         series
-                            .engine_memory(
-                                request.prior_running_ms.saturating_add(elapsed),
-                                resolution,
-                            )
+                            .engine_memory(prior.saturating_add(start.elapsed()), resolution)
                             .map_err(std::io::Error::other)?;
                     }
                 }
@@ -477,9 +472,8 @@ pub(crate) fn supervise_started(
                 sample =
                     crate::series::resources(cgroup, &state, &state.join("scratch"), child.id());
                 series.set_resources(sample.clone());
-                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 series
-                    .heartbeat(request.prior_running_ms.saturating_add(elapsed), resolution)
+                    .heartbeat(prior.saturating_add(start.elapsed()), resolution)
                     .map_err(std::io::Error::other)?;
                 heartbeat = Instant::now();
             }
@@ -500,8 +494,7 @@ pub(crate) fn supervise_started(
                 child.kill()?;
                 break child.wait()?;
             }
-            let running =
-                Duration::from_millis(request.prior_running_ms).saturating_add(start.elapsed());
+            let running = prior.saturating_add(start.elapsed());
             // An operator's pause request acts as a cap that is already reached.
             let pause = state.join(crate::controls::PAUSE_REQUEST).exists();
             let cap = if pause {
@@ -576,7 +569,7 @@ pub(crate) fn supervise_started(
             kind,
             cap_reason(
                 &state,
-                request.cap_secs,
+                Duration::from_secs(request.cap_secs),
                 elapsed,
                 kind,
                 disk_stop.as_deref(),
@@ -602,7 +595,7 @@ pub(crate) fn supervise_started(
 
 fn cap_reason(
     state: &Path,
-    cap_secs: u64,
+    cap: Duration,
     elapsed: Duration,
     kind: crate::PauseKind,
     disk_stop: Option<&str>,
@@ -624,7 +617,7 @@ fn cap_reason(
     } else if kind == crate::PauseKind::Requested {
         format!("paused on request; {checkpoint}")
     } else {
-        format!("at its {cap_secs}s cap; {checkpoint}")
+        format!("at its {}s cap; {checkpoint}", cap.as_secs())
     })
 }
 

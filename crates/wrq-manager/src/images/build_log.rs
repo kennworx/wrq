@@ -5,7 +5,9 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
+use wrq_core::UnixMillis;
 use wrq_runner::{LogLine, Stream};
 
 #[cfg(test)]
@@ -223,12 +225,17 @@ fn cursor_bytes(key: &str) -> Result<usize> {
     Ok(serde_json::to_vec(key)?.len() + 22)
 }
 
-fn failure_age(dir: &Path, id: &str) -> Option<u64> {
+fn failure_age(dir: &Path, id: &str) -> Option<Duration> {
     let bytes = fs::read(dir.join(format!("{id}.job-tail"))).ok()?;
-    serde_json::from_slice::<serde_json::Value>(&bytes).ok()?["retention_age_secs"].as_u64()
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()?
+        .get("retention_age_secs")?
+        .as_u64()
+        .map(Duration::from_secs)
 }
 
 pub(crate) fn expire<S: crate::Store>(coordinator: &crate::Manager<S>, now: u64) {
+    let now = UnixMillis::from_millis(now);
     let root = &coordinator.root;
     let dir = root.join("attempts/image-builds");
     let Ok(entries) = fs::read_dir(&dir) else {
@@ -246,15 +253,16 @@ pub(crate) fn expire<S: crate::Store>(coordinator: &crate::Manager<S>, now: u64)
             .and_then(|id| id.to_str())
             .and_then(|id| coordinator.state.jobs.get(id));
         let expired = job.is_none_or(|job| {
-            let Some(ended) = job.ended_ms else {
+            let Some(ended) = job.ended_ms.map(UnixMillis::from_millis) else {
                 return false;
             };
             let age = BuildLog::read(root, &job.id)
                 .ok()
                 .and_then(|feed| feed.retention_age_secs)
+                .map(Duration::from_secs)
                 .or_else(|| failure_age(&dir, &job.id))
-                .unwrap_or(7 * 24 * 3600);
-            now.saturating_sub(ended) / 1000 >= age
+                .unwrap_or(Duration::from_hours(168));
+            now.saturating_duration_since(ended) >= age
         });
         if expired {
             let _removed = fs::remove_file(path);

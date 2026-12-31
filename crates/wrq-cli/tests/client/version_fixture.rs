@@ -137,7 +137,7 @@ fn reload_does_not_select_an_uncooperative_schema_raise_refused_by_launcher() {
     let root = fixture.root().join("state");
     let predecessor = fixture.place_version("998.0.0");
     fs::remove_file(&predecessor).unwrap();
-    fs::write(&predecessor, "#!/bin/sh\nprintf '{\"pid\":%s,\"token\":\"%s\",\"version\":\"998.0.0\",\"step\":\"service up\",\"since_ms\":1}' \"$$\" \"$WRQ_STARTUP_TOKEN\" > \"$WRQ_ROOT/startup.json\"\necho predecessor\nsleep 0.1\n").unwrap();
+    fs::write(&predecessor, "#!/bin/sh\nprintf '{\"pid\":%s,\"token\":\"%s\",\"version\":\"998.0.0\",\"step\":\"service up\",\"since\":\"1970-01-01T00:00:00.001Z\"}' \"$$\" \"$WRQ_STARTUP_TOKEN\" > \"$WRQ_ROOT/startup.json\"\necho predecessor\nsleep 0.1\n").unwrap();
     fs::set_permissions(&predecessor, fs::Permissions::from_mode(0o755)).unwrap();
     let candidate = fixture.place_version("999.0.0");
     let protocol = wrq_core::PROTOCOL_VERSION;

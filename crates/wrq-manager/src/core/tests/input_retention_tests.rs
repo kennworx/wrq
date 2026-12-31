@@ -63,6 +63,7 @@ fn cleaned_attempt(id: &str, outcome: wrq_runner::Outcome) -> wrq_runner::Attemp
     attempt
 }
 
+// r[verify storage.archive-expiry]
 #[test]
 fn archive_sweep_uses_age_and_keeps_a_queued_jobs_old_input() {
     use crate::archive::{prune_archives, report_sweep, Removed};
@@ -112,6 +113,7 @@ fn archive_sweep_uses_age_and_keeps_a_queued_jobs_old_input() {
     assert!(!old.exists());
 }
 
+// r[verify storage.log-expiry]
 #[test]
 fn attempt_sweep_requires_live_coordinator_confirmation_for_the_exact_attempt() {
     use std::{sync::Arc, time::Duration};
@@ -142,7 +144,7 @@ fn attempt_sweep_requires_live_coordinator_confirmation_for_the_exact_attempt() 
     job.attempts.push(
         serde_json::from_value(serde_json::json!({
             "attempt":0,"exit_code":0,"signal":"None","oom_killed":false,"error":null,
-            "reason":"Exited","ran_s":1,"ended_at":2000
+            "reason":"Exited","ran_s":1,"ended_at":wrq_core::UnixMillis::from_millis(2000).to_utc_text().unwrap()
         }))
         .unwrap(),
     );
@@ -181,7 +183,7 @@ fn attempt_sweep_requires_live_coordinator_confirmation_for_the_exact_attempt() 
     let attempts = root.path().join("attempts");
     let conn = rusqlite::Connection::open(attempts.join("attempts.sqlite")).unwrap();
     conn.execute(
-        "UPDATE attempts SET record = 'unreadable' WHERE id = ?1",
+        "UPDATE attempts SET phase = 'invalid' WHERE id = ?1",
         [&latest.id],
     )
     .unwrap();
@@ -241,6 +243,7 @@ fn the_pass_drops_the_input_of_an_ended_job_whose_attempt_directory_remains() {
     assert!(!tree.with_extension("tar.gz").exists());
 }
 
+// r[verify storage.archive-sharing]
 #[test]
 fn a_paused_job_keeps_its_input_until_it_is_cancelled() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -260,6 +263,7 @@ fn a_paused_job_keeps_its_input_until_it_is_cancelled() {
     assert!(!tree.with_extension("tar.gz").exists());
 }
 
+// r[verify storage.archive-sharing]
 #[test]
 fn jobs_sharing_one_tree_keep_it_until_the_last_has_ended() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -284,11 +288,14 @@ fn a_foreground_job_whose_lease_ran_out_drops_its_input() {
     age_archive(&tree);
     coordinator.cancel_expired(1).unwrap();
     assert!(present(&tree), "the lease has not run out");
-    coordinator.cancel_expired(u64::MAX).unwrap();
+    coordinator
+        .cancel_expired(coordinator.state.jobs["job-1"].lease_until + 1)
+        .unwrap();
     assert_eq!(coordinator.state.jobs["job-1"].phase, Phase::Ended);
     assert!(!tree.exists());
 }
 
+// r[verify storage.input-independent-reads]
 #[test]
 fn an_ended_jobs_page_log_and_history_read_without_its_input() {
     let fixture = Fixture::with_state(|coordinator| {

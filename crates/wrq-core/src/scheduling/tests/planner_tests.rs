@@ -39,7 +39,7 @@ fn waiting(id: &str, kind: JobKind, cpus: u32, mem_mib: u64) -> WaitingJob {
 #[test]
 fn planner_establishes_lent_pool_when_no_models_queued_and_drops_or_reclaims_for_model() {
     let policy = PlacementPolicy::default();
-    let m = machine("pve", &[0, 1], &[4, 5, 6, 7], 16_000);
+    let m = machine("host1", &[0, 1], &[4, 5, 6, 7], 16_000);
     let jobs = vec![
         waiting("c1", JobKind::Container, 2, 1_000),
         waiting("c2", JobKind::Container, 2, 1_000),
@@ -50,17 +50,17 @@ fn planner_establishes_lent_pool_when_no_models_queued_and_drops_or_reclaims_for
         result.actions,
         vec![
             PlanAction::EstablishLentPool {
-                host: "pve".into(),
+                host: "host1".into(),
                 cpus: vec![4, 5, 6, 7],
             },
             PlanAction::Place {
                 job: JobId::new("c1"),
-                host: "pve".into(),
+                host: "host1".into(),
                 target: PlacementTarget::TestsPool { cpus: 2 },
             },
             PlanAction::Place {
                 job: JobId::new("c2"),
-                host: "pve".into(),
+                host: "host1".into(),
                 target: PlacementTarget::LentPool {
                     cpus: 2,
                     cpu_ids: vec![4, 5, 6, 7],
@@ -77,10 +77,12 @@ fn planner_establishes_lent_pool_when_no_models_queued_and_drops_or_reclaims_for
     assert_eq!(
         result.actions,
         vec![
-            PlanAction::DropLentPool { host: "pve".into() },
+            PlanAction::DropLentPool {
+                host: "host1".into()
+            },
             PlanAction::Place {
                 job: JobId::new("m1"),
-                host: "pve".into(),
+                host: "host1".into(),
                 target: PlacementTarget::ExclusiveCpus(vec![4, 5, 6, 7]),
             },
         ]
@@ -107,10 +109,44 @@ fn planner_establishes_lent_pool_when_no_models_queued_and_drops_or_reclaims_for
     assert_eq!(
         result.actions,
         vec![PlanAction::ReclaimLentPool {
-            host: "pve".into(),
+            host: "host1".into(),
             borrowers: vec![JobId::new("c2")],
             for_job: JobId::new("m1"),
         }]
+    );
+}
+
+#[test]
+fn planner_ages_at_the_exact_threshold_but_not_after_a_clock_rollback() {
+    let policy = PlacementPolicy {
+        age_threshold_ms: 500,
+        ..PlacementPolicy::default()
+    };
+    let mut older = waiting("older", JobKind::Container, 1, 1000);
+    older.submitted_ms = u64::MAX - 500;
+    let mut fresh = waiting("fresh", JobKind::Container, 1, 1000);
+    fresh.submitted_ms = u64::MAX;
+    fresh.priority += 1;
+
+    let first = older.submitted_ms;
+    let jobs = [fresh, older];
+    for (now, expected) in [
+        (first - 1, "fresh"),
+        (u64::MAX - 1, "fresh"),
+        (u64::MAX, "older"),
+    ] {
+        assert_eq!(
+            plan(&[], &jobs, &policy, now).order.first(),
+            Some(&JobId::new(expected))
+        );
+    }
+    let disabled = PlacementPolicy {
+        age_threshold_ms: 0,
+        ..policy
+    };
+    assert_eq!(
+        plan(&[], &jobs, &disabled, u64::MAX).order.first(),
+        Some(&JobId::new("fresh"))
     );
 }
 
@@ -121,7 +157,7 @@ fn planner_critical_and_aged_jobs_stop_skip_ahead_without_reserving_cpus() {
         lend_tla_when_no_models_queued: false,
         ..PlacementPolicy::default()
     };
-    let mut m = machine("pve", &[0, 1, 2, 3], &[], 16_000);
+    let mut m = machine("host1", &[0, 1, 2, 3], &[], 16_000);
     m.running.push(RunningJob {
         id: JobId::new("r1"),
         kind: JobKind::Container,
@@ -167,7 +203,7 @@ fn planner_critical_and_aged_jobs_stop_skip_ahead_without_reserving_cpus() {
         result.actions,
         vec![PlanAction::Place {
             job: JobId::new("crit"),
-            host: "pve".into(),
+            host: "host1".into(),
             target: PlacementTarget::TestsPool { cpus: 2 },
         }]
     );

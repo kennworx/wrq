@@ -1,5 +1,5 @@
 //! The free space of the filesystems a runner writes to, reported to the coordinator so the ledger
-//! can stop admitting jobs when one is short (`DESIGN.md`, section 4).
+//! can stop admitting jobs when one is short (book: `operating/scheduling.md`).
 
 use crate::{
     docker,
@@ -155,8 +155,7 @@ pub fn resolve_storage_path(
 ///
 /// The caller supplies a complete set of canonical, observed filesystem mount paths; it must not
 /// supply a partial mount table, since nested mounts can be on unguarded filesystems. With one
-/// guarded filesystem, Docker-managed storage is attributed to it without resolving its host path
-/// (pve's policy).
+/// guarded filesystem, Docker-managed storage is attributed to it without resolving its host path.
 #[must_use]
 pub fn attribute(
     filesystems: &[FilesystemMount],
@@ -187,7 +186,7 @@ fn docker_root() -> Option<PathBuf> {
 impl Runner {
     /// The free space of the filesystem that holds the attempt directories and of the one that
     /// holds the Docker root, when this runner can see it: a runner in a container sees only the
-    /// first, which on pve is the same device.
+    /// first. Both paths may be on the same device.
     #[must_use]
     pub fn disk_space(&self) -> Vec<DiskSpace> {
         let mut paths = vec![self.root.clone()];

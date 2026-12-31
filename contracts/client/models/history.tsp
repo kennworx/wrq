@@ -25,25 +25,27 @@ model StatsTotals {
 model StatsChoices { projects: string[]; kinds: string[]; truncated: boolean; }
 model StatsGauge { mean: float64; max: float64; }
 model StatsAllocation {
-  host: string; scope: string; since_ms: uint64; used_cpu_millis: StatsGauge; used_memory: StatsGauge;
+  host: string; scope: string; @format("date-time") since: string; used_cpu_millis: StatsGauge; used_memory: StatsGauge;
   declared_cpus: StatsGauge; declared_memory_mib: StatsGauge;
   ratio: StatsGauge | null; cpu_waiting: StatsGauge | null; memory_waiting: StatsGauge | null;
   reclaims: uint64; failed_reclaims?: uint64; freezes: uint64; frozen_usec: uint64;
   brake_held_ms?: uint64; brake_held_admissions?: uint64;
   overbooked_ms?: uint64; overbooked_admissions?: uint64;
 }
-model StatsSampleHost { host: string | null; since_ms: int64; }
+model StatsSampleHost { host: string | null; @format("date-time") since: string; }
 model StatsHostTotal { host: string | null; cpu_hours: float64; memory_gib_hours: float64; throttled_seconds: float64 | null; }
 model StatsPoolTotal {
   ...OmitProperties<StatsHostTotal, "host">;
   host: string; pool: string;
-  @doc("First included sample timestamp or overlapping rollup minute start.") since_ms: int64;
+  @doc("First included sample timestamp or overlapping rollup minute start.") @format("date-time") since: string;
 }
 model StatsMetrics {
   host_totals: StatsHostTotal[]; sampled_memory_gib_h: float64 | null;
   @doc("Sampled figures by host and named pool. An absent pool has no attributed data, not zero use.")
   pool_totals?: StatsPoolTotal[];
-  samples_since_ms: int64 | null; allocations_since_ms: int64 | null; sample_hosts: StatsSampleHost[];
+  @format("date-time") samples_since: string | null;
+  @format("date-time") allocations_since: string | null;
+  sample_hosts: StatsSampleHost[];
   throttled_seconds: float64 | null; allocations: StatsAllocation[];
 }
 model StatsForge { forge_name: string; runs: uint64; outcomes: Record<uint64>; }

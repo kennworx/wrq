@@ -9,12 +9,12 @@ fn metadata_failure_keeps_the_job_and_retries() {
             (
                 "/repositories/42",
                 "200 OK",
-                r#"{"id":42,"full_name":"sergey/ruex"}"#,
+                r#"{"id":42,"full_name":"team/demo"}"#,
             ),
             (
-                "/repos/sergey/ruex/actions/runs/99",
+                "/repos/team/demo/actions/runs/99",
                 "200 OK",
-                r#"{"id":99,"repository":{"id":42},"trigger_user":{"id":3,"login":"pusher"},"event":"push","head_commit":{"author":{"login":"commit-author"}},"workflow_id":"checks.yml","commit_sha":"3a4b5c6d01234567","index_in_repo":2739,"prettyref":"main","title":"change","html_url":"https://git.pve.local/sergey/ruex/actions/runs/2739"}"#,
+                r#"{"id":99,"repository":{"id":42},"trigger_user":{"id":3,"login":"pusher"},"event":"push","head_commit":{"author":{"login":"commit-author"}},"workflow_id":"checks.yml","commit_sha":"3a4b5c6d01234567","index_in_repo":2739,"prettyref":"main","title":"change","html_url":"https://git.example.test/team/demo/actions/runs/2739"}"#,
             ),
         ] {
             let (mut stream, _) = listener.accept().unwrap();
@@ -47,7 +47,7 @@ fn metadata_failure_keeps_the_job_and_retries() {
     let json = serde_json::to_value(&source).unwrap();
     assert_eq!(json["actor"], "pusher");
     assert_eq!(json["event"], "push");
-    assert_eq!(source.project, "sergey/ruex");
+    assert_eq!(source.project, "team/demo");
     assert_eq!(source.commit.as_deref(), Some("3a4b5c6d"));
     assert_eq!(source.run, Some(2739));
     assert_eq!(source.r#ref.as_deref(), Some("main"));
@@ -314,13 +314,13 @@ fn poller_publishes_observed_scope_refusal() {
         .place_ci_jobs(&jobs, 1, FORGET_AFTER_MS)
         .unwrap();
     let mut poller = CiPoller::default();
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     let start = Instant::now();
     while !poller.resolution_finished() {
         assert!(start.elapsed() < Duration::from_secs(4));
         std::thread::yield_now();
     }
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     assert_eq!(
         coordinator
             .handle(&crate::Request::new("status"), 1)
@@ -350,7 +350,7 @@ fn resolved_metadata_survives_failed_save_then_runner_stop() {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = [0; 2048];
         assert!(stream.read(&mut request).unwrap() > 0);
-        let body = r#"{"id":42,"full_name":"sergey/ruex"}"#;
+        let body = r#"{"id":42,"full_name":"team/demo"}"#;
         write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -366,17 +366,17 @@ fn resolved_metadata_survives_failed_save_then_runner_stop() {
         .unwrap();
     let db = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER refuse BEFORE INSERT ON state BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        "CREATE TRIGGER refuse BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'refused'); END;",
     )
     .unwrap();
     let mut poller = CiPoller::default();
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     let start = Instant::now();
     while !poller.resolution_finished() {
         assert!(start.elapsed() < Duration::from_secs(4));
         std::thread::yield_now();
     }
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     server.join().unwrap();
     assert_eq!(
         coordinator.state.jobs[&ci_job_id("h")]
@@ -384,7 +384,7 @@ fn resolved_metadata_survives_failed_save_then_runner_stop() {
             .as_ref()
             .unwrap()
             .project,
-        "sergey/ruex"
+        "team/demo"
     );
     db.execute_batch("DROP TRIGGER refuse").unwrap();
     crate::drain::drain(
@@ -402,7 +402,7 @@ fn resolved_metadata_survives_failed_save_then_runner_stop() {
             .as_ref()
             .unwrap()
             .project,
-        "sergey/ruex"
+        "team/demo"
     );
 }
 
@@ -468,7 +468,7 @@ fn queued_legacy_forge_run_verifies_its_branch_after_restart() {
         let mut request = [0; 2048];
         let size = stream.read(&mut request).unwrap();
         assert!(String::from_utf8_lossy(&request[..size])
-            .starts_with("GET /repos/sergey/ruex/actions/runs/99 "));
+            .starts_with("GET /repos/team/demo/actions/runs/99 "));
         let body = r#"{"id":99,"repository":{"id":2},"event":"push","prettyref":"main","event_payload":"{\"ref\":\"refs/heads/main\"}"}"#;
         write!(
             stream,
@@ -478,7 +478,7 @@ fn queued_legacy_forge_run_verifies_its_branch_after_restart() {
         .unwrap();
     });
     let mut poller = CiPoller::default();
-    poller.resolve_step(&mut coordinator, 2);
+    resolve_at(&mut poller, &mut coordinator, 2);
     let start = Instant::now();
     while !poller.resolution_finished() {
         assert!(
@@ -487,7 +487,7 @@ fn queued_legacy_forge_run_verifies_its_branch_after_restart() {
         );
         std::thread::yield_now();
     }
-    poller.resolve_step(&mut coordinator, 2);
+    resolve_at(&mut poller, &mut coordinator, 2);
     server.join().unwrap();
     let saved = coordinator.store.load().unwrap().unwrap();
     let source = saved.jobs[&id].forgejo.as_ref().unwrap();

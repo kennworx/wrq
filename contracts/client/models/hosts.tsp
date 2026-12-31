@@ -3,7 +3,7 @@ using TypeSpec.Http;
 namespace Wrq;
 
 model QueueHold {
-  since_ms: uint64;
+  @format("date-time") since: string;
   reason: string;
 }
 
@@ -85,7 +85,7 @@ model StateVolumeSize {
 
 model DiskWrites {
   device: string; written_today_bytes: uint64 | null; written_24h_bytes: uint64 | null;
-  window_secs: uint64 | null; approximate: boolean | null; warn_bytes: uint64;
+  window: string | null; approximate: boolean | null; warn_bytes: uint64;
   level?: "ok" | "warn"; text: string;
 }
 model Cpu { id: uint32; job: string | null; borrowed: boolean; }
@@ -146,31 +146,36 @@ model ClientQueueStatus {
 }
 
 model HistoryDisk { runs: uint64; series: uint64; used_bytes: uint64; cap_bytes: uint64; }
-model SizeSpec { cpus: uint32; memory_mib: uint64; time_cap_secs: uint64; may_borrow: boolean; disk_cap_mib: uint64 | null; }
+model SizeSpec { cpus: uint32; memory_mib: uint64; time_cap: string; may_borrow: boolean; disk_cap_mib: uint64 | null; }
 model Sizes { small: SizeSpec; medium: SizeSpec; big: SizeSpec; }
 model TlaPolicy { refuse_run: boolean; max_bytes: uint64; max_entries: uint64; history_factor: uint32; tlx_rev: string | null; jar_version: string | null; }
-model ContactPolicy { silent_after_secs: uint64; down_after_secs: uint64; lost_grace_secs: uint64; }
+model ContactPolicy { silent_after: string; down_after: string; lost_grace: string; }
 model HistoryPolicy { keep_runs: uint32; max_disk_mib: uint64; }
 model DiskPolicy { min_free_mib: uint64; min_free_percent: uint64; device?: string; daily_write_warn?: uint64; }
 model ToolsPolicy { max_size_bytes: uint64; }
 model StoragePolicy { scratch_dir: string | null; }
-model MetricRetention { raw_days: uint32; rollup_days: uint32; }
+model MetricRetention {
+  /** Maximum age of raw samples, for example "14d". */
+  raw_retention: string;
+  /** Maximum age of minute rollups, for example "365d". */
+  rollup_retention: string;
+}
 model ForgejoConfig {
   cpu_values: uint32[]; memory_values_gib: uint32[]; default_cpus: uint32; default_memory_gib: uint32;
-  api_url: string; scope: string; repositories: string[]; poll_interval_secs: uint64; token_file: string;
-  freeze_ready?: string[]; freeze_cap_secs?: uint32;
-  priority: int32; ci_cap_secs: uint64; grace_secs: uint64; image: string; registration_file: string;
+  api_url: string; scope: string; repositories: string[]; poll_interval: string; token_file: string;
+  freeze_ready?: string[]; freeze_cap?: string;
+  priority: int32; ci_cap: string; grace: string; image: string; registration_file: string;
   config_dir: string; docker_socket: string; job_label: string | null; job_image: string;
   network: string | null; extra_hosts: string[]; ca_file: string | null; valid_volumes: string[];
 }
 @doc("The server also writes the deprecated constant `mode: \"limit\"` for older clients. Current clients ignore this compatibility field.")
 model PoolConfig { cpus: uint32[]; }
 model OverloadThresholds {
-  window_secs: uint32; live_percent: uint32; freeze_percent: uint32; unfreeze_percent: uint32;
+  window: string; live_percent: uint32; freeze_percent: uint32; unfreeze_percent: uint32;
 }
 
-model AdmitByHistory { cpu: boolean; cpu_profile?: boolean; cpu_profile_horizon_secs?: uint32; memory: boolean; cpu_percentile: "median" | "p90" | "peak"; cpu_history_attempts: uint32; cpu_min_attempts: uint32; cpu_live_window_secs: uint32; contention_host_pct?: uint32; contention_container_pct?: uint32; contention_pool_load_pct?: uint32; }
-model AdmitByLoad { enabled: boolean; hold_pressure_pct: uint32; resume_pressure_pct: uint32; admit_below_load_pct?: uint32; target_load_pct?: uint32; contention_max_share?: float64; settle_secs?: uint32; ramp_max_secs?: uint32; }
+model AdmitByHistory { cpu: boolean; cpu_profile?: boolean; cpu_profile_horizon?: string; memory: boolean; cpu_percentile: "median" | "p90" | "peak"; cpu_history_attempts: uint32; cpu_min_attempts: uint32; cpu_live_window: string; contention_host_pct?: uint32; contention_container_pct?: uint32; contention_pool_load_pct?: uint32; }
+model AdmitByLoad { enabled: boolean; hold_pressure_pct: uint32; resume_pressure_pct: uint32; admit_below_load_pct?: uint32; target_load_pct?: uint32; contention_max_share?: float64; settle?: string; ramp_max?: string; start_confirm?: string; reserve_after?: string; warmup?: string; }
 model CpuTopologyEntry { id: uint32; kind: string; core_id: uint32; siblings: uint32[]; }
 model HostConfig {
   recovery_parallelism?: uint64;

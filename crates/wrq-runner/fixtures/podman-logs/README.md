@@ -1,7 +1,7 @@
 # Podman log responses
 
-Raw, unmodified HTTP/1.0 responses captured on 2026-11-15 from the `pve` Docker context:
-rootless Podman 5.4.2, Docker-compatible API 1.41. Each file contains the HTTP headers and
+Raw, unmodified HTTP/1.0 responses captured on 2026-11-15 from rootless Podman 5.4.2
+through its Docker-compatible API 1.41. Each file contains the HTTP headers and
 binary multiplexed body, including the original timestamps. These are test data, not text
 files to normalize. No credentials are present.
 
@@ -18,7 +18,8 @@ does not request a TTY. `live` responses were read while the container was runni
 confirmed it after each response); `exited` responses were read after `docker wait` returned.
 Stdout and stderr were requested separately, exactly as the runner does.
 
-Capture used `docker --context pve system dial-stdio`, writing and flushing this request to
+With `$context` pointing to the Podman Docker context, capture used
+`docker --context "$context" system dial-stdio`, writing and flushing this request to
 its stdin, then reading stdout to EOF while leaving stdin open:
 
 ```http
@@ -28,8 +29,8 @@ Host: docker
 ```
 
 For stderr the query used `stderr=1`. The `.http` file is stdout verbatim. All containers
-were removed with `docker --context pve rm -f` on the IDs returned by
-`docker --context pve ps -aq --filter label=wrq.log-probe=w756-51`; the same filter then
+were removed with `docker --context "$context" rm -f` on the IDs returned by
+`docker --context "$context" ps -aq --filter label=wrq.log-probe=w756-51`; the same filter then
 returned zero containers. No networks, volumes or images were created.
 
 The plain stdout frame starts `01 00 00 00 00 00 00 1d` (29 payload bytes), followed by

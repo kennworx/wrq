@@ -1,6 +1,7 @@
 use super::for_each;
 use std::path::PathBuf;
 
+// r[verify jobs.image-sources]
 #[test]
 fn named_image_literal_sources_follow_continuations_and_json() {
     let recipe = "\u{feff}# syntax=docker/dockerfile:1\n# escape=`\n\nFROM alpine\ncOpY --chmod=755 `\n# skipped\n  /src ./dst /opt/\nADD [\"local archive\",\"/tmp/\"]\nCOPY --from=registry/stuff /no /other\nADD https://example.invalid/file /file\n";
@@ -13,6 +14,7 @@ fn named_image_literal_sources_follow_continuations_and_json() {
     assert_eq!(sources, ["src", "dst", "local archive"].map(PathBuf::from));
 }
 
+// r[verify jobs.image-sources]
 #[test]
 fn named_image_rejects_unsupported_or_malformed_sources_at_the_line() {
     for (recipe, diagnostic) in [

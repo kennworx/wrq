@@ -1,3 +1,4 @@
+// r[verify jobs.sweep-retry]
 #[test]
 fn startup_maintenance_waits_out_a_docker_fault_and_stops_when_told_to() {
     let fake = wrq_runner::MockEngine::install();
@@ -57,7 +58,7 @@ fn runner_info_keeps_host_telemetry_when_volume_inventory_fails() {
     });
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut config = wrq_runner::RunnerConfig::default();
-    config.host = "pve2".into();
+    config.host = "host2".into();
     let runner = wrq_runner::Runner::open(root.path().join("attempts"), config).unwrap();
     let request = crate::runner_transport::RunnerRequest::new("runner-info", "");
     let mut reply = crate::runner_transport::RunnerReply::default();
@@ -68,19 +69,20 @@ fn runner_info_keeps_host_telemetry_when_volume_inventory_fails() {
         .as_deref()
         .unwrap_or("")
         .contains("/volumes timed out"));
-    assert_eq!(reply.host.as_deref(), Some("pve2"));
+    assert_eq!(reply.host.as_deref(), Some("host2"));
     assert!(reply.disk.iter().any(|space| space.total_bytes > 0));
     assert!(reply.retention_policy.is_some());
     assert!(reply.model_dispatch_fence);
 }
 
+// r[verify cluster.runner-accept]
 #[test]
 fn runner_socket_accepts_concurrent_burst_without_tick_delay() {
     let _fake = wrq_runner::MockEngine::install();
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let runner_root = root.path().to_path_buf();
     let config = wrq_runner::RunnerConfig {
-        host: "pve1".into(),
+        host: "host1".into(),
         ..Default::default()
     };
     let stop = Arc::new(AtomicBool::new(false));
@@ -120,7 +122,7 @@ fn runner_socket_accepts_concurrent_burst_without_tick_delay() {
                 crate::proxy(&root, &request.verb, Cursor::new(body), &mut out).unwrap();
                 let reply =
                     serde_json::from_slice::<crate::runner_transport::RunnerReply>(&out).unwrap();
-                assert_eq!(reply.host.as_deref(), Some("pve1"));
+                assert_eq!(reply.host.as_deref(), Some("host1"));
                 assert!(reply.error.is_none(), "{:?}", reply.error);
             })
         })
@@ -138,12 +140,13 @@ fn runner_socket_accepts_concurrent_burst_without_tick_delay() {
     task.join().unwrap();
 }
 
+// r[verify cluster.image-sweep]
 #[test]
 fn runner_info_records_coordinator_sweep_build_keys() {
     let _fake = wrq_runner::MockEngine::install();
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let config = wrq_runner::RunnerConfig {
-        host: "pve2".into(),
+        host: "host2".into(),
         ..Default::default()
     };
     let runner = wrq_runner::Runner::open(root.path().join("attempts"), config).unwrap();
@@ -219,13 +222,7 @@ fn runner_cancel_with_missing_record_cleans_up_orphaned_containers_and_proves_sa
 
     // Corrupt attempt record (non-NotFound) fails closed and never triggers recordless teardown.
     let corrupt_id = "corrupt-cancel-job";
-    let _ = wrq_runner::SqliteAttemptDb::open(&root.path().join("attempts")).unwrap();
-    let conn = rusqlite::Connection::open(root.path().join("attempts/attempts.sqlite")).unwrap();
-    conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES (?1, 'Running', 0, 0, 0, 1, '{not-json')",
-        [corrupt_id],
-    )
-    .unwrap();
+    insert_corrupt_attempt(root.path(), corrupt_id);
     assert_eq!(
         fake.docker(&[
             "create",
@@ -255,11 +252,7 @@ fn runner_cancel_with_missing_record_cleans_up_orphaned_containers_and_proves_sa
 
     // Corrupt DB record with zero containers still fails closed on runner-cancel.
     let dir_corrupt_id = "dir-corrupt-cancel-job";
-    conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES (?1, 'Running', 0, 0, 0, 1, '{not-json')",
-        [dir_corrupt_id],
-    )
-    .unwrap();
+    insert_corrupt_attempt(root.path(), dir_corrupt_id);
     let dir_corrupt = respond_to(
         root.path(),
         &runner,

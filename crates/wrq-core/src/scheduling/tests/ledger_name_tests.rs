@@ -41,7 +41,7 @@ fn pool_passes_the_name_into_each_host_ledger() {
         HostConfig::parse("[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='8GiB'\nreserve='1GiB'")
             .unwrap();
     let host = crate::PoolHost {
-        name: "pve".into(),
+        name: "host1".into(),
         context: "default".into(),
         container: "runner".into(),
         platform: "linux/amd64".into(),
@@ -72,7 +72,7 @@ fn pool_passes_the_name_into_each_host_ledger() {
     assert_eq!(
         restored
             .waiting_view(&[])
-            .waiting_name("pve", &JobId::new("id")),
+            .waiting_name("host1", &JobId::new("id")),
         None
     );
     restored.restore_waiting_name(&JobId::new("id"), "gate");
@@ -81,7 +81,7 @@ fn pool_passes_the_name_into_each_host_ledger() {
     assert_eq!(
         restored
             .waiting_view(&[])
-            .waiting_name("pve", &JobId::new("id")),
+            .waiting_name("host1", &JobId::new("id")),
         Some("gate")
     );
 }

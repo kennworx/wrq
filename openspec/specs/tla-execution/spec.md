@@ -93,15 +93,15 @@ A cancelled model check SHALL skip that state copy as specified above. A complet
 or lost model-check attempt, or one interrupted by a runner stop or host restart currently follows
 normal output settlement and copies selected files from `/job/state` when its main container is available. Whether
 failed and lost attempts can skip the copy without breaking checkpoint recovery remains an owner
-decision ([follow-up #527](https://git.pve.local/sergey/wrq/issues/527); [recovery finding](https://git.pve.local/sergey/wrq/issues/508#issuecomment-90698)).
+decision ([follow-up #527](https://github.com/martynovs/wrq/issues/527); [recovery finding](https://github.com/martynovs/wrq/issues/508#issuecomment-90698)).
 A container job, including one that times out, copies only its declared outputs; it has no model
 checkpoint to copy implicitly.
 
 Releasing a paused job's CPUs and memory before its state copy is **not needed**:
-206 state copies on pve over 72 hours took a median of 0.9 s and a maximum of 39 s.
+206 state copies on the job host over 72 hours took a median of 0.9 s and a maximum of 39 s.
 Releasing them earlier would require a durable stopped state, a coordinator ledger release
 committed and acknowledged to the local or remote runner before copying, restart replay, and
-retention protection while settlement is in progress ([follow-up #527](https://git.pve.local/sergey/wrq/issues/527); [design](https://git.pve.local/sergey/wrq/issues/508#issuecomment-91083)).
+retention protection while settlement is in progress ([follow-up #527](https://github.com/martynovs/wrq/issues/527); [design](https://github.com/martynovs/wrq/issues/508#issuecomment-91083)).
 The 600 s limit is only the copy deadline, not a measured duration; final checkpoint publication
 and cleanup are separate settlement work.
 

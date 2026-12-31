@@ -1,3 +1,5 @@
+// r[verify storage.sample-rollup]
+// r[verify storage.metric-windows]
 #[test]
 fn retention_rolls_complete_minutes_atomically_and_reads_mixed_ranges() {
     let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
@@ -66,6 +68,38 @@ fn retention_rolls_complete_minutes_atomically_and_reads_mixed_ranges() {
 }
 
 #[test]
+fn retention_keeps_signed_cutoffs_and_pre_epoch_minutes() {
+    let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
+    let mut before_cutoff = sample("one", None);
+    before_cutoff.ts_ms = -60_001;
+    let mut at_cutoff = before_cutoff.clone();
+    at_cutoff.ts_ms = -60_000;
+    store
+        .write_batch(&[before_cutoff.clone(), at_cutoff.clone()])
+        .unwrap();
+
+    store
+        .retain_ages(
+            wrq_core::UnixMillis::from_millis(1),
+            std::time::Duration::from_millis(2),
+            std::time::Duration::from_mins(2),
+        )
+        .unwrap();
+    let id = &before_cutoff.container;
+    assert_eq!(store.read(id, -120_000, 0).unwrap(), [at_cutoff]);
+    let rollups = store.read_rollups(id, -60_001, -60_001).unwrap();
+    assert_eq!(rollups.len(), 1);
+    assert_eq!(rollups[0].minute_start_ms, -120_000);
+
+    // The existing signed adapter also accepts negative offsets.
+    store.retain(-1, -1, 120_000).unwrap();
+    assert_eq!(store.read(id, -120_000, 0).unwrap(), []);
+    let rollups = store.read_rollups(id, -60_000, -1).unwrap();
+    assert_eq!(rollups.len(), 1);
+    assert_eq!(rollups[0].minute_start_ms, -60_000);
+}
+
+#[test]
 fn a_retention_pass_committed_between_the_two_reads_of_a_snapshot_loses_no_minute() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let path = dir.path().join("samples.sqlite");
@@ -94,6 +128,7 @@ fn a_retention_pass_committed_between_the_two_reads_of_a_snapshot_loses_no_minut
     assert_eq!(rollups[0].cpu_count, 2);
 }
 
+// r[verify storage.sample-rollup]
 #[test]
 fn late_samples_merge_into_persisted_rollups_and_pruning_uses_indexes() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -123,12 +158,7 @@ fn late_samples_merge_into_persisted_rollups_and_pruning_uses_indexes() {
         []
     );
     assert_eq!(store.read_rollups(&value.container, 2, 1).unwrap(), []);
-    for table in ["samples", "sample_rollups"] {
-        let column = if table == "samples" {
-            "ts_ms"
-        } else {
-            "minute_ms"
-        };
+    for (table, column) in [("samples", "ts_ms"), ("sample_rollups", "minute_ms")] {
         let plan: String = store
             .0
             .query_row(
@@ -148,10 +178,29 @@ fn retention_is_scheduled_without_waiting_for_a_database_writer() {
     let store = SqliteSampleStore::open(&path).unwrap();
     store.0.execute_batch("BEGIN IMMEDIATE").unwrap();
     let mut task = None;
-    let mut last = 0;
-    super::maintenance_tick(dir.path(), 120_000, 0, 1, &mut last, &mut task);
+    let mut last = wrq_core::UnixMillis::from_millis(0);
+    super::maintenance_tick(
+        dir.path(),
+        wrq_core::UnixMillis::from_millis(120_000),
+        std::time::Duration::ZERO,
+        std::time::Duration::from_hours(24),
+        &mut last,
+        &mut task,
+    );
     assert!(task.is_some());
     store.0.execute_batch("ROLLBACK").unwrap();
+    task.take().unwrap().join().unwrap();
+
+    let next = wrq_core::UnixMillis::from_millis(180_000);
+    super::maintenance_tick(
+        dir.path(),
+        next,
+        std::time::Duration::ZERO,
+        std::time::Duration::from_hours(24),
+        &mut last,
+        &mut task,
+    );
+    assert_eq!(last, next);
     task.take().unwrap().join().unwrap();
 }
 
@@ -204,26 +253,69 @@ fn window_totals_cover_lagged_rollups_and_late_samples_by_host() {
 }
 
 #[test]
+fn retention_waits_until_a_minute_has_elapsed() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut task = None;
+    let mut last = wrq_core::UnixMillis::from_millis(120_000);
+    super::maintenance_tick(
+        dir.path(),
+        wrq_core::UnixMillis::from_millis(179_999),
+        std::time::Duration::from_hours(14 * 24),
+        std::time::Duration::from_hours(365 * 24),
+        &mut last,
+        &mut task,
+    );
+    assert!(task.is_none());
+    assert_eq!(last.as_millis(), 120_000);
+}
+
+#[test]
+fn retention_resumes_after_a_panicked_worker() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let store = SqliteSampleStore::open(&dir.path().join(super::FILE)).unwrap();
+    let value = sample("one", None);
+    store.write(&value).unwrap();
+    let mut task = Some(std::thread::spawn(|| panic!("previous retention failed")));
+    while !task.as_ref().unwrap().is_finished() {
+        std::thread::yield_now();
+    }
+
+    let mut last = wrq_core::UnixMillis::from_millis(60_000);
+    super::maintenance_tick(
+        dir.path(),
+        wrq_core::UnixMillis::from_millis(120_000),
+        std::time::Duration::ZERO,
+        std::time::Duration::from_hours(24),
+        &mut last,
+        &mut task,
+    );
+    task.unwrap().join().unwrap();
+    assert_eq!(store.read(&value.container, 0, 1000).unwrap(), []);
+    assert_eq!(store.read_rollups(&value.container, 0, 1000).unwrap().len(), 1);
+}
+
+#[test]
 fn retention_reports_an_unavailable_store() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut task = None;
-    let mut last = 0;
+    let mut last = wrq_core::UnixMillis::from_millis(0);
     super::maintenance_tick(
         &dir.path().join("missing"),
-        120_000,
-        14,
-        365,
+        wrq_core::UnixMillis::from_millis(120_000),
+        std::time::Duration::from_hours(14 * 24),
+        std::time::Duration::from_hours(365 * 24),
         &mut last,
         &mut task,
     );
     task.take().unwrap().join().unwrap();
-    assert_eq!(last, 120_000);
+    assert_eq!(last.as_millis(), 120_000);
 }
 
+// r[verify storage.metric-windows]
 #[test]
 fn scheduled_retention_uses_current_host_policy() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let config = wrq_core::HostConfig::parse("[cpus]\ntla=[0,1,2,3]\ngeneral=[]\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'\n[metrics]\nraw_days=0\nrollup_days=1").unwrap();
+    let config = wrq_core::HostConfig::parse("[cpus]\ntla=[0,1,2,3]\ngeneral=[]\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'\n[metrics]\nraw_retention='0s'\nrollup_retention='1d'").unwrap();
     let coordinator = crate::Manager::open(
         crate::SqliteStore::open(&dir.path().join("state.sqlite")).unwrap(),
         dir.path().into(),
@@ -240,11 +332,13 @@ fn scheduled_retention_uses_current_host_policy() {
         .unwrap()
         .write(&value)
         .unwrap();
-    let mut last = 0;
+    let epoch = wrq_core::UnixMillis::default();
+    let mut last = epoch;
     let mut task = None;
-    super::maintain(&coordinator, 59_999, &mut last, &mut task);
-    assert_eq!(last, 0);
-    super::maintain(&coordinator, 120_000, &mut last, &mut task);
+    let at = wrq_core::UnixMillis::from_millis;
+    super::maintain(&coordinator, at(59_999), &mut last, &mut task);
+    assert_eq!(last, epoch);
+    super::maintain(&coordinator, at(120_000), &mut last, &mut task);
     task.take().unwrap().join().unwrap();
     let store = coordinator.samples.as_ref().unwrap().lock().unwrap();
     assert_eq!(store.read(&value.container, 0, 1000).unwrap(), []);
@@ -253,6 +347,6 @@ fn scheduled_retention_uses_current_host_policy() {
         1
     );
     drop(store);
-    super::maintain(&coordinator, 120_001, &mut last, &mut task);
-    assert_eq!(last, 120_000);
+    super::maintain(&coordinator, at(120_001), &mut last, &mut task);
+    assert_eq!(last, at(120_000));
 }

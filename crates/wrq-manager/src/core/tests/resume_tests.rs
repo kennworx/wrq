@@ -2,6 +2,7 @@ use crate::{Manager, Request, Resume, SqliteStore, Store};
 use wrq_core::{HostConfig, JobId, Size};
 use wrq_runner::{Checkpoint, Outcome, Phase, Recovery};
 
+// r[verify jobs.tla-resume]
 #[test]
 fn resume_request_keeps_model_kind() {
     use std::os::unix::fs::PermissionsExt;
@@ -82,6 +83,8 @@ fn resume_request_keeps_model_kind() {
 }
 
 // r[verify jobs.tla-resume]
+// r[verify jobs.resume-retry]
+// r[verify jobs.resume-state]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -153,7 +156,7 @@ fn resume_preserves_checkpoint_and_identity_across_failed_start_and_restart() {
         ended_ms: Some(1_000_000),
         memory_limit: 1024,
         usage: wrq_runner::ResourceUse::default(),
-        last_output_ms: None,
+        last_output_at: None,
         steps: vec![],
         diagnostics: vec![],
         series: vec![],
@@ -260,6 +263,7 @@ fn resume_preserves_checkpoint_and_identity_across_failed_start_and_restart() {
     coordinator.store.save(&coordinator.state).unwrap();
 }
 
+// r[verify jobs.tla-resume]
 #[test]
 fn resume_refuses_unknown_container_live_and_missing_checkpoints() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -299,6 +303,7 @@ fn resume_refuses_unknown_container_live_and_missing_checkpoints() {
 }
 
 // r[verify jobs.tla-resume]
+// r[verify jobs.resume-workers]
 #[test]
 fn a_tlc_resume_holds_its_checkpoint_cpus_and_refuses_a_size_with_other_cpus() {
     // TLC recovers only with the threads that wrote its checkpoint; tlx takes any count.
@@ -378,6 +383,7 @@ fn a_tlc_resume_holds_its_checkpoint_cpus_and_refuses_a_size_with_other_cpus() {
     assert_eq!(coordinator.state.ledger.admit_next().unwrap().cpus.len(), 6);
 }
 
+// r[verify jobs.resume-workers]
 #[test]
 fn replies_carry_the_workers_a_tlc_checkpoint_fixes_without_the_job_file() {
     // The CLI's notes read this: a reply drops the job file the engine is declared in.
@@ -419,6 +425,95 @@ fn replies_carry_the_workers_a_tlc_checkpoint_fixes_without_the_job_file() {
     }
 }
 
+// r[verify jobs.resume-retry]
+#[test]
+fn failed_resumes_keep_the_checkpoint_and_report_the_cause() {
+    for (outcome, reason) in [
+        (Outcome::Timeout, "reached its time cap"),
+        (
+            Outcome::Error("checker disappeared".into()),
+            "checker disappeared",
+        ),
+        (
+            Outcome::Failed(137),
+            "supervisor exited with status 137 without recording facts",
+        ),
+    ] {
+        check_failed_resume(outcome, Some(reason));
+    }
+}
+
+#[test]
+fn a_recorded_checker_failure_on_resume_is_final() {
+    check_failed_resume(Outcome::Failed(65), None);
+}
+
+fn check_failed_resume(outcome: Outcome, retry_cause: Option<&str>) {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = crate::tla_service_tests::open(root.path());
+    let mut submit = Request::new("submit");
+    submit.submission = Some(crate::tla_service_tests::submission());
+    let id = coordinator.handle(&submit, 1).unwrap().jobs.remove(0).id;
+    let admission = coordinator.state.ledger.admit_next().unwrap();
+    let checkpoint = Checkpoint {
+        attempt: id.clone(),
+        recovery: Recovery {
+            cpus: u32::try_from(admission.cpus.len()).unwrap(),
+            fingerprint: None,
+        },
+    };
+    let job = coordinator.state.jobs.get_mut(&id).unwrap();
+    job.resume = Some(Resume::default());
+    job.checkpoint = Some(checkpoint.clone());
+    job.attempt_number = 1;
+    let mut attempt = crate::pool_service_tests::ended_attempt();
+    attempt.id = format!("{id}-1");
+    attempt.cleaned = true;
+    if let Outcome::Failed(code) = outcome {
+        attempt.end = Some(wrq_runner::AttemptEnd {
+            attempt: 1,
+            exit_code: Some(i64::from(code)),
+            signal: wrq_runner::Signal::None,
+            oom_killed: false,
+            error: None,
+            reason: wrq_runner::EndReason::Exited,
+            ran_s: 1,
+            started_at: None,
+            ended_at: None,
+            waited_s: None,
+        });
+        if retry_cause.is_none() {
+            attempt.facts = Some(
+                serde_json::from_value(serde_json::json!({
+                    "exit_status": code, "elapsed_ms": 1000, "cap_exhausted": false,
+                    "tla": {"errors": [], "out_of_memory": false}
+                }))
+                .unwrap(),
+            );
+        }
+    }
+    attempt.outcome = Some(outcome.clone());
+    coordinator.observed(&id, Ok(attempt), false).unwrap();
+    let job = &coordinator.state.jobs[&id];
+    if let Outcome::Failed(code) = outcome {
+        assert_eq!(job.attempts[0].exit_code, Some(i64::from(code)));
+    }
+    let Some(cause) = retry_cause else {
+        assert_eq!(job.phase, Phase::Ended);
+        assert_eq!(job.outcome, Some(outcome));
+        assert!(job.checkpoint.is_none());
+        return;
+    };
+    assert_eq!(job.phase, Phase::Paused);
+    assert_eq!(job.checkpoint, Some(checkpoint));
+    let Some(Outcome::Paused(reason)) = &job.outcome else {
+        panic!("lost supervisor must not erase a resumable job");
+    };
+    assert_eq!(reason.kind, wrq_runner::PauseKind::ResumeFailed);
+    assert_eq!(reason.text, format!("after resume failed: {cause}"));
+}
+
+// r[verify jobs.resume-retry]
 #[test]
 fn a_resume_that_could_not_be_observed_stays_paused_as_resume_failed() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();

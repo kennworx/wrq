@@ -3,9 +3,9 @@
 
 use super::{
     bind_expected_host, cleanup_held, fs, image_probe, join, observing, refresh_images,
-    refresh_reservations, remote_for, settle_task, thread, BTreeMap, Context, Engine, Instant,
-    Manager, Phase, Result, RunnerClient, RunnerFault, RunnerReply, RunnerRequest, Runners, Step,
-    Store, Tasks, STANDARD,
+    refresh_reservations_at, remote_for, settle_task_at, thread, BTreeMap, Context, Duration,
+    Engine, Instant, Manager, Phase, Result, RunnerClient, RunnerFault, RunnerReply, RunnerRequest,
+    Runners, Step, Store, Tasks, UnixMillis, STANDARD,
 };
 
 pub(crate) const SUCCESSOR_WAIT: &str = "waiting for a runner that supports fenced successors";
@@ -18,7 +18,7 @@ fn select_admissions(
     fence: &crate::pool_image_fence::PoolFence,
     compatible: impl Fn(&crate::Job, &str) -> bool,
     reclaim: &mut crate::pool_reclaim::Confirmation<'_>,
-    now: u64,
+    now: UnixMillis,
 ) -> (Vec<wrq_core::PoolAdmission>, bool) {
     let eligible = |id: &wrq_core::JobId, host: &str| {
         jobs.get(&id.to_string())
@@ -26,7 +26,7 @@ fn select_admissions(
     };
     let mut memory_hold_changed = false;
     let admissions = pool.admit_reclaiming_on(
-        |pool| memory_hold_changed |= refresh_reservations(pool, jobs, checks, eligible, now),
+        |pool| memory_hold_changed |= refresh_reservations_at(pool, jobs, checks, eligible, now),
         eligible,
         |id, host| {
             jobs.get(&id.to_string()).is_some_and(|job| {
@@ -76,7 +76,7 @@ fn dispatch_image_probes<S: Store>(
 fn settle_finished<S: Store>(
     coordinator: &mut Manager<S>,
     tasks: &mut Tasks,
-    now: u64,
+    now: UnixMillis,
 ) -> Result<()> {
     let finished: Vec<_> = tasks
         .iter()
@@ -85,7 +85,7 @@ fn settle_finished<S: Store>(
         .collect();
     for id in finished {
         if let Some(task) = tasks.remove(&id) {
-            settle_task(coordinator, &id, join(task), now)?;
+            settle_task_at(coordinator, &id, join(task), now)?;
         }
     }
     Ok(())
@@ -116,7 +116,7 @@ fn release_settled<S: Store>(
     coordinator: &mut Manager<S>,
     remotes: &Runners,
     tasks: &mut Tasks,
-    now: u64,
+    now: Instant,
 ) {
     if !coordinator.unsaved {
         coordinator
@@ -169,9 +169,9 @@ pub(crate) fn poll_request<S: Store>(
 pub(crate) fn request_start_proofs<S: Store>(
     coordinator: &mut Manager<S>,
     remotes: &Runners,
-    now: u64,
+    now: UnixMillis,
 ) {
-    coordinator.request_start_proofs(now, |_, request| {
+    coordinator.request_start_proofs(now.as_millis(), |_, request| {
         let remote = remotes.get(request.expected_host.as_deref()?)?.clone();
         let request = request.clone();
         Some(wrq_runner::spawn_named("runner-close-start", move || {
@@ -180,11 +180,21 @@ pub(crate) fn request_start_proofs<S: Store>(
     });
 }
 
+#[cfg(test)]
 pub(crate) fn tick<S: Store>(
     coordinator: &mut Manager<S>,
     remotes: &Runners,
     tasks: &mut Tasks,
     now: u64,
+) -> Result<()> {
+    tick_unix(coordinator, remotes, tasks, UnixMillis::from_millis(now))
+}
+
+pub(super) fn tick_unix<S: Store>(
+    coordinator: &mut Manager<S>,
+    remotes: &Runners,
+    tasks: &mut Tasks,
+    now: UnixMillis,
 ) -> Result<()> {
     tick_at(coordinator, remotes, tasks, now, Instant::now())
 }
@@ -193,31 +203,36 @@ pub(crate) fn tick_at<S: Store>(
     coordinator: &mut Manager<S>,
     remotes: &Runners,
     tasks: &mut Tasks,
-    now: u64,
+    now: UnixMillis,
     reclaim_at: Instant,
 ) -> Result<()> {
-    for id in coordinator.collect_start_proofs(now)? {
+    for id in coordinator.collect_start_proofs(now.as_millis())? {
         tasks.remove(&id);
     }
     settle_finished(coordinator, tasks, now)?;
     request_start_proofs(coordinator, remotes, now);
     coordinator.collect_forgejo_ends()?;
-    coordinator.advance_pool_intake(remotes, now)?;
-    coordinator.cancel_expired(now)?;
+    coordinator.advance_pool_intake_at(remotes, now)?;
+    coordinator.cancel_expired(now.as_millis())?;
     let placement_changed = refresh_images(coordinator, remotes, now)?;
     if coordinator
         .last_sample_refresh_ms
-        .is_none_or(|last| now.saturating_sub(last) >= 1_000)
+        .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1))
     {
         coordinator.last_sample_refresh_ms = Some(now);
-        crate::admission_cpu::refresh_pool(coordinator, now);
-        crate::admission_memory::refresh_pool_memory(coordinator, now);
+        crate::admission_cpu::refresh_pool(coordinator, now.as_millis());
+        crate::admission_memory::refresh_pool_memory(coordinator, now.as_millis());
     }
     let mut dispatch = crate::pool_reclaim::Dispatch::default();
-    let reclaimed =
-        crate::pool_reclaim::thaws(coordinator, remotes, now, reclaim_at, &mut dispatch)?;
+    let reclaimed = crate::pool_reclaim::thaws(
+        coordinator,
+        remotes,
+        now.as_millis(),
+        reclaim_at,
+        &mut dispatch,
+    )?;
     let thawed = coordinator.thaw();
-    let freeze_changed = crate::overload_freeze::refresh(coordinator, now);
+    let freeze_changed = crate::overload_freeze::refresh(coordinator, now.as_millis());
     let pool = coordinator.state.pool.as_mut().context("missing pool")?;
     let brake_holds = |pool: &wrq_core::Pool| -> u64 {
         pool.hosts
@@ -242,7 +257,8 @@ pub(crate) fn tick_at<S: Store>(
         .iter()
         .filter_map(|(name, (_, successors))| {
             let config = pool.hosts.get(name)?.ledger.config();
-            (*successors && pool.placement_lease.lease_secs < config.contact.lost_grace_secs)
+            (*successors
+                && Duration::from_secs(pool.placement_lease.lease_secs) < config.contact.lost_grace)
                 .then_some((name.as_str(), config.storage.scratch_dir.is_some()))
         })
         .collect();
@@ -291,7 +307,7 @@ pub(crate) fn tick_at<S: Store>(
     );
     coordinator.unsaved |= reclaim.changed || brake_holds(pool) != before;
     for plan in reclaim.applied {
-        crate::pool_reclaim::record(&mut coordinator.state.jobs, plan, now);
+        crate::pool_reclaim::record(&mut coordinator.state.jobs, plan, now.as_millis());
     }
     coordinator.reclaim_deadlines.finish_round();
     for placed in &admissions {
@@ -316,7 +332,7 @@ pub(crate) fn tick_at<S: Store>(
             .get_mut(&placed.host)
             .expect("admitted host")
             .ledger;
-        ledger.commit_start_confirmation(&placed.admission.id, now);
+        ledger.commit_start_confirmation(&placed.admission.id, now.as_millis());
         crate::start_confirmation::bind_grant(
             ledger,
             job,
@@ -342,7 +358,7 @@ pub(crate) fn tick_at<S: Store>(
                     .is_none()
                 && pool.hosts.get(&placed.host).is_some_and(|host| {
                     let config = host.ledger.config();
-                    pool.placement_lease.lease_secs < config.contact.lost_grace_secs
+                    Duration::from_secs(pool.placement_lease.lease_secs) < config.contact.lost_grace
                         && crate::pool_placement_lease::eligible(
                             job,
                             config.storage.scratch_dir.is_some(),
@@ -352,7 +368,7 @@ pub(crate) fn tick_at<S: Store>(
         if let Some((instance, _)) = lease_runner {
             job.placement_preparation = Some(crate::pool_placement_lease::Preparation::new(
                 instance.clone(),
-                now,
+                now.as_millis(),
             ));
         }
         eprintln!(
@@ -372,7 +388,7 @@ pub(crate) fn tick_at<S: Store>(
             crate::image_admission::admission_wait(job),
         );
     }
-    coordinator.note_waits(now);
+    coordinator.note_waits(now.as_millis());
     coordinator.save_when_due(
         [
             thawed > 0,
@@ -385,11 +401,11 @@ pub(crate) fn tick_at<S: Store>(
             dispatch.needs_save(),
         ]
         .contains(&true),
-        now,
+        now.as_millis(),
     )?;
     // Drop unsent batches on a failed save; a later tick can select them again.
     dispatch.send(&mut coordinator.pool_reclaims);
-    release_settled(coordinator, remotes, tasks, now);
+    release_settled(coordinator, remotes, tasks, reclaim_at);
     // A first probe may start a build; persist queue/reservation state before dispatch.
     dispatch_image_probes(coordinator, remotes, probes)?;
     for placed in admissions {
@@ -449,6 +465,11 @@ pub(crate) fn tick_at<S: Store>(
         tasks.insert(
             id,
             wrq_runner::spawn_named("pool-start", move || {
+                if let Some(job) = &mut request.job {
+                    if let Some(ci) = &mut job.ci {
+                        ci.load_registration_for_runner(&job.tree)?;
+                    }
+                }
                 crate::start_confirmation::bind_start(
                     &mut request,
                     owner,
@@ -474,7 +495,7 @@ pub(crate) fn tick_at<S: Store>(
             }),
         );
     }
-    crate::pool_growth::refresh(coordinator, remotes, tasks, now)?;
+    crate::pool_growth::refresh(coordinator, remotes, tasks, now.as_millis())?;
     // Only admit using readiness received this pass. If capacity was taken in the meantime,
     // a fresh probe is required when the job next fits.
     coordinator.image_checks.discard_ready();
@@ -485,7 +506,7 @@ fn dispatch_observations<S: Store>(
     coordinator: &mut Manager<S>,
     remotes: &Runners,
     tasks: &mut Tasks,
-    now: u64,
+    now: UnixMillis,
 ) -> Result<()> {
     let held = coordinator
         .state
@@ -520,19 +541,20 @@ fn dispatch_observations<S: Store>(
                 .map(|(instance, _)| instance);
             if request.verb == "runner-poll"
                 && job.phase == Phase::Running
-                && !coordinator.start_proof_due(job, now)
+                && !coordinator.start_proof_due(job, now.as_millis())
             {
-                if let Some((launch, issued)) =
-                    crate::pool_placement_lease::authorization(job, instance, policy, now)
-                {
+                if let Some((launch, issued)) = crate::pool_placement_lease::authorization(
+                    job,
+                    instance,
+                    policy,
+                    now.as_millis(),
+                ) {
                     launches.push((job.id.clone(), remote, launch, issued));
                     continue;
                 }
-                if let Some(deadline) = job
-                    .placement_lease
-                    .as_ref()
-                    .and_then(|lease| lease.renewal_deadline(job, instance, policy, now))
-                {
+                if let Some(deadline) = job.placement_lease.as_ref().and_then(|lease| {
+                    lease.renewal_deadline(job, instance, policy, now.as_millis())
+                }) {
                     renewals.push((job.id.clone(), remote, request, deadline));
                     continue;
                 }
@@ -557,7 +579,7 @@ fn dispatch_observations<S: Store>(
     }
     // save_when_due already flushed any urgent journal save that failed on a previous tick.
     if issuing {
-        coordinator.save_now(now, "placement_launch")?;
+        coordinator.save_now(now.as_millis(), "placement_launch")?;
     }
     for (id, remote, launch, _) in launches {
         tasks.insert(id, thread::spawn(move || remote.call(&launch)));
@@ -577,10 +599,10 @@ fn dispatch_observations<S: Store>(
         job.placement_lease
             .as_mut()
             .context("missing issued grant")?
-            .renew(policy, &mut request, now, deadline);
+            .renew(policy, &mut request, now.as_millis(), deadline);
         batch.push((id, remote, request, poll));
     }
-    coordinator.save_now(now, "placement_renew")?;
+    coordinator.save_now(now.as_millis(), "placement_renew")?;
     for (id, remote, request, poll) in batch {
         tasks.insert(
             id,

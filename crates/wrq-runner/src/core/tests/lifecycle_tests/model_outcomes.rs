@@ -1,3 +1,4 @@
+// r[verify jobs.reboot-checkpoint]
 #[test]
 fn a_tla_job_with_a_complete_checkpoint_becomes_paused_after_a_host_restart() {
     use crate::lifecycle::{with_checkpoint, HOST_RESTART, RUNNER_STOP};
@@ -61,7 +62,10 @@ fn a_supervisors_stop_gets_the_kind_it_recorded_or_the_one_its_text_means() {
         (Some("at its 60s cap; x"), None, PauseKind::Cap),
         (None, None, PauseKind::Cap),
     ] {
-        let pause = cap_stop(&facts(reason, kind), 60_000);
+        let pause = cap_stop(
+            &facts(reason, kind),
+            std::time::Duration::from_millis(60_999),
+        );
         assert_eq!(pause.kind, want, "{reason:?} {kind:?}");
         assert_eq!(pause.text, reason.unwrap_or("at its 60s cap"));
     }
@@ -186,7 +190,7 @@ fn simulate_capped_settles_cleanly_without_pausing() {
         settle_tla_facts(
             &mk(true, true, vec![], false),
             &wrq_core::Expectation::Pass,
-            1000
+            std::time::Duration::from_secs(1)
         ),
         Outcome::Passed
     );
@@ -199,7 +203,7 @@ fn simulate_capped_settles_cleanly_without_pausing() {
                 false,
             ),
             &wrq_core::Expectation::Pass,
-            1000,
+            std::time::Duration::from_secs(1),
         ),
         Outcome::Unexpected
     );
@@ -207,7 +211,7 @@ fn simulate_capped_settles_cleanly_without_pausing() {
         settle_tla_facts(
             &mk(true, true, vec![], true),
             &wrq_core::Expectation::Pass,
-            1000
+            std::time::Duration::from_secs(1)
         ),
         Outcome::Error("engine ran out of memory".into())
     );
@@ -215,7 +219,7 @@ fn simulate_capped_settles_cleanly_without_pausing() {
         settle_tla_facts(
             &mk(true, false, vec![], false),
             &wrq_core::Expectation::Pass,
-            1000
+            std::time::Duration::from_secs(1)
         ),
         Outcome::Paused(_)
     ));
@@ -223,7 +227,7 @@ fn simulate_capped_settles_cleanly_without_pausing() {
         settle_tla_facts(
             &mk(false, false, vec![], false),
             &wrq_core::Expectation::Pass,
-            1000
+            std::time::Duration::from_secs(1)
         ),
         Outcome::Passed
     );

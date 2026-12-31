@@ -1,3 +1,4 @@
+// r[verify api.replay-cursor]
 #[test]
 fn client_wait_and_replay_support_bounded_record_cursors() {
     let _fake = wrq_runner::MockEngine::install();
@@ -122,6 +123,7 @@ fn client_wait_and_replay_support_bounded_record_cursors() {
     );
 }
 
+// r[verify api.replay-cursor]
 #[test]
 fn replay_batches_contiguous_same_stream_records_up_to_chunk_limit() {
     let _fake = wrq_runner::MockEngine::install();
@@ -167,6 +169,7 @@ fn replay_batches_contiguous_same_stream_records_up_to_chunk_limit() {
     assert_eq!(third["ended"], true);
 }
 
+// r[verify api.replay-completion]
 #[test]
 fn replay_phase_and_old_shape_compatibility() {
     let _fake = wrq_runner::MockEngine::install();
@@ -320,6 +323,7 @@ fn client_ended_verdict_is_bounded_and_checks_log_retention() {
     assert!(reply["text"].as_str().unwrap().contains("logs expired"));
 }
 
+// r[verify api.lease-renewal]
 #[test]
 fn client_lease_renewal_uses_the_exec_grace_and_ownership_rules() {
     use crate::Store as _;
@@ -333,9 +337,11 @@ fn client_lease_renewal_uses_the_exec_grace_and_ownership_rules() {
     let revision = coordinator.revision;
     let saved_deadline = coordinator.state.jobs.get("leased").unwrap().lease_until;
     let old = crate::service::now() + 5_000;
-    coordinator
-        .lease_deadlines
-        .renew("leased", "secret", old, 0);
+    coordinator.lease_deadlines.renew_until(
+        "leased",
+        "secret",
+        wrq_core::UnixMillis::from_millis(old),
+    );
     let mut http = crate::http::HttpServer::bind("127.0.0.1:0", root.path(), "fixture").unwrap();
     let address = http.address();
     for (secret, worktree, expected) in [
@@ -382,7 +388,8 @@ fn client_lease_renewal_uses_the_exec_grace_and_ownership_rules() {
         let deadline = coordinator
             .lease_deadlines
             .deadline("leased", "secret")
-            .unwrap();
+            .unwrap()
+            .as_millis();
         if expected == 200 {
             assert!(deadline > old);
             let saved = SqliteStore::open(&root.path().join("state.sqlite"))
@@ -431,6 +438,7 @@ fn poll_clock_only_acknowledges_the_current_sample() {
     assert_eq!(observed.try_recv(), Ok(remaining));
 }
 
+// r[verify api.wait]
 #[test]
 fn client_short_polls_return_on_timeout_and_end() {
     use crate::http_replay::{TestPollTime, WAIT_POLL_BOUND};
@@ -527,6 +535,7 @@ fn client_short_polls_return_on_timeout_and_end() {
     }
 }
 
+// r[verify api.wait]
 #[test]
 fn client_wait_returns_after_its_bound_and_on_cancel() {
     let _fake = wrq_runner::MockEngine::install();

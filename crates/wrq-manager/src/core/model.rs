@@ -77,6 +77,7 @@ impl Source {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Submission {
     pub id: String,
     pub source: Source,
@@ -96,13 +97,45 @@ pub struct Submission {
     /// Only run sets this secret, generated before submit for safe retransmission.
     pub lease: Option<String>,
     /// Minimum foreground lease window requested by the client, including call headroom.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "lease_window",
+        with = "optional_duration_millis"
+    )]
     pub lease_window_ms: Option<u64>,
     #[serde(default)]
     pub tla: Option<wrq_core::TlaInput>,
     /// Optional expected canonical source tree SHA-256 (`sha256:<64-hex>`) enforced on upload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_source_sha256: Option<String>,
+}
+
+/// Encode optional durations without losing their millisecond precision.
+mod optional_duration_millis {
+    use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
+    use std::time::Duration;
+
+    #[expect(clippy::ref_option, reason = "Serde passes the field by reference")]
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<u64>,
+        output: S,
+    ) -> Result<S::Ok, S::Error> {
+        value
+            .map(|ms| wrq_core::duration_text::format(Duration::from_millis(ms)))
+            .serialize(output)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        input: D,
+    ) -> Result<Option<u64>, D::Error> {
+        Option::<String>::deserialize(input)?
+            .map(|text| {
+                wrq_core::duration_text::parse_millis(&text)
+                    .ok_or_else(|| D::Error::custom("expected a whole-millisecond duration"))
+            })
+            .transpose()
+    }
 }
 
 // Raw declarations and archives may carry secrets; debug only identifying metadata.

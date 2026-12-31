@@ -123,11 +123,16 @@ impl<S: Store> Manager<S> {
         let cap = TEST_LEVEL_CAP.get().unwrap_or(LEVEL_CAP);
         #[cfg(not(test))]
         let cap = LEVEL_CAP;
+        let owner = if job.run.id.is_empty() {
+            &attempt.id
+        } else {
+            &job.run.id
+        };
         for fact in &attempt.level_facts {
             match fact {
                 RunnerFact::Level { sequence, record } => {
                     self.store
-                        .append_level(&attempt.id, *sequence, record, cap)?;
+                        .append_level(owner, &attempt.id, *sequence, record, cap)?;
                 }
             }
         }

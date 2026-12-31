@@ -376,7 +376,7 @@ fn runner_up_writes_a_quadlet_unit_that_restarts_with_the_host() {
         "Environment=WRQ_ROOT=/var/lib/wrq",
         "Label=\"wrq.runner=wrq-runner\"",
         "Label=\"org.opencontainers.image.title=wrq runner\"",
-        "Exec=serve --config /etc/wrq/host.toml --host pve",
+        "Exec=serve --config /etc/wrq/host.toml --host job-host",
     ] {
         assert!(
             unit.lines().any(|line| line == want),

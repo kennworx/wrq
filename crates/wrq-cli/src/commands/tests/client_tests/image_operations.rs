@@ -117,6 +117,7 @@ fn image_build_operator_uses_one_explicit_exec_target() {
     assert!(http.try_recv().unwrap().is_none());
 }
 
+// r[verify cluster.image-apply]
 #[test]
 fn clean_job_images_requires_both_flags_to_apply() {
     let fake = super::vm_stub::VmExecStub::on_path();

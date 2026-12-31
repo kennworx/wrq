@@ -100,8 +100,8 @@ fn ls_exposes_multiple_attempts_but_not_single_attempt_details() {
             error: None,
             reason: wrq_runner::EndReason::Exited,
             ran_s: 10,
-            started_at: Some(0),
-            ended_at: Some(10_000),
+            started_at: Some(wrq_core::UnixMillis::from_millis(0)),
+            ended_at: Some(wrq_core::UnixMillis::from_millis(10_000)),
             waited_s: Some(5),
         });
     });
@@ -142,7 +142,7 @@ fn client_ls_uses_the_current_attempt_count() {
         job.attempt_number = 1;
         job.attempt_lines = Some(23);
         job.phase = wrq_runner::Phase::Running;
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
     });
     let (status, value) = fixture.get("/api/v1/client/ls?id=job-1");
     assert_eq!(status, 200);
@@ -161,7 +161,7 @@ fn listing_counts_a_truncated_line_once_after_observation() {
         let attempt = crate::level_facts_tests::attempt_after("job-1-1", 0, &[]);
         let mut value = serde_json::to_value(attempt).unwrap();
         value["phase"] = serde_json::json!("Running");
-        value["log"] = serde_json::json!([{"sequence":2,"newline":true,"timestamp_ms":0,"service":"job","stream":"Stdout","text":"start [wrq: middle of long line omitted] end"}]);
+        value["log"] = serde_json::json!([{"sequence":2,"newline":true,"timestamp":"1970-01-01T00:00:00.000Z","service":"job","stream":"Stdout","text":"start [wrq: middle of long line omitted] end"}]);
         value["next_log_sequence"] = serde_json::json!(2);
         value["truncated_lines"] = serde_json::json!(1);
         coordinator
@@ -180,7 +180,7 @@ fn ls_does_not_scan_the_log_per_request() {
         job.attempt_number = 1;
         job.attempt_lines = Some(23);
         job.phase = wrq_runner::Phase::Running;
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
     });
     let before = crate::http_logs::OPEN_COUNT.load(Ordering::Relaxed);
     for _ in 0..100 {

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 use wrq_core::{ForgejoConfig, HostConfig, JobId, JobKind, JobRequest, Ledger};
 
+include!("ci_labels.rs");
 include!("forgejo_job_tests/profiles_and_requests.rs");
 include!("forgejo_job_tests/compose_and_registration.rs");
 include!("forgejo_job_tests/network_and_ca.rs");

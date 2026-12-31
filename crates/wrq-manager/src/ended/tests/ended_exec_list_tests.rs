@@ -30,22 +30,26 @@ fn ended_exec_list_ready_row_preserves_required_submission_fields() {
     let mut jobs = records(1, &template(&fixture));
     jobs[0].args = vec![String::new(), "--opt".into(), "--opt".into()];
     jobs[0].tree = "/tree/./exact/".into();
+    jobs[0].archive_sha256 = Some("archive digest".into());
+    jobs[0].source_tree_sha256 = Some("source digest".into());
     jobs[0].job_file.push_str("\n[jobs.gate.sidecars.db]\n");
-    jobs[0].meter.used_at_ms = u64::MAX;
+    jobs[0].meter.used_at_ms = 253_402_300_799_999;
     jobs[0].meter.noted_ms = 31;
     let snapshot = snapshot(&fixture, jobs.clone());
     let db = ledger(&fixture);
-    write_jobs(&db, &jobs, true);
+    write_jobs(&db, &jobs);
     let read = ended_read::open(fixture.root.path()).unwrap();
     read.authorizer(Some(|context: AuthContext<'_>| match context.action {
         AuthAction::Read {
-            column_name: "json",
+            table_name: "ledger_job",
             ..
         } => Authorization::Deny,
         _ => Authorization::Allow,
     }))
     .unwrap();
-    let _denied = read.prepare("SELECT json FROM ended_jobs").unwrap_err();
+    let _denied = read
+        .prepare("SELECT record_id FROM ledger_job")
+        .unwrap_err();
     let mut request = Request::new("ls");
     request.id = Some(jobs[0].id.clone());
     request.worktree = Some("/alias".into());
@@ -55,8 +59,8 @@ fn ended_exec_list_ready_row_preserves_required_submission_fields() {
         .expect("ready projected job without the payload");
     assert!(actual.metered);
     let actual = actual.comparison_value().unwrap();
-    assert_eq!(actual["meter"]["used_at_ms"], u64::MAX);
-    assert_eq!(actual["meter"]["noted_ms"], 31);
+    assert_eq!(actual["meter"]["used_at"], "9999-12-31T23:59:59.999Z");
+    assert_eq!(actual["meter"]["noted_at"], "1970-01-01T00:00:00.031Z");
     assert_eq!(expected.name, "alias-2");
     expected.original_selection = None;
     assert_eq!(actual, serde_json::to_value(expected).unwrap());
@@ -80,9 +84,9 @@ fn ended_exec_list_preserves_exact_overload_freeze_without_payload() {
         None,
         Some(wrq_runner::FreezeTime::default()),
         Some(wrq_runner::FreezeTime {
-            since_ms: Some(u64::MAX),
+            since_ms: Some(253_402_300_799_999),
             total_ms: u64::MAX - 1,
-            last_unfreeze_ms: Some(u64::MAX - 2),
+            last_unfreeze_ms: Some(253_402_300_799_997),
             control_revision: Some(u64::MAX - 3),
             ..Default::default()
         }),
@@ -100,24 +104,21 @@ fn ended_exec_list_preserves_exact_overload_freeze_without_payload() {
         });
     }
     let db = ledger(&fixture);
-    write_jobs(&db, &jobs, true);
-    let snapshot = snapshot(
-        &fixture,
-        jobs.iter()
-            .map(|job| ended_read::legacy(&db, &job.id).unwrap())
-            .collect(),
-    );
+    write_jobs(&db, &jobs);
+    let snapshot = snapshot(&fixture, jobs.clone());
     let request = Request::new("ls");
     let read = ended_read::open(fixture.root.path()).unwrap();
     read.authorizer(Some(|context: AuthContext<'_>| match context.action {
         AuthAction::Read {
-            column_name: "json",
+            table_name: "ledger_job",
             ..
         } => Authorization::Deny,
         _ => Authorization::Allow,
     }))
     .unwrap();
-    let _denied = read.prepare("SELECT json FROM ended_jobs").unwrap_err();
+    let _denied = read
+        .prepare("SELECT record_id FROM ledger_job")
+        .unwrap_err();
     let expected_jobs = snapshot_ls(&snapshot, &request)
         .unwrap()
         .jobs
@@ -136,13 +137,14 @@ fn ended_exec_list_preserves_exact_overload_freeze_without_payload() {
     }
 }
 
+// r[verify storage.ended-reads]
 #[test]
 fn ended_exec_list_preserves_exact_ordered_steps_without_payload() {
     let fixture = Fixture::with_state(|_| {});
     let mut jobs = records(3, &template(&fixture));
     jobs[1].attempt = jobs[0].attempt.clone();
     let repeated = wrq_runner::Step {
-        timestamp_ms: u64::MAX,
+        timestamp_ms: 253_402_300_799_999,
         depth: u32::MAX,
         name: "雨\n\0e\u{301}".into(),
         status: "failed (exit 7) in 1s".into(),
@@ -165,24 +167,21 @@ fn ended_exec_list_preserves_exact_ordered_steps_without_payload() {
         },
     ];
     let db = ledger(&fixture);
-    write_jobs(&db, &jobs, true);
-    let snapshot = snapshot(
-        &fixture,
-        jobs.iter()
-            .map(|job| ended_read::legacy(&db, &job.id).unwrap())
-            .collect(),
-    );
+    write_jobs(&db, &jobs);
+    let snapshot = snapshot(&fixture, jobs.clone());
     let request = Request::new("ls");
     let read = ended_read::open(fixture.root.path()).unwrap();
     read.authorizer(Some(|context: AuthContext<'_>| match context.action {
         AuthAction::Read {
-            column_name: "json",
+            table_name: "ledger_job",
             ..
         } => Authorization::Deny,
         _ => Authorization::Allow,
     }))
     .unwrap();
-    let _denied = read.prepare("SELECT json FROM ended_jobs").unwrap_err();
+    let _denied = read
+        .prepare("SELECT record_id FROM ledger_job")
+        .unwrap_err();
     let expected = snapshot_ls(&snapshot, &request).unwrap();
     for job in jobs {
         let legacy = expected.jobs.iter().find(|row| row.id == job.id).unwrap();
@@ -235,23 +234,9 @@ fn ended_exec_list_preserves_exact_series_memory_without_payload() {
             ..Default::default()
         },
     );
-    let mut db = ledger(&fixture);
-    write_jobs(&db, &jobs, true);
-    // Legacy input can spell an empty map explicitly; the public job omits it either way.
-    let mut payload = serde_json::to_value(&jobs[0]).unwrap();
-    payload["attempt"]["series"][1]["containers"] = serde_json::json!({});
-    db.execute(
-        "UPDATE ended_jobs SET json=?2 WHERE id=?1",
-        rusqlite::params![jobs[0].id, payload.to_string()],
-    )
-    .unwrap();
-    assert_eq!(crate::ended_jobs::backfill_batch(&mut db).unwrap(), 1);
-    let snapshot = snapshot(
-        &fixture,
-        jobs.iter()
-            .map(|job| ended_read::legacy(&db, &job.id).unwrap())
-            .collect(),
-    );
+    let db = ledger(&fixture);
+    write_jobs(&db, &jobs);
+    let snapshot = snapshot(&fixture, jobs.clone());
     let request = Request::new("ls");
     let read = ended_read::open(fixture.root.path()).unwrap();
     deny_payload_reads(&read);
@@ -301,13 +286,8 @@ fn ended_exec_list_preserves_attempt_status_without_payload() {
         });
     }
     let db = ledger(&fixture);
-    write_jobs(&db, &jobs, true);
-    let snapshot = snapshot(
-        &fixture,
-        jobs.iter()
-            .map(|job| ended_read::legacy(&db, &job.id).unwrap())
-            .collect(),
-    );
+    write_jobs(&db, &jobs);
+    let snapshot = snapshot(&fixture, jobs.clone());
     let request = Request::new("ls");
     let read = ended_read::open(fixture.root.path()).unwrap();
     deny_payload_reads(&read);
@@ -355,7 +335,7 @@ fn ended_exec_list_preserves_retained_run_without_payload() {
     let mut jobs = records(4, &template(&fixture));
     jobs[2].run = crate::history::RunTrack {
         id: "retained\0run".into(),
-        started_ms: Some(u64::MAX),
+        started_ms: Some(253_402_300_799_999),
         paused_ms: u64::MAX - 1,
         resumed_ms: Some(57),
         spec_hash: Some("spec-hash".into()),
@@ -363,33 +343,9 @@ fn ended_exec_list_preserves_retained_run_without_payload() {
     };
     jobs[3].run.started_ms = Some(0);
     jobs[3].run.config_hash = Some(String::new());
-    let mut db = ledger(&fixture);
-    write_jobs(&db, &jobs, true);
-    let mut payload = serde_json::to_value(&jobs[0]).unwrap();
-    payload.as_object_mut().unwrap().remove("run").unwrap();
-    db.execute(
-        "UPDATE ended_jobs SET json=?2 WHERE id=?1",
-        rusqlite::params![jobs[0].id, payload.to_string()],
-    )
-    .unwrap();
-    assert_eq!(crate::ended_jobs::backfill_batch(&mut db).unwrap(), 1);
-    let projected_presence = |job: &Job| {
-        db.query_row(
-            "SELECT run_id FROM ended_jobs WHERE id=?",
-            [&job.id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .unwrap()
-    };
-    assert_eq!(projected_presence(&jobs[0]), None);
-    assert_eq!(projected_presence(&jobs[1]).as_deref(), Some(""));
-
-    let snapshot = snapshot(
-        &fixture,
-        jobs.iter()
-            .map(|job| ended_read::legacy(&db, &job.id).unwrap())
-            .collect(),
-    );
+    let db = ledger(&fixture);
+    write_jobs(&db, &jobs);
+    let snapshot = snapshot(&fixture, jobs.clone());
     let request = Request::new("ls");
     let read = ended_read::open(fixture.root.path()).unwrap();
     deny_payload_reads(&read);
@@ -407,7 +363,7 @@ fn ended_exec_list_preserves_retained_run_without_payload() {
             .expect("ready without a payload read")
             .comparison_value()
             .unwrap();
-        assert!(typed["run"].get("resumed_ms").is_none());
+        assert!(typed["run"].get("resumed_at").is_none());
         assert_eq!(typed, serde_json::to_value(legacy).unwrap(), "{}", job.id);
     }
 }
@@ -434,18 +390,9 @@ fn ended_exec_list_preserves_retained_checkpoint_without_payload() {
         });
         job.checkpoint_bytes = bytes;
     }
-    let mut db = ledger(&fixture);
-    write_jobs(&db, &jobs, false);
-    assert_eq!(
-        crate::ended_jobs::backfill_batch(&mut db).unwrap(),
-        jobs.len()
-    );
-    let snapshot = snapshot(
-        &fixture,
-        jobs.iter()
-            .map(|job| ended_read::legacy(&db, &job.id).unwrap())
-            .collect(),
-    );
+    let db = ledger(&fixture);
+    write_jobs(&db, &jobs);
+    let snapshot = snapshot(&fixture, jobs.clone());
     let request = Request::new("ls");
     let read = ended_read::open(fixture.root.path()).unwrap();
     deny_payload_reads(&read);
@@ -502,18 +449,9 @@ fn ended_exec_list_preserves_retained_resume_without_payload() {
             job.name
         );
     }
-    let mut db = ledger(&fixture);
-    write_jobs(&db, &jobs, false);
-    assert_eq!(
-        crate::ended_jobs::backfill_batch(&mut db).unwrap(),
-        jobs.len()
-    );
-    let snapshot = snapshot(
-        &fixture,
-        jobs.iter()
-            .map(|job| ended_read::legacy(&db, &job.id).unwrap())
-            .collect(),
-    );
+    let db = ledger(&fixture);
+    write_jobs(&db, &jobs);
+    let snapshot = snapshot(&fixture, jobs.clone());
     let request = Request::new("ls");
     let read = ended_read::open(fixture.root.path()).unwrap();
     deny_payload_reads(&read);
@@ -537,40 +475,6 @@ fn ended_exec_list_preserves_retained_resume_without_payload() {
 }
 
 #[test]
-fn ended_exec_list_pending_rows_are_not_typed() {
-    let fixture = Fixture::with_state(|_| {});
-    let jobs = records(10, &template(&fixture));
-    let snapshot = snapshot(&fixture, Vec::new());
-    let db = ledger(&fixture);
-    write_jobs(&db, &jobs, true);
-    for (job, sql) in jobs.iter().zip([
-        "UPDATE ended_jobs SET projection_v20_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_v19_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_v18_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_v17_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_v16_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_v15_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_v14_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_v13_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_v12_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_v11_sha256=NULL WHERE id=?1",
-        "UPDATE ended_jobs SET projection_sha256=NULL WHERE id=?1",
-    ]) {
-        db.execute(sql, [&job.id]).unwrap();
-    }
-    let request = Request::new("ls");
-    assert!(ended_exec_list::read(&db, &snapshot, &request, "missing")
-        .unwrap()
-        .is_none());
-    for job in jobs {
-        assert!(ended_exec_list::read(&db, &snapshot, &request, &job.id)
-            .unwrap()
-            .is_none());
-        assert_eq!(ended_read::legacy(&db, &job.id).unwrap().id, job.id);
-    }
-}
-
-#[test]
 fn ended_exec_list_keyed_detail_still_reads_full_attempt_steps() {
     let fixture = Fixture::with_state(|_| {});
     let mut jobs = records(1, &template(&fixture));
@@ -585,7 +489,10 @@ fn ended_exec_list_keyed_detail_still_reads_full_attempt_steps() {
             name: "step from the retained attempt".into(),
             status: "started".into(),
         });
-    write_jobs(&ledger(&fixture), &jobs, true);
+    let db = ledger(&fixture);
+    let tx = db.unchecked_transaction().unwrap();
+    crate::store::save_ended_job(&tx, &jobs[0]).unwrap();
+    tx.commit().unwrap();
     let (status, detail) = fixture.json("GET", &format!("/api/v1/jobs/{}", jobs[0].id), "");
     assert_eq!(status, 200, "{detail}");
     assert_eq!(detail["steps"][0]["name"], "step from the retained attempt");
@@ -670,7 +577,7 @@ fn exercise_projection_gaps(job: &mut Job) {
     });
     job.meter.waits.push(crate::meter::Wait {
         from_ms: 10,
-        to_ms: u64::MAX,
+        to_ms: 253_402_300_799_999,
         memory: true,
     });
     job.frozen = false;
@@ -707,17 +614,16 @@ fn exercise_projection_gaps(job: &mut Job) {
 fn deny_payload_reads(read: &rusqlite::Connection) {
     read.authorizer(Some(|context: AuthContext<'_>| match context.action {
         AuthAction::Read {
-            column_name: "json",
+            table_name: "ledger_job",
             ..
         } => Authorization::Deny,
         _ => Authorization::Allow,
     }))
     .unwrap();
-    for table in ["ended_jobs", "attempt_ends"] {
-        let _denied = read
-            .prepare(&format!("SELECT json FROM {table}"))
-            .unwrap_err();
-    }
+    let error = read
+        .prepare("SELECT record_id FROM ledger_job")
+        .unwrap_err();
+    assert!(error.to_string().contains("prohibited"), "{error}");
 }
 
 fn compare_quarter(first: u64) {
@@ -732,12 +638,8 @@ fn compare_quarter(first: u64) {
         job.id = format!("history-{:05}", first + u64::try_from(offset).unwrap());
     }
     let db = ledger(&fixture);
-    write_jobs(&db, &jobs, true);
-    let legacy = jobs
-        .iter()
-        .map(|job| ended_read::legacy(&db, &job.id).unwrap())
-        .collect();
-    let snapshot = snapshot(&fixture, legacy);
+    write_jobs(&db, &jobs);
+    let snapshot = snapshot(&fixture, jobs.clone());
     let request = Request::new("ls");
     let reply = snapshot_ls(&snapshot, &request).unwrap();
     let read = ended_read::open(fixture.root.path()).unwrap();

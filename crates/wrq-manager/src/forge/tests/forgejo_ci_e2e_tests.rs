@@ -15,7 +15,7 @@ use std::{
     },
     time::Duration,
 };
-use wrq_runner::{Outcome, Phase};
+use wrq_runner::{AttemptLogStore, Outcome, Phase, SqliteAttemptDb};
 
 #[path = "forgejo_lifecycle_e2e_tests.rs"]
 mod e2e_lifecycle;
@@ -93,26 +93,15 @@ fn build_fake_one_job_image(dir: &Path, tag: &str, test_id: &str) {
     ]);
 }
 
-/// The Docker socket as the daemon's host names it. The test runs beside the daemon with that
-/// socket mounted at `/var/run/docker.sock`, and the daemon says where the file comes from; on a
-/// plain local Docker the path is the same.
+/// The proxy connects from the test process, not from the one-job container.
 fn daemon_socket() -> String {
-    let me = fs::read_to_string("/etc/hostname").unwrap_or_default();
-    let inspected = Command::new("docker")
-        .args([
-            "inspect",
-            "--format",
-            "{{range .Mounts}}{{if eq .Destination \"/var/run/docker.sock\"}}{{.Source}}{{end}}{{end}}",
-            me.trim(),
-        ])
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .unwrap_or_default();
-    if inspected.is_empty() {
-        "/var/run/docker.sock".into()
-    } else {
-        inspected
-    }
+    let socket = std::env::var("WRQ_CONTAINER_SOCKET").unwrap_or_default();
+    assert!(
+        std::env::var("WRQ_E2E_DOCKER_READY").as_deref() == Ok("1")
+            && Path::new(&socket).is_absolute(),
+        "forge tests require just e2e with a disposable Unix socket"
+    );
+    socket
 }
 
 /// The Docker client that adds no run label: `just e2e` puts a labelling shim first on `PATH` and
@@ -172,6 +161,7 @@ impl Drop for TaskResources {
     }
 }
 
+// r[verify ci.task-cleanup]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -229,8 +219,20 @@ fn docker_forgejo_kill_cleans_only_attributable_task_resources() {
             tenant.clone(),
         ],
         networks: vec![other_network.clone()],
-        volumes: names.clone(),
+        volumes: names
+            .iter()
+            .cloned()
+            .chain([wrq_core::tools_volume::NAME.into()])
+            .collect(),
     };
+    // Only a tools volume created by this fixture gets its cleanup label.
+    docker(&[
+        "volume",
+        "create",
+        "--label",
+        &test_volume_label,
+        wrq_core::tools_volume::NAME,
+    ]);
     // Another tenant's container with the owner's label, gone before the checks as a concurrent
     // gate's own is: the checks name only what this test created. It carries the run label and is
     // created after the guard, so `TaskResources` removes it should the test fail first.
@@ -512,40 +514,27 @@ fn docker_forgejo_kill_cleans_only_attributable_task_resources() {
         ])
         .is_empty()
     });
-    let saved: serde_json::Value = serde_json::to_value(
-        wrq_runner::read_attempt_readonly(&root.join("attempts"), &id)
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap();
-    let report = saved["log"]
-        .as_array()
-        .unwrap()
+    let logs = SqliteAttemptDb::open(&root.join("attempts")).unwrap();
+    let saved = logs.read_logs(&id).unwrap().unwrap();
+    let report = saved
         .iter()
-        .filter_map(|line| line["text"].as_str())
+        .map(|line| line.text.as_str())
         .find(|text| text.contains("task may remain claimed"))
-        .unwrap();
+        .expect("missing task cleanup report");
     let (removed, retained) = report.split_once("retained volumes").unwrap();
     assert!(removed.contains("removed volumes: none"), "{removed}");
     for name in &names[..5] {
         assert!(retained.contains(name.as_str()), "{name} is not reported");
         let created_at = raw_docker(&["volume", "inspect", "--format", "{{.CreatedAt}}", name]);
         assert!(
-            saved["log"].as_array().unwrap().iter().any(|line| {
-                line["text"].as_str().is_some_and(|text| {
-                    text.contains(name) && text.contains(created_at.trim()) && text.contains(&task)
-                })
+            saved.iter().any(|line| {
+                line.text.contains(name)
+                    && line.text.contains(created_at.trim())
+                    && line.text.contains(&task)
             }),
             "missing volume provenance for {name}"
         );
     }
-    assert!(saved["log"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|line| line["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("task may remain claimed"))));
     fake.handles.lock().unwrap().push("kill-handle".into());
     let polled = fake.requests.load(Ordering::SeqCst);
     wait_for("repeated polls", || {
@@ -562,20 +551,11 @@ fn docker_forgejo_kill_cleans_only_attributable_task_resources() {
     )
     .unwrap();
     recovered.poll(&id).unwrap();
-    let replayed: serde_json::Value = serde_json::to_value(
-        wrq_runner::read_attempt_readonly(&root.join("attempts"), &id)
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap();
+    let replayed = logs.read_logs(&id).unwrap().unwrap();
     assert_eq!(
-        replayed["log"]
-            .as_array()
-            .unwrap()
+        replayed
             .iter()
-            .filter(|line| line["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("task may remain claimed")))
+            .filter(|line| line.text.contains("task may remain claimed"))
             .count(),
         1
     );

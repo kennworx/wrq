@@ -7,11 +7,12 @@ use std::{
 };
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use wrq_core::UnixMillis;
 
 use crate::{runner::Result, Runner};
 
 const PRUNE_BATCH: u16 = 128;
-const MISSING_GRACE_MS: u64 = 24 * 60 * 60 * 1000;
+const MISSING_GRACE: Duration = Duration::from_hours(24);
 
 /// Positive facts available to retention. Neither collection is proof that another image is unused.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -68,11 +69,14 @@ impl Runner {
 
     pub(crate) fn prune_image_uses(
         &self,
-        now: u64,
+        now: UnixMillis,
         stop: &AtomicBool,
         present: impl Fn(&str) -> bool,
     ) -> Result<()> {
-        let Some(cutoff) = now.checked_sub(MISSING_GRACE_MS) else {
+        let Some(cutoff) = now
+            .saturating_duration_since(UnixMillis::default())
+            .checked_sub(MISSING_GRACE)
+        else {
             return Ok(());
         };
         let Some(mut db) = open(&self.root, OpenFlags::SQLITE_OPEN_READ_WRITE)? else {
@@ -93,7 +97,8 @@ impl Runner {
         let rows: Vec<(i64, String, i64)> = tx.prepare("SELECT rowid, image_id, last_ms FROM image_uses WHERE rowid > ?1 ORDER BY rowid LIMIT ?2")?
             .query_map(params![after, PRUNE_BATCH], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let cutoff = i64::try_from(cutoff).unwrap_or(i64::MAX);
+        // Keep SQLite's signed ordering for historical rows, including pre-epoch values.
+        let cutoff = i64::try_from(cutoff.as_millis()).unwrap_or(i64::MAX);
         for (rowid, id, last) in &rows {
             if *last <= cutoff && !present(id) {
                 tx.execute("DELETE FROM image_uses WHERE rowid=?1", [rowid])?;

@@ -3,7 +3,7 @@ fn held(id: &str, mib: u64) -> (String, Reading) {
         id.into(),
         Reading {
             cpu_millis: 0,
-            cpu_sampled_at_ms: None,
+            cpu_sampled_at: None,
             cpu_usage_usec: None,
             cpu_throttled_usec: None,
             cpu_pressure_usec: None,
@@ -154,7 +154,13 @@ fn an_attempt_keeps_at_most_its_cap_of_samples_dropping_the_oldest() {
         kind: None,
     };
     for at in 1..=(2049 * 10) {
-        outbox.record(&container, &Reading::default(), at, None, None);
+        outbox.record(
+            &container,
+            &Reading::default(),
+            wrq_core::UnixMillis::from_millis(at),
+            None,
+            None,
+        );
     }
     let kept = outbox.drain("job");
     assert_eq!(kept.len(), 2048);
@@ -183,8 +189,9 @@ fn an_ended_attempt_sends_the_last_reading_of_its_containers_only() {
         cpu_usage_usec: Some(7),
         ..Reading::default()
     };
-    outbox.record(&mine, &reading, 1, None, None);
-    outbox.record(&other, &reading, 1, None, None);
+    let at = wrq_core::UnixMillis::from_millis(1);
+    outbox.record(&mine, &reading, at, None, None);
+    outbox.record(&other, &reading, at, None, None);
     outbox.finish_job("job");
     let sent = outbox.drain("job");
     assert_eq!(
@@ -213,10 +220,13 @@ fn only_take_samples_empties_the_outbox() {
         kind: None,
     };
     for at in 1..=10 {
-        runner
-            .sampled
-            .samples
-            .record(&container, &Reading::default(), at, None, None);
+        runner.sampled.samples.record(
+            &container,
+            &Reading::default(),
+            wrq_core::UnixMillis::from_millis(at),
+            None,
+            None,
+        );
     }
     assert_eq!(runner.take_samples("job").len(), 1);
     assert_eq!(runner.take_samples("job"), Vec::<crate::WireSample>::new());
@@ -243,8 +253,9 @@ fn a_reading_without_cpu_keeps_the_last_successful_cpu_for_the_final_sample() {
         memory: 2,
         ..Reading::default()
     };
-    outbox.record(&container, &good, 1, None, None);
-    outbox.record(&container, &no_cpu, 2, None, None);
+    let ms = wrq_core::UnixMillis::from_millis;
+    outbox.record(&container, &good, ms(1), None, None);
+    outbox.record(&container, &no_cpu, ms(2), None, None);
     outbox.finish_missing(&[]);
     let last = outbox.drain("job");
     assert_eq!(
@@ -275,26 +286,29 @@ fn engine_poll_stalled_tracks_fresh_listings_and_failures() {
         op.starts_with("list_containers")
             .then(|| Err(std::io::Error::other("frozen")))
     });
-    let t0_before = crate::runner::now();
+    let t0_before = crate::clock::std_instant();
     runner.sample_stats();
-    let t0_after = crate::runner::now();
+    let t0_after = crate::clock::std_instant();
     assert!(runner
-        .engine_poll_stalled_at(limit, t0_before + 29_999)
+        .engine_poll_stalled_at(limit, t0_before + Duration::from_millis(29_999))
         .is_none());
     let stalled = runner
-        .engine_poll_stalled_at(limit, t0_after + 30_000)
+        .engine_poll_stalled_at(limit, t0_after + limit)
         .unwrap();
     assert!(stalled >= limit);
 
-    // Once container listing succeeds, engine_poll_ok_ms advances and clears the stall.
+    // Once container listing succeeds, the anchor advances and clears the stall.
     fake.on_call(|_, _| None);
-    let t1_before = crate::runner::now();
+    let t1_before = crate::clock::std_instant();
     runner.sample_stats();
-    let t1_after = crate::runner::now();
+    let t1_after = crate::clock::std_instant();
     assert!(runner
-        .engine_poll_stalled_at(limit, t1_before + 10_000)
+        .engine_poll_stalled_at(limit, t1_before + Duration::from_secs(10))
         .is_none());
     assert!(runner
-        .engine_poll_stalled_at(limit, t1_after + 30_000)
+        .engine_poll_stalled_at(limit, t1_after + limit)
         .is_some());
+    assert!(runner
+        .engine_poll_stalled_at(Duration::ZERO, t1_after + limit)
+        .is_none());
 }

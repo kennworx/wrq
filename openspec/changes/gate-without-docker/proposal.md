@@ -1,11 +1,11 @@
 ## Why
 
 Issue #348 (the owner's order of 2026-11-19): the gate's tests must never use a real Docker. Its Docker-backed
-tests started containers, networks and volumes on pve's one Podman through a socket mounted into the gate; they
-were 91 percent of its test time, leaked objects onto the host ruex and Forgejo share, filled its disk and used up
+tests started containers, networks and volumes on the job host's one Podman through a socket mounted into the gate; they
+were 91 percent of its test time, leaked objects onto the host shared by another project and Forgejo, filled its disk and used up
 its network pool. The earlier steps of #348 moved the tests onto the fake Docker of `wrq-fake-docker`; ten need a
 real engine (a kernel memory kill, the real Quint and TLC, Compose's own config, a one-job that starts containers
-through the socket, the shipped ruex example and wrq's own `clippy` job).
+through the socket, the shipped Compose database example and wrq's own `clippy` job).
 
 ## What Changes
 
@@ -32,11 +32,11 @@ through the socket, the shipped ruex example and wrq's own `clippy` job).
 
 `.config/nextest.toml`, `.wrq.toml`, `docker.compose/ci.yml`, `docker.compose/ci.Dockerfile`, `justfile`,
 `just/scripts` (`ci-run.sh`, `ci-docker.sh`, `e2e.sh`, `no-docker-check.sh`, `ci-checks.sh`), `just/lib`,
-`just/tests`, the test files of the `e2e` set, `AGENTS.md`, `just/README.md`, `docs/pve-operator.md`,
-`docs/ruex-shaped.md`. It replaces the gate's `leaks` steps of `docker-tests-clean-up`: `just e2e` runs that
+`just/tests`, the test files of the `e2e` set, `AGENTS.md`, `just/README.md`, the operator guide,
+`docs/compose-db.md`. It replaces the gate's `leaks` steps of `docker-tests-clean-up`: `just e2e` runs that
 check now.
 
 ## Non-goals
 
-A nightly e2e job on pve (only if the owner asks). Converting the TLA maintenance test and the ruex-shaped tests
+A nightly e2e job on the job host (only if the owner asks). Converting the TLA maintenance test and the compose-db tests
 to the fake.

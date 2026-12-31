@@ -1,3 +1,6 @@
+use crate::*;
+
+// r[verify storage.schema-selection]
 #[test]
 fn startup_skips_old_schema_against_a_ledger_with_uncheckpointed_wal() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -70,6 +73,7 @@ fn startup_skips_old_schema_against_a_ledger_with_uncheckpointed_wal() {
     );
 }
 
+// r[verify storage.schema-selection]
 #[test]
 fn startup_rechecks_schema_after_an_external_commit_during_failed_startup() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

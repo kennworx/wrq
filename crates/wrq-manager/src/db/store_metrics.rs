@@ -1,17 +1,19 @@
 //! Counts successful ledger saves independently of their caller.
 use crate::{HistoryUse, RunEntry, RunKey, State, Store, StoredRun};
 use anyhow::Result;
+use std::time::Duration;
+use wrq_core::UnixMillis;
 use wrq_runner::LevelRecord;
 
 pub(crate) struct SaveMetrics<S> {
     inner: S,
     saves: u64,
-    json_bytes: u64,
+    row_bytes: u64,
     causes: std::collections::BTreeMap<&'static str, u64>,
     total_saves: u64,
     #[cfg(test)]
     pub(crate) breakdowns: u64,
-    last_ms: Option<u64>,
+    last_report: Option<UnixMillis>,
     last_bytes: Option<u64>,
 }
 
@@ -20,12 +22,12 @@ impl<S> SaveMetrics<S> {
         Self {
             inner,
             saves: 0,
-            json_bytes: 0,
+            row_bytes: 0,
             causes: std::collections::BTreeMap::new(),
             total_saves: 0,
             #[cfg(test)]
             breakdowns: 0,
-            last_ms: None,
+            last_report: None,
             last_bytes: process_bytes(),
         }
     }
@@ -42,24 +44,25 @@ impl<S> SaveMetrics<S> {
             .collect::<Vec<_>>()
             .join(",");
         let line = format!(
-            "saves={} bytes={} state_json_bytes={} by={}",
+            "saves={} bytes={} state_row_bytes={} by={}",
             self.saves,
             bytes.map_or_else(|| "na".to_owned(), |n| n.to_string()),
-            self.json_bytes,
+            self.row_bytes,
             if causes.is_empty() { "none" } else { &causes }
         );
         self.saves = 0;
-        self.json_bytes = 0;
+        self.row_bytes = 0;
         line
     }
 
     pub(crate) fn report(&mut self, now: u64) {
-        let Some(last) = self.last_ms else {
-            self.last_ms = Some(now);
+        let now = UnixMillis::from_millis(now);
+        let Some(last) = self.last_report else {
+            self.last_report = Some(now);
             return;
         };
-        let interval = if self.saves > 0 { 10_000 } else { 60_000 };
-        if now.saturating_sub(last) < interval {
+        let interval = Duration::from_secs(if self.saves > 0 { 10 } else { 60 });
+        if now.saturating_duration_since(last) < interval {
             return;
         }
         let current = process_bytes();
@@ -68,7 +71,7 @@ impl<S> SaveMetrics<S> {
             .map(|(a, b)| a.saturating_sub(b));
         eprintln!("{}", self.line(delta));
         self.last_bytes = current;
-        self.last_ms = Some(now);
+        self.last_report = Some(now);
     }
 }
 
@@ -126,7 +129,7 @@ impl<S: Store> SaveMetrics<S> {
         self.inner.save(state)?;
         self.saves += 1;
         *self.causes.entry(cause).or_default() += 1;
-        self.json_bytes += self.inner.last_save_json_bytes();
+        self.row_bytes += self.inner.last_save_bytes();
         self.total_saves += 1;
         if self.total_saves.is_multiple_of(1000) {
             report_breakdown(state);
@@ -158,17 +161,18 @@ impl<S: Store> Store for SaveMetrics<S> {
     fn save(&mut self, state: &State) -> Result<()> {
         self.save_as(state, "other")
     }
-    fn last_save_json_bytes(&self) -> u64 {
-        self.inner.last_save_json_bytes()
+    fn last_save_bytes(&self) -> u64 {
+        self.inner.last_save_bytes()
     }
     fn append_level(
         &mut self,
+        owner: &str,
         run: &str,
         sequence: u64,
         record: &LevelRecord,
         cap: usize,
     ) -> Result<()> {
-        self.inner.append_level(run, sequence, record, cap)
+        self.inner.append_level(owner, run, sequence, record, cap)
     }
     fn levels(&self, run: &str) -> Result<Vec<(u64, LevelRecord)>> {
         self.inner.levels(run)

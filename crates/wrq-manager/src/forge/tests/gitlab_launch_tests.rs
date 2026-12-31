@@ -48,8 +48,8 @@ fn gitlab_host_toml(api_url: &str, token_file: &Path) -> String {
          default_memory_gib = 4\n\
          ci_cap = '10m'\n\
          grace = '1m'\n\
-         freeze_cap_secs = 75\n\
-         poll_interval_secs = 2\n\
+         freeze_cap = '75s'\n\
+         poll_interval = '2s'\n\
          accept_actors = ['martynovs']\n\
          accept_branches = ['main']\n",
         token_file.display()
@@ -99,6 +99,11 @@ fn serve_http_sequence(
     })
 }
 
+// r[verify ci.private-launch]
+// r[verify ci.gitlab-launch]
+// r[verify ci.gitlab-claim]
+// r[verify ci.priority-labels]
+// r[verify ci.attempt-failure]
 #[test]
 fn gitlab_ci_request_compose_job_file_and_conclusion_mapping() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -231,6 +236,11 @@ impl Drop for EnvGuard {
     }
 }
 
+// r[verify ci.private-launch]
+// r[verify ci.routing-label]
+// r[verify ci.gitlab-launch]
+// r[verify ci.gitlab-claim]
+// r[verify ci.gitlab-cleanup]
 #[test]
 fn gitlab_launch_start_read_outcome_and_views_end_to_end() {
     let _engine = wrq_runner::MockEngine::install();
@@ -309,8 +319,8 @@ fn gitlab_launch_start_read_outcome_and_views_end_to_end() {
             Some("gitlab"),
             &[("martynovs/wrq".to_owned(), waiting)],
             false,
-            1_000,
-            600_000,
+            wrq_core::UnixMillis::from_millis(1_000),
+            crate::forge_adapter::FORGET_AFTER,
         )
         .unwrap();
     let job_id = coordinator.state.jobs.keys().next().unwrap().clone();
@@ -485,6 +495,7 @@ fn gitlab_launch_start_read_outcome_and_views_end_to_end() {
     assert!(seen[0].contains("\"project_id\":42"));
 }
 
+// r[verify ci.named-pollers]
 #[test]
 fn named_pollers_and_pool_mode_step_configured_gitlab_forges() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -526,7 +537,7 @@ fn named_pollers_and_pool_mode_step_configured_gitlab_forges() {
     // Pool mode: host_config_for, settings_for, and NamedPollers find the pool host.
     let pool = Pool::new(
         vec![PoolHost {
-            name: "pve".into(),
+            name: "host1".into(),
             context: "local".into(),
             container: "wrq".into(),
             platform: "linux/amd64".into(),
@@ -548,7 +559,7 @@ fn named_pollers_and_pool_mode_step_configured_gitlab_forges() {
     let mut pool_coord =
         Manager::open_pool(store2, dir.path().to_path_buf(), pool, 30_000).unwrap();
     let (_settings, pin) = Gitlab::settings_for(&pool_coord.state, Some("gitlab")).unwrap();
-    assert_eq!(pin, Some(("pve".to_owned(), "linux/amd64".to_owned())));
+    assert_eq!(pin, Some(("host1".to_owned(), "linux/amd64".to_owned())));
     let mut pool_pollers = Box::new(NamedPollers::default());
     pool_pollers.step(&mut pool_coord, 1_000);
     pool_pollers.finish();

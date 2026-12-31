@@ -2,7 +2,9 @@
 //! Constructs an empty queue with no observed load or running reservations.
 
 use super::{HostConfig, Ledger};
+use crate::UnixMillis;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 impl Ledger {
     /// An empty ledger for a host.
@@ -14,7 +16,7 @@ impl Ledger {
             frozen: Vec::new(),
             next_seq: 0,
             memory_holds: BTreeMap::new(),
-            reservation_now: 0,
+            reservation_now: UnixMillis::default(),
             cpu_queue_since: BTreeMap::new(),
             cpu_reserved: None,
             queue_hold: None,
@@ -28,7 +30,7 @@ impl Ledger {
             cpu_loads: None,
             brake_holding: false,
             lent_brake_holding: false,
-            load_at_ms: 0,
+            load_at: UnixMillis::from_millis(0),
             pool_starts: std::collections::BTreeMap::new(),
             pool_granted_at: BTreeMap::new(),
             start_confirm_deadlines: BTreeMap::new(),
@@ -43,13 +45,13 @@ impl Ledger {
             load_demand: std::collections::BTreeMap::new(),
             load_profiles: std::collections::BTreeMap::new(),
             brake_seen: std::collections::BTreeSet::new(),
-            brake_held_ms: 0,
+            brake_held: Duration::ZERO,
             brake_held_admissions: 0,
             last_overbooked_ms: None,
             last_lent_overbooked_ms: None,
             overbooked_admissions: 0,
-            overbooked_ms: 0,
-            overbooked_since_ms: None,
+            overbooked: Duration::ZERO,
+            overbooked_since: None,
             topology: None,
             rounding_notices: std::collections::BTreeMap::new(),
             counted_cpu: std::collections::BTreeMap::new(),

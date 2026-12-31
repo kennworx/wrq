@@ -1,3 +1,4 @@
+// r[verify api.job-order]
 #[test]
 fn page_jobs_pagination_covers_large_snapshot() {
     let _fake = wrq_runner::MockEngine::install();
@@ -48,6 +49,7 @@ fn page_jobs_pagination_covers_large_snapshot() {
     assert_eq!(ids, expected);
 }
 
+// r[verify api.page-limit]
 #[test]
 fn page_jobs_cuts_at_encoded_size() {
     let fixture = Fixture::with_state(|coordinator| {
@@ -74,6 +76,7 @@ fn page_jobs_cuts_at_encoded_size() {
     assert_eq!(page.last().unwrap()["id"], next.1);
 }
 
+// r[verify api.row-truncation]
 #[test]
 fn page_jobs_truncates_oversized_display_strings() {
     let fixture = Fixture::with_state(|coordinator| {
@@ -101,6 +104,7 @@ fn page_jobs_truncates_oversized_display_strings() {
     assert_eq!(detail["cpu_ids"].as_array().unwrap().len(), 100_000);
 }
 
+// r[verify api.page-input]
 #[test]
 fn page_jobs_checks_cursors_and_limits() {
     let fixture = Fixture::new();
@@ -138,6 +142,7 @@ fn page_jobs_checks_cursors_and_limits() {
     assert_eq!(fixture.raw("GET", "/api/v1/jobs?before=missing").0, 400);
 }
 
+// r[verify api.row-truncation]
 #[test]
 fn page_jobs_truncates_nested_maps_and_arrays() {
     let map = (0..100)
@@ -152,6 +157,7 @@ fn page_jobs_truncates_nested_maps_and_arrays() {
     assert!(!crate::http::truncate_page_text(&mut unchanged));
 }
 
+// r[verify api.row-truncation]
 #[test]
 fn page_jobs_keeps_normal_display_strings() {
     let fixture = Fixture::new();
@@ -215,7 +221,7 @@ fn running_writes_reach_client_summary_and_web_view() {
     let fixture = Fixture::with_state(|coordinator| {
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.phase = wrq_runner::Phase::Running;
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0, "peak_cpu_millis":0, "memory":0, "peak_memory":0, "written_bytes":104_857_600}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0, "peak_cpu_millis":0, "memory":0, "peak_memory":0, "written_bytes":104_857_600}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
     });
     let (status, _, bytes) = fixture.raw("GET", "/api/v1/jobs?limit=200");
     assert_eq!(status, 200);
@@ -232,7 +238,7 @@ fn scratch_directory_reaches_client_status_contract() {
     let fixture = Fixture::with_state(|coordinator| {
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.phase = wrq_runner::Phase::Running;
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "scratch_dir":"/srv/ci/scratch/instance/project/job", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0, "peak_cpu_millis":0, "memory":0, "peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "scratch_dir":"/srv/ci/scratch/instance/project/job", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0, "peak_cpu_millis":0, "memory":0, "peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
     });
     for route in ["/api/v1/client/status", "/api/v1/client/ls"] {
         let (status, value) = fixture.get(route);

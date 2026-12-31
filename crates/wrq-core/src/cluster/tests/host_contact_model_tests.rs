@@ -128,7 +128,7 @@ fn check_host(s: &Snapshot, host: HostState, before: HostState, changes: &[HostC
     let expected_since = u64::try_from(s.silent_since.value).ok();
     let since = match host {
         HostState::Up => None,
-        HostState::Silent { since_ms } | HostState::Down { since_ms } => Some(since_ms),
+        HostState::Silent { since } | HostState::Down { since } => Some(since.as_millis()),
     };
     assert_eq!(since, expected_since, "{ctx}: silence timestamp");
     let names: Vec<_> = changes

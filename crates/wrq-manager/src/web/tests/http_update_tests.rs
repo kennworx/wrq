@@ -98,7 +98,7 @@ impl crate::runner_transport::RunnerClient for PoolMockRunner {
         _request: &crate::runner_transport::RunnerRequest,
     ) -> anyhow::Result<crate::runner_transport::RunnerReply> {
         Ok(crate::runner_transport::RunnerReply {
-            host: Some("pve1".into()),
+            host: Some("host1".into()),
             version: wrq_core::PROTOCOL_VERSION,
             ..Default::default()
         })
@@ -116,8 +116,8 @@ fn pool_update_apply_and_restart_work_end_to_end() {
     let mut pool = wrq_core::Pool::new(
         vec![
             wrq_core::PoolHost {
-                name: "pve1".into(),
-                context: "pve1".into(),
+                name: "host1".into(),
+                context: "host1".into(),
                 container: "wrq-runner".into(),
                 platform: "linux/amd64".into(),
                 kinds: vec![wrq_core::JobKind::Container],
@@ -127,8 +127,8 @@ fn pool_update_apply_and_restart_work_end_to_end() {
                 available: true,
             },
             wrq_core::PoolHost {
-                name: "pve2".into(),
-                context: "pve2".into(),
+                name: "host2".into(),
+                context: "host2".into(),
                 container: "wrq-runner".into(),
                 platform: "linux/amd64".into(),
                 kinds: vec![wrq_core::JobKind::Container],
@@ -149,9 +149,9 @@ fn pool_update_apply_and_restart_work_end_to_end() {
     );
     let store = SqliteStore::open(&root.join("state.sqlite")).unwrap();
     let mut coordinator = Manager::open_pool(store, root.clone(), pool, 0).unwrap();
-    let mut http = HttpServer::bind("127.0.0.1:0", &root, "pve").unwrap();
+    let mut http = HttpServer::bind("127.0.0.1:0", &root, "mgr").unwrap();
     let mut remotes = crate::runner_transport::Runners::new();
-    remotes.insert("pve1".into(), Arc::new(PoolMockRunner));
+    remotes.insert("host1".into(), Arc::new(PoolMockRunner));
     http.sync_pool_remotes(&remotes);
     http.publish_list_snapshot(&mut coordinator);
 
@@ -189,7 +189,7 @@ fn pool_update_apply_and_restart_work_end_to_end() {
         .to_string();
     assert!(rollback_err.contains("rollback in pool mode is not supported"));
 
-    // Apply stages to pve1, skips offline pve2, and schedules graceful restart.
+    // Apply stages to host1, skips offline host2, and schedules graceful restart.
     let context = Arc::clone(&http.context);
     let shutdown = AtomicBool::new(false);
     let reply = thread::scope(|scope| {
@@ -208,7 +208,7 @@ fn pool_update_apply_and_restart_work_end_to_end() {
         handle.join().unwrap()
     });
     assert_eq!(reply.version.as_deref(), Some(version));
-    assert!(reply.message.contains("skipped offline: pve2"));
+    assert!(reply.message.contains("skipped offline: host2"));
     assert!(shutdown.load(Ordering::Relaxed));
 
     let status = http

@@ -4,4 +4,4 @@ Use the oldest eligible general-side entry, breaking age ties by priority and th
 
 Use the newcomer's full declaration to check room left at selection and at confirmation: the single-host path observes fresh load there; the multi-host path rechecks the latest host sample. If it would consume the reservation, consider its other placements under the same rule without changing the usual preference among allowed pools. Leave model placement and ordinary load guards in force. Only containers that could start under both admission and reservation rules can preempt a model reclaim; the model-only admission after a reclaim does not forget an excluded general queue head's choice.
 
-Persist the setting outside the strict nested saved load policy so the older build can read the ledger. Leave the explicit setting out of pve's host config until that fallback parses it.
+Persist the setting outside the strict nested saved load policy so the older build can read the ledger. Leave the explicit setting out of the deployed host config until that fallback parses it.

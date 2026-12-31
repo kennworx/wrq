@@ -15,7 +15,7 @@ use wrq_runner::Phase;
 
 impl super::Updates {
     fn tick(&mut self, root: &Path, config: Option<&wrq_core::UpdateConfig>, running: &str) {
-        self.tick_at(root, config, running, Instant::now());
+        self.tick_at(root, config, running, wrq_runner::clock::std_instant());
     }
 
     pub(crate) fn join_check(&mut self) {
@@ -23,20 +23,31 @@ impl super::Updates {
     }
 }
 
-#[test]
-fn update_check_timer_collects_result_without_restarting_before_interval() {
-    let (dir, _server, config) = fixture();
+#[tokio::test(start_paused = true)]
+async fn update_check_timer_collects_result_without_restarting_before_interval() {
+    let (dir, server, config) = fixture();
+    drop(server);
     let mut updates = super::Updates::default();
     updates.tick(dir.path(), None, "legacy");
     assert!(updates.in_flight.is_none());
     updates.tick(dir.path(), Some(&config), "legacy");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !updates.in_flight.as_ref().unwrap().is_finished() {
-        assert!(Instant::now() < deadline, "check did not finish");
-        thread::yield_now();
-    }
+    updates.join_check();
+    let last_tick = Duration::from_millis(1);
+    tokio::time::advance(Duration::from_secs(config.interval_secs.get()) - last_tick).await;
     updates.tick(dir.path(), Some(&config), "legacy");
     assert!(updates.in_flight.is_none());
+    tokio::time::advance(last_tick).await;
+    updates.tick(dir.path(), Some(&config), "legacy");
+    updates.join_check();
+}
+
+#[test]
+fn release_names_floor_epoch_millis_to_utc_seconds() {
+    let at = wrq_core::UnixMillis::from_millis(86_400_999);
+    assert_eq!(
+        super::release_version("2.3.4", "abcdef01", at),
+        "2.3.4-abcdef0-19700102T000000Z"
+    );
 }
 
 #[test]
@@ -299,6 +310,25 @@ fn update_progress_reads_active_slots_and_history() {
 }
 
 #[test]
+fn update_progress_preserves_saturated_numeric_elapsed_millis() {
+    let (dir, _, _) = fixture();
+    let store = crate::SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let version = "2.3.4";
+    for (started, finished, elapsed) in [(1_000, 999, 0), (0, u64::MAX, u64::MAX)] {
+        store
+            .record_runner_version(&crate::VersionRecord {
+                version: version.into(),
+                build_started_ms: Some(started),
+                build_finished_ms: Some(finished),
+                ..Default::default()
+            })
+            .unwrap();
+        let progress = crate::update_status::read(dir.path(), Some(version), &[]).unwrap();
+        assert_eq!(progress["elapsed_ms"].as_u64(), Some(elapsed));
+    }
+}
+
+#[test]
 fn latest_failed_build_uses_finish_time_and_live_job_availability() {
     let (dir, _, _) = fixture();
     let root = dir.path();
@@ -309,12 +339,12 @@ fn latest_failed_build_uses_finish_time_and_live_job_availability() {
     keep(crate::VersionRecord {
         version: "older".into(),
         build_finished_ms: Some(10),
-        applied_ms: Some(40),
+        applied_ms: Some(u64::MAX),
         ..Default::default()
     });
     keep(crate::VersionRecord {
         version: "failed".into(),
-        build_finished_ms: Some(20),
+        build_finished_ms: Some(u64::MAX - 2),
         build_failure: Some("linker failed".into()),
         job_id: Some(job.id.clone()),
         ..Default::default()
@@ -332,10 +362,22 @@ fn latest_failed_build_uses_finish_time_and_live_job_availability() {
     );
     keep(crate::VersionRecord {
         version: "newer".into(),
-        build_finished_ms: Some(30),
+        build_finished_ms: Some(u64::MAX - 1),
         ..Default::default()
     });
     assert!(read(&[])["latest_failed_build"].is_null());
+}
+
+#[test]
+fn update_progress_does_not_report_unknown_when_superseded_history_is_unreadable() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let store = crate::SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    store
+        .version_build_db()
+        .execute_batch("DROP TABLE runner_version_superseded")
+        .unwrap();
+    let error = crate::update_status::read(dir.path(), Some(OLD_VERSION), &[]).unwrap_err();
+    assert!(error.to_string().contains("runner_version_superseded"));
 }
 
 #[test]
@@ -343,7 +385,13 @@ fn update_progress_distinguishes_superseded_after_reopen() {
     let (dir, _, mut config) = fixture();
     config.repository = "https://forge.invalid/owner/wrq".into();
     let store = crate::SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
-    store.version_build_db().execute("INSERT INTO runner_version_queue VALUES (1, ?1)", [serde_json::json!({"superseded": (0..200).map(|i| format!("old-{i}")).collect::<Vec<_>>()}).to_string()]).unwrap();
+    store
+        .version_build_db()
+        .execute_batch(
+            "WITH RECURSIVE seq(i) AS (VALUES (0) UNION ALL SELECT i + 1 FROM seq WHERE i < 199)
+             INSERT INTO runner_version_superseded (version) SELECT 'old-' || i FROM seq;",
+        )
+        .unwrap();
     drop(store);
     let request =
         |commit: &str| super::request_build(dir.path(), &config, commit, "2.3.4").unwrap();

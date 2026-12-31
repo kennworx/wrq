@@ -79,6 +79,7 @@ fn growth_after_model_exit(
     (dir, coordinator)
 }
 
+// r[verify sched.lent-growth]
 #[test]
 fn lent_growth_leaves_ineligible_efficiency_ids_idle() {
     growth_after_model_exit(
@@ -88,6 +89,7 @@ fn lent_growth_leaves_ineligible_efficiency_ids_idle() {
     );
 }
 
+// r[verify sched.lent-growth]
 #[test]
 fn lent_growth_adds_matching_ids_when_both_kinds_become_idle() {
     let (_dir, mut c) = growth_after_model_exit(
@@ -102,7 +104,7 @@ fn lent_growth_adds_matching_ids_when_both_kinds_become_idle() {
     let since_ms = moved.at_ms;
     let attempt = job.attempt_id();
     c.state.ledger.cpu_loads = Some((
-        since_ms,
+        wrq_core::UnixMillis::from_millis(since_ms),
         [0, 1, 8, 9, 10, 11].map(|id| (id, [5.0; 2])).into(),
     ));
     let job = &c.state.jobs["borrower"];
@@ -220,7 +222,7 @@ fn a_growth_that_fails_part_way_is_recorded_and_retried() {
     ))));
     let now = crate::service::now();
     coordinator.state.ledger.cpu_loads = Some((
-        now,
+        wrq_core::UnixMillis::from_millis(now),
         [0, 1, 8, 9, 10, 11]
             .map(|id| (id, [if id >= 10 { 95.0 } else { 5.0 }; 2]))
             .into(),
@@ -312,6 +314,7 @@ fn a_borrower_that_was_still_starting_is_grown_once_it_has_started() {
     );
 }
 
+// r[verify sched.lending-disable]
 #[test]
 fn growth_keeps_running_after_the_switch_is_turned_off() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

@@ -1,5 +1,5 @@
 #[test]
-fn keyed_ended_detail_and_logs_match_the_pending_legacy_record() {
+fn keyed_ended_detail_and_logs_match_the_in_memory_record() {
     use crate::Store as _;
 
     let fixture = Fixture::with_state(|coordinator| {
@@ -28,14 +28,6 @@ fn keyed_ended_detail_and_logs_match_the_pending_legacy_record() {
         true,
     );
     let db = rusqlite::Connection::open(fixture.root.path().join("state.sqlite")).unwrap();
-    let pending: bool = db
-        .query_row(
-            "SELECT kind IS NULL FROM ended_jobs WHERE id='job-1'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(pending);
     // Make an unchanged copy of the in-memory job the current record, then drop it to force SQL.
     fixture.configure(|coordinator| {
         let _current = coordinator.state.jobs.get_mut("job-1").unwrap();
@@ -53,7 +45,7 @@ fn keyed_ended_detail_and_logs_match_the_pending_legacy_record() {
     assert_eq!(status, 200, "ended job is present only in the SQLite table");
     let detail: old_job_detail_tests::OldJobDetail = serde_json::from_value(keyed.clone()).unwrap();
     assert_eq!(detail.exit_code, Some(3));
-    assert_eq!(detail.ended_ms, Some(4321));
+    assert_eq!(detail.ended_at.as_deref(), Some("1970-01-01T00:00:04.321Z"));
     assert_eq!(detail.pool_mode, None);
     assert_eq!(detail.attempts.len(), 1);
     assert_eq!(serde_json::to_value(detail).unwrap(), keyed);
@@ -69,13 +61,23 @@ fn keyed_ended_detail_and_logs_match_the_pending_legacy_record() {
     assert_eq!(fixture.get("/api/v1/jobs/job-1/hold").0, 405);
     assert_eq!(fixture.get("/api/v1/jobs/missing/hold").0, 404);
     assert_eq!(fixture.get("/api/v1/jobs/missing").0, 404);
-    db.execute("INSERT INTO ended_jobs(id,json) VALUES('broken','{}')", [])
+    let tx = db.unchecked_transaction().unwrap();
+    let mut broken = crate::store::ended_job_in_snapshot(&tx, "job-1")
+        .unwrap()
         .unwrap();
+    broken.id = "broken".into();
+    crate::store::save_ended_job(&tx, &broken).unwrap();
+    tx.execute(
+        "UPDATE ledger_job SET value__submitted_ms='not an integer' WHERE record_id=?1",
+        [&broken.id],
+    )
+    .unwrap();
+    tx.commit().unwrap();
     assert_eq!(fixture.get("/api/v1/jobs/broken").0, 500);
 }
 
 #[test]
-fn ended_http_lists_include_pending_rows_from_the_ledger() {
+fn ended_http_lists_include_persisted_rows_from_the_ledger() {
     let fixture = Fixture::with_state(|coordinator| {
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.phase = wrq_runner::Phase::Ended;
@@ -102,7 +104,7 @@ fn ended_http_lists_include_pending_rows_from_the_ledger() {
         .collect();
     assert_eq!(ids, ["a-active", "z-active", "job-1"]);
 
-    // Discard the in-memory copy without saving; the pending row remains in SQLite.
+    // Discard the in-memory copy without saving; the projected row remains in SQLite.
     fixture.configure(|coordinator| {
         coordinator.state.jobs.remove("job-1").unwrap();
     });

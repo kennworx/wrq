@@ -1,5 +1,6 @@
 use crate::{highest_number, number_start, save_coverage, Coverage};
 
+// r[verify jobs.start-number]
 #[test]
 fn starts_are_numbered_in_order_and_a_repeat_keeps_its_number() {
     let root = tempfile::tempdir().unwrap();
@@ -9,6 +10,7 @@ fn starts_are_numbered_in_order_and_a_repeat_keeps_its_number() {
     assert_eq!(highest_number(root.path()).unwrap(), 2);
 }
 
+// r[verify jobs.start-number]
 #[test]
 fn the_counter_never_goes_down_and_legacy_records_are_numbered_above_it() {
     let root = tempfile::tempdir().unwrap();

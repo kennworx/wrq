@@ -1,3 +1,4 @@
+// r[verify ci.poll-withdrawal]
 #[test]
 fn poller_discards_failed_and_stale_polls() {
     let dir = root();
@@ -15,9 +16,9 @@ fn poller_discards_failed_and_stale_polls() {
     let now = FORGET_AFTER_MS + 10;
     let mut poller = CiPoller::default();
     *fake.fail.lock().unwrap() = Some(500);
-    poller.step(&mut coordinator, now);
+    poll_at(&mut poller, &mut coordinator, now);
     wait_for_poll(&poller);
-    poller.step(&mut coordinator, now);
+    poll_at(&mut poller, &mut coordinator, now);
     assert_eq!(
         coordinator.state.jobs[&ci_job_id("old")].phase,
         Phase::Queued
@@ -25,10 +26,10 @@ fn poller_discards_failed_and_stale_polls() {
     assert_eq!(coordinator.state.ci_handles["old"].last_seen_ms, 1);
 
     *fake.fail.lock().unwrap() = None;
-    poller.step(&mut coordinator, now + 1000);
+    poll_at(&mut poller, &mut coordinator, now + 1000);
     wait_for_poll(&poller);
     std::fs::write(&token, "changed").unwrap();
-    poller.step(&mut coordinator, now + 1000);
+    poll_at(&mut poller, &mut coordinator, now + 1000);
     assert_eq!(
         coordinator.state.jobs[&ci_job_id("old")].phase,
         Phase::Queued
@@ -67,6 +68,7 @@ fn token_change_during_poll_is_incomplete() {
     server.join().unwrap();
 }
 
+// r[verify ci.poll-withdrawal]
 #[test]
 fn missing_waiting_handle_cancels_only_queued_jobs() {
     let dir = root();
@@ -106,6 +108,7 @@ fn missing_waiting_handle_cancels_only_queued_jobs() {
         .contains(&JobId::new(ci_job_id("gone"))));
 }
 
+// r[verify ci.poll-requeue]
 #[test]
 fn stale_omission_can_requeue_after_restart_but_manual_cancel_cannot() {
     let dir = root();
@@ -148,6 +151,7 @@ fn stale_omission_can_requeue_after_restart_but_manual_cancel_cannot() {
     assert_eq!(coordinator.state.jobs[&manual].phase, Phase::Ended);
 }
 
+// r[verify ci.poll-requeue]
 #[test]
 fn stale_omission_requeues_after_ended_job_retention_with_handle_still_recorded() {
     let dir = root();
@@ -254,6 +258,6 @@ fn without_a_forgejo_table_a_poll_places_nothing() {
         .is_none());
     assert!(coordinator.state.jobs.is_empty() && coordinator.state.ci_handles.is_empty());
     let mut poller = CiPoller::default();
-    poller.step(&mut coordinator, 0);
+    poll_at(&mut poller, &mut coordinator, 0);
     poller.finish();
 }

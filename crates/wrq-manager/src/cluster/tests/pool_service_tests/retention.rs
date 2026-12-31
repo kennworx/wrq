@@ -47,7 +47,9 @@ fn runner_live_attempts_include_only_active_jobs_on_the_host() {
 #[test]
 fn pool_cache_expiration_is_repeatable_and_preserves_logs_if_publication_fails() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let attempt = ended_attempt();
+    let mut attempt = ended_attempt();
+    attempt.started_ms = 1_234;
+    attempt.ended_ms = Some(2_345);
     crate::pool_service::cache(root.path(), &attempt, false).unwrap();
     let attempts = root.path().join("attempts");
     let expired = attempts.join("expired/job-1");
@@ -61,11 +63,16 @@ fn pool_cache_expiration_is_repeatable_and_preserves_logs_if_publication_fails()
     crate::pool_service::cache(root.path(), &attempt, true).unwrap();
     crate::pool_service::cache(root.path(), &attempt, true).unwrap();
     assert!(wrq_runner::attempt_version_readonly(&attempts, "job-1").is_none());
-    let saved: wrq_runner::Attempt =
-        serde_json::from_slice(&std::fs::read(expired).unwrap()).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(expired).unwrap()).unwrap();
+    assert_eq!(json["started_ms"], 1_234);
+    assert_eq!(json["ended_ms"], 2_345);
+    let runner = wrq_runner::Runner::open(attempts, wrq_runner::RunnerConfig::default()).unwrap();
+    let saved = runner.recover_attempt("job-1").unwrap();
+    assert_eq!((saved.started_ms, saved.ended_ms), (1_234, Some(2_345)));
     assert_eq!(saved.outcome, Some(wrq_runner::Outcome::Passed));
 }
 
+// r[verify storage.retention-refresh]
 #[test]
 fn pool_retention_refresh_cannot_undo_paused_job_cancellation_after_restart() {
     use crate::Store;
@@ -171,8 +178,11 @@ fn pool_retention_refresh_bounds_keyed_reads_and_skips_a_corrupt_row() {
     }
     coordinator.store.save(&coordinator.state).unwrap();
     let db = rusqlite::Connection::open(root.path().join("state.sqlite")).unwrap();
-    db.execute("UPDATE ended_jobs SET json='{}' WHERE id='retained-00'", [])
-        .unwrap();
+    db.execute(
+        "UPDATE ledger_job SET value__phase='invalid' WHERE record_id='retained-00'",
+        [],
+    )
+    .unwrap();
 
     let remotes = Runners::from([("0".into(), Arc::new(Expiring) as Arc<dyn RunnerClient>)]);
     let mut tasks = Tasks::new();
@@ -201,6 +211,7 @@ fn pool_retention_refresh_bounds_keyed_reads_and_skips_a_corrupt_row() {
     }
 }
 
+// r[verify storage.retention-refresh]
 #[test]
 fn pool_retention_refresh_schedules_paused_log_snapshots() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -263,6 +274,7 @@ fn pool_retention_refresh_schedules_paused_log_snapshots() {
     assert_eq!(coordinator.state.jobs["job-1"].checkpoint, Some(checkpoint));
 }
 
+// r[verify storage.checkpoint-references]
 #[test]
 fn pool_checkpoint_references_retire_after_resume_success_and_cancel() {
     for cancel in [false, true] {

@@ -1,3 +1,4 @@
+// r[verify jobs.sweep-retry]
 #[test]
 fn docker_service_survives_a_disappearing_container_and_retries_periodic_maintenance() {
     let fake = wrq_runner::MockEngine::install();

@@ -34,6 +34,7 @@ fn the_manifest_lists_spec_files_options_and_engine() {
     );
 }
 
+// r[verify jobs.model-identity]
 #[test]
 fn the_id_follows_what_is_checked() {
     let base = contents(&[("model/job.cfg", "cfg"), ("model/A.tla", "a")]);

@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-tools-install-lock` | passes | 801 | 35428 | 11 | 5 s | `9bfa916609b7` |
+| `model-tools-install-lock` | passes | 801 | 35428 | 11 | 3 s | `5796a88f8f18` |
 
-<!-- models-results sha256: 73a91a3cf400ee0dcc7bd41d0dbd6de85bab0e0f9ae88336e7b17cdcd40eea55 51faec67ad4c3b2c477c4b663cce776ca29719f232b7fbe37ed77e96c1c24a08 9bfa916609b78698fa4bf6b194f83257c27db4b26a5bcc2f2d24f1131ea614e6 -->
+<!-- models-results sha256: 431ae0e2598466e5f68b5b8507c3537c389587f219fef64c8f3a3e60120af8c0 ff4a8403c615d9b207aca58518996d3662e411a28084d4f63f0c3216274e50b3 5796a88f8f184e6a69be102be590ba398cda2fb30a98b6376b55fa55e6ba62c5 -->

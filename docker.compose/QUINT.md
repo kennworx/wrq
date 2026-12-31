@@ -1,7 +1,9 @@
 # Quint checking (unified model-check image)
 
-Quint and TLA+ share the single unified image `ghcr.io/martynovs/wrq-model-check:<model-check-image-tag>`,
-published multi-arch to GHCR (or built locally with `just model-check-image`). It contains Node, upstream `informalsystems/quint` at the commit in `just/deps/quint.rev` with `docker.compose/quint-emit-dir.patch` applied at build time, the checksum-verified
+Quint and TLA+ share `ghcr.io/martynovs/wrq-model-check` at the tag in
+[`model-check-image-tag`](model-check-image-tag). The image contains Node, upstream
+[`quint-co/quint`](https://github.com/quint-co/quint) at the commit in
+[`just/deps/quint.rev`](../just/deps/quint.rev) with `docker.compose/quint-emit-dir.patch` applied at build time, the checksum-verified
 Apalache distribution and the TLA+ checker tools (`tlx`, TLC, CommunityModules). The image
 contains the compiler's distribution, so checking needs no network. Existing
 tags are refused; change `model-check-image-tag` when its sources or pins change.
@@ -28,9 +30,7 @@ size = "small" # optional
 
 `must_fail` defaults to absent, meaning every check must pass. It must name a
 declared invariant or temporal property. The supervisor runs `quint verify --emit-dir`
-against upstream `informalsystems/quint` (commit
-`8f5ca049111972f3cb64e7b4e5c18e71275b4dd3`, `v0.35.0`) patched with
-`docker.compose/quint-emit-dir.patch`. Quint only exports the
+with the patched Quint build. Quint only exports the
 checker directory; wrq runs the selected `tlx` or `tlc` engine. The patch lists one
 checker invariant `q_inv_<Name>` per declared invariant rather than listing the
 combined `q_inv`. The supervisor still drops a combined `INVARIANT q_inv` line
@@ -48,14 +48,8 @@ Each option is part of the cache id, and an absent field and `[]` are one job.
 
 The pinned Quint commit, but not the patch content, is part of a Quint job's cache id:
 any edit to `quint-emit-dir.patch` must come with a new `model-check-image-tag` and a `quint.rev` move
-(or a documented reason that verdicts are unaffected). The models are typechecked and run by the
-tooling Quint in `mise.toml` (`0.33.1`), while the checker image carries `0.35.0`.
-The pinned Quint commit is part of a Quint job's cache id. This pin move changes the
-cache id of every cached Quint verdict, as the earlier move from `c447806f` did.
-No Quint verdict is reused across the move.
-
-For the audit of the previous pin and proposed follow-ups, see
-[docs/quint-npm-audit.md](../docs/quint-npm-audit.md).
+(or a documented reason that verdicts are unaffected). Changing the commit prevents reuse
+of verdicts from the previous pin. The Quint CLI in `mise.toml` is pinned separately.
 
 A Quint job is a TLA job: it records the level series, facts, estimate inputs, pause probe
 and checkpoint through the same code, and a resubmitted one is pinned to the host that holds its

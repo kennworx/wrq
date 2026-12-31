@@ -1,3 +1,5 @@
+use crate::*;
+
 #[test]
 fn recovery_publishes_exit_before_retention_finishes() {
     let mut fixture = Fixture::new();
@@ -59,7 +61,10 @@ fn recovery_publishes_exit_before_retention_finishes() {
                 let jobs: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
                 let job = jobs.iter().find(|job| job["id"] == id).unwrap();
                 if job["phase"] == "Ended" {
-                    seen = job["ended_ms"].as_u64();
+                    seen = job["ended_at"]
+                        .as_str()
+                        .and_then(wrq_core::UnixMillis::from_utc_text)
+                        .map(wrq_core::UnixMillis::as_millis);
                     break;
                 }
             }
@@ -80,13 +85,20 @@ fn recovery_publishes_exit_before_retention_finishes() {
     let listed = fixture.cmd(&["ls", "--json"]).output().unwrap();
     let jobs: Vec<serde_json::Value> = serde_json::from_slice(&listed.stdout).unwrap();
     let job = jobs.iter().find(|job| job["id"] == id).unwrap();
-    assert_eq!(job["ended_ms"].as_u64(), Some(ended));
+    assert_eq!(
+        job["ended_at"]
+            .as_str()
+            .and_then(wrq_core::UnixMillis::from_utc_text)
+            .map(wrq_core::UnixMillis::as_millis),
+        Some(ended)
+    );
     fixture.assert_resources(false);
 }
 
 /// While the start reconciles the running jobs with Docker (slowed here: every Docker call of the
 /// service takes half a second), `wrq status` answers at once with the ledger's jobs and says
 /// "recovering" on stderr, exit 0; once reconciled it says nothing of the kind.
+// r[verify jobs.recovery-status]
 #[test]
 fn status_says_recovering_while_the_runner_reconciles() {
     let mut fixture = Fixture::new();

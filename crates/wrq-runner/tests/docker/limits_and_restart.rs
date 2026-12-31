@@ -1,3 +1,6 @@
+use crate::*;
+
+// r[verify jobs.timeout]
 #[test]
 fn docker_limits_cancel_timeout_and_restart() {
     let _docker = wrq_runner::MockEngine::install();
@@ -55,17 +58,15 @@ fn docker_limits_cancel_timeout_and_restart() {
     clippy::indexing_slicing,
     reason = "probe setup faults must fail the test, not report unavailable evidence"
 )]
-fn kernel_oom_source() -> Result<std::path::PathBuf, String> {
+pub(crate) fn kernel_oom_source() -> Result<std::path::PathBuf, String> {
     // Probe a live labelled container: the daemon may be in another PID/cgroup namespace.
     let (dir, runner, job) = fixture("while :; do sleep 1; done");
     start(&dir, &runner, &job);
     let id = runner.resources("acceptance").unwrap().remove(0);
     let value: serde_json::Value = serde_json::from_str(&docker(&["inspect", &id])).unwrap();
     let source = if cfg!(target_os = "linux") {
-        container_oom_source(
-            Path::new("/sys/fs/cgroup"),
-            value[0]["Id"].as_str().unwrap(),
-        )
+        let root = std::env::var_os("WRQ_CGROUP_ROOT").unwrap_or_else(|| "/sys/fs/cgroup".into());
+        container_oom_source(Path::new(&root), value[0]["Id"].as_str().unwrap())
     } else {
         Err("per-container cgroup v2 memory.events is Linux-only".into())
     };
@@ -184,6 +185,7 @@ fn docker_oom_and_start_error() {
     assert_clean(&runner);
 }
 
+// r[verify jobs.volumes]
 #[test]
 fn docker_sidecars_persistent_volumes_and_per_run_cleanup() {
     let _docker = wrq_runner::MockEngine::install();

@@ -87,6 +87,7 @@ fn set_memory(fake: &MockEngine, project: &str, service: &str, mib: u64) {
     .unwrap();
 }
 
+// r[verify jobs.memory-quota]
 #[test]
 fn two_containers_each_below_the_quota_and_above_it_together_end_the_job_out_of_memory() {
     let (fake, _dir, runner, project) = running();
@@ -105,6 +106,7 @@ fn two_containers_each_below_the_quota_and_above_it_together_end_the_job_out_of_
     assert_eq!(ended.usage.peak_memory, 36 * MIB);
 }
 
+// r[verify jobs.memory-quota]
 #[test]
 fn containers_within_the_quota_between_them_keep_running() {
     let (fake, _dir, runner, project) = running();
@@ -119,6 +121,7 @@ fn containers_within_the_quota_between_them_keep_running() {
     assert_eq!(ended.outcome, Some(Outcome::Cancelled));
 }
 
+// r[verify jobs.memory-quota]
 #[test]
 fn clean_cache_does_not_stop_a_job_but_anon_does() {
     let (fake, _dir, runner, project) = running();

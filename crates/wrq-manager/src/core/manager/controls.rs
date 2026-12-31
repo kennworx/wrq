@@ -228,18 +228,16 @@ impl<S: Store> Manager<S> {
 
     /// Foreground clients that have not renewed within the grace period.
     pub fn expired(&self, now: u64) -> Vec<String> {
+        let now = wrq_core::UnixMillis::from_millis(now);
         self.state
             .jobs
             .values()
             .filter(|j| {
                 !matches!(j.phase, Phase::Ended | Phase::Paused | Phase::Stopping)
                     && !self.forgejo_ends.contains_key(&j.id)
-                    && j.lease.as_ref().is_some_and(|lease| {
-                        now >= self
-                            .lease_deadlines
-                            .deadline(&j.id, lease)
-                            .unwrap_or(j.lease_until)
-                    })
+                    && j.lease
+                        .as_ref()
+                        .is_some_and(|lease| now >= self.foreground_deadline(j, lease))
             })
             .map(|j| j.id.clone())
             .collect()

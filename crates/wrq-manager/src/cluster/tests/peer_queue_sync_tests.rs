@@ -51,6 +51,7 @@ fn peer_policy() -> PolicySummary {
     }
 }
 
+// r[verify cluster.peer-privacy]
 #[test]
 fn canonical_project_strips_credentials_and_falls_back_cleanly() {
     assert_eq!(
@@ -92,6 +93,11 @@ fn canonical_project_strips_credentials_and_falls_back_cleanly() {
     );
 }
 
+// r[verify cluster.peer-filter]
+// r[verify cluster.peer-sync]
+// r[verify cluster.peer-freshness]
+// r[verify cluster.peer-failures]
+// r[verify cluster.peer-privacy]
 #[test]
 fn leave_policy_filters_per_peer_failures_deltas_sequence_gaps_and_staleness() {
     let peer_a = SecretKey::generate().public();
@@ -251,7 +257,9 @@ fn leave_policy_filters_per_peer_failures_deltas_sequence_gaps_and_staleness() {
     );
     assert!(!stale_replay.needs_snapshot);
     assert_eq!(stale_replay.applied_seq, 3);
-    assert_eq!(cache.views(23_000, 30)[0].entries.len(), 2);
+    let view = &cache.views(23_000, 30)[0];
+    assert_eq!(view.entries.len(), 2);
+    assert_eq!(view.last_fresh_ms, 22_000);
 
     // apply_ack with applied_seq mismatch schedules a snapshot even when needs_snapshot is false.
     publisher.apply_ack(
@@ -297,9 +305,12 @@ fn leave_policy_filters_per_peer_failures_deltas_sequence_gaps_and_staleness() {
     // Backward clock jump (now_ms < last_fresh_ms) marks cached queue stale immediately.
     assert!(cache.views(25_000, 30)[0].stale);
 
-    // Silence past peer_queue_stale_secs (30s) expires the cached view.
-    cache.expire_stale(60_000, 30);
+    // Silence expires the cached view at exactly peer_queue_stale_secs (30s).
+    cache.expire_stale(59_999, 30);
+    assert!(!cache.views(59_999, 30)[0].stale);
     assert!(cache.views(60_000, 30)[0].stale);
+    cache.expire_stale(60_000, 30);
+    assert!(cache.views(59_999, 30)[0].stale);
 
     // Multi-peer views sorting (by peer_name, tie-broken by peer_id) + Tla/Quint kind strings.
     let peer_c = SecretKey::generate().public();
@@ -371,6 +382,28 @@ fn leave_policy_filters_per_peer_failures_deltas_sequence_gaps_and_staleness() {
     assert!(cache.views(71_000, 30)[2].stale);
 }
 
+#[test]
+fn queue_staleness_saturates_at_maximum_timestamp_age() {
+    let mut cache = PeerQueueCache::default();
+    let ack = cache.apply_push(
+        SecretKey::generate().public(),
+        "friend-site",
+        wrq_api::peer::types::QueueSyncPush {
+            seq: 1,
+            kind: QueueSyncKind::Snapshot,
+            entries: Vec::new(),
+            removed_entry_ids: Vec::new(),
+        },
+        0,
+    );
+    assert!(!ack.needs_snapshot);
+    assert!(!cache.views(u64::MAX - 1, u64::MAX)[0].stale);
+    assert!(cache.views(u64::MAX, u64::MAX)[0].stale);
+    cache.expire_stale(u64::MAX, u64::MAX);
+    assert!(cache.views(u64::MAX - 1, u64::MAX)[0].stale);
+}
+
+// r[verify cluster.peer-privacy]
 #[tokio::test]
 async fn live_iroh_peer_link_syncs_read_only_queue_without_leaking_local_metadata() {
     let key_owner = SecretKey::generate();

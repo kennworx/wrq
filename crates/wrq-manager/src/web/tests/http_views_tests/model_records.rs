@@ -160,7 +160,7 @@ fn running_tla_state(
             ended_ms: None,
             memory_limit: 1,
             usage: wrq_runner::ResourceUse::default(),
-            last_output_ms: None,
+            last_output_at: None,
             steps: vec![],
             diagnostics: vec![],
             series: vec![],
@@ -225,7 +225,7 @@ fn http_tla_detail_carries_the_disk_against_the_cap_of_the_size() {
             ended_ms: None,
             memory_limit: 1,
             usage: wrq_runner::ResourceUse::default(),
-            last_output_ms: None,
+            last_output_at: None,
             steps: vec![],
             diagnostics: vec![],
             series: vec![],
@@ -363,6 +363,7 @@ fn http_ended_job_sends_its_exit_code_in_jobs_and_history() {
     assert_eq!(history["jobs"][0]["exit_code"], 3);
 }
 
+// r[verify api.ended-page]
 #[test]
 fn http_history_pages_newest_first_and_sends_the_total() {
     let fixture = ended_trio();
@@ -410,6 +411,7 @@ fn http_history_pages_newest_first_and_sends_the_total() {
     assert_eq!(fixture.get("/api/v1/history?offset=-1").0, 400);
 }
 
+// r[verify api.model-expectation]
 #[test]
 fn http_passed_check_against_an_expected_violation_sends_the_expectation_text() {
     let fixture = Fixture::with_state(|coordinator| {

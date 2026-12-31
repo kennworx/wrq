@@ -26,4 +26,4 @@ runs of one machine.
 
 ## Non-goals
 
-Making `just ci` use the jobs (#167) and deploying the runner on pve (#168).
+Making `just ci` use the jobs (#167) and deploying the runner on the job host (#168).

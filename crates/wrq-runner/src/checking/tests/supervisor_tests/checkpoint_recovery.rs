@@ -92,6 +92,7 @@ fn tla_grace_falls_back_to_snapshot_deleted_during_restart() {
     assert!(facts.elapsed_ms >= 1100 && facts.elapsed_ms < 3000);
 }
 
+// r[verify jobs.model-time-cap]
 #[test]
 fn tla_grace_without_checkpoint_is_explicit_and_a_verdict_wins() {
     use std::{fs, process::Command, time::Duration};

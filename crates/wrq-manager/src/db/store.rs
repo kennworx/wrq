@@ -1,7 +1,7 @@
 //! One commit holds the queue, ledger and results together. SQLite is the default implementation;
 //! a different implementation must pass the same round-trip/replacement conformance checks.
-use crate::{HistoryUse, RunEntry, RunKey, State, StoredRun};
-use anyhow::Result;
+use crate::{relational, HistoryUse, RunEntry, RunKey, State, StoredRun};
+use anyhow::{Context, Result};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -35,12 +35,13 @@ pub trait Store {
     fn durable_ended(&self, job: &Arc<crate::Job>) -> bool;
     /// Replace the whole state durably and atomically.
     fn save(&mut self, state: &State) -> Result<()>;
-    /// JSON bytes written by the most recent save.
-    fn last_save_json_bytes(&self) -> u64;
-    /// Append a sequenced sample once, compacting the oldest rows to the cap.
+    /// Logical bytes of changed record columns in the most recent save, without SQL overhead.
+    fn last_save_bytes(&self) -> u64;
+    /// Append once per attempt; the owning run controls retention across resumes.
     fn append_level(
         &mut self,
-        run: &str,
+        owner: &str,
+        attempt: &str,
         sequence: u64,
         record: &wrq_runner::LevelRecord,
         cap: usize,
@@ -75,7 +76,7 @@ pub struct SqliteStore(
     rusqlite::Connection,
     RefCell<BTreeMap<String, Arc<crate::Job>>>,
     u64,
-    Option<String>,
+    Option<relational::Rows>,
     RefCell<BTreeMap<String, Arc<crate::Job>>>,
 );
 
@@ -132,6 +133,7 @@ impl SqliteStore {
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?;
+        check_without_checkpoint(&db, Self::require_schema)?;
         db.execute_batch("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=10000;")?;
         Ok(Self(
             db,
@@ -142,11 +144,31 @@ impl SqliteStore {
         ))
     }
 
+    /// Read enrollment before the pool acquires the directory lock, without initializing storage.
+    pub fn read_enrolled_hosts(path: &Path) -> Result<crate::EnrolledHosts> {
+        if !path.try_exists()? {
+            return Ok(crate::EnrolledHosts::default());
+        }
+        let db = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let tx = db.unchecked_transaction()?;
+        if Self::fresh_schema(&tx)? {
+            return Ok(crate::EnrolledHosts::default());
+        }
+        let Some(fields) = relational::STATE.sqlite_read(&tx, "1")? else {
+            return Ok(crate::EnrolledHosts::default());
+        };
+        Ok(relational::decode_state(fields)?.enrolled_hosts)
+    }
+
     pub(crate) fn read_versions_now(path: &Path) -> Result<Self> {
         let db = rusqlite::Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
+        Self::require_schema(&db)?;
         db.busy_timeout(std::time::Duration::ZERO)?;
         Ok(Self(
             db,
@@ -159,61 +181,80 @@ impl SqliteStore {
 
     pub(crate) fn reopen_published(path: &Path) -> Result<Self> {
         let store = Self::open_version_build(path)?;
-        let schema: u32 = store
-            .0
-            .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        anyhow::ensure!(
-            schema == crate::LEDGER_SCHEMA,
-            "published ledger has unexpected schema {schema}"
-        );
         Self::configure(&store.0)?;
         Ok(store)
     }
 
-    fn configure(connection: &rusqlite::Connection) -> Result<()> {
-        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA journal_size_limit=33554432; PRAGMA wal_autocheckpoint=10000;")?;
+    fn require_schema(connection: &rusqlite::Connection) -> Result<()> {
+        let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        anyhow::ensure!(
+            version == crate::LEDGER_SCHEMA,
+            "ledger schema {version} is not supported by this build (expected schema {})",
+            crate::LEDGER_SCHEMA
+        );
         Ok(())
+    }
+
+    fn configure(connection: &rusqlite::Connection) -> Result<()> {
+        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA journal_size_limit=33554432; PRAGMA wal_autocheckpoint=10000; PRAGMA foreign_keys=ON;")?;
+        Ok(())
+    }
+
+    pub(crate) fn check_existing_schema(path: &Path) -> Result<()> {
+        if path.try_exists()? {
+            let connection = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .with_context(|| format!("inspect ledger {}", path.display()))?;
+            Self::fresh_schema(&connection)
+                .with_context(|| format!("inspect ledger {}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    fn fresh_schema(connection: &rusqlite::Connection) -> Result<bool> {
+        let (version, has_schema): (u32, bool) = connection.query_row(
+            "SELECT user_version, EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')
+             FROM pragma_user_version",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        anyhow::ensure!(
+            (version == 0 && !has_schema) || version == crate::LEDGER_SCHEMA,
+            "ledger schema {version} is not supported; use a fresh database (expected schema {})",
+            crate::LEDGER_SCHEMA
+        );
+        Ok(version == 0)
     }
 
     fn open_inner(path: &Path, mut step: impl FnMut(&'static str, Option<usize>)) -> Result<Self> {
         let new_database = !path.exists() || path.metadata().is_ok_and(|m| m.len() == 0);
-        let connection = rusqlite::Connection::open(path)?;
-        let schema: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        anyhow::ensure!(
-            schema <= crate::LEDGER_SCHEMA,
-            "the ledger {} is at schema {schema}, newer than the schema {} this version reads; nothing was changed",
-            path.display(),
-            crate::LEDGER_SCHEMA
-        );
-        if new_database {
-            connection.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
+        let mut connection = rusqlite::Connection::open(path)?;
+        use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+        connection.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        if Self::fresh_schema(&connection)? {
+            // SQLite only honors this setting before the first write transaction.
+            if new_database {
+                connection.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
+            }
+            step("initialize schema", None);
+            let tx =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if Self::fresh_schema(&tx)? {
+                for ddl in relational::STATE.ddl().chain(relational::JOBS.ddl()) {
+                    tx.execute_batch(&ddl)?;
+                }
+                tx.execute_batch("CREATE TABLE active_jobs (id TEXT PRIMARY KEY)")?;
+                crate::store_history::init(&tx)?;
+                crate::version_history::create_schema(&tx)?;
+                crate::ended_jobs::create_schema(&tx)?;
+                tx.pragma_update(None, "user_version", crate::LEDGER_SCHEMA)?;
+            }
+            tx.commit()?;
         }
+        connection.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
         Self::configure(&connection)?;
-        step("migration", Some(0));
-        connection.execute_batch("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS runner_version_queue (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS runner_version_conflicts (job_id TEXT PRIMARY KEY, reason TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS level_seen (run TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(run, sequence));
-            CREATE TABLE IF NOT EXISTS levels (run TEXT NOT NULL, sequence INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(run, sequence));
-            CREATE TABLE IF NOT EXISTS attempt_ends (job TEXT NOT NULL, attempt INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(job, attempt));")?;
-        let split: bool = connection.query_row("SELECT COALESCE((SELECT CASE WHEN json_valid(json) THEN json_extract(json, '$.ended_jobs_split') END FROM state WHERE id=1), 0)", [], |row| row.get(0))?;
-        let exists: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ended_jobs')",
-            [],
-            |row| row.get(0),
-        )?;
-        anyhow::ensure!(!split || exists, "missing ended_jobs table in split ledger");
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS ended_jobs (id TEXT PRIMARY KEY, json TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS active_jobs (id TEXT PRIMARY KEY, json TEXT NOT NULL);",
-        )?;
-        step("migration", Some(1));
-        crate::store_history::migrate(&connection)?;
-        step("migration", Some(2));
-        crate::version_history::migrate(&connection)?;
-        if schema < crate::ended_jobs::SCHEMA {
-            crate::ended_jobs::migrate(&connection, schema)?;
-        }
         step("ledger vacuum", None);
         if let Err(error) = vacuum_once(&connection) {
             eprintln!("wrq: state.sqlite vacuum failed: {error:#}");
@@ -226,6 +267,19 @@ impl SqliteStore {
             RefCell::new(BTreeMap::new()),
         ))
     }
+}
+
+fn check_without_checkpoint<T>(
+    db: &rusqlite::Connection,
+    check: impl FnOnce(&rusqlite::Connection) -> Result<T>,
+) -> Result<T> {
+    use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+
+    // Leave checkpointing off when validation fails and the connection is dropped.
+    db.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    let result = check(db)?;
+    db.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
+    Ok(result)
 }
 
 fn free_pages_exceed_limit(db: &rusqlite::Connection) -> Result<bool> {
@@ -278,7 +332,9 @@ fn vacuum_once(db: &rusqlite::Connection) -> Result<()> {
 
 /// Run SQLite maintenance on a separate connection, away from the coordinator loop.
 pub(crate) fn maintain_sqlite(path: &Path) -> Result<()> {
-    let db = rusqlite::Connection::open(path)?;
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    check_without_checkpoint(&db, SqliteStore::require_schema)?;
     db.busy_timeout(std::time::Duration::ZERO)?;
     db.execute_batch("PRAGMA journal_size_limit=33554432;")?;
     let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
@@ -324,172 +380,120 @@ impl Store for SqliteStore {
     }
 
     fn load(&self) -> Result<Option<State>> {
-        use rusqlite::OptionalExtension;
-        let json: Option<String> = self
-            .0
-            .query_row("SELECT json FROM state WHERE id=1", [], |row| row.get(0))
-            .optional()?;
-        let Some(text) = json else { return Ok(None) };
-        let mut state: State = serde_json::from_str(&text)?;
-        let mut loaded_active = Vec::new();
+        let tx = self.0.unchecked_transaction()?;
+        let Some(fields) = relational::STATE.sqlite_read(&tx, "1")? else {
+            return Ok(None);
+        };
+        let mut state = relational::decode_state(fields)?;
+        let mut ended = BTreeMap::new();
+        let mut active = BTreeMap::new();
         {
-            let has_active: bool = self.0.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='active_jobs')",
-                [],
-                |row| row.get(0),
-            )?;
-            if has_active {
-                let mut query = self.0.prepare("SELECT id, json FROM active_jobs")?;
-                let rows = query.query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?;
-                for row in rows {
-                    let (id, json) = row?;
-                    let job: crate::Job = serde_json::from_str(&json)?;
-                    anyhow::ensure!(
-                        job.id == id && job.phase != wrq_runner::Phase::Ended,
-                        "invalid active job {id}"
-                    );
-                    loaded_active.push(id.clone());
-                    state.jobs.insert(id, job);
-                }
+            let mut active_query = tx.prepare("SELECT id FROM active_jobs")?;
+            for id in active_query.query_map([], |row| row.get::<_, String>(0))? {
+                let id = id?;
+                let fields = relational::JOBS
+                    .sqlite_read(&tx, &id)?
+                    .context("missing active job record")?;
+                let job = Arc::new(relational::decode_job(fields, &id, false)?);
+                active.insert(id.clone(), Arc::clone(&job));
+                state.jobs.entry(id).or_insert(job);
+            }
+            let mut ended_query =
+                tx.prepare("SELECT id FROM ended_jobs ORDER BY ended_ms DESC, id DESC LIMIT ?1")?;
+            for id in ended_query.query_map([i64::try_from(MAX_IN_MEMORY_ENDED)?], |row| {
+                row.get::<_, String>(0)
+            })? {
+                let id = id?;
+                let job =
+                    Arc::new(ended_job_in_snapshot(&tx, &id)?.context("missing ended job record")?);
+                anyhow::ensure!(!state.jobs.contains_key(&id), "duplicate job {id}");
+                ended.insert(id.clone(), Arc::clone(&job));
+                state.jobs.entry(id).or_insert(job);
             }
         }
-        let mut query = self
-            .0
-            .prepare("SELECT id, json FROM ended_jobs ORDER BY rowid DESC LIMIT ?1")?;
-        let rows = query.query_map([i64::try_from(MAX_IN_MEMORY_ENDED)?], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        let mut loaded_ids = Vec::new();
-        for row in rows {
-            let (id, json) = row?;
-            let job: crate::Job = serde_json::from_str(&json)?;
-            anyhow::ensure!(
-                job.id == id
-                    && job.phase == wrq_runner::Phase::Ended
-                    && !state.jobs.contains_key(&id),
-                "invalid ended job {id}"
-            );
-            loaded_ids.push(id.clone());
-            state.jobs.insert(id, job);
-        }
-        let mut legacy_ended = std::collections::BTreeSet::new();
-        {
-            let mut query = self
-                .0
-                .prepare("SELECT job, json FROM attempt_ends ORDER BY job, attempt")?;
-            let rows = query.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (id, json) = row?;
-                let end: wrq_runner::AttemptEnd = serde_json::from_str(&json)?;
-                if let Some(job) = state.jobs.get_mut(&id) {
-                    if job.phase == wrq_runner::Phase::Ended {
-                        legacy_ended.insert(id.clone());
-                    }
-                    if let Err(index) = job
-                        .attempts
-                        .binary_search_by_key(&end.attempt, |row| row.attempt)
-                    {
-                        job.attempts.insert(index, end);
-                    }
-                }
-            }
-        }
+        tx.commit()?;
         if self.1.borrow().is_empty() {
-            let snapshot = state.jobs.snapshot();
-            *self.1.borrow_mut() = loaded_ids
-                .into_iter()
-                .filter(|id| !legacy_ended.contains(id))
-                .filter_map(|id| snapshot.get(&id).map(|job| (id.clone(), Arc::clone(job))))
-                .collect();
-            *self.4.borrow_mut() = loaded_active
-                .into_iter()
-                .filter_map(|id| snapshot.get(&id).map(|job| (id.clone(), Arc::clone(job))))
-                .collect();
+            *self.1.borrow_mut() = ended;
+            *self.4.borrow_mut() = active;
         }
         Ok(Some(state))
     }
 
     fn save(&mut self, state: &State) -> Result<()> {
-        let snapshot = state.jobs.snapshot();
-        let mut active = BTreeMap::new();
-        let mut ended = BTreeMap::new();
-        for (id, job) in &snapshot {
-            if job.phase == wrq_runner::Phase::Ended {
-                ended.insert(id.clone(), Arc::clone(job));
-            } else {
-                active.insert(id.clone(), Arc::clone(job));
-            }
-        }
-        let mut shell = state.clone();
-        shell.jobs = crate::Jobs::default();
-        let mut shell_json = serde_json::to_string(&shell)?;
-        anyhow::ensure!(
-            shell_json.ends_with('}'),
-            "state must serialize as JSON object"
-        );
-        shell_json.pop();
-        shell_json.push_str(r#","ended_jobs_split":true}"#);
-        let shell_changed = self.3.as_deref() != Some(&shell_json);
-        let active_changed = ended_changed(&self.4.borrow(), &active)?;
-        let ended_changed_flag = ended_changed(&self.1.borrow(), &ended)?;
-        if !shell_changed && !active_changed && !ended_changed_flag {
-            *self.1.borrow_mut() = ended;
-            *self.4.borrow_mut() = active;
-            self.2 = 0;
-            return Ok(());
-        }
-        let mut bytes = if shell_changed {
-            shell_json.len() as u64
-        } else {
-            0
-        };
-        // Take the writer lock before reading: a backfill commit must not strand a read snapshot.
-        let transaction = self
-            .0
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        save_attempt_ends(&transaction, &snapshot)?;
-        for id in self.1.borrow().keys() {
-            if !ended.contains_key(id) {
-                transaction.execute("DELETE FROM ended_jobs WHERE id=?1", [id])?;
-            }
-        }
-        bytes += sync_active_jobs(&transaction, &self.4.borrow(), &active)?;
-        for (id, job) in &ended {
-            if self
-                .1
-                .borrow()
-                .get(id)
-                .is_some_and(|old| Arc::ptr_eq(old, job))
+        let jobs = JobSnapshot::new(&state.jobs);
+        let shell = relational::state_rows(state)?;
+        let shell_changed = self.3.as_ref() != Some(&shell);
+        let previous_ended = self.1.get_mut();
+        let previous_active = self.4.get_mut();
+        let ended_deleted: Vec<_> = previous_ended
+            .keys()
+            .filter(|id| !jobs.ended.contains_key(*id))
+            .collect();
+        let active_deleted: Vec<_> = previous_active
+            .keys()
+            .filter(|id| !jobs.active.contains_key(*id))
+            .collect();
+        let bytes = {
+            let mut changed = jobs
+                .changes_since(previous_active, previous_ended)
+                .peekable();
+            if shell_changed
+                || !ended_deleted.is_empty()
+                || !active_deleted.is_empty()
+                || changed.peek().is_some()
             {
-                continue;
+                let mut bytes = 0;
+                let transaction = self
+                    .0
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                for id in ended_deleted {
+                    transaction.execute("DELETE FROM ended_jobs WHERE id=?1", [id])?;
+                    relational::JOBS.sqlite_delete(&transaction, id)?;
+                }
+                if self.3.is_none() {
+                    reconcile_active_jobs(&transaction, &jobs.active)?;
+                } else {
+                    for id in active_deleted {
+                        delete_active_job(&transaction, id)?;
+                    }
+                }
+                for change in changed {
+                    let (id, job, rows) = change?;
+                    relational::JOBS.sqlite_write(&transaction, id, &rows)?;
+                    if job.phase == wrq_runner::Phase::Ended {
+                        crate::ended_jobs::project(&transaction, job)?;
+                    } else {
+                        // A historical job may not be resident in the bounded ended cache.
+                        transaction.execute("DELETE FROM ended_jobs WHERE id=?1", [id])?;
+                        transaction
+                            .execute("INSERT OR IGNORE INTO active_jobs VALUES (?1)", [id])?;
+                    }
+                    bytes += rows.bytes();
+                }
+                if shell_changed {
+                    relational::STATE.sqlite_write(&transaction, "1", &shell)?;
+                    bytes += shell.bytes();
+                }
+                transaction.commit()?;
+                bytes
+            } else {
+                0
             }
-            let record = serde_json::to_string(&**job)?;
-            bytes += record.len() as u64;
-            transaction.execute("INSERT INTO ended_jobs(id,json) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET json=excluded.json WHERE json != excluded.json", rusqlite::params![id, record])?;
-        }
-        transaction.execute(
-            "INSERT INTO state(id,json) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET json=excluded.json",
-            [&shell_json],
-        )?;
-        transaction.pragma_update(None, "user_version", crate::LEDGER_SCHEMA)?;
-        transaction.commit()?;
-        *self.1.borrow_mut() = ended;
-        *self.4.borrow_mut() = active;
+        };
+        *previous_ended = jobs.ended;
+        *previous_active = jobs.active;
         self.2 = bytes;
-        self.3 = Some(shell_json);
+        self.3 = Some(shell);
         Ok(())
     }
 
-    fn last_save_json_bytes(&self) -> u64 {
+    fn last_save_bytes(&self) -> u64 {
         self.2
     }
 
     fn append_level(
         &mut self,
+        owner: &str,
         run: &str,
         sequence: u64,
         record: &wrq_runner::LevelRecord,
@@ -499,23 +503,18 @@ impl Store for SqliteStore {
         let tx = self.0.transaction()?;
         let sequence = i64::try_from(sequence)?;
         let inserted = tx.execute(
-            "INSERT OR IGNORE INTO level_seen VALUES (?1, ?2)",
-            rusqlite::params![run, sequence],
+            "INSERT OR IGNORE INTO level_seen VALUES (?1, ?2, ?3)",
+            rusqlite::params![run, sequence, owner],
         )?;
         if inserted != 0 {
-            tx.execute(
-                "INSERT INTO levels VALUES (?1, ?2, ?3)",
-                rusqlite::params![run, sequence, serde_json::to_string(record)?],
-            )?;
-            loop {
-                let rows = read_levels(&tx, run)?;
-                let Some(pair) = rows.first().zip(rows.get(1)) else {
-                    break;
+            crate::store_history::save_level(&tx, run, sequence, record)?;
+            let cap = i64::try_from(cap).unwrap_or(i64::MAX);
+            while crate::store_history::exceeds_cap(&tx, run, cap)? {
+                let rows = read_levels(&tx, run, 0, 2)?;
+                let [(first, older), (second, later)] = rows.as_slice() else {
+                    anyhow::bail!("level series exceeds cap without a merge pair");
                 };
-                if rows.len() <= cap {
-                    break;
-                }
-                merge(&tx, run, pair.0 .0, pair.1 .0)?;
+                replace_levels(&tx, run, *first, *second, older, later)?;
             }
         }
         tx.commit()?;
@@ -523,7 +522,7 @@ impl Store for SqliteStore {
     }
 
     fn levels(&self, run: &str) -> Result<Vec<(u64, wrq_runner::LevelRecord)>> {
-        read_levels(&self.0, run)
+        read_levels(&self.0, run, 0, i64::MAX)
     }
 
     fn acknowledged(&self, run: &str) -> Result<u64> {
@@ -574,64 +573,91 @@ impl Store for SqliteStore {
 
     fn drop_runs(&mut self, runs: &[String]) -> Result<()> {
         let tx = self.0.transaction()?;
-        crate::store_history::drop(&tx, "run_series", runs)?;
+        for owner in runs {
+            tx.execute(
+                "DELETE FROM levels WHERE run IN (SELECT run FROM level_seen WHERE owner=?1)",
+                [owner],
+            )?;
+            tx.execute("DELETE FROM level_seen WHERE owner=?1", [owner])?;
+        }
         crate::store_history::drop(&tx, "run_history", runs)?;
         tx.commit()?;
         Ok(())
     }
 }
 
-fn sync_active_jobs(
-    transaction: &rusqlite::Transaction<'_>,
-    previous: &BTreeMap<String, Arc<crate::Job>>,
+// The first save has no previous snapshot from which to compute deletions.
+fn reconcile_active_jobs(
+    db: &rusqlite::Connection,
     active: &BTreeMap<String, Arc<crate::Job>>,
-) -> Result<u64> {
-    let existing: Vec<String> = {
-        let mut query = transaction.prepare_cached("SELECT id FROM active_jobs")?;
-        let rows = query.query_map([], |row| row.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for id in existing {
-        if !active.contains_key(&id) {
-            transaction.execute("DELETE FROM active_jobs WHERE id=?1", [&id])?;
+) -> Result<()> {
+    let mut query = db.prepare_cached("SELECT id FROM active_jobs")?;
+    let mut stale = Vec::new();
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let id = row.get_ref(0)?.as_str()?;
+        if !active.contains_key(id) {
+            stale.push(id.to_owned());
         }
     }
-    let mut bytes = 0u64;
-    for (id, job) in active {
-        if previous.get(id).is_some_and(|old| Arc::ptr_eq(old, job)) {
-            continue;
-        }
-        let record = if job.attempts.is_empty() {
-            serde_json::to_string(&**job)?
-        } else {
-            let mut trimmed = (**job).clone();
-            trimmed.attempts.clear();
-            serde_json::to_string(&trimmed)?
-        };
-        bytes += record.len() as u64;
-        transaction.execute(
-            "INSERT INTO active_jobs(id,json) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET json=excluded.json WHERE json != excluded.json",
-            rusqlite::params![id, record],
-        )?;
+    for id in stale {
+        delete_active_job(db, &id)?;
     }
-    Ok(bytes)
+    Ok(())
 }
 
-fn ended_changed(
-    old: &BTreeMap<String, Arc<crate::Job>>,
-    ended: &BTreeMap<String, Arc<crate::Job>>,
-) -> Result<bool> {
-    if old.len() != ended.len() {
-        return Ok(true);
+fn delete_active_job(db: &rusqlite::Connection, id: &str) -> Result<()> {
+    db.execute("DELETE FROM active_jobs WHERE id=?1", [id])?;
+    relational::JOBS.sqlite_delete(db, id)
+}
+
+type JobMap = BTreeMap<String, Arc<crate::Job>>;
+
+/// The next save caches. Both stores install them only after the transaction commits.
+pub(crate) struct JobSnapshot {
+    pub(crate) active: JobMap,
+    pub(crate) ended: JobMap,
+}
+
+impl JobSnapshot {
+    pub(crate) fn new(jobs: &JobMap) -> Self {
+        let (active, ended) = jobs
+            .iter()
+            .map(|(id, job)| (id.clone(), Arc::clone(job)))
+            .partition(|(_, job)| job.phase != wrq_runner::Phase::Ended);
+        Self { active, ended }
     }
-    for (id, job) in ended {
-        match old.get(id) {
-            Some(previous) if Arc::ptr_eq(previous, job) => {}
-            Some(previous) if serde_json::to_vec(&**previous)? == serde_json::to_vec(&**job)? => {}
-            _ => return Ok(true),
-        }
+
+    pub(crate) fn changes_since<'a>(
+        &'a self,
+        active: &'a JobMap,
+        ended: &'a JobMap,
+    ) -> impl Iterator<Item = Result<(&'a str, &'a crate::Job, relational::Rows)>> {
+        changed_job_rows(active, &self.active).chain(changed_job_rows(ended, &self.ended))
     }
-    Ok(false)
+}
+
+/// Encode one job at a time so a bulk save never holds the whole ledger's SQL rows.
+fn changed_job_rows<'a>(
+    previous: &'a JobMap,
+    current: &'a JobMap,
+) -> impl Iterator<Item = Result<(&'a str, &'a crate::Job, relational::Rows)>> {
+    current
+        .iter()
+        .map(move |(id, job)| {
+            let old = previous.get(id);
+            if old.is_some_and(|old| Arc::ptr_eq(old, job)) {
+                return Ok(None);
+            }
+            let rows = relational::job_rows(job)?;
+            if let Some(old) = old {
+                if rows == relational::job_rows(old)? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some((id.as_str(), job.as_ref(), rows)))
+        })
+        .filter_map(Result::transpose)
 }
 
 fn read_ended_job(db: &rusqlite::Connection, id: &str) -> Result<Option<crate::Job>> {
@@ -645,81 +671,46 @@ pub(crate) fn ended_job_in_snapshot(
     db: &rusqlite::Connection,
     id: &str,
 ) -> Result<Option<crate::Job>> {
-    use rusqlite::OptionalExtension as _;
-
-    // A schema-8 record can still have earlier attempts in the legacy child table.
-    let json: Option<String> = db
-        .query_row("SELECT json FROM ended_jobs WHERE id=?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    let Some(json) = json else { return Ok(None) };
-    let mut job: crate::Job = serde_json::from_str(&json)?;
-    anyhow::ensure!(
-        job.id == id && job.phase == wrq_runner::Phase::Ended,
-        "invalid ended job {id}"
-    );
-    {
-        let mut query =
-            db.prepare_cached("SELECT json FROM attempt_ends WHERE job=?1 ORDER BY attempt")?;
-        for row in query.query_map([id], |row| row.get::<_, String>(0))? {
-            let end: wrq_runner::AttemptEnd = serde_json::from_str(&row?)?;
-            if let Err(index) = job
-                .attempts
-                .binary_search_by_key(&end.attempt, |row| row.attempt)
-            {
-                job.attempts.insert(index, end);
-            }
-        }
+    let indexed: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ended_jobs WHERE id=?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if !indexed {
+        return Ok(None);
     }
-    Ok(Some(job))
+    let fields = relational::JOBS
+        .sqlite_read(db, id)?
+        .context("missing ended job record")?;
+    relational::decode_job(fields, id, true).map(Some)
 }
 
-fn save_attempt_ends(
-    transaction: &rusqlite::Transaction<'_>,
-    snapshot: &BTreeMap<String, Arc<crate::Job>>,
-) -> Result<()> {
-    let recorded_jobs: Vec<String> = {
-        let mut query = transaction.prepare("SELECT DISTINCT job FROM attempt_ends")?;
-        let rows = query.query_map([], |row| row.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for id in recorded_jobs {
-        if snapshot
-            .get(&id)
-            .is_none_or(|job| job.phase == wrq_runner::Phase::Ended)
-        {
-            transaction.execute("DELETE FROM attempt_ends WHERE job=?1", [&id])?;
-        }
-    }
-    for (id, job) in snapshot {
-        if job.phase == wrq_runner::Phase::Ended {
-            continue;
-        }
-        for end in &job.attempts {
-            transaction.execute(
-                "INSERT INTO attempt_ends(job, attempt, json) VALUES(?1, ?2, ?3) ON CONFLICT(job, attempt) DO UPDATE SET json=excluded.json WHERE json != excluded.json",
-                rusqlite::params![id, end.attempt, serde_json::to_string(end)?],
-            )?;
-        }
-    }
-    Ok(())
+#[cfg(test)]
+pub(crate) fn save_ended_job(db: &rusqlite::Connection, job: &crate::Job) -> Result<()> {
+    relational::JOBS.sqlite_write(db, &job.id, &relational::job_rows(job)?)?;
+    crate::ended_jobs::project(db, job)
 }
 
 fn read_levels(
     db: &rusqlite::Connection,
     run: &str,
+    from: i64,
+    limit: i64,
 ) -> Result<Vec<(u64, wrq_runner::LevelRecord)>> {
-    let mut query =
-        db.prepare("SELECT sequence, json FROM levels WHERE run=?1 ORDER BY sequence")?;
-    let rows = query.query_map([run], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-    })?;
-    rows.map(|row| {
-        let (sequence, json) = row?;
-        Ok((u64::try_from(sequence)?, serde_json::from_str(&json)?))
-    })
-    .collect()
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT sequence, {} FROM levels WHERE run=?1 AND sequence>=?2 ORDER BY sequence LIMIT ?3",
+            crate::store_history::LEVEL_COLUMNS.trim_end_matches(", ")
+        )
+    });
+    let mut query = db.prepare_cached(&SQL)?;
+    let mut rows = query.query(rusqlite::params![run, from, limit])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let sequence = u64::try_from(row.get::<_, i64>(0)?)?;
+        out.push((sequence, crate::store_history::decode_level(row, 1)?));
+    }
+    Ok(out)
 }
 
 fn merge(
@@ -728,32 +719,29 @@ fn merge(
     first_sequence: u64,
     second_sequence: u64,
 ) -> Result<()> {
-    let rows = read_levels(db, run)?;
-    let pair = rows
-        .windows(2)
-        .find(|pair| {
-            pair.first().is_some_and(|first| first.0 == first_sequence)
-                && pair
-                    .get(1)
-                    .is_some_and(|second| second.0 == second_sequence)
-        })
-        .ok_or_else(|| anyhow::anyhow!("level records must be adjacent"))?;
-    let first = pair
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("missing first level record"))?;
-    let second = pair
-        .get(1)
-        .ok_or_else(|| anyhow::anyhow!("missing second level record"))?;
-    let second = merged(&first.1, &second.1);
-    let first_sequence = i64::try_from(first_sequence)?;
-    let second_sequence = i64::try_from(second_sequence)?;
-    db.execute(
-        "UPDATE levels SET json=?3 WHERE run=?1 AND sequence=?2",
-        rusqlite::params![run, second_sequence, serde_json::to_string(&second)?],
-    )?;
+    let rows = read_levels(db, run, i64::try_from(first_sequence)?, 2)?;
+    let [(first, older), (second, later)] = rows.as_slice() else {
+        anyhow::bail!("level records must be adjacent");
+    };
+    anyhow::ensure!(
+        (*first, *second) == (first_sequence, second_sequence),
+        "level records must be adjacent"
+    );
+    replace_levels(db, run, *first, *second, older, later)
+}
+
+fn replace_levels(
+    db: &rusqlite::Connection,
+    run: &str,
+    first: u64,
+    second: u64,
+    older: &wrq_runner::LevelRecord,
+    later: &wrq_runner::LevelRecord,
+) -> Result<()> {
+    crate::store_history::save_level(db, run, i64::try_from(second)?, &merged(older, later))?;
     db.execute(
         "DELETE FROM levels WHERE run=?1 AND sequence=?2",
-        rusqlite::params![run, first_sequence],
+        rusqlite::params![run, i64::try_from(first)?],
     )?;
     Ok(())
 }

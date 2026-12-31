@@ -263,6 +263,28 @@ fn update_single_call_forms() {
 }
 
 #[test]
+fn update_status_shows_draining_jobs_and_hosts_without_a_reported_version() {
+    let status = json!({
+        "current": "v2", "check": null, "held": false, "builds": [], "history": [],
+        "restart": {"state": "draining", "running_jobs": 2, "reason": "applying v3"},
+        "hosts": [
+            {"host": "alpha", "role": "coordinator", "version": "v2", "available": true},
+            {"host": "beta", "role": "runner", "version": null, "available": false}
+        ]
+    });
+    let output = run(&["status"], &[(UPDATE, 200, &status.to_string())], 0, &[]);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "runner v2\n\
+         scheduled update checks: not held\n\
+         last check: none\n\
+         restart: draining (2 running, applying v3)\n\
+         host: alpha (coordinator) v2 [up]\n\
+         host: beta (runner) unknown [down]\n"
+    );
+}
+
+#[test]
 fn update_status_reports_builds_and_history() {
     let record = |version, outcome, failure| {
         json!({

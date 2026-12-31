@@ -4,8 +4,7 @@ struct Fixture {
     bin_path: String,
     reconnect_secs: &'static str,
     scenario_deadline: Option<Instant>,
-    /// The fake Docker the service and the test use, first on the test's `PATH`; `None` for one
-    /// of the few tests that still need a real Docker. Dropped after the fixture's own cleanup.
+    /// Only child commands get the fake Docker on `PATH`. `None` means a real E2E fixture.
     docker: Option<wrq_runner::MockSocketServer>,
 }
 
@@ -54,7 +53,7 @@ impl Fixture {
             let real = Command::new("which").arg("docker").output().unwrap();
             String::from_utf8(real.stdout).unwrap().trim().to_owned()
         };
-        let shim = format!("#!/bin/sh\nif [ \"$1\" = --context ]; then if [ -f \"$WRQ_ROOT/disconnect\" ]; then echo attempt >> \"$WRQ_ROOT/reconnect-attempts\"; echo disconnected >&2; exit 1; fi; if [ -f \"$WRQ_ROOT/slow-client\" ]; then echo slow >> \"$WRQ_ROOT/slow-client-calls\"; sleep 0.2; echo disconnected >&2; exit 1; fi; shift 6; if [ \"${{WRQ_TEST_SHORT_LEASE:-}}\" = 1 ] && [ \"$2\" = submit ]; then jq -c 'del(.submission.lease_window_ms)' | \"$WRQ_TEST_BIN\" \"$@\"; exit $?; fi; exec \"$WRQ_TEST_BIN\" \"$@\"; fi\nif [ -n \"${{WRQ_ROLLBACK_TO:-}}\" ] && [ -f \"$WRQ_ROOT/block-switch-recovery\" ]; then while [ ! -f \"$WRQ_ROOT/versions/999.0.0/failed\" ] && kill -0 \"$PPID\" 2>/dev/null; do sleep 0.01; done; fi\nif [ -f \"$WRQ_ROOT/slow-docker\" ]; then sleep 0.5; fi\nif [ -n \"${{WRQ_TEST_SLOW_INVENTORY:-}}\" ] && [ \"$1\" = image ]; then exec sh \"$WRQ_TEST_SLOW_INVENTORY\" {program} \"$@\"; fi\nexec {program} \"$@\"\n");
+        let shim = format!("#!/bin/sh\nif [ \"$1\" = --context ]; then if [ -f \"$WRQ_ROOT/disconnect\" ]; then echo attempt >> \"$WRQ_ROOT/reconnect-attempts\"; echo disconnected >&2; exit 1; fi; if [ -f \"$WRQ_ROOT/slow-client\" ]; then echo slow >> \"$WRQ_ROOT/slow-client-calls\"; sleep 0.2; echo disconnected >&2; exit 1; fi; shift 6; if [ \"${{WRQ_TEST_SHORT_LEASE:-}}\" = 1 ] && [ \"$2\" = submit ]; then jq -c 'del(.submission.lease_window)' | \"$WRQ_TEST_BIN\" \"$@\"; exit $?; fi; exec \"$WRQ_TEST_BIN\" \"$@\"; fi\nif [ -n \"${{WRQ_ROLLBACK_TO:-}}\" ] && [ -f \"$WRQ_ROOT/block-switch-recovery\" ]; then while [ ! -f \"$WRQ_ROOT/versions/999.0.0/failed\" ] && kill -0 \"$PPID\" 2>/dev/null; do sleep 0.01; done; fi\nif [ -f \"$WRQ_ROOT/slow-docker\" ]; then sleep 0.5; fi\nif [ -n \"${{WRQ_TEST_SLOW_INVENTORY:-}}\" ] && [ \"$1\" = image ]; then exec sh \"$WRQ_TEST_SLOW_INVENTORY\" {program} \"$@\"; fi\nexec {program} \"$@\"\n");
         fs::write(root.join("bin/docker"), shim).unwrap();
         fs::set_permissions(root.join("bin/docker"), fs::Permissions::from_mode(0o755)).unwrap();
         let bin_path = format!(
@@ -114,7 +113,7 @@ impl Fixture {
             .env("WRQ_ROOT", root.join("state"))
             .env("WRQ_TEST_BIN", env!("CARGO_BIN_EXE_wrq"))
             .env("PATH", &bin_path)
-            // As the runner image sets them (docs/pve-operator.md): Podman has no BuildKit, and a job
+            // As the runner image sets them: Podman has no BuildKit, and a job
             // may build FROM an image that only the daemon has (wrq's CI image).
             .env("DOCKER_BUILDKIT", "0")
             .env("COMPOSE_BAKE", "false")

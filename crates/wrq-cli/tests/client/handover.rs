@@ -12,7 +12,7 @@ fn handover_reload_save_failure_rolls_back_and_can_retry() {
     let predecessor = fixture.running_binary();
     let target = fixture.place_version("999.0.0");
     let db = rusqlite::Connection::open(fixture.root().join("state/state.sqlite")).unwrap();
-    db.execute_batch("CREATE TRIGGER refuse_reload BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'reload fixture fault'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_reload BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'reload fixture fault'); END;").unwrap();
     fs::write(
         fixture.root().join("host.toml"),
         TWO_CPUS.replace("2GiB", "4GiB"),
@@ -85,7 +85,7 @@ fn handover_exec_refuses_an_unpublishable_record_and_records_exec_failure() {
             let fallback = fixture.place_version("1.0.0");
             fs::remove_file(&fallback).unwrap();
             fs::write(&fallback, r#"#!/bin/sh
-printf '{"pid":%s,"token":"%s","version":"1.0.0","step":"service up","since_ms":1}' "$$" "$WRQ_STARTUP_TOKEN" > "$WRQ_ROOT/fallback.tmp"
+printf '{"pid":%s,"token":"%s","version":"1.0.0","step":"service up","since":"1970-01-01T00:00:00.001Z"}' "$$" "$WRQ_STARTUP_TOKEN" > "$WRQ_ROOT/fallback.tmp"
 mv "$WRQ_ROOT/fallback.tmp" "$WRQ_ROOT/startup.json"
 exit 37
 "#).unwrap();

@@ -1,5 +1,6 @@
 use std::{fs, path::Path, str::FromStr, time::Instant};
 use wrq_core::CpuPressure;
+use wrq_core::UnixMillis;
 
 #[cfg(test)]
 #[path = "tests/cpu_pressure_tests.rs"]
@@ -47,19 +48,19 @@ pub(crate) fn total(proc: &Path) -> Option<u64> {
 }
 
 #[derive(Default)]
-pub(crate) struct HostClock(Option<(u64, Instant, u64)>);
+pub(crate) struct HostClock(Option<(u64, Instant, UnixMillis)>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HostInterval {
-    pub start_ms: u64,
-    pub end_ms: u64,
+    pub start: UnixMillis,
+    pub end: UnixMillis,
     pub elapsed_usec: u128,
     pub stalled_usec: u128,
 }
 
 impl HostInterval {
     pub(crate) fn append(&mut self, next: Self) {
-        self.end_ms = next.end_ms;
+        self.end = next.end;
         self.elapsed_usec += next.elapsed_usec;
         self.stalled_usec += next.stalled_usec;
     }
@@ -72,8 +73,8 @@ impl HostInterval {
         )
         .ok()?;
         Some(crate::HostPressureSegment {
-            start_ms: self.start_ms,
-            end_ms: self.end_ms,
+            start_ms: self.start.as_millis(),
+            end_ms: self.end.as_millis(),
             share_ppm,
         })
     }
@@ -84,15 +85,15 @@ impl HostClock {
         &mut self,
         total: Option<u64>,
         now: Instant,
-        end_ms: u64,
+        end: UnixMillis,
     ) -> Option<HostInterval> {
-        let old = std::mem::replace(&mut self.0, total.map(|total| (total, now, end_ms)));
-        let (previous, at, start_ms) = old?;
+        let old = std::mem::replace(&mut self.0, total.map(|total| (total, now, end)));
+        let (previous, at, start) = old?;
         let stalled_usec = u128::from(total?.checked_sub(previous)?);
         let elapsed_usec = now.duration_since(at).as_micros();
-        (start_ms < end_ms && elapsed_usec > 0).then_some(HostInterval {
-            start_ms,
-            end_ms,
+        (start < end && elapsed_usec > 0).then_some(HostInterval {
+            start,
+            end,
             elapsed_usec,
             stalled_usec,
         })

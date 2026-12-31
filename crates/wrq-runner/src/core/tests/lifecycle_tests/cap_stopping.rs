@@ -135,7 +135,7 @@ fn cap_deadline_follows_outcome_or_persisted_request() {
         &Outcome::Passed
     ));
     assert!(crate::lifecycle::uses_cap_deadline(&value, &cap));
-    value.cap_stop_requested_ms = Some(1);
+    value.cap_stop_requested_ms = Some(wrq_core::UnixMillis::from_millis(1));
     assert!(crate::lifecycle::uses_cap_deadline(
         &value,
         &Outcome::Passed
@@ -144,20 +144,39 @@ fn cap_deadline_follows_outcome_or_persisted_request() {
 
 #[test]
 fn exit_at_stop_request_time_takes_precedence_over_cap() {
+    let ms = wrq_core::UnixMillis::from_millis;
     let mut main = container("job");
     main.state.running = false;
     main.state.finished_at = "1970-01-01T00:00:01.000Z".into();
-    assert!(crate::lifecycle::exited_before_cap_stop(&main, 1_000));
+    assert!(crate::lifecycle::exited_before_cap_stop(&main, ms(1_000)));
     main.state.finished_at = "1970-01-01T00:00:01.001Z".into();
-    assert!(!crate::lifecycle::exited_before_cap_stop(&main, 1_000));
+    assert!(!crate::lifecycle::exited_before_cap_stop(&main, ms(1_000)));
     main.state.running = true;
-    assert!(!crate::lifecycle::exited_before_cap_stop(&main, 1_001));
+    assert!(!crate::lifecycle::exited_before_cap_stop(&main, ms(1_001)));
+}
+
+#[test]
+fn attempt_timestamps_and_timeout_use_explicit_text() {
+    let ms = wrq_core::UnixMillis::from_millis;
+    let mut value = attempt();
+    value.placement_prepare_until_ms = Some(ms(5_000));
+    value.cap_stop_requested_ms = Some(ms(1_000));
+    let json = serde_json::to_value(value).unwrap();
+    assert_eq!(json["placement_prepare_until"], "1970-01-01T00:00:05.000Z");
+    assert_eq!(json["cap_stop_requested_at"], "1970-01-01T00:00:01.000Z");
+    let typed: crate::Attempt = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(typed.cap_stop_requested_ms, Some(ms(1_000)));
+    for field in ["started_at", "ended_at", "last_output_at", "placement_prepare_until", "cap_stop_requested_at", "timeout"] {
+        let mut invalid = json.clone();
+        invalid[field] = 1_000.into();
+        assert!(serde_json::from_value::<crate::Attempt>(invalid).is_err(), "{field}");
+    }
 }
 
 #[test]
 fn quint_cap_stop_budget_under_default_timing_assumptions() {
     use crate::lifecycle::{
-        cap_stop_due, CAP_STOP_ALLOWANCE, RUNNING_CAPTURE_BOUND, RUNNING_FACTS_COPY_BOUND_SECS,
+        cap_stop_due, CAP_STOP_ALLOWANCE, RUNNING_CAPTURE_BOUND, RUNNING_FACTS_COPY_BOUND,
     };
     use std::time::Duration;
     let grace = crate::RunnerConfig::default().stop_grace;
@@ -175,7 +194,7 @@ fn quint_cap_stop_budget_under_default_timing_assumptions() {
     let docker = crate::model::DOCKER_CALL_DEADLINE;
     assert_eq!(crate::RunnerConfig::default().docker_call_deadline, docker);
     let worst = offset
-        + Duration::from_secs(RUNNING_FACTS_COPY_BOUND_SECS)
+        + RUNNING_FACTS_COPY_BOUND
         + RUNNING_CAPTURE_BOUND
         + docker
         + Duration::from_millis(crate::POLL_EVERY_MS)

@@ -4,9 +4,10 @@
 
 use crate::{
     ci_control::{CiContainerControl, ForgejoControl},
+    clock::now_unix,
     docker,
     model::{Attempt, FreezeIntent, Phase},
-    runner::{now, Result, Runner},
+    runner::{Result, Runner},
 };
 use std::fs;
 
@@ -91,7 +92,7 @@ impl Runner {
         if attempt.frozen != frozen || (!frozen && attempt.freeze_intent.is_some()) {
             attempt.freeze_intent = Some(FreezeIntent {
                 frozen,
-                at_ms: now(),
+                at_ms: now_unix(),
             });
             self.save(attempt)?;
             self.reconcile_freeze(attempt)?;
@@ -108,13 +109,17 @@ impl Runner {
             };
             // Docker reports state, not a transition timestamp. Backdate only when the
             // main service already moved: a sidecar cannot set the timeout clock.
-            let at = if already_applied { intent.at_ms } else { now() };
+            let at = if already_applied {
+                intent.at_ms
+            } else {
+                now_unix()
+            };
             let clock = &mut attempt.overload_freeze;
             if intent.frozen {
-                clock.since_ms = Some(at);
+                clock.since_ms = Some(at.as_millis());
             } else {
                 clock.close(at);
-                clock.last_unfreeze_ms = Some(at);
+                clock.last_unfreeze_ms = Some(at.as_millis());
             }
             attempt.frozen = intent.frozen;
             attempt.freeze_intent = None;

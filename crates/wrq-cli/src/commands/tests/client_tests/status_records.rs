@@ -18,7 +18,7 @@ fn status_and_ls_show_forgejo_source_and_pending_fallback() {
         forge: "forgejo".into(),
         repo_id: 2,
         run_id: 99,
-        project: "sergey/ruex".into(),
+        project: "team/demo".into(),
         commit: Some("3a4b5c6d".into()),
         run: Some(2739),
         r#ref: Some("main".into()),
@@ -36,7 +36,7 @@ fn status_and_ls_show_forgejo_source_and_pending_fallback() {
     let text = String::from_utf8(out).unwrap();
     assert_eq!(
         text,
-        "ci-12345678 gate Queued forgejo sergey/ruex @ 3a4b5c6d · run 2739 (main) · actor pusher · event push\n"
+        "ci-12345678 gate Queued forgejo team/demo @ 3a4b5c6d · run 2739 (main) · actor pusher · event push\n"
     );
     let source = job.forgejo.as_mut().unwrap();
     source.forge_name = Some("internal".into());
@@ -97,17 +97,15 @@ fn ended_status_and_ls_show_written_bytes() {
 #[test]
 fn stale_cpu_reading_is_unavailable_in_status_text_and_json() {
     let mut value = serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
-    value["meter"]["used_at_ms"] = 10_000.into();
+    value["meter"]["used_at"] = "1970-01-01T00:00:10.000Z".into();
     let stale: wrq_manager::Job = serde_json::from_value(value.clone()).unwrap();
     let mut missing = value.clone();
     missing.as_object_mut().unwrap().remove("meter");
     let missing: wrq_manager::Job = serde_json::from_value(missing).unwrap();
-    value["meter"]["used_at_ms"] = serde_json::json!(u64::try_from(
-        std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()
-    )
-    .unwrap());
+    let now = u64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+    value["meter"]["used_at"] = wrq_core::UnixMillis::from_millis(now).to_utc_text().unwrap().into();
     let fresh: wrq_manager::Job = serde_json::from_value(value.clone()).unwrap();
-    value["attempt"] = serde_json::json!({"last_output_ms":null});
+    value["attempt"] = serde_json::json!({"last_output_at":null});
     let mut response = serde_json::json!({"jobs":[value]});
     crate::http_reads::expand_listing(&mut response);
     let mut partial: wrq_manager::Job =
@@ -155,7 +153,7 @@ fn stale_cpu_reading_is_unavailable_in_status_text_and_json() {
         "sampler has not reported a recent reading"
     );
     assert!(values[0]["cpu_reading_age_s"].as_u64().unwrap() > 40);
-    assert!(values[1]["meter"]["used_at_ms"].as_u64().unwrap() > 0);
+    assert!(values[1]["meter"]["used_at"].as_str().and_then(wrq_core::UnixMillis::from_utc_text).unwrap().as_millis() > 0);
     assert!(values[2].get("meter").is_none());
     assert!(values[2].get("cpu_reading_age_s").is_none());
     assert_eq!(values[3]["cpu_reading_partial"], true);
@@ -167,7 +165,7 @@ fn stale_cpu_reading_is_unavailable_in_status_text_and_json() {
 #[test]
 fn running_status_and_ls_show_scratch_directory() {
     let mut value = serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
-    value["attempt"] = serde_json::json!({"last_output_ms": null, "scratch_dir": "/srv/ci/scratch/instance/project/job"});
+    value["attempt"] = serde_json::json!({"last_output_at": null, "scratch_dir": "/srv/ci/scratch/instance/project/job"});
     let mut response = serde_json::json!({"jobs":[value]});
     crate::http_reads::expand_listing(&mut response);
     let job: wrq_manager::Job = serde_json::from_value(response["jobs"][0].clone()).unwrap();
@@ -188,7 +186,7 @@ fn running_status_and_ls_show_scratch_directory() {
 #[test]
 fn running_status_and_ls_show_live_written_bytes() {
     let mut value = serde_json::to_value(job_with("Running", &serde_json::json!(null))).unwrap();
-    value["attempt"] = serde_json::json!({"last_output_ms": null, "written_bytes": 104_857_600});
+    value["attempt"] = serde_json::json!({"last_output_at": null, "written_bytes": 104_857_600});
     let mut response = serde_json::json!({"jobs":[value]});
     crate::http_reads::expand_listing(&mut response);
     let job: wrq_manager::Job = serde_json::from_value(response["jobs"][0].clone()).unwrap();
@@ -207,7 +205,7 @@ fn running_status_and_ls_show_live_written_bytes() {
 fn ls_waiting_sentence_comes_from_server() {
     let mut job = job_with("Queued", &serde_json::json!(null));
     job.waiting = Some(vec![wrq_manager::ClientWaiting {
-        host: "pve".into(),
+        host: "host".into(),
         numbers: None,
         short: "needs 8 CPUs; 0 free of 16 general; — no cap".into(),
         full: "full sentence".into(),
@@ -217,13 +215,13 @@ fn ls_waiting_sentence_comes_from_server() {
     write_jobs(std::slice::from_ref(&job), false, &mut out).unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "abc model Queued test /a - pve: full sentence\n"
+        "abc model Queued test /a - host: full sentence\n"
     );
     let mut out = Vec::new();
     write_jobs_detail(&[job], false, true, &mut out).unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "abc model Queued test /a - pve: full sentence\n"
+        "abc model Queued test /a - host: full sentence\n"
     );
 }
 
@@ -233,11 +231,11 @@ fn client_shows_compact_queue_reason_once() {
     let reason = "reserving: needs 8, best pool has 7.8 CPUs (tests pool)";
     job.progress = Some(wrq_manager::Progress {
         position: Some(1),
-        waiting_for: Some(format!("{reason} on pve")),
+        waiting_for: Some(format!("{reason} on host")),
         ..Default::default()
     });
     job.waiting = Some(vec![wrq_manager::ClientWaiting {
-        host: "pve".into(),
+        host: "host".into(),
         numbers: None,
         short: reason.into(),
         full: format!("#1 of 2; {reason}"),
@@ -262,7 +260,7 @@ fn client_shows_compact_queue_reason_once() {
             numbers: None,
             truncated: false,
         });
-    let both = format!("{reason} on pve; {second} on second");
+    let both = format!("{reason} on host; {second} on second");
     job.progress.as_mut().unwrap().waiting_for = Some(both.clone());
     let out = output(&job);
     assert_eq!(out.matches(reason).count(), 1, "{out}");
@@ -275,12 +273,12 @@ fn client_shows_compact_queue_reason_once() {
     assert_eq!(out.matches(reason).count(), 1, "{out}");
     assert_eq!(out.matches(second).count(), 1, "{out}");
 
-    let unmatched = "earlier queued job on pve";
+    let unmatched = "earlier queued job on host";
     for tail in [String::new(), format!("; {note}")] {
         job.progress.as_mut().unwrap().waiting_for =
             Some(format!("{unmatched}; {second} on second{tail}"));
         let out = output(&job);
-        assert!(out.contains(&format!("{unmatched}{tail} - pve:")), "{out}");
+        assert!(out.contains(&format!("{unmatched}{tail} - host:")), "{out}");
         assert_eq!(out.matches(second).count(), 1, "{out}");
     }
 }
@@ -288,14 +286,14 @@ fn client_shows_compact_queue_reason_once() {
 #[test]
 fn client_waiting_history_overdue_and_truncation_are_rendered_verbatim() {
     let mut job = job_with("Queued", &serde_json::json!(null));
-    job.waiting = Some(vec![wrq_manager::ClientWaiting { host: "pve".into(), numbers: None, short: "needs 8 CPUs; expected start in about 0s (estimate from the last 20 runs of gate: median 9m40s)".into(), full: "needs 8 CPUs; expected start in about 0s; the first is past its typical end by 5m10s".into(), truncated: true }]);
+    job.waiting = Some(vec![wrq_manager::ClientWaiting { host: "host".into(), numbers: None, short: "needs 8 CPUs; expected start in about 0s (estimate from the last 20 runs of gate: median 9m40s)".into(), full: "needs 8 CPUs; expected start in about 0s; the first is past its typical end by 5m10s".into(), truncated: true }]);
     job.waiting_truncated = true;
     let expected =
         "needs 8 CPUs; expected start in about 0s; the first is past its typical end by 5m10s";
     for full in [false, true] {
         let mut out = Vec::new();
         write_jobs_detail(std::slice::from_ref(&job), false, full, &mut out).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), format!("abc model Queued test /a - pve: {expected} [truncated] - waiting details truncated\n"));
+        assert_eq!(String::from_utf8(out).unwrap(), format!("abc model Queued test /a - host: {expected} [truncated] - waiting details truncated\n"));
     }
 }
 
@@ -304,7 +302,7 @@ fn privileged_status_names_services_in_text_and_json() {
     let mut job: wrq_manager::Job = serde_json::from_value(serde_json::json!({
         "id":"job-1", "name":"gate", "source":{"project":"test", "worktree":"/a", "agent":null},
         "job_file":"", "args":[], "tree":"", "phase":"Queued", "outcome":null,
-        "submitted_ms":0, "cpu_ids":[], "attempt":null, "fault":null, "lease_until":0
+        "submitted_at":"1970-01-01T00:00:00.000Z", "cpu_ids":[], "attempt":null, "fault":null, "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap();
     for services in [vec![], vec!["job".to_owned(), "db".to_owned()]] {
@@ -330,7 +328,7 @@ fn job_with(phase: &str, progress: &serde_json::Value) -> wrq_manager::Job {
     serde_json::from_value(serde_json::json!({
         "id":"abc", "name":"model", "source":{"project":"test", "worktree":"/a", "agent":null},
         "job_file":"", "args":[], "tree":"", "phase":phase, "outcome":null,
-        "submitted_ms":0, "cpu_ids":[], "attempt":null, "fault":null, "lease_until":0,
+        "submitted_at":"1970-01-01T00:00:00.000Z", "cpu_ids":[], "attempt":null, "fault":null, "lease_until":"1970-01-01T00:00:00.000Z",
         "progress":progress
     }))
     .unwrap()

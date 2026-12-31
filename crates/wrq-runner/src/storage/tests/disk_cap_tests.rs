@@ -82,6 +82,7 @@ fn a_stalled_copy_is_stopped_at_the_deadline_and_the_job_settles() {
     assert!(start.elapsed() < Duration::from_secs(2));
 }
 
+// r[verify jobs.model-disk-cap]
 #[test]
 fn a_stalled_checkpoint_copy_does_not_delay_the_disk_cap() {
     use std::sync::atomic::Ordering;
@@ -97,6 +98,7 @@ fn a_stalled_checkpoint_copy_does_not_delay_the_disk_cap() {
     assert!(!root.path().join("state/too_late").exists());
 }
 
+// r[verify jobs.model-disk-cap]
 #[test]
 fn an_engine_below_the_cap_is_left_alone() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -124,6 +126,7 @@ fn an_engine_without_a_cap_is_never_stopped_for_disk() {
     assert_eq!(facts.exit_status, Some(0));
 }
 
+// r[verify jobs.model-disk-cap]
 #[test]
 fn an_engine_at_the_cap_with_a_checkpoint_pauses_naming_the_cap_and_the_size() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -143,13 +146,14 @@ fn an_engine_at_the_cap_with_a_checkpoint_pauses_naming_the_cap_and_the_size() {
         reason.starts_with("at its disk cap of 1.0 GiB (2.0 GiB reached); checkpoint "),
         "{reason}"
     );
-    let pause = crate::lifecycle::cap_stop(&facts, 3_600_000);
+    let pause = crate::lifecycle::cap_stop(&facts, Duration::from_hours(1));
     assert_eq!(pause.kind, PauseKind::Cap);
     assert_eq!(pause.text, reason);
     let outcome = crate::lifecycle::with_checkpoint(Outcome::Paused(pause.clone()), true);
     assert_eq!(outcome, Outcome::Paused(pause));
 }
 
+// r[verify jobs.model-disk-cap]
 #[test]
 fn the_emitted_model_counts_towards_the_cap() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -162,6 +166,7 @@ fn the_emitted_model_counts_towards_the_cap() {
     assert!(facts.cap_reason.unwrap().contains("(1.1 GiB reached)"));
 }
 
+// r[verify jobs.model-no-checkpoint]
 #[test]
 fn an_engine_at_the_cap_without_a_checkpoint_ends_with_an_error_naming_the_cap() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -172,7 +177,7 @@ fn an_engine_at_the_cap_without_a_checkpoint_ends_with_an_error_naming_the_cap()
     );
     assert!(facts.cap_exhausted, "{facts:?}");
     assert_eq!(facts.tla.checkpoint, None);
-    let paused = crate::lifecycle::cap_stop(&facts, 3_600_000);
+    let paused = crate::lifecycle::cap_stop(&facts, Duration::from_hours(1));
     let Outcome::Error(error) = crate::lifecycle::with_checkpoint(Outcome::Paused(paused), false)
     else {
         panic!("a disk cap without a checkpoint is an error")
@@ -183,6 +188,7 @@ fn an_engine_at_the_cap_without_a_checkpoint_ends_with_an_error_naming_the_cap()
     );
 }
 
+// r[verify jobs.model-no-checkpoint]
 #[test]
 fn a_time_cap_pause_without_a_checkpoint_keeps_its_old_error() {
     let pause = crate::Pause::new(PauseKind::Cap, "at its 300s cap; no checkpoint");
@@ -192,6 +198,7 @@ fn a_time_cap_pause_without_a_checkpoint_keeps_its_old_error() {
     );
 }
 
+// r[verify jobs.resume-state]
 #[test]
 fn a_resume_at_a_bigger_cap_continues_from_the_data_it_kept() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -325,6 +332,7 @@ fn the_disk_cap_of_the_size_reaches_the_engine_request() {
     );
 }
 
+// r[verify jobs.quint-prepare]
 #[test]
 fn quint_preparation_stops_at_the_cap_with_an_error() {
     use std::os::unix::fs::PermissionsExt;

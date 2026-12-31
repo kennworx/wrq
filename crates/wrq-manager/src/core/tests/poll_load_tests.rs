@@ -53,7 +53,7 @@ fn sixty_seconds_of_running_polls_save_only_on_the_timer() {
         .observed("job-1", Ok(polled(Phase::Running, 0)), false)
         .unwrap();
     coordinator.observed(&id, Ok(model.clone()), false).unwrap();
-    let start = coordinator.saved_ms;
+    let start = coordinator.saved_ms.as_millis();
     coordinator.store.line(None);
     let mut saves = 0;
     for second in 1..=60 {
@@ -79,7 +79,7 @@ fn sixty_seconds_of_running_polls_save_only_on_the_timer() {
             .unwrap();
         if count > 0 {
             assert_eq!(second, 60);
-            assert!(coordinator.store.last_save_json_bytes() < 1_000_000);
+            assert!(coordinator.store.last_save_bytes() < 1_000_000);
         }
         saves += count;
     }
@@ -94,7 +94,7 @@ fn a_progress_only_change_is_saved_at_most_once_a_minute() {
     coordinator
         .observed("job-1", Ok(polled(Phase::Running, 100)), false)
         .unwrap();
-    let saved = coordinator.saved_ms;
+    let saved = coordinator.saved_ms.as_millis();
     coordinator
         .observed("job-1", Ok(polled(Phase::Running, 700)), false)
         .unwrap();
@@ -127,7 +127,7 @@ fn a_crash_after_progress_only_changes_recovers_the_last_saved_state() {
     coordinator
         .observed("job-1", Ok(polled(Phase::Running, 100)), false)
         .unwrap();
-    let saved = coordinator.saved_ms;
+    let saved = coordinator.saved_ms.as_millis();
     coordinator
         .observed("job-1", Ok(polled(Phase::Running, 700)), false)
         .unwrap();
@@ -158,7 +158,7 @@ fn twenty_progress_changes_write_at_most_five_saves() {
         .observed("job-1", Ok(polled(Phase::Running, 100)), false)
         .unwrap();
     // The initial phase transition uses wall time; all subsequent saves use this clock.
-    coordinator.saved_ms = 0;
+    coordinator.saved_ms = wrq_core::UnixMillis::default();
     let before = coordinator.store.total_saves();
     for n in 1..=20 {
         coordinator
@@ -182,7 +182,7 @@ fn repeated_ended_observations_do_not_save_immediately() {
     coordinator.observed("job-1", Ok(ended), false).unwrap();
     assert_eq!(
         coordinator.store.line(None),
-        "saves=0 bytes=na state_json_bytes=0 by=none"
+        "saves=0 bytes=na state_row_bytes=0 by=none"
     );
 }
 
@@ -210,7 +210,10 @@ fn a_poll_that_moves_only_usage_waits_for_the_next_save_and_a_phase_change_does_
     );
     assert_eq!(saved_cpu(root.path()), Some(100));
     // … until the pause has passed, when the loop saves it, and not before.
-    let (saved, pause) = (coordinator.saved_ms, crate::manager::SAVE_POLLS_EVERY_MS);
+    let (saved, pause) = (
+        coordinator.saved_ms.as_millis(),
+        u64::try_from(crate::manager::SAVE_POLLS_EVERY.as_millis()).unwrap(),
+    );
     coordinator.save_when_due(false, saved + pause - 1).unwrap();
     assert_eq!(saved_cpu(root.path()), Some(100));
     coordinator.save_when_due(false, saved + pause).unwrap();
@@ -267,7 +270,7 @@ fn ls_and_status_do_not_save_the_state_and_other_requests_do() {
         assert!(!marked(), "{verb} saved the state");
         assert_eq!(
             coordinator.store.line(None),
-            "saves=0 bytes=na state_json_bytes=0 by=none"
+            "saves=0 bytes=na state_row_bytes=0 by=none"
         );
     }
     crate::manager::TEST_CLONES.set(0);
@@ -277,7 +280,7 @@ fn ls_and_status_do_not_save_the_state_and_other_requests_do() {
     assert_eq!(crate::manager::TEST_CLONES.get(), 0);
     assert_eq!(
         coordinator.store.line(None),
-        "saves=0 bytes=na state_json_bytes=0 by=none"
+        "saves=0 bytes=na state_row_bytes=0 by=none"
     );
     mark(&mut coordinator);
     let revision = coordinator.revision;
@@ -286,7 +289,7 @@ fn ls_and_status_do_not_save_the_state_and_other_requests_do() {
     assert!(coordinator
         .store
         .line(None)
-        .starts_with("saves=1 bytes=na state_json_bytes="));
+        .starts_with("saves=1 bytes=na state_row_bytes="));
     assert!(coordinator.revision > revision);
 }
 
@@ -304,15 +307,16 @@ fn page_reads_share_one_copy_of_the_state_for_a_second_until_the_revision_moves(
             })
             .unwrap()
     };
-    let first = read(&mut snapshot, 10_000, 1);
-    let again = read(&mut snapshot, 10_999, 1);
+    let now = wrq_runner::clock::std_instant();
+    let first = read(&mut snapshot, now, 1);
+    let again = read(&mut snapshot, now + Duration::from_millis(999), 1);
     assert!(Arc::ptr_eq(&first, &again));
-    let later = read(&mut snapshot, 11_000, 1);
+    let later = read(&mut snapshot, now + Duration::from_secs(1), 1);
     assert!(
         !Arc::ptr_eq(&first, &later),
         "a copy older than a second is replaced"
     );
-    let after_change = read(&mut snapshot, 11_001, 2);
+    let after_change = read(&mut snapshot, now + Duration::from_millis(1001), 2);
     assert!(
         !Arc::ptr_eq(&later, &after_change),
         "a moved revision gets a new copy at once"

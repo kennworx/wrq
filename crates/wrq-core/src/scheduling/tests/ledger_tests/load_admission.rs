@@ -1,5 +1,6 @@
 // Load admission tests; included in the original test module.
 
+// r[verify sched.load-entry]
 #[test]
 fn idle_tests_admit_with_observed_staged_borrowers_and_ramp() {
     let mut ledger = idle_tests_replay(50, 400_000);
@@ -21,11 +22,12 @@ fn idle_tests_admit_with_observed_staged_borrowers_and_ramp() {
     assert!(!admitted.tests_pool.unwrap().lent);
 }
 
+// r[verify sched.load-room]
 #[test]
 fn load_overbooking_checks_declared_cores_not_the_newcomers_profile() {
     let mut ledger = cover_pool(false);
     submit(&mut ledger, container("cover", 12, 1));
-    // Observed ruex/cover CPU shape; the earlier clean attempts are synthetic.
+    // Observed demo/cover CPU shape; the earlier clean attempts are synthetic.
     ledger.observe_load_demand([(id("cover"), (2_068, 9_772))].into());
     assert!(
         ledger.clone().admit_next().is_none(),
@@ -35,7 +37,7 @@ fn load_overbooking_checks_declared_cores_not_the_newcomers_profile() {
     profile[83] = Some(11_506);
     ledger.observe_load_profile(
         id("cover"),
-        "ruex/cover".into(),
+        "demo/cover".into(),
         None,
         Some(profile.clone()),
         None,
@@ -45,7 +47,7 @@ fn load_overbooking_checks_declared_cores_not_the_newcomers_profile() {
         "a quiet startup does not reduce the declared demand"
     );
     profile[29] = Some(11_506);
-    ledger.observe_load_profile(id("cover"), "ruex/cover".into(), None, Some(profile), None);
+    ledger.observe_load_profile(id("cover"), "demo/cover".into(), None, Some(profile), None);
     assert!(
         ledger.clone().admit_next().is_none(),
         "neither history profile changes declared demand"
@@ -87,6 +89,7 @@ fn large_borrower_uses_idle_lent_cpus_without_tests_headroom() {
     assert_eq!(share.ids, (16..28).collect::<Vec<_>>());
 }
 
+// r[verify sched.pool-wait]
 #[test]
 fn insufficient_lent_ids_still_show_both_pools_in_waiting_sentence() {
     let mut ledger = load_aware_lending();
@@ -121,6 +124,7 @@ fn large_opted_in_ci_borrower_starts_on_lent_cpus_despite_tests_brake() {
     assert!(ledger.starts_on_lent_cpus(&id("ci")));
 }
 
+// r[verify sched.load-readings]
 #[test]
 fn idle_host_admits_without_waiting_for_initial_load_reading() {
     let mut config = host_with(
@@ -136,6 +140,7 @@ fn idle_host_admits_without_waiting_for_initial_load_reading() {
     assert!(ledger.admit_next().is_some());
 }
 
+// r[verify sched.load-readings]
 #[test]
 fn lent_start_that_fits_by_declaration_needs_a_load_reading() {
     let mut ledger = cover_pool(true);
@@ -156,6 +161,7 @@ fn lent_start_that_fits_by_declaration_needs_a_load_reading() {
         .contains("tests pool: actual room unknown of 16"));
 }
 
+// r[verify sched.load-routing]
 #[test]
 fn a_large_borrower_does_not_wait_for_a_tests_overbooked_start() {
     let mut ledger = cover_pool(true);
@@ -181,6 +187,7 @@ fn a_large_borrower_does_not_wait_for_a_tests_overbooked_start() {
     assert!(ledger.starts_on_lent_cpus(&id("cover")));
 }
 
+// r[verify sched.load-routing]
 #[test]
 fn a_direct_lent_start_rechecks_lent_load_before_admission() {
     let mut ledger = load_aware_lending();
@@ -201,6 +208,7 @@ fn a_direct_lent_start_rechecks_lent_load_before_admission() {
     assert!(ledger.admit_next().unwrap().tests_pool.unwrap().lent);
 }
 
+// r[verify sched.load-settle]
 #[test]
 fn load_overbooking_ignores_a_late_burst_after_ramp_and_settling() {
     let mut ledger = cover_pool(false);
@@ -232,7 +240,7 @@ fn load_overbooking_counts_short_intervals_between_readings() {
         "[0,1]",
         "[]",
         100,
-        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup_secs=0\n",
+        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup='0s'\n",
     ));
     start(&mut ledger, container("first", 2, 1));
     flat_load_profile(&mut ledger, "first", 500);
@@ -244,18 +252,20 @@ fn load_overbooking_counts_short_intervals_between_readings() {
         .is_some());
     ledger.finish(&id("over"));
     ledger.record_overbooking(40_800);
+    ledger.record_overbooking(40_750);
     ledger.observe_cpu_loads(loads(1.0, 1.0), 41_000);
     ledger.record_overbooking(41_000);
     assert_eq!(ledger.overbooking_totals(), (200, 1));
 }
 
+// r[verify sched.load-settle]
 #[test]
 fn load_overbooking_settling_uses_the_clock_after_candidate_checks() {
     let mut ledger = Ledger::new(host_with(
         "[0,1,2,3]",
         "[]",
         100,
-        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup_secs=0\n",
+        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup='0s'\n",
     ));
     start(&mut ledger, container("first", 4, 1));
     flat_load_profile(&mut ledger, "first", 1000);

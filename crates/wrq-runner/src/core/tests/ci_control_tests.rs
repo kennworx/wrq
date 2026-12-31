@@ -42,6 +42,7 @@ fn inspect_one(engine: &MockEngine, name: &str) -> serde_json::Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+// r[verify ci.live-placement]
 #[test]
 fn cpuset_update_keeps_ci_container_quota() {
     let engine = MockEngine::install();
@@ -63,6 +64,8 @@ fn cpuset_update_keeps_ci_container_quota() {
     assert_eq!(value["HostConfig"]["NanoCpus"], 2_000_000_000_u64);
 }
 
+// r[verify ci.task-control]
+// r[verify ci.task-sampling]
 #[test]
 fn control_reaches_every_labelled_container_and_ignores_other_jobs() {
     let engine = MockEngine::install();

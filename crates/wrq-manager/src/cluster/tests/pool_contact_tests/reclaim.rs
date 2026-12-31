@@ -1,3 +1,4 @@
+// r[verify sched.host-reclaim]
 #[test]
 fn configured_pool_lending_and_reclaim_stay_on_the_placed_host() {
     let placements = PlacementCalls::default();
@@ -93,6 +94,7 @@ impl RunnerClient for LostReclaimReply {
     }
 }
 
+// r[verify sched.reclaim-loss]
 #[test]
 fn pool_reclaim_ambiguity_survives_restart_and_host_loss() {
     let moves = PlacementCalls::default();
@@ -126,7 +128,7 @@ fn pool_reclaim_ambiguity_survives_restart_and_host_loss() {
     rig.submit(model);
     let db = rusqlite::Connection::open(rig.root.path().join("state.sqlite")).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER refuse_reclaim BEFORE UPDATE ON state
+        "CREATE TRIGGER refuse_reclaim BEFORE INSERT ON ledger_state
          BEGIN SELECT RAISE(ABORT, 'reclaim save refused'); END;",
     )
     .unwrap();

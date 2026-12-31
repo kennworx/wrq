@@ -19,6 +19,7 @@ fn figures(peak_mib: u64) -> RunFigures {
     }
 }
 
+// r[verify sched.memory-estimate]
 #[test]
 fn measured_memory_is_the_largest_peak_plus_a_tenth_within_the_quota() {
     let history = [figures(100), figures(50), figures(80)];
@@ -44,7 +45,7 @@ fn history_config(memory: bool) -> HostConfig {
     HostConfig::parse(&format!(
         "[cpus]\ntla=[]\ngeneral=[0,1,2,3]\n[memory]\ntotal='1280MiB'\nreserve='1GiB'\n\
          \
-         [admit_by_history]\nmemory={memory}\ncpu_history_attempts=2\ncpu_min_attempts=2\ncpu_live_window_secs=10\n"
+         [admit_by_history]\nmemory={memory}\ncpu_history_attempts=2\ncpu_min_attempts=2\ncpu_live_window='10s'\n"
     ))
     .unwrap()
 }
@@ -54,6 +55,7 @@ fn admitted(coordinator: &crate::Manager<crate::SqliteStore>) -> usize {
     ledger.admit_all().len()
 }
 
+// r[verify sched.memory-estimate]
 #[test]
 fn measured_and_live_memory_control_admission_and_the_switch_turns_it_off() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

@@ -30,15 +30,12 @@ case "$*" in
     'exec -i coordinator-id docker --context runner-context exec -i new-id wrq vm runner-info')
         [[ $endpoint == coordinator && -e $fixture/restarted ]]
         read -r request
-        [[ $(jq -r .version <<< "$request") == 5 ]]
-        if [[ ${scenario:-} == incompatible ]]; then
-            echo '{"version":6,"error":"protocol mismatch"}'
-        else
-            echo '{"version":5,"host":"pool-host","instance":"runner-instance","error":null}'
-        fi;;
+        [[ $(jq -r .version <<< "$request") == 6 ]]
+        echo '{"version":6,"host":"pool-host","instance":"runner-instance","error":null}';;
     'exec '*' wrq version')
-        protocol=5
-        if [[ $endpoint == local && $2 == new-id && ${scenario:-} == incompatible ]]; then protocol=6; fi
+        protocol=6
+        if [[ ${scenario:-} == old || ( $endpoint == coordinator && ${scenario:-} == old-manager ) ]]; then protocol=5; fi
+        if [[ $endpoint == local && $2 == new-id && ${scenario:-} == incompatible ]]; then protocol=7; fi
         if [[ $endpoint == coordinator ]]; then
             printf 'wrq 0.1.0 (protocol %s, build abcd123)\n' "$protocol"
         else
@@ -54,16 +51,14 @@ case "$*" in
         case $verb in
             runner-info)
                 [[ $endpoint == local && ${pool:-} == yes ]]
-                protocol=5
-                if [[ $3 == new-id && ${scenario:-} == incompatible ]]; then protocol=6; fi
-                [[ $(jq -r .version <<< "$request") == "$protocol" ]]
-                printf '{"version":%s,"host":"pool-host","instance":"runner-instance","error":null}\n' "$protocol";;
+                [[ $(jq -r .version <<< "$request") == 6 ]]
+                echo '{"version":6,"host":"pool-host","instance":"runner-instance","error":null}';;
             pool-runner-address)
                 [[ $(jq -r .id <<< "$request") == pool-host ]]
                 echo '{"code":0,"pool_runner_address":["runner-context","wrq-test"]}';;
             queue-hold)
                 if [[ ! -e $fixture/hold ]]; then
-                    jq -c '{since_ms:1,reason:.reason}' <<< "$request" > "$fixture/hold"
+                    jq -c '{since:"1970-01-01T00:00:00.001Z",reason:.reason}' <<< "$request" > "$fixture/hold"
                 fi
                 jq -c '{code:0,queue_hold:.}' "$fixture/hold";;
             queue-status)
@@ -86,7 +81,7 @@ case "$*" in
                 if [[ ${scenario:-} == no-readiness ]]; then
                     echo '{"code":0,"runner_version":"test","recovering":1,"progress":"reconcile"}'
                 else
-                    echo '{"code":0,"runner_version":"test","progress":"service up, since 1 Unix ms"}'
+                    echo '{"code":0,"runner_version":"test","progress":"service up, since 1970-01-01T00:00:00.001Z"}'
                 fi;;
             *) exit 1;;
         esac;;
@@ -108,13 +103,19 @@ if [[ ${1:-} == mid-exec ]]; then
     [[ ! -e $fixture/restarted && -s $fixture/hold ]]
     exit
 fi
+if scenario=old just runner-restart > "$fixture/result" 2>&1; then exit 1; fi
+# r[verify cluster.restart-protocol]
+grep -F 'requires protocol 6' "$fixture/result"
+[[ ! -e $fixture/restarted && ! -e $fixture/hold ]]
 if hold_progress='deploy hold limit: unlimited' just runner-restart > "$fixture/result" 2>&1; then exit 1; fi
+# r[verify cluster.restart-hold]
 grep -F 'cannot confirm a durable manual queue hold' "$fixture/result"
 [[ ! -e $fixture/restarted ]]
 if scenario=unavailable just runner-restart > "$fixture/result" 2>&1; then exit 1; fi
 grep -F 'cannot establish whether Forgejo one-jobs are active' "$fixture/result"
 [[ ! -e $fixture/restarted ]]
 original_hold=$(<"$fixture/hold")
+# r[verify cluster.restart-readiness]
 just runner-restart | grep -F 'service up'
 [[ -e $fixture/restarted && $(<"$fixture/hold") == "$original_hold" ]]
 rm "$fixture/restarted"
@@ -123,15 +124,21 @@ grep -F 'cannot confirm readiness' "$fixture/result"
 [[ -e $fixture/restarted && $(<"$fixture/hold") == "$original_hold" ]]
 rm "$fixture/restarted"
 if scenario=lost-hold WRQ_RECONNECT_SECS=0 just runner-restart > "$fixture/result" 2>&1; then exit 1; fi
+# r[verify cluster.restart-readiness]
 grep -F 'cannot confirm readiness' "$fixture/result"
 [[ -e $fixture/restarted ]]
 rm "$fixture/restarted" "$fixture/hold"
 
 export pool=yes
+if scenario=old-manager just runner-restart coordinator-context pool-coordinator > "$fixture/result" 2>&1; then exit 1; fi
+# r[verify cluster.restart-protocol]
+grep -F 'manager and runner protocols differ' "$fixture/result"
+[[ ! -e $fixture/restarted && ! -e $fixture/hold ]]
 if just runner-restart wrong-context pool-coordinator > "$fixture/result" 2>&1; then exit 1; fi
 grep -F 'coordinator does not address this runner' "$fixture/result" || { cat "$fixture/result"; exit 1; }
 [[ ! -e $fixture/restarted && ! -e $fixture/hold ]]
 if scenario=pool-active just runner-restart coordinator-context pool-coordinator > "$fixture/result" 2>&1; then exit 1; fi
+# r[verify cluster.restart-hold]
 grep -F 'ci-pool owner/repo/gate (Running)' "$fixture/result"
 [[ ! -e $fixture/restarted && -s $fixture/hold ]]
 original_hold=$(<"$fixture/hold")

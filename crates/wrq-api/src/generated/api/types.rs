@@ -105,8 +105,8 @@ pub struct Status {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct QueueHold {
-    #[serde(rename = "since_ms")]
-    pub since_ms: u64,
+    #[serde(rename = "since")]
+    pub since: String,
     #[serde(rename = "reason")]
     pub reason: String,
 }
@@ -393,8 +393,8 @@ pub struct DiskWrites {
     #[serde(rename = "written_24h_bytes", deserialize_with = "required_option")]
     pub written_24h_bytes: Option<u64>,
     #[schema(required = true)]
-    #[serde(rename = "window_secs", deserialize_with = "required_option")]
-    pub window_secs: Option<u64>,
+    #[serde(rename = "window", deserialize_with = "required_option")]
+    pub window: Option<String>,
     #[schema(required = true)]
     #[serde(rename = "approximate", deserialize_with = "required_option")]
     pub approximate: Option<bool>,
@@ -1096,8 +1096,8 @@ pub struct SizeSpec {
     pub cpus: u32,
     #[serde(rename = "memory_mib")]
     pub memory_mib: u64,
-    #[serde(rename = "time_cap_secs")]
-    pub time_cap_secs: u64,
+    #[serde(rename = "time_cap")]
+    pub time_cap: String,
     #[serde(rename = "may_borrow")]
     pub may_borrow: bool,
     #[schema(required = true)]
@@ -1125,12 +1125,12 @@ pub struct TlaPolicy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ContactPolicy {
-    #[serde(rename = "silent_after_secs")]
-    pub silent_after_secs: u64,
-    #[serde(rename = "down_after_secs")]
-    pub down_after_secs: u64,
-    #[serde(rename = "lost_grace_secs")]
-    pub lost_grace_secs: u64,
+    #[serde(rename = "silent_after")]
+    pub silent_after: String,
+    #[serde(rename = "down_after")]
+    pub down_after: String,
+    #[serde(rename = "lost_grace")]
+    pub lost_grace: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1174,10 +1174,19 @@ pub struct StoragePolicy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct MetricRetention {
-    #[serde(rename = "raw_days")]
-    pub raw_days: u32,
-    #[serde(rename = "rollup_days")]
-    pub rollup_days: u32,
+    /// Maximum age of raw samples, for example "14d".
+    #[serde(rename = "raw_retention")]
+    pub raw_retention: String,
+    /// Maximum age of minute rollups, for example "365d".
+    #[serde(rename = "rollup_retention")]
+    pub rollup_retention: String,
+}
+
+impl MetricRetention {
+    pub const RAW_RETENTION_DESCRIPTION: &'static str =
+        r#"Maximum age of raw samples, for example "14d"."#;
+    pub const ROLLUP_RETENTION_DESCRIPTION: &'static str =
+        r#"Maximum age of minute rollups, for example "365d"."#;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1196,8 +1205,8 @@ pub struct ForgejoConfig {
     pub scope: String,
     #[serde(rename = "repositories")]
     pub repositories: Vec<String>,
-    #[serde(rename = "poll_interval_secs")]
-    pub poll_interval_secs: u64,
+    #[serde(rename = "poll_interval")]
+    pub poll_interval: String,
     #[serde(rename = "token_file")]
     pub token_file: String,
     #[schema(value_type = Vec<String>, required = false)]
@@ -1207,19 +1216,19 @@ pub struct ForgejoConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub freeze_ready: Option<Vec<String>>,
-    #[schema(value_type = u32, required = false)]
+    #[schema(value_type = String, required = false)]
     #[serde(
-        rename = "freeze_cap_secs",
+        rename = "freeze_cap",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub freeze_cap_secs: Option<u32>,
+    pub freeze_cap: Option<String>,
     #[serde(rename = "priority")]
     pub priority: i32,
-    #[serde(rename = "ci_cap_secs")]
-    pub ci_cap_secs: u64,
-    #[serde(rename = "grace_secs")]
-    pub grace_secs: u64,
+    #[serde(rename = "ci_cap")]
+    pub ci_cap: String,
+    #[serde(rename = "grace")]
+    pub grace: String,
     #[serde(rename = "image")]
     pub image: String,
     #[serde(rename = "registration_file")]
@@ -1285,20 +1294,29 @@ pub struct AdmitByLoad {
         skip_serializing_if = "Option::is_none"
     )]
     pub contention_max_share: Option<f64>,
-    #[schema(value_type = u32, required = false)]
+    #[schema(value_type = String, required = false)]
+    #[serde(rename = "settle", default, skip_serializing_if = "Option::is_none")]
+    pub settle: Option<String>,
+    #[schema(value_type = String, required = false)]
+    #[serde(rename = "ramp_max", default, skip_serializing_if = "Option::is_none")]
+    pub ramp_max: Option<String>,
+    #[schema(value_type = String, required = false)]
     #[serde(
-        rename = "settle_secs",
+        rename = "start_confirm",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub settle_secs: Option<u32>,
-    #[schema(value_type = u32, required = false)]
+    pub start_confirm: Option<String>,
+    #[schema(value_type = String, required = false)]
     #[serde(
-        rename = "ramp_max_secs",
+        rename = "reserve_after",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub ramp_max_secs: Option<u32>,
+    pub reserve_after: Option<String>,
+    #[schema(value_type = String, required = false)]
+    #[serde(rename = "warmup", default, skip_serializing_if = "Option::is_none")]
+    pub warmup: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1312,13 +1330,13 @@ pub struct AdmitByHistory {
         skip_serializing_if = "Option::is_none"
     )]
     pub cpu_profile: Option<bool>,
-    #[schema(value_type = u32, required = false)]
+    #[schema(value_type = String, required = false)]
     #[serde(
-        rename = "cpu_profile_horizon_secs",
+        rename = "cpu_profile_horizon",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub cpu_profile_horizon_secs: Option<u32>,
+    pub cpu_profile_horizon: Option<String>,
     #[serde(rename = "memory")]
     pub memory: bool,
     #[serde(
@@ -1330,8 +1348,8 @@ pub struct AdmitByHistory {
     pub cpu_history_attempts: u32,
     #[serde(rename = "cpu_min_attempts")]
     pub cpu_min_attempts: u32,
-    #[serde(rename = "cpu_live_window_secs")]
-    pub cpu_live_window_secs: u32,
+    #[serde(rename = "cpu_live_window")]
+    pub cpu_live_window: String,
     #[schema(value_type = u32, required = false)]
     #[serde(
         rename = "contention_host_pct",
@@ -1363,8 +1381,8 @@ fn literal_admitbyhistory_cpu_percentile<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OverloadThresholds {
-    #[serde(rename = "window_secs")]
-    pub window_secs: u32,
+    #[serde(rename = "window")]
+    pub window: String,
     #[serde(rename = "live_percent")]
     pub live_percent: u32,
     #[serde(rename = "freeze_percent")]
@@ -1580,8 +1598,8 @@ pub struct HttpRouteCost {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct RunnerUsageMinute {
-    #[serde(rename = "ts_ms")]
-    pub ts_ms: u64,
+    #[serde(rename = "sampled_at")]
+    pub sampled_at: String,
     #[serde(rename = "build")]
     pub build: String,
     #[serde(rename = "process_cpu_ms")]
@@ -2270,8 +2288,8 @@ pub struct ClientJob {
         skip_serializing_if = "Option::is_none"
     )]
     pub main_service: Option<String>,
-    #[serde(rename = "submitted_ms")]
-    pub submitted_ms: u64,
+    #[serde(rename = "submitted_at")]
+    pub submitted_at: String,
     #[serde(rename = "cpu_ids")]
     pub cpu_ids: Vec<u32>,
     #[schema(required = true)]
@@ -2299,11 +2317,11 @@ pub struct ClientJob {
     #[serde(rename = "pause_requested")]
     pub pause_requested: bool,
     #[schema(required = true)]
-    #[serde(rename = "stopping_ms", deserialize_with = "required_option")]
-    pub stopping_ms: Option<u64>,
+    #[serde(rename = "stopping_at", deserialize_with = "required_option")]
+    pub stopping_at: Option<String>,
     #[schema(required = true)]
-    #[serde(rename = "ended_ms", deserialize_with = "required_option")]
-    pub ended_ms: Option<u64>,
+    #[serde(rename = "ended_at", deserialize_with = "required_option")]
+    pub ended_at: Option<String>,
     #[schema(required = true)]
     #[serde(rename = "size", deserialize_with = "required_option")]
     pub size: Option<String>,
@@ -2338,7 +2356,7 @@ pub struct ClientJob {
     #[serde(rename = "host_state", deserialize_with = "required_option")]
     pub host_state: Option<String>,
     #[serde(rename = "lease_until")]
-    pub lease_until: u64,
+    pub lease_until: String,
 }
 
 impl ClientJob {
@@ -2482,22 +2500,22 @@ pub struct AttemptEnd {
     pub reason: AttemptEndReason,
     #[serde(rename = "ran_s")]
     pub ran_s: u64,
-    #[schema(value_type = Option<u64>, required = false)]
+    #[schema(value_type = Option<String>, required = false)]
     #[serde(
         rename = "started_at",
         default,
         deserialize_with = "double_option",
         skip_serializing_if = "Option::is_none"
     )]
-    pub started_at: Option<Option<u64>>,
-    #[schema(value_type = Option<u64>, required = false)]
+    pub started_at: Option<Option<String>>,
+    #[schema(value_type = Option<String>, required = false)]
     #[serde(
         rename = "ended_at",
         default,
         deserialize_with = "double_option",
         skip_serializing_if = "Option::is_none"
     )]
-    pub ended_at: Option<Option<u64>>,
+    pub ended_at: Option<Option<String>>,
     #[schema(value_type = Option<u64>, required = false)]
     #[serde(
         rename = "waited_s",
@@ -2601,10 +2619,10 @@ pub struct ClientRunTrack {
     #[serde(rename = "id")]
     pub id: String,
     #[schema(required = true)]
-    #[serde(rename = "started_ms", deserialize_with = "required_option")]
-    pub started_ms: Option<u64>,
-    #[serde(rename = "paused_ms")]
-    pub paused_ms: u64,
+    #[serde(rename = "started_at", deserialize_with = "required_option")]
+    pub started_at: Option<String>,
+    #[serde(rename = "paused")]
+    pub paused: String,
     #[schema(required = true)]
     #[serde(rename = "spec_hash", deserialize_with = "required_option")]
     pub spec_hash: Option<String>,
@@ -2683,20 +2701,20 @@ pub struct ClientMeter {
     pub cpu_ms: u64,
     #[serde(rename = "mem_mib_ms")]
     pub mem_mib_ms: u64,
-    #[serde(rename = "used_at_ms")]
-    pub used_at_ms: u64,
-    #[serde(rename = "noted_ms")]
-    pub noted_ms: u64,
+    #[serde(rename = "used_at")]
+    pub used_at: String,
+    #[serde(rename = "noted_at")]
+    pub noted_at: String,
     #[serde(rename = "waits")]
     pub waits: Vec<ClientWait>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ClientWait {
-    #[serde(rename = "from_ms")]
-    pub from_ms: u64,
-    #[serde(rename = "to_ms")]
-    pub to_ms: u64,
+    #[serde(rename = "from")]
+    pub from: String,
+    #[serde(rename = "to")]
+    pub to: String,
     #[serde(rename = "memory")]
     pub memory: bool,
 }
@@ -2846,18 +2864,18 @@ pub struct ClientAttempt {
     pub facts: Option<ClientExecFacts>,
     #[serde(rename = "host")]
     pub host: String,
-    #[serde(rename = "started_ms")]
-    pub started_ms: u64,
+    #[serde(rename = "started_at")]
+    pub started_at: String,
     #[schema(required = true)]
-    #[serde(rename = "ended_ms", deserialize_with = "required_option")]
-    pub ended_ms: Option<u64>,
+    #[serde(rename = "ended_at", deserialize_with = "required_option")]
+    pub ended_at: Option<String>,
     #[serde(rename = "memory_limit")]
     pub memory_limit: u64,
     #[serde(rename = "usage")]
     pub usage: ClientResourceUse,
     #[schema(required = true)]
-    #[serde(rename = "last_output_ms", deserialize_with = "required_option")]
-    pub last_output_ms: Option<u64>,
+    #[serde(rename = "last_output_at", deserialize_with = "required_option")]
+    pub last_output_at: Option<String>,
     #[serde(rename = "steps")]
     pub steps: Vec<ClientStep>,
     #[serde(rename = "diagnostics")]
@@ -2879,18 +2897,18 @@ pub struct ClientAttempt {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct FreezeTime {
     #[schema(required = true)]
-    #[serde(rename = "since_ms", deserialize_with = "required_option")]
-    pub since_ms: Option<u64>,
-    #[serde(rename = "total_ms")]
-    pub total_ms: u64,
-    #[schema(value_type = Option<u64>, required = false)]
+    #[serde(rename = "since", deserialize_with = "required_option")]
+    pub since: Option<String>,
+    #[serde(rename = "total")]
+    pub total: String,
+    #[schema(value_type = Option<String>, required = false)]
     #[serde(
-        rename = "last_unfreeze_ms",
+        rename = "last_unfreeze_at",
         default,
         deserialize_with = "double_option",
         skip_serializing_if = "Option::is_none"
     )]
-    pub last_unfreeze_ms: Option<Option<u64>>,
+    pub last_unfreeze_at: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -3016,8 +3034,8 @@ pub struct ClientContainerMemory {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ClientStep {
-    #[serde(rename = "timestamp_ms")]
-    pub timestamp_ms: u64,
+    #[serde(rename = "timestamp")]
+    pub timestamp: String,
     #[serde(rename = "depth")]
     pub depth: u32,
     #[serde(rename = "name")]
@@ -3118,8 +3136,8 @@ pub struct ClientReference {
     #[serde(rename = "name")]
     pub name: String,
     #[schema(required = true)]
-    #[serde(rename = "submitted_ms", deserialize_with = "required_option")]
-    pub submitted_ms: Option<u64>,
+    #[serde(rename = "submitted_at", deserialize_with = "required_option")]
+    pub submitted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -3463,8 +3481,8 @@ pub struct ClientContactLost {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ClientContactDetails {
-    #[serde(rename = "since_ms")]
-    pub since_ms: u64,
+    #[serde(rename = "since")]
+    pub since: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -3595,11 +3613,11 @@ pub struct ClientJobSummary {
     #[schema(value_type = u64, required = false)]
     #[serde(rename = "log_bytes", default, skip_serializing_if = "Option::is_none")]
     pub log_bytes: Option<u64>,
-    #[serde(rename = "submitted_ms")]
-    pub submitted_ms: u64,
+    #[serde(rename = "submitted_at")]
+    pub submitted_at: String,
     #[schema(required = true)]
-    #[serde(rename = "ended_ms", deserialize_with = "required_option")]
-    pub ended_ms: Option<u64>,
+    #[serde(rename = "ended_at", deserialize_with = "required_option")]
+    pub ended_at: Option<String>,
     #[schema(required = true)]
     #[serde(rename = "host", deserialize_with = "required_option")]
     pub host: Option<String>,
@@ -3726,8 +3744,8 @@ pub struct ClientAttemptSummary {
     )]
     pub scratch_dir: Option<Option<String>>,
     #[schema(required = true)]
-    #[serde(rename = "last_output_ms", deserialize_with = "required_option")]
-    pub last_output_ms: Option<u64>,
+    #[serde(rename = "last_output_at", deserialize_with = "required_option")]
+    pub last_output_at: Option<String>,
     #[schema(value_type = Option<u64>, required = false)]
     #[serde(
         rename = "written_bytes",
@@ -3736,21 +3754,21 @@ pub struct ClientAttemptSummary {
         skip_serializing_if = "Option::is_none"
     )]
     pub written_bytes: Option<Option<u64>>,
-    #[schema(value_type = u64, required = false)]
+    #[schema(value_type = String, required = false)]
     #[serde(
-        rename = "started_ms",
+        rename = "started_at",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub started_ms: Option<u64>,
-    #[schema(value_type = Option<u64>, required = false)]
+    pub started_at: Option<String>,
+    #[schema(value_type = Option<String>, required = false)]
     #[serde(
-        rename = "ended_ms",
+        rename = "ended_at",
         default,
         deserialize_with = "double_option",
         skip_serializing_if = "Option::is_none"
     )]
-    pub ended_ms: Option<Option<u64>>,
+    pub ended_at: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -4457,24 +4475,24 @@ pub struct RunView {
     pub host: String,
     #[serde(rename = "source")]
     pub source: Source,
-    #[serde(rename = "started_ms")]
-    pub started_ms: u64,
-    #[serde(rename = "ended_ms")]
-    pub ended_ms: u64,
+    #[serde(rename = "started_at")]
+    pub started_at: String,
+    #[serde(rename = "ended_at")]
+    pub ended_at: String,
     #[serde(rename = "outcome")]
     pub outcome: RunOutcome,
     #[serde(rename = "complete")]
     pub complete: bool,
-    #[serde(rename = "running_ms")]
-    pub running_ms: u64,
+    #[serde(rename = "running")]
+    pub running: String,
     #[serde(rename = "counts")]
     pub counts: RunCounts,
     #[serde(rename = "peak_memory")]
     pub peak_memory: u64,
     #[serde(rename = "peak_disk")]
     pub peak_disk: u64,
-    #[serde(rename = "paused_ms")]
-    pub paused_ms: u64,
+    #[serde(rename = "paused")]
+    pub paused: String,
     #[serde(rename = "comparable")]
     pub comparable: bool,
 }
@@ -4843,11 +4861,11 @@ pub struct JobListRecord {
     #[schema(required = true)]
     #[serde(rename = "note", deserialize_with = "required_option")]
     pub note: Option<String>,
-    #[serde(rename = "submitted_ms")]
-    pub submitted_ms: u64,
+    #[serde(rename = "submitted_at")]
+    pub submitted_at: String,
     #[schema(required = true)]
-    #[serde(rename = "ended_ms", deserialize_with = "required_option")]
-    pub ended_ms: Option<u64>,
+    #[serde(rename = "ended_at", deserialize_with = "required_option")]
+    pub ended_at: Option<String>,
     #[schema(value_type = String, required = false)]
     #[serde(
         rename = "archive_sha256",
@@ -5137,11 +5155,11 @@ pub struct PageJobRecord {
     #[schema(required = true)]
     #[serde(rename = "note", deserialize_with = "required_option")]
     pub note: Option<String>,
-    #[serde(rename = "submitted_ms")]
-    pub submitted_ms: u64,
+    #[serde(rename = "submitted_at")]
+    pub submitted_at: String,
     #[schema(required = true)]
-    #[serde(rename = "ended_ms", deserialize_with = "required_option")]
-    pub ended_ms: Option<u64>,
+    #[serde(rename = "ended_at", deserialize_with = "required_option")]
+    pub ended_at: Option<String>,
     #[schema(value_type = String, required = false)]
     #[serde(
         rename = "archive_sha256",
@@ -5339,11 +5357,11 @@ pub struct JobDetail {
     #[schema(required = true)]
     #[serde(rename = "note", deserialize_with = "required_option")]
     pub note: Option<String>,
-    #[serde(rename = "submitted_ms")]
-    pub submitted_ms: u64,
+    #[serde(rename = "submitted_at")]
+    pub submitted_at: String,
     #[schema(required = true)]
-    #[serde(rename = "ended_ms", deserialize_with = "required_option")]
-    pub ended_ms: Option<u64>,
+    #[serde(rename = "ended_at", deserialize_with = "required_option")]
+    pub ended_at: Option<String>,
     #[schema(value_type = String, required = false)]
     #[serde(
         rename = "archive_sha256",
@@ -5407,8 +5425,8 @@ pub struct JobDetail {
     #[serde(rename = "attempts")]
     pub attempts: Vec<AttemptEnd>,
     #[schema(required = true)]
-    #[serde(rename = "attempt_started_ms", deserialize_with = "required_option")]
-    pub attempt_started_ms: Option<u64>,
+    #[serde(rename = "attempt_started_at", deserialize_with = "required_option")]
+    pub attempt_started_at: Option<String>,
     #[serde(rename = "steps")]
     pub steps: Vec<JobStep>,
     #[serde(rename = "series")]
@@ -5512,8 +5530,8 @@ pub struct JobStep {
     #[schema(required = true)]
     #[serde(rename = "duration_s", deserialize_with = "required_option")]
     pub duration_s: Option<u64>,
-    #[serde(rename = "timestamp_ms")]
-    pub timestamp_ms: u64,
+    #[serde(rename = "timestamp")]
+    pub timestamp: String,
     #[schema(required = true)]
     #[serde(rename = "line", deserialize_with = "required_option")]
     pub line: Option<u64>,
@@ -6242,11 +6260,11 @@ pub struct StatsMetrics {
     )]
     pub pool_totals: Option<Vec<StatsPoolTotal>>,
     #[schema(required = true)]
-    #[serde(rename = "samples_since_ms", deserialize_with = "required_option")]
-    pub samples_since_ms: Option<i64>,
+    #[serde(rename = "samples_since", deserialize_with = "required_option")]
+    pub samples_since: Option<String>,
     #[schema(required = true)]
-    #[serde(rename = "allocations_since_ms", deserialize_with = "required_option")]
-    pub allocations_since_ms: Option<i64>,
+    #[serde(rename = "allocations_since", deserialize_with = "required_option")]
+    pub allocations_since: Option<String>,
     #[serde(rename = "sample_hosts")]
     pub sample_hosts: Vec<StatsSampleHost>,
     #[schema(required = true)]
@@ -6288,12 +6306,12 @@ pub struct StatsPoolTotal {
     #[serde(rename = "pool")]
     pub pool: String,
     /// First included sample timestamp or overlapping rollup minute start.
-    #[serde(rename = "since_ms")]
-    pub since_ms: i64,
+    #[serde(rename = "since")]
+    pub since: String,
 }
 
 impl StatsPoolTotal {
-    pub const SINCE_MS_DESCRIPTION: &'static str =
+    pub const SINCE_DESCRIPTION: &'static str =
         r#"First included sample timestamp or overlapping rollup minute start."#;
 }
 
@@ -6302,8 +6320,8 @@ pub struct StatsSampleHost {
     #[schema(required = true)]
     #[serde(rename = "host", deserialize_with = "required_option")]
     pub host: Option<String>,
-    #[serde(rename = "since_ms")]
-    pub since_ms: i64,
+    #[serde(rename = "since")]
+    pub since: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -6312,8 +6330,8 @@ pub struct StatsAllocation {
     pub host: String,
     #[serde(rename = "scope")]
     pub scope: String,
-    #[serde(rename = "since_ms")]
-    pub since_ms: u64,
+    #[serde(rename = "since")]
+    pub since: String,
     #[serde(rename = "used_cpu_millis")]
     pub used_cpu_millis: StatsGauge,
     #[serde(rename = "used_memory")]
@@ -6538,11 +6556,11 @@ pub struct HistoryJob {
     #[schema(required = true)]
     #[serde(rename = "note", deserialize_with = "required_option")]
     pub note: Option<String>,
-    #[serde(rename = "submitted_ms")]
-    pub submitted_ms: u64,
+    #[serde(rename = "submitted_at")]
+    pub submitted_at: String,
     #[schema(required = true)]
-    #[serde(rename = "ended_ms", deserialize_with = "required_option")]
-    pub ended_ms: Option<u64>,
+    #[serde(rename = "ended_at", deserialize_with = "required_option")]
+    pub ended_at: Option<String>,
     #[schema(value_type = String, required = false)]
     #[serde(
         rename = "archive_sha256",

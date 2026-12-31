@@ -66,7 +66,8 @@ for file in .github/workflows/*.yml .github/workflows/*.yaml .wrq.toml examples/
         }' "$file")
 done
 if [[ "${1:-}" = --host ]]; then
-    docker=(docker --context "${WRQ_CI_DOCKER_CONTEXT:-pve}")
+    . just/scripts/wrq-context.sh
+    docker=(docker --context "$(wrq_context)")
     if ! "${docker[@]}" info >/dev/null 2>&1; then
         echo 'job image alias check skipped: Docker is unreachable'
     else

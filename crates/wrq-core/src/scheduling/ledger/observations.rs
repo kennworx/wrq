@@ -4,6 +4,8 @@
 use super::{
     Admission, CpuProfileObservation, DiskSpace, HostConfig, JobId, Ledger, QueueHold, Waiting,
 };
+use crate::UnixMillis;
+use std::time::Duration;
 
 impl Ledger {
     /// Set the current counted CPU use in thousandths for a job.
@@ -23,7 +25,7 @@ impl Ledger {
             id.clone(),
             CpuProfileObservation {
                 profile,
-                elapsed_secs,
+                elapsed: Duration::from_secs(elapsed_secs),
                 live,
             },
         );
@@ -68,7 +70,7 @@ impl Ledger {
             self.start_confirm_deadlines.clear();
         }
         self.config = config;
-        self.update_load_brake(self.load_at_ms);
+        self.update_load_brake_at(self.load_at);
     }
 
     /// Record what the runner measured. While a filesystem has less free than the config's floor
@@ -79,17 +81,21 @@ impl Ledger {
 
     /// Record the host runner's last device-write observation.
     pub fn observe_disk_writes(&mut self, reading: Option<crate::DiskWriteReading>, now_ms: u64) {
-        self.disk_writes = reading.map(|reading| (now_ms, reading));
+        self.disk_writes = reading.map(|reading| (UnixMillis::from_millis(now_ms), reading));
     }
 
     /// The latest device-write observation, if it is under two hours old and from this UTC day.
     #[must_use]
     pub fn disk_writes(&self, now_ms: u64) -> Option<&crate::DiskWriteReading> {
-        const HOUR: u64 = 3_600_000;
+        const MAX_AGE: Duration = Duration::from_hours(2);
+        const UTC_DAY_MS: u64 = 86_400_000;
+        let now = UnixMillis::from_millis(now_ms);
         let (at, reading) = self.disk_writes.as_ref()?;
-        let sample = reading.sampled_at_ms?;
-        let fresh = |time: u64| {
-            now_ms >= time && now_ms - time < 2 * HOUR && now_ms / (24 * HOUR) == time / (24 * HOUR)
+        let sample = reading.sampled_at?;
+        let fresh = |time: UnixMillis| {
+            now >= time
+                && now.saturating_duration_since(time) < MAX_AGE
+                && now.as_millis() / UTC_DAY_MS == time.as_millis() / UTC_DAY_MS
         };
         (fresh(*at) && fresh(sample)).then_some(reading)
     }

@@ -52,6 +52,8 @@ fn pool_config_parses_steal_limits_and_rejects_zero_claim_timeout() {
     assert!(load_configured_pool(&pool_path).is_err());
 }
 
+// r[verify cluster.peer-freshness]
+// r[verify cluster.peer-selection]
 #[test]
 fn priority_selector_ranks_fresh_views_ties_randomly_skips_active_and_respects_local_jobs() {
     let mut pool = local_pool_4cpu();
@@ -157,7 +159,7 @@ fn priority_selector_ranks_fresh_views_ties_randomly_skips_active_and_respects_l
         )
         .is_none());
     pool.hold_queue(wrq_core::QueueHold {
-        since_ms: 1,
+        since: wrq_core::UnixMillis::from_millis(1),
         reason: "maint".into(),
     });
     assert!(pool.has_waiting_local_for_host("local-1"));
@@ -185,6 +187,7 @@ fn priority_selector_ranks_fresh_views_ties_randomly_skips_active_and_respects_l
         .is_none());
 }
 
+// r[verify cluster.peer-placeholder]
 #[test]
 fn placeholder_reserves_local_ledger_blocks_overcommit_and_enforces_timeouts_and_restart() {
     let mut pool = local_pool_4cpu();

@@ -256,9 +256,7 @@ pub(crate) fn fetch(base: &str) -> Result<Value> {
         !base.is_empty(),
         "wrq hosts requires a configured coordinator URL or WRQ_URL"
     );
-    let timeout = crate::transport::call_seconds()?;
-    let transport =
-        crate::http_transport::UreqTransport::new(std::time::Duration::from_secs(timeout));
+    let transport = crate::http_transport::UreqTransport::new(crate::transport::call_timeout()?);
     crate::transport::retry(|_| {
         let hosts = map_client_error(
             "hosts",
@@ -330,13 +328,12 @@ pub(crate) fn steal_placeholders_text(
 
 fn fetch_peer_status(
     base: &str,
-    timeout: u64,
+    timeout: std::time::Duration,
 ) -> (
     Vec<wrq_api::types::PeerQueueView>,
     Vec<wrq_api::types::StealPlaceholderView>,
 ) {
-    let transport =
-        crate::http_transport::UreqTransport::new(std::time::Duration::from_secs(timeout));
+    let transport = crate::http_transport::UreqTransport::new(timeout);
     pollster::block_on(wrq_api::client::wrq::status::send(
         &transport,
         base,
@@ -363,7 +360,7 @@ pub(crate) fn run(json: bool, out: &mut impl std::io::Write) -> Result<u8> {
     let hosts = fetch(&base)?;
     write!(out, "{}", output(&hosts, json)?)?;
     if !json {
-        let timeout = crate::transport::call_seconds()?;
+        let timeout = crate::transport::call_timeout()?;
         let (peers, placeholders) = fetch_peer_status(&base, timeout);
         if !peers.is_empty() {
             write!(out, "{}", peer_queues_text(&peers))?;
@@ -401,7 +398,13 @@ fn format_sizes_block(sizes: &Value, indent: &str, out: &mut String) -> Result<(
         };
         let cpus = spec["cpus"].as_u64().unwrap_or(0);
         let mem = format_gib(spec["memory_mib"].as_u64().unwrap_or(0));
-        let cap = format_cap(spec["time_cap_secs"].as_u64().unwrap_or(0));
+        let cap = format_cap(
+            spec["time_cap"]
+                .as_str()
+                .and_then(wrq_core::duration_text::parse)
+                .unwrap_or_default()
+                .as_secs(),
+        );
         let disk = spec["disk_cap_mib"]
             .as_u64()
             .map_or_else(String::new, |mib| format!(", disk cap {}", format_gib(mib)));
@@ -453,9 +456,7 @@ pub(crate) fn fetch_config(base: &str) -> Result<Value> {
         !base.is_empty(),
         "wrq tla sizes requires a configured coordinator URL or WRQ_URL"
     );
-    let timeout = crate::transport::call_seconds()?;
-    let transport =
-        crate::http_transport::UreqTransport::new(std::time::Duration::from_secs(timeout));
+    let transport = crate::http_transport::UreqTransport::new(crate::transport::call_timeout()?);
     crate::transport::retry(|_| {
         let config = map_client_error(
             "config",

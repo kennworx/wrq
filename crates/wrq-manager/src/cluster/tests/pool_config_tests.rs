@@ -50,6 +50,7 @@ fn pool_configuration_loads_host_files_and_rejects_bad_entries() {
     load_pool(&path).unwrap_err();
 }
 
+// r[verify cluster.placement-timing]
 #[test]
 fn placement_lease_pool_config_enforces_the_timing_envelope() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -69,7 +70,7 @@ fn placement_lease_pool_config_enforces_the_timing_envelope() {
         fs::write(
             &path,
             format!(
-                "[placement_lease]\nlease_secs={lease}\nrenew_secs={renew}\ngrace_secs={grace}\nmax_losses={losses}\n{entry}"
+                "[placement_lease]\nlease='{lease}s'\nrenew='{renew}s'\ngrace='{grace}s'\nmax_losses={losses}\n{entry}"
             ),
         )
         .unwrap();
@@ -82,6 +83,24 @@ fn placement_lease_pool_config_enforces_the_timing_envelope() {
         if let Ok(loaded) = loaded {
             assert_eq!(loaded.placement_lease.max_losses, losses);
         }
+    }
+    fs::write(
+        dir.path().join("host.toml"),
+        host.replace("100s", "1000000000100s"),
+    )
+    .unwrap();
+    fs::write(
+        &path,
+        format!(
+            "[placement_lease]\nlease='1000000000000s'\nrenew='15s'\ngrace='1000000000030s'\n{entry}"
+        ),
+    )
+    .unwrap();
+    let error = load_pool(&path).err().unwrap();
+    assert!(error.to_string().contains("UTC year 9999"), "{error}");
+    for input in ["lease_secs=60", "lease=60", "lease='60001ms'"] {
+        fs::write(&path, format!("[placement_lease]\n{input}\n{entry}")).unwrap();
+        assert!(load_pool(&path).is_err(), "accepted {input}");
     }
 }
 
@@ -143,6 +162,7 @@ fn a_pool_host_accepts_lending_and_load_admission_in_limit_mode() {
     );
 }
 
+// r[verify cluster.peer-config]
 #[test]
 fn mgr_config_refuses_invalid_accept_at_its_line() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -157,6 +177,7 @@ fn mgr_config_refuses_invalid_accept_at_its_line() {
     assert!(error.contains("line 9") && error.contains("invalid pool TOML"));
 }
 
+// r[verify cluster.peer-config]
 #[test]
 fn mgr_config_refuses_a_malformed_peer_id_at_its_line() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -170,6 +191,7 @@ fn mgr_config_refuses_a_malformed_peer_id_at_its_line() {
     assert!(error.contains("line 4") && error.contains("invalid pool TOML"));
 }
 
+// r[verify cluster.peer-config]
 #[test]
 fn mgr_config_refuses_a_duplicate_peer_id_at_the_second_line() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

@@ -1,3 +1,4 @@
+// r[verify cluster.peer-completion]
 #[test]
 fn reconnect_complete_accepts_when_queued_rejects_when_started_locally_and_stores_logs() {
     let dir = TempDir::new().unwrap();
@@ -61,7 +62,7 @@ fn reconnect_complete_accepts_when_queued_rejects_when_started_locally_and_store
     )
     .unwrap();
     let host = PoolHost {
-        name: "pve".into(),
+        name: "host1".into(),
         context: "local".into(),
         container: "wrq-runner".into(),
         platform: "linux/amd64".into(),
@@ -95,12 +96,12 @@ fn reconnect_complete_accepts_when_queued_rejects_when_started_locally_and_store
         "tree": "/tmp/wt",
         "phase": Phase::Queued,
         "outcome": null,
-        "submitted_ms": 1_000,
+        "submitted_at":"1970-01-01T00:00:01.000Z",
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap();
     coord.state.jobs.insert("j-late-ok".into(), job);

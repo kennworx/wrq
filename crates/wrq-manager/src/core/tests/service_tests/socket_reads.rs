@@ -88,6 +88,7 @@ fn socket_status_sees_acknowledged_write_and_never_waits_for_pending_write() {
         .unwrap();
 }
 
+// r[verify jobs.lease-scope]
 #[test]
 fn socket_wait_scopes_lease_renewal_but_not_reads() {
     use std::io::{BufRead, BufReader};
@@ -198,7 +199,7 @@ fn socket_wait_uses_client_cursor_after_lease_renewals() {
         ended_ms: None,
         memory_limit: 0,
         usage: wrq_runner::ResourceUse::default(),
-        last_output_ms: None,
+        last_output_at: None,
         steps: vec![],
         diagnostics: vec![],
         series: vec![],

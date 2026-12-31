@@ -26,7 +26,7 @@ pub struct Reach {
     /// The admitted host's tools volume cap, in bytes.
     #[serde(default)]
     pub tools_max_bytes: Option<u64>,
-    /// The scheme, host and port (`https://git.pve.local`) of the registration's address, for
+    /// The scheme, host and port (`https://git.example.test`) of the registration's address, for
     /// git's `sslCAInfo`. Empty from `of`: `one_job_config` sets it from the registration it writes.
     pub origin: String,
 }

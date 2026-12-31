@@ -40,33 +40,87 @@ fn cleanup_client_signal_ends_observation_without_replay() {
     );
 }
 
-#[test]
-fn serve_failure_reports_step_and_path() {
+fn service_failure(args: &[&str]) -> (String, std::path::PathBuf) {
     let fake = DockerStub::empty();
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let config = dir.path().join("host.toml");
-    std::fs::write(
-        &config,
-        "[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n",
-    )
-    .unwrap();
-    let root = dir.path().join("state");
+    let root = fake.bin().join("state");
     std::fs::create_dir(&root).unwrap();
+    // Reject even fully configured runner links before Docker or a manager connection.
     let blocked = root.join("attempts");
     std::fs::write(&blocked, "not a directory").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
-        .args(["serve", "--config"])
-        .arg(&config)
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wrq"));
+    command.args(args);
+    if args[0] != "manager" {
+        let config = fake.bin().join("host.toml");
+        std::fs::write(
+            &config,
+            "[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n",
+        )
+        .unwrap();
+        command.args(["--host", "test", "--config"]).arg(config);
+    }
+    let output = command
         .env("PATH", fake.path())
         .env("WRQ_ROOT", &root)
         .env("WRQ_LAUNCHER_CHILD", "1")
+        .env_remove("WRQ_LISTEN_RUNNERS")
+        .env_remove("WRQ_MANAGER_ADDR")
+        .env_remove("WRQ_MANAGER_IROH")
+        .env_remove("WRQ_MANAGER_CERT_SHA256")
+        .env_remove("WRQ_RUNNER_QUIC_TOKEN_FILE")
+        .env_remove("WRQ_RUNNER_QUIC_TOKEN_OPENBAO")
+        .env_remove("WRQ_RUNNER_QUIC_TOKEN")
+        .env_remove("WRQ_IROH_KEY_FILE")
+        .env_remove("WRQ_ENROLLMENT_CREDENTIAL_FILE")
         .output()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!root.join("state.sqlite").exists(), "{stderr}");
+    assert!(!root.join("runner-events.sqlite").exists(), "{stderr}");
+    (stderr, blocked)
+}
+
+#[test]
+fn service_requires_pool_or_listener_and_runner_auth() {
+    let (stderr, _) = service_failure(&["manager"]);
+    assert!(
+        stderr.contains("requires --pool and/or --listen-runners"),
+        "{stderr}"
+    );
+    let (stderr, _) = service_failure(&["runner", "--manager", "127.0.0.1:1"]);
+    assert!(
+        stderr.contains("--manager requires --auth-token-file"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn serve_failure_reports_step_and_path() {
+    let (stderr, blocked) = service_failure(&["serve"]);
     assert!(stderr.contains("runner service"), "{stderr}");
-    assert!(stderr.contains("create runner directory"), "{stderr}");
+    assert!(stderr.contains("check runner directory"), "{stderr}");
     assert!(stderr.contains(&blocked.display().to_string()), "{stderr}");
+}
+
+#[test]
+fn managed_runner_links_check_storage_before_starting() {
+    let manager = wrq_manager::IrohSecretKey::generate().public().to_string();
+    for args in [
+        &["runner", "--manager", "127.0.0.1:1", "--auth-token", "tok"][..],
+        &[
+            "runner",
+            "--manager-iroh",
+            manager.as_str(),
+            "--iroh-relay",
+            "disabled",
+            "--auth-token",
+            "tok",
+        ],
+    ] {
+        let (stderr, blocked) = service_failure(args);
+        assert!(stderr.contains("check runner directory"), "{stderr}");
+        assert!(stderr.contains(&blocked.display().to_string()), "{stderr}");
+    }
 }
 
 #[test]
@@ -151,7 +205,7 @@ fn ended_http_wait(oom: bool) -> std::process::Output {
     let job: wrq_manager::Job = serde_json::from_value(serde_json::json!({
         "id":"abc", "name":"job", "source":{"project":"test","worktree":"/a","agent":null},
         "job_file":"", "args":[], "tree":"", "phase":"Ended", "outcome":if oom { "Oom" } else { "Passed" },
-        "submitted_ms":1000, "ended_ms":5000, "cpu_ids":[], "attempt":null, "fault":null, "lease_until":0
+        "submitted_at":"1970-01-01T00:00:01.000Z", "ended_at":"1970-01-01T00:00:05.000Z", "cpu_ids":[], "attempt":null, "fault":null, "lease_until":"1970-01-01T00:00:00.000Z"
     })).unwrap();
     let serving = std::thread::spawn(move || {
         let body = serde_json::json!({"next":{"seq":u64::from(oom),"offset":0},

@@ -4,7 +4,8 @@ use crate::{
     historical_log::{HistoricalLog as AttemptLogState, RetentionPolicy},
     Job,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
+use wrq_core::UnixMillis;
 
 pub(crate) trait HistoricalLogSource: Send + Sync {
     fn historical(&self, job: &Job, attempt_number: u32) -> Result<HistoricalLog, AttemptLogState>;
@@ -141,28 +142,46 @@ pub(crate) fn try_cache_lock() -> Option<CacheLease> {
         .map(|_| CacheLease)
 }
 
-const HTTP_CACHE_MAX_AGE_SECS: u64 = 604_800;
-pub(crate) fn cache_max_age_secs(value: Option<&str>) -> u64 {
-    value
-        .and_then(|s| s.parse::<u64>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(HTTP_CACHE_MAX_AGE_SECS)
+const HTTP_CACHE_MAX_AGE: Duration = Duration::from_secs(604_800);
+// Use a new directory so the service never reads or prunes the numeric-format cache.
+pub(crate) const HTTP_CACHE_DIR: &str = "http-log-cache-v2";
+const CACHED_AT: &str = "cached-at";
+
+fn cache_stamp(path: &std::path::Path) -> Option<UnixMillis> {
+    let stamp = path.join(CACHED_AT);
+    (std::fs::metadata(&stamp).ok()?.len() == 24)
+        .then(|| std::fs::read_to_string(stamp).ok())
+        .flatten()
+        .and_then(|text| UnixMillis::from_utc_text(&text))
+}
+pub(crate) fn cache_max_age(value: Option<&str>) -> anyhow::Result<Duration> {
+    match value {
+        None => Ok(HTTP_CACHE_MAX_AGE),
+        Some(text) => wrq_core::duration_text::parse(text)
+            .filter(|age| !age.is_zero())
+            .ok_or_else(|| {
+                anyhow::anyhow!("WRQ_HTTP_LOG_CACHE_MAX_AGE must be a positive duration such as 1d")
+            }),
+    }
 }
 
-pub(crate) fn configured_max_age_ms() -> u64 {
-    cache_max_age_secs(
-        std::env::var("WRQ_HTTP_LOG_CACHE_MAX_AGE_SECS")
-            .ok()
-            .as_deref(),
-    )
-    .saturating_mul(1000)
+pub(crate) fn configured_max_age() -> anyhow::Result<Duration> {
+    anyhow::ensure!(std::env::var_os("WRQ_HTTP_LOG_CACHE_MAX_AGE_SECS").is_none(),
+        "WRQ_HTTP_LOG_CACHE_MAX_AGE_SECS is unsupported; set WRQ_HTTP_LOG_CACHE_MAX_AGE to a duration such as 1d");
+    match std::env::var("WRQ_HTTP_LOG_CACHE_MAX_AGE") {
+        Ok(value) => cache_max_age(Some(&value)),
+        Err(std::env::VarError::NotPresent) => cache_max_age(None),
+        Err(error) => Err(anyhow::anyhow!(
+            "cannot read WRQ_HTTP_LOG_CACHE_MAX_AGE: {error}"
+        )),
+    }
 }
 
 pub(crate) fn maintain_state(
     root: &std::path::Path,
     state: &crate::State,
-    now: u64,
-    max_age_ms: u64,
+    now: UnixMillis,
+    max_age: Duration,
 ) {
     let referenced: std::collections::HashSet<_> = state
         .jobs
@@ -175,7 +194,7 @@ pub(crate) fn maintain_state(
             )
         })
         .collect();
-    if let Err(error) = maintain_http_cache(&root.join("http-log-cache"), now, max_age_ms, &|id| {
+    if let Err(error) = maintain_http_cache(&root.join(HTTP_CACHE_DIR), now, max_age, &|id| {
         referenced.contains(id)
     }) {
         eprintln!("wrq: HTTP log cache maintenance: {error}");
@@ -184,8 +203,8 @@ pub(crate) fn maintain_state(
 
 pub(crate) fn maintain_http_cache(
     root: &std::path::Path,
-    now: u64,
-    max_age_ms: u64,
+    now: UnixMillis,
+    max_age: Duration,
     referenced: &impl Fn(&str) -> bool,
 ) -> std::io::Result<()> {
     let Some(_guard) = try_cache_lock() else {
@@ -199,12 +218,9 @@ pub(crate) fn maintain_http_cache(
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        let age = std::fs::read_to_string(path.join("age"))
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
+        let cached_at = cache_stamp(&path).unwrap_or_default();
         let exists = entry.file_name().to_str().is_some_and(referenced);
-        if !exists || now.saturating_sub(age) > max_age_ms {
+        if !exists || now.saturating_duration_since(cached_at) > max_age {
             if entry.file_type()?.is_dir() {
                 std::fs::remove_dir_all(path)?;
             } else {
@@ -240,13 +256,7 @@ pub(crate) fn prune_http_cache(
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(root)? {
         let path = entry?.path();
-        let age_path = path.join("age");
-        let age = std::fs::metadata(&age_path)
-            .ok()
-            .filter(|meta| meta.len() <= 20)
-            .and_then(|_| std::fs::read_to_string(age_path).ok())
-            .and_then(|age| age.parse::<u64>().ok())
-            .unwrap_or(0);
+        let age = cache_stamp(&path).unwrap_or_default();
         entries.push((age, path.clone(), directory_size(&path)?));
     }
     entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -282,7 +292,7 @@ impl HistoricalLogSource for RemoteHistory {
             return Err(AttemptLogState::CacheUnavailable);
         }
         let guard = try_cache_lock().ok_or(AttemptLogState::CacheBusy)?;
-        let cache = self.root.join("http-log-cache");
+        let cache = self.root.join(HTTP_CACHE_DIR);
         prune_http_cache(
             &cache,
             HTTP_CACHE_ENTRIES - 1,
@@ -290,17 +300,18 @@ impl HistoricalLogSource for RemoteHistory {
         )
         .map_err(|_error| AttemptLogState::CacheUnavailable)?;
         let entry = cache.join(id);
-        let now = crate::service::now();
+        let now = crate::service::now_unix();
         let result = crate::historical_cache::historical_log_limited(
             &entry,
             &crate::historical_cache::TransportCheck(&self.runners, job.settled_lease_history()),
-            now,
+            now.as_millis(),
             job,
             number,
             HTTP_SNAPSHOT_BYTES,
         );
         if entry.is_dir() {
-            std::fs::write(entry.join("age"), now.to_string())
+            let timestamp = now.to_utc_text().ok_or(AttemptLogState::CacheUnavailable)?;
+            std::fs::write(entry.join(CACHED_AT), timestamp)
                 .map_err(|_error| AttemptLogState::CacheUnavailable)?;
         }
         result.map(|mut snapshot| {

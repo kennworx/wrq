@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{BufRead, BufReader, Write};
+use wrq_core::UnixMillis as Stamp;
 
 #[test]
 fn multiple_jobs_sum_recorded_durations_or_remain_unavailable() {
@@ -8,11 +9,11 @@ fn multiple_jobs_sum_recorded_durations_or_remain_unavailable() {
         for index in 0..3 {
             stats.begin_job();
             stats.record_job(
-                1000,
+                Stamp::from_millis(1000),
                 if missing && index == 1 {
                     None
                 } else {
-                    Some(3000)
+                    Some(Stamp::from_millis(3000))
                 },
             );
         }
@@ -32,7 +33,7 @@ fn job_timing_uses_record_timestamps_or_says_unavailable() {
     let mut stats = CallStats::default();
     stats.record(Duration::from_millis(300));
     stats.begin_job();
-    stats.record_job(1_000, Some(5_000));
+    stats.record_job(Stamp::from_millis(1_000), Some(Stamp::from_millis(5_000)));
     assert_eq!(
         stats.summary(),
         "wrq: timing calls=1 longest_ms=300 job_ms=4000"
@@ -41,11 +42,27 @@ fn job_timing_uses_record_timestamps_or_says_unavailable() {
         let mut stats = CallStats::default();
         stats.record(Duration::from_millis(300));
         stats.begin_job();
-        stats.record_job(submitted, ended);
+        stats.record_job(Stamp::from_millis(submitted), ended.map(Stamp::from_millis));
         assert_eq!(
             stats.summary(),
             "wrq: timing calls=1 longest_ms=300 job_ms=unavailable"
         );
+    }
+}
+
+#[test]
+fn job_timing_keeps_zero_and_rejects_millisecond_total_overflow() {
+    let mut stats = CallStats::default();
+    let start = Stamp::from_millis(1);
+    for (end, expected) in [
+        (1, "0"),
+        (u64::MAX, "18446744073709551614"),
+        (2, "18446744073709551615"),
+        (2, "unavailable"),
+    ] {
+        stats.begin_job();
+        stats.record_job(start, Some(Stamp::from_millis(end)));
+        assert_eq!(stats.summary().rsplit_once('=').unwrap().1, expected);
     }
 }
 
@@ -60,7 +77,10 @@ fn command_timing_counts_concurrent_calls_and_reports_job_time() {
         .join()
         .unwrap();
     stats.lock().unwrap().begin_job();
-    stats.lock().unwrap().record_job(1_000, Some(5_000));
+    stats
+        .lock()
+        .unwrap()
+        .record_job(Stamp::from_millis(1_000), Some(Stamp::from_millis(5_000)));
     assert_eq!(
         stats.lock().unwrap().summary(),
         "wrq: timing calls=3 longest_ms=300 job_ms=4000"

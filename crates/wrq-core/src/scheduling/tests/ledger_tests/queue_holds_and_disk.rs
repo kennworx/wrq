@@ -2,7 +2,7 @@
 
 fn queue_hold(reason: &str) -> QueueHold {
     QueueHold {
-        since_ms: 5,
+        since: crate::UnixMillis::from_millis(5),
         reason: reason.into(),
     }
 }
@@ -24,8 +24,14 @@ fn a_held_queue_admits_nothing_keeps_order_and_leaves_running_jobs_alone() {
     );
     assert_eq!(state.running(), [running]);
     assert_eq!(state.queue_hold(), Some(&queue_hold("deploy")));
-    // The hold is part of the stored state.
-    let stored: Ledger = serde_norway::from_str(&serde_norway::to_string(&state).unwrap()).unwrap();
+    let mut saved = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        saved["queue_hold"],
+        serde_json::json!({"since_ms": 5, "reason": "deploy"})
+    );
+    saved["deploy_hold"] = serde_json::json!({"since_ms": 7, "reason": "upgrade"});
+    let mut stored: Ledger = serde_json::from_value(saved).unwrap();
+    assert_eq!(stored.release_queue().unwrap().since.as_millis(), 7);
     assert_eq!(stored.queue_hold(), Some(&queue_hold("deploy")));
 
     assert_eq!(state.release_queue(), Some(queue_hold("deploy")));
@@ -101,6 +107,7 @@ fn filesystem(free_gib: u64) -> crate::DiskSpace {
     }
 }
 
+// r[verify sched.disk-floor]
 #[test]
 fn a_short_filesystem_admits_nothing_and_a_freed_one_admits_again() {
     let mut state = ledger();
@@ -128,6 +135,7 @@ fn a_filesystem_that_was_never_measured_does_not_stop_admission() {
     assert!(state.admit_next().is_some());
 }
 
+// r[verify sched.disk-floor]
 #[test]
 fn a_short_filesystem_leaves_the_running_jobs_alone() {
     let mut state = ledger();

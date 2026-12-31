@@ -20,6 +20,7 @@ fn mib(gib: u64) -> u64 {
     gib * 1024
 }
 
+// r[verify sched.tmpfs-memory]
 #[test]
 fn tmpfs_grants_are_not_discounted_by_history_while_waiting_or_running() {
     let mut state = memory_pooled();
@@ -40,6 +41,7 @@ fn tmpfs_grants_are_not_discounted_by_history_while_waiting_or_running() {
     assert_eq!(state.admit_next().unwrap().memory_mib, mib(46));
 }
 
+// r[verify sched.counted-memory]
 #[test]
 fn the_overrun_margin_follows_the_largest_gap_and_drops_when_that_job_ends() {
     let mut state = memory_pooled();
@@ -66,6 +68,7 @@ fn the_overrun_margin_follows_the_largest_gap_and_drops_when_that_job_ends() {
     assert_eq!(admitted_ids(&mut state), ids(&["c"]));
 }
 
+// r[verify sched.counted-memory]
 #[test]
 fn the_overrun_margin_includes_the_gap_of_the_job_being_admitted() {
     let mut state = memory_pooled();
@@ -117,6 +120,7 @@ fn counted_memory_is_capped_at_the_quota_and_ignored_when_the_switch_is_off() {
     assert_eq!(admitted_ids(&mut state), ids(&["c"]));
 }
 
+// r[verify sched.model-memory]
 #[test]
 fn tla_memory_stays_guaranteed() {
     let mut state = memory_pooled();
@@ -146,6 +150,7 @@ fn ended_memory_observations_do_not_survive_reuse() {
     assert!(state.admit_next().is_none());
 }
 
+// r[verify sched.model-memory]
 #[test]
 fn a_pool_job_counts_a_running_tla_job_at_its_size_memory() {
     let mut state = memory_pooled();

@@ -13,7 +13,7 @@ fn unchanged_control_decisions_do_not_save() {
         }
         assert_eq!(
             coordinator.store.line(None),
-            "saves=0 bytes=na state_json_bytes=0 by=none",
+            "saves=0 bytes=na state_row_bytes=0 by=none",
             "{}",
             request.verb
         );

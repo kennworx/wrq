@@ -1,5 +1,5 @@
 //! Pure overload freeze policy for one tests pool.
-use crate::{JobId, OverloadThresholds};
+use crate::{JobId, OverloadThresholds, UnixMillis};
 use std::cmp::Reverse;
 
 /// A tests pool member as seen by overload control.
@@ -14,6 +14,12 @@ pub struct OverloadJob {
     pub measured_millis: u64,
     /// Whether this job is not opted in or cannot currently be frozen.
     pub never_freeze: bool,
+}
+
+impl OverloadJob {
+    fn started_at(&self) -> UnixMillis {
+        UnixMillis::from_millis(self.started_ms)
+    }
 }
 
 /// The next single change to make to the pool.
@@ -56,7 +62,7 @@ pub fn overload_action(
                 !job.never_freeze
                     && u128::from(job.measured_millis) * 100 <= threshold(limits.unfreeze_percent)
             })
-            .min_by_key(|job| (job.priority, Reverse(job.started_ms), &job.id))
+            .min_by_key(|job| (job.priority, Reverse(job.started_at()), &job.id))
             .map(|job| OverloadAction::Freeze(job.id.clone()));
     }
     frozen

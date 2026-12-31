@@ -1,11 +1,16 @@
-.git
+# Keep private workspace metadata out of the build context.
+.*
+!.cargo-crap.json
+!.cargo-crap.toml
+!.config
+!.dockerignore
+!.gitattributes
+!.github
+!.gitignore
+!.vale
+!.wrq.toml
 target
 **/target
 tmp
-.env*
-.DS_Store
-.orca
-.claude
-.codex
 ui/node_modules
 ui/dist

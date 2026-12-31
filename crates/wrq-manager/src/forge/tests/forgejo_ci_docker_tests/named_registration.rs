@@ -1,18 +1,23 @@
+// r[verify ci.named-registration]
+// r[verify ci.settings-pin]
 #[test]
 fn pool_forgejo_named_registration_starts_on_the_less_loaded_host() {
     pool_forgejo_named_registration(Card::Present);
 }
 
+// r[verify ci.registration-refusal]
 #[test]
 fn pool_forgejo_named_registration_refuses_a_missing_secret() {
     pool_forgejo_named_registration(Card::Absent);
 }
 
+// r[verify ci.registration-refusal]
 #[test]
 fn pool_forgejo_named_registration_refuses_a_fifo_without_a_writer() {
     pool_forgejo_named_registration(Card::Fifo);
 }
 
+// r[verify ci.settings-pin]
 #[test]
 fn pool_forgejo_named_registration_retains_the_pin_for_host_local_files() {
     for local_path in [

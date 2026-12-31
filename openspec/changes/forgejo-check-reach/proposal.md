@@ -1,6 +1,6 @@
 ## Why
 
-Issue #428: the first Forgejo job on wrq failed in the one-job with `lookup git.pve.local ... no such host`, though `wrq forgejo check` said `ok`: the check asks the API from the runner's own container, the one-job runs on another network. With `[forgejo] network` configured, the check must also say whether the instance's host answers on that network, without starting anything.
+Issue #428: the first Forgejo job on wrq failed in the one-job with `lookup git.example.test ... no such host`, though `wrq forgejo check` said `ok`: the check asks the API from the runner's own container, the one-job runs on another network. With `[forgejo] network` configured, the check must also say whether the instance's host answers on that network, without starting anything.
 
 ## What Changes
 
@@ -15,4 +15,4 @@ Issue #428: the first Forgejo job on wrq failed in the one-job with `lookup git.
 
 ## Impact
 
-`wrq-coordinator` (`forgejo_check`), the fake Docker (containers on a network with aliases), `docs/pve-operator.md`.
+`wrq-coordinator` (`forgejo_check`), the fake Docker (containers on a network with aliases), the operator guide.

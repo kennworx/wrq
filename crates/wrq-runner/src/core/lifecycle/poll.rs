@@ -5,8 +5,9 @@ use super::{
     boot_id, cap_stop_due, decide, detailed_mark, detailed_poll_enabled, docker, fs, is_main, logs,
     now, phase_mark, stats, Attempt, Container, Duration, ExitTrace, IoContext, Outcome, Pause,
     PauseKind, Phase, PollMark, Result, Round, Runner, RUNNING_CAPTURE_BOUND,
-    RUNNING_FACTS_COPY_BOUND_SECS,
+    RUNNING_FACTS_COPY_BOUND,
 };
+use crate::{clock::now_unix, runner::phase_mark_source};
 
 impl Runner {
     /// Observe an attempt, applying its timeout and settling a completed attempt. Ended attempts
@@ -88,7 +89,7 @@ impl Runner {
                     inventory.insert(
                         id.into(),
                         crate::runner::PollInventory {
-                            started_ms: attempt.started_ms,
+                            started: attempt.started_at(),
                             observed,
                             ids: ids.clone(),
                         },
@@ -115,22 +116,22 @@ impl Runner {
     }
 
     pub(super) fn poll_attempt(&self, id: &str, round: &Round, service: &str) -> Result<Attempt> {
-        let poll_start = now();
+        let poll_start = now_unix();
         let mut attempt = self.attempt_for_poll(id)?;
-        let detailed = detailed_poll_enabled(attempt.started_ms, now());
+        let detailed = detailed_poll_enabled(attempt.started_at(), now_unix());
         detailed_mark(id, "poll_begin", detailed);
         let _mark = PollMark(id, detailed);
         if self.poll_without_inventory(&mut attempt)? {
             return Ok(attempt);
         }
-        let inspect_start = now();
+        let inspect_start = now_unix();
         let Some((containers, source)) = self.poll_containers(&mut attempt, round, detailed)?
         else {
             return Ok(attempt);
         };
         self.recover_cap_observation(&mut attempt, &containers)?;
         self.register_waiters(id, &containers);
-        let inspect_end = now();
+        let inspect_end = now_unix();
         let (round_start, round_end) = round.times();
         if self.stop_overdue_model(&mut attempt, &containers)? {
             return Ok(attempt);
@@ -143,11 +144,11 @@ impl Runner {
             self.read_running_facts(&mut attempt, &containers)?;
             self.restore_launch_pool(&attempt);
         }
-        let log_start = now();
+        let log_start = now_unix();
         if !self.capture_running(&mut attempt, &containers, detailed, decision.is_none())? {
             return Ok(attempt);
         }
-        let log_end = now();
+        let log_end = now_unix();
         if let Some(outcome) = decision {
             if let Some(main) = containers.iter().find(|c| is_main(&attempt, c)) {
                 let trace = ExitTrace {
@@ -161,19 +162,19 @@ impl Runner {
                     log_start,
                     log_end,
                 };
-                trace.emit(main, now);
+                trace.emit(main, now_unix);
                 for (name, timestamp) in [
                     ("process_started", &main.state.started_at),
                     ("process_exited", &main.state.finished_at),
                 ] {
                     if let Ok(time) = chrono::DateTime::parse_from_rfc3339(timestamp) {
                         if let Ok(ms) = u64::try_from(time.timestamp_millis()) {
-                            phase_mark(&attempt.id, name, ms);
+                            phase_mark(&attempt.id, name, wrq_core::UnixMillis::from_millis(ms));
                         }
                     }
                 }
             }
-            crate::runner::phase_mark_source(&attempt.id, "exit_seen", now(), source);
+            phase_mark_source(&attempt.id, "exit_seen", now_unix(), source);
             if outcome == Outcome::Oom
                 && attempt.oom_reason.is_none()
                 && !attempt.usage.containers.is_empty()
@@ -229,7 +230,7 @@ impl Runner {
                 )?;
             } else if attempt
                 .placement_prepare_until_ms
-                .is_some_and(|until| now() >= until)
+                .is_some_and(|until| now_unix() >= until)
                 || attempt.boot_id != boot_id()?
             {
                 self.end(
@@ -293,7 +294,7 @@ impl Runner {
                 let reports = self.directory(&attempt.id).join("series.facts.jsonl");
                 let source = format!("{}:/job/state/series.facts.jsonl", main.id);
                 if docker::command_within(
-                    RUNNING_FACTS_COPY_BOUND_SECS,
+                    RUNNING_FACTS_COPY_BOUND,
                     &docker::words(&["cp", &source, &reports.to_string_lossy()]),
                 )
                 .is_ok()
@@ -323,9 +324,12 @@ impl Runner {
     }
 
     pub(super) fn timeout_backstop(&self, attempt: &Attempt) -> Result<Option<Outcome>> {
-        let elapsed = attempt.active_ms(now());
+        use crate::model::MAX_ATTEMPT_DURATION;
+
+        let cap = attempt.timeout();
+        let elapsed = attempt.active_time(now_unix());
         if attempt.expectation.is_none() {
-            return Ok((elapsed >= attempt.timeout_ms).then_some(Outcome::Timeout));
+            return Ok((elapsed >= cap).then_some(Outcome::Timeout));
         }
         if attempt.started_ms == 0 {
             return Ok(None);
@@ -334,29 +338,22 @@ impl Runner {
         let exec: crate::ExecRequest =
             serde_json::from_slice(&fs::read(&path).at("read attempt execution", &path)?)?;
         let grace = if exec.engine == wrq_core::Engine::Tlx && exec.quint.is_none() {
-            u64::try_from(crate::supervisor::checkpoint_grace(exec.cap_secs).as_millis())
-                .unwrap_or(u64::MAX)
+            crate::supervisor::checkpoint_grace(Duration::from_secs(exec.cap_secs))
         } else {
-            0
+            Duration::ZERO
         };
-        let elapsed = elapsed.saturating_add(exec.prior_running_ms);
+        // Keep the millisecond counters' saturation limit when adding durations.
+        let elapsed =
+            (elapsed + Duration::from_millis(exec.prior_running_ms)).min(MAX_ATTEMPT_DURATION);
         let due = if exec.quint.is_some() {
-            cap_stop_due(
-                Duration::from_millis(elapsed),
-                Duration::from_millis(attempt.timeout_ms),
-                self.config.stop_grace,
-            )
+            cap_stop_due(elapsed, cap, self.config.stop_grace)
         } else {
-            elapsed
-                >= attempt
-                    .timeout_ms
-                    .saturating_add(grace)
-                    .saturating_add(60_000)
+            elapsed >= (cap + grace + Duration::from_mins(1)).min(MAX_ATTEMPT_DURATION)
         };
         Ok(due.then(|| {
             Outcome::Paused(Pause::new(
                 PauseKind::Cap,
-                format!("at its {}s cap", attempt.timeout_ms / 1000),
+                format!("at its {}s cap", cap.as_secs()),
             ))
         }))
     }
@@ -381,7 +378,7 @@ impl Runner {
         // A partial rate uses the oldest timestamp of the containers that supplied one.
         let cpu_at = answers
             .iter()
-            .filter_map(|(_, reading)| reading.cpu_sampled_at_ms)
+            .filter_map(|(_, reading)| reading.cpu_sampled_at)
             .min();
         attempt.usage.cpu_reading_reason = stats::missing_cpu_reason(
             containers
@@ -397,8 +394,13 @@ impl Runner {
         }
         let (cpu, memory) = stats::usage(&answers);
         attempt.usage.container_count = Some(containers.len());
-        if cpu_at > attempt.usage.cpu_sampled_at_ms {
-            attempt.usage.cpu_sampled_at_ms = cpu_at;
+        if cpu_at
+            > attempt
+                .usage
+                .cpu_sampled_at_ms
+                .map(wrq_core::UnixMillis::from_millis)
+        {
+            attempt.usage.cpu_sampled_at_ms = cpu_at.map(wrq_core::UnixMillis::as_millis);
             attempt.usage.cpu_millis = cpu;
             attempt.usage.peak_cpu_millis = attempt.usage.peak_cpu_millis.max(cpu);
         }

@@ -84,6 +84,7 @@ fn assert_invariants(ledger: &Ledger) {
     );
 }
 
+// r[verify sched.admission]
 #[test]
 fn many_short_jobs_respect_cpu_and_memory_grants() {
     let config = host("[0,1,2,3,4,5,6,7]", "[8,9,10,11,12,13,14,15]", 24);
@@ -190,6 +191,7 @@ fn selective_admission_leaves_unimplemented_kinds_queued() {
     assert_eq!(ledger.waiting_ids(), [JobId::new("model")]);
     assert_eq!(ledger.admit_next().unwrap().id, JobId::new("model"));
 }
+// r[verify sched.priority-change]
 #[test]
 fn priority_changes_preserve_equal_priority_fifo_and_refuse_nonwaiting_jobs() {
     let mut ledger = ledger();
@@ -243,6 +245,7 @@ fn waiting_reasons_name_memory_cpus_and_admission() {
     assert_eq!(ledger.waiting_reason(&id("missing")), None);
 }
 
+// r[verify sched.freeze-accounting]
 #[test]
 fn freeze_frees_the_cpus_but_keeps_the_memory() {
     // 8 general CPUs and 4 GiB of usable memory: the job holds all of it.

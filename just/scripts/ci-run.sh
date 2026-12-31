@@ -9,7 +9,7 @@ case "$recipe" in
     test | clippy) echo "error: $recipe cannot run via script; use WRQ_CI_VIA=auto or wrq"; exit 64 ;;
     *) echo "error: unsupported CI recipe $recipe"; exit 64 ;;
 esac
-# The Docker host is the wrq context: WRQ_CONTEXT, else the deprecated WRQ_CI_DOCKER_CONTEXT, else the client config, else pve.
+# Use the same Docker context as the client.
 . just/scripts/wrq-context.sh
 export WRQ_CI_DOCKER_CONTEXT="$(wrq_context)"
 docker=(docker --context "$WRQ_CI_DOCKER_CONTEXT")
@@ -33,7 +33,7 @@ export DOCKER_BUILDKIT=0
 created="$(date -u +%s)000"
 export WRQ_CI_CPUS="${WRQ_CI_CPUS:-4}" WRQ_CI_MEMORY="${WRQ_CI_MEMORY:-8g}"
 [[ "$WRQ_CI_CPUS" =~ ^[1-9][0-9]*$ ]] || { echo 'error: WRQ_CI_CPUS must be a positive integer'; exit 1; }
-# pve's general CPU ids; the image build stays inside them.
+# Set this to the general CPU IDs of the build host.
 export WRQ_CI_CPUSET="${WRQ_CI_CPUSET:-16-31}"
 [[ "$WRQ_CI_CPUSET" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]] || { echo 'error: WRQ_CI_CPUSET must be a CPU list such as 16-31 or 4-7,12'; exit 1; }
 source just/deps/job-image

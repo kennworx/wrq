@@ -1,4 +1,5 @@
 //! Read coordinator CPU from the metric store, independently of job filters.
+use crate::sample_store::{SqliteSampleStore, StoreError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use std::path::Path;
 use wrq_api::types::{
@@ -88,18 +89,22 @@ fn window(db: &Connection, start: i64, end: i64) -> rusqlite::Result<RunnerUsage
     })
 }
 
-pub(crate) fn latest(root: &Path) -> rusqlite::Result<Option<RunnerUsageMinute>> {
+pub(crate) fn latest(root: &Path) -> Result<Option<RunnerUsageMinute>, StoreError> {
     let db = Connection::open_with_flags(
         root.join(crate::sample_store::FILE),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     let tx = db.unchecked_transaction()?;
+    SqliteSampleStore::require_schema(&tx)?;
     let Some((ts, mut minute)) = tx.query_row(
         "SELECT ts_ms, build, process_cpu_ms, rss_mib, threads, open_connections, queue_waiting, queue_running
          FROM runner_usage ORDER BY ts_ms DESC LIMIT 1", [], |row| {
             let ts = row.get(0)?;
+            let sampled_at = wrq_core::UnixMillis::from_millis(unsigned_value(0, ts)?)
+                .to_utc_text()
+                .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, ts))?;
             Ok((ts, RunnerUsageMinute {
-                ts_ms: unsigned_value(0, ts)?, build: row.get(1)?, process_cpu_ms: unsigned(row, 2)?, rss_mib: gauge(row, 3)?,
+                sampled_at, build: row.get(1)?, process_cpu_ms: unsigned(row, 2)?, rss_mib: gauge(row, 3)?,
                 threads: unsigned(row, 4)?, open_connections: gauge(row, 5)?, queue_waiting: gauge(row, 6)?, queue_running: gauge(row, 7)?,
                 thread_groups: Vec::new(), paths: Vec::new(),
             }))

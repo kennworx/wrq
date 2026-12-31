@@ -1,3 +1,4 @@
+// r[verify cluster.runner-enrollment]
 #[test]
 fn gce_jwt_verifier_checks_signature_claims_and_jwks_http_cache() {
     let verifier = GceJwtVerifier::with_static_jwks(&test_jwks_json("k1")).unwrap();

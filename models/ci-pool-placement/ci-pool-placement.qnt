@@ -1,16 +1,16 @@
 // Bounded protocol model of manager-owned Forgejo CI provisioning,
 // inline CA + registration delivery, runner-local engine socket translation,
-// and unpinned CI job spreading across pool hosts (`pve1`, `pve2`, `pve3`).
+// and unpinned CI job spreading across pool hosts (`host1`, `host2`, `host3`).
 //
 // Proves that custom `docker_socket` and `ca_file` in `[forges.forgejo]`
-// never pin CI jobs to the settings host (`pve1`), that a newly joined runner
-// (`pve3`) with no local `ca.crt` or forge secrets runs CI jobs immediately,
+// never pin CI jobs to the settings host (`host1`), that a newly joined runner
+// (`host3`) with no local `ca.crt` or forge secrets runs CI jobs immediately,
 // and that CI jobs spread to idle hosts instead of piling onto a busy host.
 module ci_pool_placement {
-  pure val HOSTS: Set[str] = Set("pve1", "pve2", "pve3")
-  pure val CAP: str -> int = Map("pve1" -> 2, "pve2" -> 2, "pve3" -> 2)
-  pure val HAS_LOCAL_CA: str -> bool = Map("pve1" -> true, "pve2" -> true, "pve3" -> false)
-  pure val HAS_LOCAL_SECRET: str -> bool = Map("pve1" -> true, "pve2" -> false, "pve3" -> false)
+  pure val HOSTS: Set[str] = Set("host1", "host2", "host3")
+  pure val CAP: str -> int = Map("host1" -> 2, "host2" -> 2, "host3" -> 2)
+  pure val HAS_LOCAL_CA: str -> bool = Map("host1" -> true, "host2" -> true, "host3" -> false)
+  pure val HAS_LOCAL_SECRET: str -> bool = Map("host1" -> true, "host2" -> false, "host3" -> false)
   pure val MAX_JOBS: int = 3
 
   type CiJob = {
@@ -31,15 +31,15 @@ module ci_pool_placement {
   var placedOnBusyWhileIdleAvailable: bool
 
   action init = all {
-    // pve1 and pve2 start up; pve3 can join dynamically without manager restart.
-    available' = Map("pve1" -> true, "pve2" -> true, "pve3" -> false),
-    used' = Map("pve1" -> 0, "pve2" -> 0, "pve3" -> 0),
+    // host1 and host2 start up; host3 can join dynamically without manager restart.
+    available' = Map("host1" -> true, "host2" -> true, "host3" -> false),
+    used' = Map("host1" -> 0, "host2" -> 0, "host3" -> 0),
     jobs' = Map(),
     nextId' = 1,
     placedOnBusyWhileIdleAvailable' = false,
   }
 
-  // Dynamic QUIC runner registration (e.g., pve3 connects without manager restart).
+  // Dynamic QUIC runner registration (e.g., host3 connects without manager restart).
   action joinHost(h: str): bool = all {
     HOSTS.contains(h),
     not(available.get(h)),
@@ -55,7 +55,7 @@ module ci_pool_placement {
   // custom docker_socket or ca_file.
   action provisionCi(hasRegSecret: bool, needsCa: bool, customSocket: bool): bool = {
     val hasInlineCa = needsCa
-    val pinned = if (hasRegSecret) "none" else "pve1"
+    val pinned = if (hasRegSecret) "none" else "host1"
     val job: CiJob = {
       id: nextId,
       hasRegSecret: hasRegSecret,
@@ -129,7 +129,7 @@ module ci_pool_placement {
   }
 
   action step = any {
-    joinHost("pve3"),
+    joinHost("host3"),
     nondet hasReg = oneOf(Set(true, false))
     nondet needsCa = oneOf(Set(true, false))
     nondet customSock = oneOf(Set(true, false))
@@ -142,7 +142,7 @@ module ci_pool_placement {
     done,
   }
 
-  // Invariant 1: Manager-delivered credentials never pin CI jobs to pve1,
+  // Invariant 1: Manager-delivered credentials never pin CI jobs to host1,
   // even when custom docker_socket or ca_file are configured.
   val inv_ci_unpinned =
     jobs.keys().forall(id => {
@@ -177,42 +177,42 @@ module ci_pool_placement {
     inv_bounded_capacity,
   }
 
-  // Trace 1: Three CI jobs with custom socket + CA spread across pve1, pve2, and pve3.
+  // Trace 1: Three CI jobs with custom socket + CA spread across host1, host2, and host3.
   run ciJobsSpreadAcrossAllThreeHostsTest = {
     init
-      .then(joinHost("pve3"))
+      .then(joinHost("host3"))
       .then(provisionCi(true, true, true))
       .then(provisionCi(true, true, true))
       .then(provisionCi(true, true, true))
-      .then(admitJob(1, "pve1"))
-      .then(admitJob(2, "pve2"))
-      .then(admitJob(3, "pve3"))
-      .expect(used.get("pve1") == 1 and used.get("pve2") == 1 and used.get("pve3") == 1 and inv_safety)
+      .then(admitJob(1, "host1"))
+      .then(admitJob(2, "host2"))
+      .then(admitJob(3, "host3"))
+      .expect(used.get("host1") == 1 and used.get("host2") == 1 and used.get("host3") == 1 and inv_safety)
   }
 
-  // Trace 2: Newly joined pve3 (no local ca.crt, no local secret) runs CI job immediately.
-  run pve3RunsCiWithoutLocalCaFileTest = {
+  // Trace 2: Newly joined host3 (no local ca.crt, no local secret) runs CI job immediately.
+  run host3RunsCiWithoutLocalCaFileTest = {
     init
-      .then(joinHost("pve3"))
+      .then(joinHost("host3"))
       .then(provisionCi(true, true, true))
-      .then(admitJob(1, "pve3"))
-      .expect(jobs.get(1).host == "pve3" and not(HAS_LOCAL_CA.get("pve3")) and jobs.get(1).hasInlineCa and inv_safety)
+      .then(admitJob(1, "host3"))
+      .expect(jobs.get(1).host == "host3" and not(HAS_LOCAL_CA.get("host3")) and jobs.get(1).hasInlineCa and inv_safety)
   }
 
-  // Trace 3: Custom docker_socket + ca_file never pin to pve1 when registration_secret is present.
+  // Trace 3: Custom docker_socket + ca_file never pin to host1 when registration_secret is present.
   run customSocketAndCaNeverPinToSettingsHostTest = {
     init
       .then(provisionCi(true, true, true))
       .expect(jobs.get(1).pinnedHost == "none" and inv_safety)
   }
 
-  // Trace 4: Legacy job without registration_secret stays pinned to pve1 (never sent to secret-less pve2/pve3).
+  // Trace 4: Legacy job without registration_secret stays pinned to host1 (never sent to secret-less host2/host3).
   run legacyMissingSecretStaysPinnedTest = {
     init
-      .then(joinHost("pve3"))
+      .then(joinHost("host3"))
       .then(provisionCi(false, true, true))
-      .expect(jobs.get(1).pinnedHost == "pve1")
-      .then(admitJob(1, "pve1"))
-      .expect(jobs.get(1).host == "pve1" and inv_safety)
+      .expect(jobs.get(1).pinnedHost == "host1")
+      .then(admitJob(1, "host1"))
+      .expect(jobs.get(1).host == "host1" and inv_safety)
   }
 }

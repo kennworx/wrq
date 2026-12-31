@@ -41,10 +41,10 @@ pub(crate) fn attempt_after(id: &str, acknowledged: usize, records: &[LevelRecor
         "id": id, "host": "test", "project_name": "test", "tree": ".",
         "compose": "compose.yml", "service": "job", "source_project": "test",
         "source_worktree": "/a", "cpu_ids": [0], "memory_limit": 1024,
-        "phase": "Running", "outcome": null, "started_ms": 0, "ended_ms": null,
-        "timeout_ms": 10000, "boot_id": "test", "outputs": [], "stop_reason": null,
+        "phase": "Running", "outcome": null, "started_at": "1970-01-01T00:00:00.000Z", "ended_at": null,
+        "timeout": "10s", "boot_id": "test", "outputs": [], "stop_reason": null,
         "cleaned": false, "usage": {"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-        "last_output_ms": null, "steps": [], "diagnostics": [], "log": [], "omitted": 0, "seen": {},
+        "last_output_at": null, "steps": [], "diagnostics": [], "log": [], "omitted": 0, "seen": {},
         "level_facts": records.iter().enumerate().map(|(i, record)| json!({
             "kind": "level", "sequence": acknowledged + i + 1, "record": record
         })).collect::<Vec<_>>()
@@ -53,23 +53,60 @@ pub(crate) fn attempt_after(id: &str, acknowledged: usize, records: &[LevelRecor
 }
 
 #[test]
-fn attempt_timeout_is_relayed_and_old_status_remains_readable() {
+fn frozen_attempt_restores_both_freeze_clocks_and_control_revision() {
+    let mut report = attempt("job-1", &[]);
+    report.frozen = true;
+    report.overload_freeze = wrq_runner::FreezeTime {
+        since_ms: Some(4_567),
+        total_ms: 321,
+        last_unfreeze_ms: Some(2_345),
+        control_revision: Some(7),
+        observed_elapsed_ms: Some(654),
+    };
+    let status = crate::AttemptStatus::from(&report);
+    let fields = crate::db_records::to_value(&status).unwrap();
+    assert_eq!(
+        fields["overload_freeze"],
+        json!({
+            "since_ms": 4567,
+            "total_ms": 321,
+            "last_unfreeze_ms": 2345,
+            "control_revision": 7,
+            "observed_elapsed_ms": 654
+        })
+    );
+    let restored: crate::AttemptStatus = crate::db_records::from_value(fields).unwrap();
+    assert!(restored.frozen);
+    assert_eq!(restored.overload_freeze, Some(report.overload_freeze));
+}
+
+#[test]
+fn cpu_history_rejects_bucket_widths_that_would_lose_precision_in_storage() {
+    let status = crate::AttemptStatus::from(&attempt("job-1", &[]));
+    let mut wire = serde_json::to_value(status).unwrap();
+    wire["cpu_history"] = json!({"width": "1000001us", "points": [[1234, 750]]});
+    let status: crate::AttemptStatus = serde_json::from_value(wire).unwrap();
+    let error = crate::db_records::to_value(&status).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("expected a whole-millisecond duration"));
+}
+
+#[test]
+fn attempt_timeout_is_relayed_as_duration_and_remains_optional() {
     let mut report = attempt("job-1", &[]);
     report.timeout_ms = 3_600_000;
     let status = crate::AttemptStatus::from(&report);
     let mut value = serde_json::to_value(status).unwrap();
-    assert_eq!(value["timeout_ms"], 3_600_000);
-    value.as_object_mut().unwrap().remove("timeout_ms");
-    let old: crate::AttemptStatus = serde_json::from_value(value).unwrap();
-    assert!(serde_json::to_value(old)
-        .unwrap()
-        .get("timeout_ms")
-        .is_none());
+    assert_eq!(value["timeout"], "1h");
+    value.as_object_mut().unwrap().remove("timeout");
+    let without_timeout: crate::AttemptStatus = serde_json::from_value(value).unwrap();
+    assert!(without_timeout.timeout_ms.is_none());
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(root.path()).unwrap();
     coordinator.observed("job-1", Ok(report), false).unwrap();
     let recorded = serde_json::to_value(&coordinator.state.jobs["job-1"].attempt).unwrap();
-    assert_eq!(recorded["timeout_ms"], 3_600_000);
+    assert_eq!(recorded["timeout"], "1h");
 }
 
 #[test]
@@ -122,7 +159,9 @@ fn level_facts_wait_for_the_ledger_timer_but_survive_reopen() {
     coordinator
         .observed("job-1", Ok(attempt("job-1", &[])), false)
         .unwrap();
-    let saved = coordinator.saved_ms;
+    let due = coordinator
+        .saved_ms
+        .saturating_add(crate::manager::SAVE_POLLS_EVERY);
     let records = [record("level", 1)];
     coordinator
         .observed("job-1", Ok(attempt("job-1", &records)), false)
@@ -136,7 +175,7 @@ fn level_facts_wait_for_the_ledger_timer_but_survive_reopen() {
         .level_series
         .is_empty());
     coordinator
-        .save_when_due(false, saved + crate::manager::SAVE_POLLS_EVERY_MS - 1)
+        .save_when_due(false, due.as_millis() - 1)
         .unwrap();
     assert!(reopened.load().unwrap().unwrap().jobs["job-1"]
         .attempt
@@ -144,9 +183,7 @@ fn level_facts_wait_for_the_ledger_timer_but_survive_reopen() {
         .unwrap()
         .level_series
         .is_empty());
-    coordinator
-        .save_when_due(false, saved + crate::manager::SAVE_POLLS_EVERY_MS)
-        .unwrap();
+    coordinator.save_when_due(false, due.as_millis()).unwrap();
     assert_eq!(
         reopened.load().unwrap().unwrap().jobs["job-1"]
             .attempt
@@ -157,6 +194,7 @@ fn level_facts_wait_for_the_ledger_timer_but_survive_reopen() {
     );
 }
 
+// r[verify storage.fact-recovery]
 #[test]
 fn restart_republishes_committed_facts_before_an_empty_settling_observation() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -199,7 +237,7 @@ fn recovery_republishes_facts_when_the_snapshot_has_no_attempt() {
     coordinator.store.save(&coordinator.state).unwrap();
     coordinator
         .store
-        .append_level("job-1", 1, &record("level", 1), 1000)
+        .append_level("job-1", "job-1", 1, &record("level", 1), 1000)
         .unwrap();
     drop(coordinator);
     let mut coordinator = Manager::open(
@@ -223,13 +261,6 @@ fn recovery_republishes_facts_when_the_snapshot_has_no_attempt() {
 }
 
 #[test]
-fn protocol_five_refuses_four_and_three() {
-    assert_eq!(wrq_core::PROTOCOL_VERSION, 5);
-    assert!(!wrq_core::accepts(4));
-    assert!(!wrq_core::accepts(3));
-}
-
-#[test]
 fn stale_fact_attempt_faults_the_job_without_stopping_observation() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(root.path()).unwrap();
@@ -241,6 +272,7 @@ fn stale_fact_attempt_faults_the_job_without_stopping_observation() {
     );
 }
 
+// r[verify storage.level-commit]
 #[test]
 fn failed_fact_persistence_can_be_retried_without_duplicates() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -260,6 +292,7 @@ fn failed_fact_persistence_can_be_retried_without_duplicates() {
     assert_eq!(coordinator.store.levels("job-1").unwrap().len(), 2);
 }
 
+// r[verify jobs.attempt-facts]
 #[test]
 fn a_fact_report_for_another_attempt_is_refused() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -314,6 +347,7 @@ fn report_series_stays_within_cap_for_a_long_run() {
     );
 }
 
+// r[verify storage.fact-recovery]
 #[test]
 fn observation_after_restart_sends_only_unacknowledged_facts() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();

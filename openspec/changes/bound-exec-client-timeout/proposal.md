@@ -1,6 +1,6 @@
 ## Why
 
-On pve, a Docker exec of `/bin/true` in `wrq-runner` also hung while the version HTTP endpoint answered. The exec path can stall without any request to the coordinator socket. Retrying a timed-out exec call for ten minutes hides that distinction. See #1340.
+On the job host, a Docker exec of `/bin/true` in `wrq-runner` also hung while the version HTTP endpoint answered. The exec path can stall without any request to the coordinator socket. Retrying a timed-out exec call for ten minutes hides that distinction. See #1340.
 
 ## What changes
 

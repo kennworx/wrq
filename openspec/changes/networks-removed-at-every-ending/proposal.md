@@ -1,6 +1,6 @@
 ## Why
 
-Issue #290: the pve operator found 13 leaked wrq compose networks (`wrq-ci-*`, `wrq-acceptance*`, no containers in
+Issue #290: the operator found 13 leaked wrq compose networks (`wrq-ci-*`, `wrq-acceptance*`, no containers in
 them); Docker's default pool holds about 15, so gates failed with "no available non-overlapping IPv4 address
 pool". The causes are on the issue. The one still open on main: a CI job run by a wrq runner (`wrq run gate`,
 `just ci` through wrq) that ends by cancel, timeout, oom or a crash never reaches its `leaks` step, and what its

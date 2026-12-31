@@ -1,8 +1,8 @@
 //! Turn a waiting Forgejo CI job into the one-job container job request that runs it.
 //!
-//! When the manager has local access to `registration_file` and `ca_file`, it snapshots their
-//! bytes into the request so any runner in the pool can execute the job without local forge
-//! secrets or CA files. The generated config is rendered by [`CiJobRequest::config`] once
+//! The manager keeps a private registration snapshot and sends its bytes with the launch request
+//! so any pool runner can start without the settings host's credentials. The optional CA travels
+//! inline. The generated config is rendered by [`CiJobRequest::config`] once
 //! admission has given the job its CPU ids, and the filtering socket mount is added at start.
 use crate::forgejo::{one_job_config, Reach};
 use crate::forgejo_registration::Registration;
@@ -10,7 +10,10 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::fs::{self, File, Permissions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wrq_core::{ForgejoConfig, JobId, JobKind, JobRequest};
 
@@ -35,6 +38,8 @@ const SERVICE: &str = "job";
 /// The directory of CAs the one-job's own process trusts, beside the system's.
 const CA_DIR: &str = "/etc/home-lan-ca";
 const CA_FILE: &str = "/etc/home-lan-ca/ca.crt";
+
+pub(crate) const REGISTRATION_SNAPSHOTS: &str = "forgejo-registrations";
 
 /// What a CI job is limited to: whole CPUs and memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,10 +204,13 @@ impl std::fmt::Debug for SecretBytes {
     }
 }
 
-/// A container job that runs `forgejo-runner one-job` for one waiting CI job. Its job tree holds
-/// only its compose file, and no mount is a bind of the tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CiJobRequest {
+stored_record! {
+{
+    /// A container job that runs `forgejo-runner one-job` for one waiting CI job. Its job tree
+    /// holds only its compose file, and no mount is a bind of the tree.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+}
+pub struct CiJobRequest as CiJobRecord : "CiJobRequest" {
     /// The Forgejo repository whose job this is, as the job's source.
     pub repository: String,
     /// The `forgejo-runner` image.
@@ -219,9 +227,14 @@ pub struct CiJobRequest {
     /// Name in the executing runner's local secret store; never the credential itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) registration_secret: Option<String>,
-    /// Inline registration payload read by the manager so any pool runner can execute the job.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Inline registration payload for the runner RPC, never a ledger field.
+    @[serde(default, skip_serializing_if = "Option::is_none")]
+    ~[serde(skip)]
     pub(crate) registration_bytes: Option<SecretBytes>,
+    /// Basename of the private file in the coordinator's registration snapshot directory.
+    @[serde(skip)]
+    ~[serde(default, skip_serializing_if = "Option::is_none")]
+    registration_snapshot: Option<String>,
     /// Inline CA certificate PEM read by the manager from `ca_file` for pool-wide delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ca_cert_pem: Option<Vec<u8>>,
@@ -252,6 +265,7 @@ pub struct CiJobRequest {
     /// What the one-job and the containers of its task need to reach the instance.
     #[serde(default)]
     pub(crate) reach: Reach,
+}
 }
 
 /// Why a request was refused. Messages carry no handle and no file content.
@@ -338,12 +352,15 @@ pub fn ci_job_request(
         },
         registration_secret: config.registration_secret.clone(),
         registration_bytes,
+        registration_snapshot: None,
         ca_cert_pem,
         workflow_id: None,
         cpus: profile.cpus,
         memory_mib: profile.memory_mib,
         priority: config.priority,
-        timeout: Duration::from_secs(config.ci_cap_secs.saturating_add(config.grace_secs)),
+        timeout: Duration::from_secs(config.ci_cap_secs)
+            .saturating_add(Duration::from_secs(config.grace_secs))
+            .min(Duration::from_secs(u64::MAX)),
         ci_cap_secs: config.ci_cap_secs,
         scoped_history: false,
         memory: format!("{}m", profile.memory_mib),
@@ -401,6 +418,89 @@ pub(crate) fn with_source_labels(
 }
 
 impl CiJobRequest {
+    /// Commit the private snapshot before the job referencing it can be committed. A fresh name
+    /// keeps a requeued handle from replacing bytes still referenced by an earlier transaction.
+    /// Keep the returned guard until submission succeeds; a refusal removes the snapshot.
+    pub(crate) fn freeze_registration(
+        &mut self,
+        root: &Path,
+    ) -> Result<Option<tempfile::TempPath>> {
+        let Some(bytes) = &self.registration_bytes else {
+            return Ok(None);
+        };
+        let dir = root.join(REGISTRATION_SNAPSHOTS);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&dir)
+            .context("cannot create the Forgejo registration snapshot directory")?;
+        check_snapshot_directory(&dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)
+            .context("cannot create the Forgejo registration snapshot")?;
+        file.as_file()
+            .set_permissions(Permissions::from_mode(0o600))?;
+        file.write_all(&bytes.0)?;
+        file.as_file().sync_all()?;
+        File::open(&dir)?.sync_all()?;
+        File::open(root)?.sync_all()?;
+        let name = file
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("invalid Forgejo registration snapshot name")?
+            .to_owned();
+        self.registration_snapshot = Some(name);
+        self.registration_bytes = None;
+        Ok(Some(file.into_temp_path()))
+    }
+
+    pub(crate) fn registration_snapshot_path(&self, root: &Path) -> Result<Option<PathBuf>> {
+        let Some(name) = &self.registration_snapshot else {
+            return Ok(None);
+        };
+        let name = Path::new(name);
+        anyhow::ensure!(
+            name.file_name() == Some(name.as_os_str()),
+            "invalid Forgejo registration snapshot reference"
+        );
+        Ok(Some(root.join(REGISTRATION_SNAPSHOTS).join(name)))
+    }
+
+    /// The coordinator's snapshot path follows the input archive when its state is relocated.
+    pub(crate) fn read_registration_snapshot(
+        &self,
+        tree: &Path,
+    ) -> Result<Option<(PathBuf, String)>> {
+        if self.registration_snapshot.is_none() {
+            return Ok(None);
+        }
+        let root = tree
+            .parent()
+            .and_then(Path::parent)
+            .context("missing coordinator root for the Forgejo registration snapshot")?;
+        let Some(path) = self.registration_snapshot_path(root)? else {
+            return Ok(None);
+        };
+        check_snapshot_directory(&root.join(REGISTRATION_SNAPSHOTS))?;
+        let text = Registration::read_snapshot_text(&path)?;
+        Ok(Some((path, text)))
+    }
+
+    /// Keep the RPC shape independent of the ledger's local file reference.
+    pub(crate) fn load_registration_for_runner(&mut self, tree: &Path) -> Result<()> {
+        if let Some((_, text)) = self.read_registration_snapshot(tree)? {
+            self.registration_bytes = Some(SecretBytes(text.into_bytes()));
+            self.registration_snapshot = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_pool_registration(&self) -> bool {
+        self.registration_secret.is_some()
+            || self.registration_bytes.is_some()
+            || self.registration_snapshot.is_some()
+    }
+
     pub(crate) fn set_admitted_memory(&mut self, mib: u64) {
         self.memory_mib = mib;
         self.memory = format!("{mib}m");
@@ -472,14 +572,12 @@ impl CiJobRequest {
     /// Requests with a named or inline registration, an inline (or absent) CA cert, and a
     /// portable Docker/Podman socket can run on any host in the pool.
     pub(crate) fn requires_settings_host(&self) -> bool {
-        let has_registration =
-            self.registration_secret.is_some() || self.registration_bytes.is_some();
         let has_unportable_ca = self.reach.ca_file.is_some() && self.ca_cert_pem.is_none();
         let has_unportable_socket = !self.docker_socket().is_ok_and(|socket| {
             socket == std::path::Path::new(ForgejoConfig::DEFAULT_DOCKER_SOCKET)
                 || socket.file_name().is_some_and(|name| name == "podman.sock")
         });
-        !has_registration || has_unportable_ca || has_unportable_socket
+        !self.has_pool_registration() || has_unportable_ca || has_unportable_socket
     }
 
     /// Rewrite the CA certificate source path after the executing runner materializes
@@ -638,6 +736,16 @@ trap ':' TERM INT
             self.timeout.as_secs()
         )
     }
+}
+
+pub(crate) fn check_snapshot_directory(dir: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(dir)
+        .context("cannot inspect the Forgejo registration snapshot directory")?;
+    anyhow::ensure!(
+        metadata.is_dir() && metadata.permissions().mode() & 0o7777 == 0o700,
+        "the Forgejo registration snapshot directory must have mode 700"
+    );
+    Ok(())
 }
 
 fn read_regular_file_bytes(path: &str) -> Option<Vec<u8>> {

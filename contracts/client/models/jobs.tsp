@@ -30,7 +30,7 @@ model JobListRecord {
   mem_gib: float64; memory_note: string | null; cpu_rounding?: string; queued_s_ago: uint64; elapsed_s: uint64;
   cap_s: uint64 | null; enforced_cap_s?: uint64; position: uint64 | null; lines: uint64; live: boolean; container_count: uint64 | null;
   exit_code: int32 | null; expected: string | null; note: string | null;
-  submitted_ms: uint64; ended_ms: uint64 | null; archive_sha256?: string; source_tree_sha256?: string; spec?: string; size?: string;
+  @format("date-time") submitted_at: string; @format("date-time") ended_at: string | null; archive_sha256?: string; source_tree_sha256?: string; spec?: string; size?: string;
   cache_id?: string; workers?: uint32; checkpoint_workers?: uint32 | null; log_error?: string; attempts?: AttemptEnd[];
 }
 // The bounded page omits platform and cache details; truncation is reported per row.
@@ -62,7 +62,7 @@ model ResourceFigures {
 }
 model JobStep {
   depth: uint32; name: string; state: string; started_s: uint64; duration_s: uint64 | null;
-  timestamp_ms: uint64; line: uint64 | null;
+  @format("date-time") timestamp: string; line: uint64 | null;
 }
 model JobSample { t: uint64; cpu: float64; mem_gib: float64; containers: Record<ClientContainerMemory>; }
 model UsageStep { elapsed_s: uint64; cpu: float64; attempts: uint64; }
@@ -86,7 +86,7 @@ model TlaDetail {
 }
 model JobDetail {
   ...OmitProperties<JobListRecord, "attempts" | "cpu_series">;
-  waiting_for?: string; build_waiting?: string; has_build_log?: boolean; attempt_number: uint64; attempts: AttemptEnd[]; attempt_started_ms: uint64 | null;
+  waiting_for?: string; build_waiting?: string; has_build_log?: boolean; attempt_number: uint64; attempts: AttemptEnd[]; @format("date-time") attempt_started_at: string | null;
   steps: JobStep[]; series: JobSample[]; last_output_s_ago: uint64 | null; peak_mem_gib: float64;
   /** Observed bytes written in the current or last attempt, by container name. Missing readings are omitted. */
   container_written_bytes?: Record<uint64>;

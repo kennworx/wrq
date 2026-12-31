@@ -8,7 +8,8 @@ use super::{
     image_duration, parse_cpu_policy, parse_forge, read_admission, read_operator_admit_by_load,
     unit, validate_update, AdmitByHistory, AdmitByLoad, BuildQuota, ConfigError, CpuId, CpuPolicy,
     CriticalPolicy, HostConfig, LogPolicy, MemoryAging, MetricRetention, OverloadThresholds,
-    RawBuild, RawImages, RawRetention, SizeSpec, Sizes, StoragePolicy, ToolsPolicy, UpdateConfig,
+    RawBuild, RawImages, RetentionPolicy, SizeSpec, Sizes, StoragePolicy, ToolsPolicy,
+    UpdateConfig,
 };
 use crate::{
     disk_guard::DiskPolicy,
@@ -43,7 +44,7 @@ struct RawConfig {
     #[serde(default)]
     metrics: MetricRetention,
     #[serde(default)]
-    retention: RawRetention,
+    retention: RetentionPolicy,
     #[serde(default)]
     disk: RawDisk,
     #[serde(default)]
@@ -239,6 +240,13 @@ fn parse_raw_config(text: &str) -> Result<(RawConfig, BuildQuota), ConfigError> 
         return Err(ConfigError::RemovedTestsPoolTable);
     }
     validate_deploy_max_load(raw.deploy_max_load)?;
+    super::snapshot::validate_operator_durations(
+        &raw.metrics,
+        &raw.retention,
+        &raw.admit_by_load,
+        &raw.admit_by_history,
+        &raw.overload_freeze,
+    )?;
     raw.admit_by_history.validate()?;
     if raw.admit_by_history.contention_host_pct.is_some() {
         eprintln!("wrq: host config admit_by_history.contention_host_pct: deprecated, ignored");
@@ -321,19 +329,18 @@ fn check_distinct(tla: &[CpuId], general: &[CpuId]) -> Result<(), ConfigError> {
 /// The contact times: the defaults with the config's fields laid over them, each above zero.
 fn contact_policy(raw: RawContact) -> Result<ContactPolicy, ConfigError> {
     let mut policy = ContactPolicy::default();
-    for (key, text, secs) in [
-        (
-            "silent_after",
-            raw.silent_after,
-            &mut policy.silent_after_secs,
-        ),
-        ("down_after", raw.down_after, &mut policy.down_after_secs),
-        ("lost_grace", raw.lost_grace, &mut policy.lost_grace_secs),
+    for (key, text, delay) in [
+        ("silent_after", raw.silent_after, &mut policy.silent_after),
+        ("down_after", raw.down_after, &mut policy.down_after),
+        ("lost_grace", raw.lost_grace, &mut policy.lost_grace),
     ] {
         if let Some(text) = text {
-            *secs = unit(&format!("contact.{key}"), parse_duration_secs(&text))?;
+            *delay = std::time::Duration::from_secs(unit(
+                &format!("contact.{key}"),
+                parse_duration_secs(&text),
+            )?);
         }
-        if *secs == 0 {
+        if delay.is_zero() {
             return Err(ConfigError::ZeroContact(key));
         }
     }
@@ -567,7 +574,7 @@ impl HostConfig {
             history,
             disk,
             metrics: raw.metrics,
-            retention: raw.retention.parse()?,
+            retention: raw.retention,
             storage: raw.storage,
             logs: raw.logs,
             tools,

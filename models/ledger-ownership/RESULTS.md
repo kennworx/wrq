@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-ledger-ownership` | passes | 1440000 | 345984001 | 21 | 96 s | `8686fcee9002` |
+| `model-ledger-ownership` | passes | 1440000 | 345984001 | 21 | 76 s | `86df3234fc4d` |
 
-<!-- models-results sha256: f0fd642907f34b2bc81b5b03ca5a9ed73b063255b36c77147962c6c97ec8f075 477be53df722aaf21b3efb6b7d369fbeb3b4da6d9bda9ac04887ab0d2456f497 8686fcee9002ee612c7d750ba0f361c1ec9623df715e75770607455192fc3977 -->
+<!-- models-results sha256: c5e0aa818ba45d38d417f4787f0500067d4953a101eaa6d1a0ac8713eaf3232d 753aca7bfe6af8b20ff0896b8d18b8f2bdff0f5686835550304a6cb3c3e8817a 86df3234fc4d0d6bf7606b3977dbead6a1bce54f1a5a20e27eedbed75820c55b -->

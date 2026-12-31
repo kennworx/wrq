@@ -6,4 +6,4 @@
 - [x] An archive is read as a stream.
 - [x] `MALLOC_ARENA_MAX=2` in the runner image.
 - [x] `e2e_memory_tests`: with a test cap of 50, the peak after 200 ended jobs is within 12 MiB of that after 100 (`just e2e`, outside the gate).
-- [x] Say it in `docs/pve-operator.md`; validate OpenSpec and run the project checks.
+- [x] Say it in the operator guide; validate OpenSpec and run the project checks.

@@ -260,11 +260,11 @@ pub struct JobControlReply {
     )]
     pub placement_prepared: Option<bool>,
     #[serde(
-        rename = "placement_stop_ms",
+        rename = "placement_stopped_at",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub placement_stop_ms: Option<u64>,
+    pub placement_stopped_at: Option<String>,
     #[serde(
         rename = "placement_cleaning_up",
         default,
@@ -272,11 +272,11 @@ pub struct JobControlReply {
     )]
     pub placement_cleaning_up: Option<String>,
     #[serde(
-        rename = "placement_deadline_ms",
+        rename = "placement_deadline",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub placement_deadline_ms: Option<u64>,
+    pub placement_deadline: Option<String>,
     #[serde(
         rename = "lent_create_settled",
         default,
@@ -416,8 +416,8 @@ pub struct LogLine {
     pub sequence: u64,
     #[serde(rename = "newline")]
     pub newline: bool,
-    #[serde(rename = "timestamp_ms")]
-    pub timestamp_ms: u64,
+    #[serde(rename = "timestamp")]
+    pub timestamp: String,
     #[serde(rename = "service")]
     pub service: String,
     #[serde(rename = "stream")]
@@ -511,17 +511,17 @@ pub struct RunnerStartRequest {
     )]
     pub model_dispatch_instance: Option<String>,
     #[serde(
-        rename = "start_confirm_deadline_ms",
+        rename = "start_confirm_deadline",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub start_confirm_deadline_ms: Option<u64>,
+    pub start_confirm_deadline: Option<String>,
     #[serde(
-        rename = "start_confirm_budget_secs",
+        rename = "start_confirm_window",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub start_confirm_budget_secs: Option<u64>,
+    pub start_confirm_window: Option<String>,
     #[serde(
         rename = "start_confirmation_instance",
         default,
@@ -535,11 +535,11 @@ pub struct RunnerStartRequest {
     )]
     pub placement_prepare_instance: Option<String>,
     #[serde(
-        rename = "placement_prepare_until_ms",
+        rename = "placement_prepare_until",
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub placement_prepare_until_ms: Option<u64>,
+    pub placement_prepare_until: Option<String>,
     #[serde(
         rename = "placement_grant",
         default,
@@ -556,8 +556,8 @@ impl RunnerStartRequest {
 pub struct PlacementGrant {
     #[serde(rename = "instance")]
     pub instance: String,
-    #[serde(rename = "deadline_ms")]
-    pub deadline_ms: u64,
+    #[serde(rename = "deadline")]
+    pub deadline: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

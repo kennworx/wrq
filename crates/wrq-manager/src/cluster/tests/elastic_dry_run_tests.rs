@@ -84,16 +84,17 @@ fn coordinator_job(id: &str, root: &std::path::Path, submitted_ms: u64) -> Job {
         "tree": root,
         "phase": Phase::Queued,
         "outcome": null,
-        "submitted_ms": submitted_ms,
+        "submitted_at":wrq_core::UnixMillis::from_millis(submitted_ms).to_utc_text().unwrap(),
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap()
 }
 
+// r[verify cluster.elastic-demand]
 #[tokio::test]
 async fn dry_run_tracks_burst_holds_subsecond_ticks_idle_scale_in_and_utc_rollover() {
     let tmp = tempfile::tempdir().unwrap();
@@ -103,7 +104,7 @@ async fn dry_run_tracks_burst_holds_subsecond_ticks_idle_scale_in_and_utc_rollov
 
     let tpl = host_template();
     let static_host = PoolHost {
-        name: "pve".into(),
+        name: "host1".into(),
         context: "local".into(),
         container: "wrq-runner".into(),
         platform: "linux/amd64".into(),
@@ -133,7 +134,7 @@ async fn dry_run_tracks_burst_holds_subsecond_ticks_idle_scale_in_and_utc_rollov
     let group = sample_group();
     let auth = Arc::new(EnrollmentAuthority::new(
         vec![group.clone()],
-        BTreeSet::from(["pve".to_owned()]),
+        BTreeSet::from(["host1".to_owned()]),
         Arc::new(
             GceJwtVerifier::with_static_jwks(
                 r#"{"keys":[{"kid":"k1","kty":"RSA","n":"AQAB","e":"AQAB"}]}"#,
@@ -242,7 +243,7 @@ async fn dry_run_tracks_burst_holds_subsecond_ticks_idle_scale_in_and_utc_rollov
 
     // Holding the whole queue suppresses unmet demand (desired returns to 0).
     coord.state.pool.as_mut().unwrap().hold_queue(QueueHold {
-        since_ms: 75_000,
+        since: wrq_core::UnixMillis::from_millis(75_000),
         reason: "maint".into(),
     });
     let held_targets = coord.evaluate_elastic_dry_run(75_000);
@@ -294,6 +295,17 @@ async fn dry_run_tracks_burst_holds_subsecond_ticks_idle_scale_in_and_utc_rollov
     coord.state.jobs.get_mut("busy-1").unwrap().phase = Phase::Ended;
     coord.tick_elastic_dry_run(250_000);
     assert_eq!(coord.state.elastic_targets[0].desired_hosts, 1);
+    assert_eq!(coord.evaluate_elastic_dry_run(549_999)[0].desired_hosts, 1);
+    for (now, eligible) in [(549_999, false), (550_000, true)] {
+        let candidates = coord.elastic_dry_run.drain_candidates(
+            "gcp-small",
+            &coord.state.enrolled_hosts,
+            300,
+            false,
+            now,
+        );
+        assert_eq!(candidates, if eligible { vec!["vm-1"] } else { vec![] });
+    }
     coord.tick_elastic_dry_run(550_000);
     assert_eq!(coord.state.elastic_targets[0].desired_hosts, 0);
     assert_eq!(coord.state.elastic_targets[0].reason, "idle_scale_in");

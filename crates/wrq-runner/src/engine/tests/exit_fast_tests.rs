@@ -107,6 +107,7 @@ fn failed_note_inspection_falls_back_to_round() {
     );
 }
 
+// r[verify jobs.container-exit]
 #[test]
 fn note_uses_the_inspected_exit_code() {
     let fixture = Fixture::new(
@@ -137,6 +138,7 @@ fn a_note_for_a_running_container_does_not_settle_it() {
     );
 }
 
+// r[verify jobs.container-oom]
 #[test]
 fn noted_kernel_oom_remains_oom() {
     let fixture =

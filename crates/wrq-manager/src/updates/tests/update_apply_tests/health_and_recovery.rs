@@ -1,11 +1,9 @@
+// r[verify storage.schema-rollback]
 #[test]
 fn published_startup_failure_records_incompatible_rollback_and_reselects() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
     let db = SqliteStore::open(&root.join("state.sqlite")).unwrap();
-    db.version_build_db()
-        .pragma_update(None, "user_version", crate::LEDGER_SCHEMA)
-        .unwrap();
     let version = "2.3.4";
     install(root, version, crate::LEDGER_SCHEMA, true);
     let journal = root.join("update-switch.json");
@@ -104,17 +102,42 @@ fn restart_recovers_an_open_apply() {
         crate::AppliedOutcome::RolledBack(reason) if reason.contains("restarted"))
     );
     assert!(!journal.exists());
-    serde_json::to_writer(File::create(&journal).unwrap(), &apply).unwrap();
-    db.version_build_db()
-        .pragma_update(None, "user_version", crate::LEDGER_SCHEMA + 1)
-        .unwrap();
+}
+
+// r[verify storage.schema-rollback]
+#[test]
+fn unsupported_ledger_preserves_the_pending_apply_and_failure() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let root = dir.path();
+    let next = crate::LEDGER_SCHEMA + 1;
+    let store = SqliteStore::open(&root.join("state.sqlite")).unwrap();
+    let db = store.version_build_db();
+    db.pragma_update(None, "user_version", next).unwrap();
+    // Observe commits from other connections, including writes still in the WAL.
+    let revision = || {
+        db.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = revision();
+    install(root, "2.3.4", next, true);
+    let journal = root.join("update-switch.json");
+    let intent = serde_json::json!({
+        "previous": "1.2.3", "target": "2.3.4", "schema": crate::LEDGER_SCHEMA, "admitted": []
+    })
+    .to_string();
+    fs::write(&journal, &intent).unwrap();
+    OpenApply::activate(root, "1.2.3", "2.3.4").unwrap();
+
     let error = settle_failed_apply(root, "1.2.3", "2.3.4", "timeout").unwrap_err();
-    assert!(error.to_string().contains("rollback refused"));
-    assert_eq!(
-        db.runner_version("2.3.4").unwrap().unwrap().apply_failure,
-        Some(error.to_string())
-    );
-    assert!(!journal.exists());
+    assert!(error
+        .to_string()
+        .contains(&format!("rollback refused: ledger schema {next}")));
+    let retry = super::settle_apply_before_launch(root, "1.2.3").unwrap_err();
+    assert!(retry.to_string().contains("rollback refused"));
+    assert_eq!(revision(), before);
+    assert_eq!(fs::read_to_string(journal).unwrap(), intent);
+    let failure = switch::binary_of(root, "2.3.4").with_file_name(switch::FAILED);
+    assert_eq!(fs::read_to_string(failure).unwrap().trim(), "timeout");
 }
 
 #[test]
@@ -310,7 +333,7 @@ fn switch_errors_preserve_the_open_apply_until_settlement() {
         &OpenApply {
             previous: previous.clone(),
             target: target.into(),
-            schema: crate::LEDGER_SCHEMA,
+            schema: crate::LEDGER_SCHEMA + 1,
             interrupted: false,
             admitted: vec![],
         },
@@ -322,9 +345,6 @@ fn switch_errors_preserve_the_open_apply_until_settlement() {
     fs::create_dir_all(marker.parent().unwrap()).unwrap();
     fs::write(&marker, "staged: not yet applied\n").unwrap();
     let db = SqliteStore::open(&root.join("state.sqlite")).unwrap();
-    db.version_build_db()
-        .pragma_update(None, "user_version", crate::LEDGER_SCHEMA + 1)
-        .unwrap();
     assert!(handoff().contains("rollback refused"));
     let record = db.runner_version(target).unwrap().unwrap();
     assert!(record
@@ -503,7 +523,15 @@ fn schedule_requires_a_quiet_point_and_hands_off_only_after_backup() {
     assert_eq!(coordinator.switching_to.as_deref(), Some("2.0.0"));
     assert!(version_history::is_staged(&root.join("versions/2.0.0")));
     let mut tasks = std::collections::BTreeMap::new();
-    crate::service::tick(&mut coordinator, &runner, &mut tasks, &mut 0, true, 0).unwrap();
+    crate::service::tick(
+        &mut coordinator,
+        &runner,
+        &mut tasks,
+        &mut None,
+        true,
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
     assert!(tasks.is_empty());
     assert_eq!(
         coordinator.state.jobs["probe"].phase,

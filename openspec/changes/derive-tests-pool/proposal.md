@@ -1,6 +1,6 @@
 ## Why
 
-The tests pool repeated the general CPU list and exposed a mode that pve does not use. #1548 makes the hard-quota pool standard.
+The tests pool repeated the general CPU list and exposed a mode that the job host does not use. #1548 makes the hard-quota pool standard.
 
 ## What Changes
 

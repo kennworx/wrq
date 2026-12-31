@@ -31,6 +31,7 @@ const show = (j: JobDetail) => render(wrap(<JobControls job={j} onChanged={refre
 /** The names of the buttons the controls offer, in the page's order. */
 const offered = () => screen.queryAllByRole("button").map((b) => b.textContent);
 
+// r[verify ui.job-controls]
 test("container_jobs_offer_only_cancel_and_reprioritise", () => {
   show(job({ kind: "container", state: "queued" }));
   expect(offered()).toEqual(["Set priority", "Cancel"]);
@@ -42,6 +43,7 @@ test("container_jobs_offer_only_cancel_and_reprioritise", () => {
   expect((screen.getByLabelText("Priority") as HTMLInputElement).disabled).toBe(true);
 });
 
+// r[verify ui.job-controls]
 test("tla_jobs_offer_all_controls", () => {
   show(job({ state: "running" }));
   expect(offered()).toEqual(["Set priority", "Freeze", "Pause", "Cancel"]);
@@ -67,6 +69,7 @@ test("tla_jobs_offer_all_controls", () => {
   expect(offered()).toEqual([]);
 });
 
+// r[verify ui.job-controls]
 test("a_quint_job_offers_the_same_controls_as_a_tla_job", () => {
   show(job({ kind: "quint", state: "running" }));
   expect(offered()).toEqual(["Set priority", "Freeze", "Pause", "Cancel"]);
@@ -78,6 +81,7 @@ test("a_requested_pause_cannot_be_asked_again", () => {
   expect(pause.disabled).toBe(true);
 });
 
+// r[verify ui.confirm-control]
 test("destructive_controls_ask_for_confirmation", async () => {
   for (const [verb, label, confirm] of [
     ["cancel", "Cancel", "Cancel the job"],
@@ -174,6 +178,7 @@ test("a_queued_job_takes_a_new_priority", async () => {
   await waitFor(() => expect(refreshed).toHaveBeenCalled());
 });
 
+// r[verify ui.resume-form]
 test("the_resume_form_sends_size_timeout_and_memory", async () => {
   show(job({ state: "paused", outcome: "paused" }));
   fireEvent.change(screen.getByLabelText("Size"), { target: { value: "big" } });
@@ -184,6 +189,7 @@ test("the_resume_form_sends_size_timeout_and_memory", async () => {
   await waitFor(() => expect(refreshed).toHaveBeenCalled());
 });
 
+// r[verify ui.resume-form]
 test("the_resume_form_sends_only_what_was_filled_in", async () => {
   show(job({ state: "paused", outcome: "paused" }));
   fireEvent.click(screen.getByRole("button", { name: "Resume" }));
@@ -219,6 +225,7 @@ test("the_priority_field_follows_a_change_made_elsewhere", () => {
   expect((screen.getByLabelText("Priority") as HTMLInputElement).value).toBe("9");
 });
 
+// r[verify ui.resume-form]
 test("the_resume_form_refuses_a_bad_number_without_sending", () => {
   show(job({ state: "paused", outcome: "paused" }));
   fireEvent.change(screen.getByLabelText("Timeout (minutes)"), { target: { value: "-5" } });
@@ -227,6 +234,7 @@ test("the_resume_form_refuses_a_bad_number_without_sending", () => {
   expect(screen.getByRole("alert").textContent).toContain("Timeout");
 });
 
+// r[verify ui.control-errors]
 test("a_refused_control_shows_the_server_error", async () => {
   control.mockRejectedValue(new Error("only a running job can freeze"));
   show(job({ state: "frozen" }));

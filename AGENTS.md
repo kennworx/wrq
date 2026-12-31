@@ -1,7 +1,7 @@
 # Working in this repo
 
 wrq is one queue for every job developers, agents, and CI need to run on a host: TLA+ checks (with tlx), Quint checks and container jobs such as test runs.
-**Read first:** [`DESIGN.md`](./DESIGN.md) is the design and [`mdbook/reference/glossary.md`](./mdbook/reference/glossary.md) is the vocabulary.
+**Read first:** [System design](mdbook/reference/architecture.md#system-design) and [Vocabulary](mdbook/reference/glossary.md). Use the [book contents](mdbook/SUMMARY.md) to find detailed behavior by topic.
 
 ## 1. Think before coding
 
@@ -57,14 +57,16 @@ The test: every changed line should trace directly to the request.
 
 ## Workflow & gate
 
-- **Order after non-trivial changes:** `just clippy` → `just gate` → `just fmt` (`cargo fmt --all` last).
-- **CI vs local:** `just ci test '<filter>'`, `just ci clippy`, `just ci gate` run in Linux containers through `wrq`; local shortcuts are `just test` (nextest, not `cargo test`), `just clippy`, `just doc`, `just gate`.
+- **Prefer `wrq` for Rust tests**, including single tests and retries. `just ci test '<filter>'` queues the selected tests in a Linux container. If `wrq` isn’t set up or reachable, run the same filter locally with `just test -E '<filter>'` (requires `cargo-nextest`) and note the local run.
+- **After non-trivial changes:**
+  - With `wrq`: `just fmt` → `just ci gate` (includes Clippy and checks formatting). For Clippy alone, use `just ci clippy`.
+  - Without `wrq`: `just clippy` → `just gate` → `just fmt`. The local gate needs host tools on `PATH`, including OpenSpec, GNU `timeout`, Node.js and `cargo-llvm-cov`.
 - **Web UI:** `just dev` serves the UI against a fixture API; `just shots` captures screenshots in `tmp/shots/`.
 - **Lints & gate:**
   - Workspace enforces `clippy::pedantic`, `unused = "deny"`, `unsafe_code = "deny"`, `missing_docs = "deny"`, and `RUSTFLAGS="-D warnings"`.
   - Hand-written Rust must pass CRAP (≤30), **≥90% per-function line coverage**, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items`.
   - Generated code in `crates/wrq-api/src/generated/` and `ui/src/api/generated/` is produced directly from TypeSpec (`just api`) and excluded from CRAP/coverage.
-  - Tests have a **5 s soft / 10 s hard** limit (`--profile limits`). Gate tests never touch a real Docker/Podman daemon; real-engine tests live in `e2e` modules (`just e2e`).
+  - The gate uses `--profile limits` (**5 s soft / 10 s hard**) and never touches a real Docker/Podman daemon. For [real-engine tests](mdbook/development/acceptance.md#tests-on-a-real-engine), set `WRQ_TEST_DOCKER_CONTEXT` to a separate disposable context and use `just e2e -E '<filter>'`.
   - Run `openspec validate --all --strict` when changing `openspec/`.
 
 ## Module structure

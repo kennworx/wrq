@@ -37,8 +37,8 @@ network unless the file declares it. External volumes and networks, an external 
 SHALL not be declared. A volume with no name that a service mounts SHALL be replaced at its target by a
 named volume `wrq-anon-<service>-<n>` declared with the labels.
 
-#### Scenario: Ruex's CI file
-- **WHEN** an override is made for the `job-dtest` job of ruex's `docker.compose/ci.yml`
+#### Scenario: CI file with a database test job
+- **WHEN** an override is made for the `job-dtest` job of the fixture's `docker.compose/ci.yml`
 - **THEN** its services, the default network and the `exchange` volume are labelled, its external volumes
   are not mentioned, and the database's `/var/lib/postgresql` becomes a labelled named volume
 

@@ -6,7 +6,7 @@ crates/wrq-cli/tests/cli.rs # the stub prints its fake endpoint
 crates/wrq-cli/tests/cli/config.rs # the fake's endpoint, as text of a message
 crates/wrq-cli/tests/client/retained_logs.rs # the shared fixture's Docker fallback; gate callers use the fake
 crates/wrq-cli/tests/runner_up.rs # its own `docker` script; the unit file's socket mount as text
-crates/wrq-cli/tests/support/owned.rs # runs the `docker` on PATH: the fake, for client.rs and pool.rs
+crates/wrq-cli/tests/support/owned.rs # only real-engine fixtures use Docker cleanup; mock fixtures drop their own engine
 crates/wrq-manager/src/forge/tests/forgejo_ci_docker_tests/fake_service.rs # the fake one-job's socket and DOCKER_HOST, on the fake
 crates/wrq-manager/src/forge/tests/forgejo_ci_docker_tests/placement_and_deduplication.rs # the fake one-job's socket and DOCKER_HOST, on the fake
 crates/wrq-manager/src/forge/tests/forgejo_job_tests/compose_and_registration.rs # the one-job's compose file, as text

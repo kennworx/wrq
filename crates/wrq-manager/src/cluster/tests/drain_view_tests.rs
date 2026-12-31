@@ -43,10 +43,10 @@ fn start(coordinator: &mut Manager<SqliteStore>, id: &str, running_s: u64) {
     let attempt: wrq_runner::Attempt = serde_json::from_value(serde_json::json!({
         "id":id,"host":"fixture","project_name":"fixture","tree":".","compose":"compose.yml","service":"job",
         "source_project":"test","source_worktree":"/a","cpu_ids":[0],"memory_limit":134_217_728,
-        "phase":"Running","outcome":null,"started_ms":NOW - running_s * 1000,"ended_ms":null,"timeout_ms":5000,"boot_id":"test",
+        "phase":"Running","outcome":null,"started_at":wrq_core::UnixMillis::from_millis(NOW - running_s * 1000).to_utc_text().unwrap(),"ended_at":null,"timeout":"5s","boot_id":"test",
         "outputs":[],"stop_reason":null,"cleaned":false,
         "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-        "last_output_ms":null,"steps":[],"diagnostics":[],"log":[],"omitted":0,"seen":{}
+        "last_output_at":null,"steps":[],"diagnostics":[],"log":[],"omitted":0,"seen":{}
     }))
     .unwrap();
     let job = coordinator.state.jobs.get_mut(id).unwrap();
@@ -83,7 +83,7 @@ fn untimed_attempt_has_no_status_cap_or_finite_drain_bound() {
     assert_eq!(
         crate::drain_view::DrainSnapshot::capture(state)
             .unwrap()
-            .at(NOW)
+            .at(wrq_core::UnixMillis::from_millis(NOW))
             .idle_in_s,
         0
     );
@@ -138,7 +138,10 @@ fn drain_snapshot_builds_estimate_timing_from_recent_named_durations() {
         coordinator.state.duration_history.record("gate", 580);
     }
     let snapshot = crate::drain_view::DrainSnapshot::capture(&coordinator.state).unwrap();
-    let timings = snapshot.estimate_timings(NOW, &coordinator.state.duration_history);
+    let timings = snapshot.estimate_timings(
+        wrq_core::UnixMillis::from_millis(NOW),
+        &coordinator.state.duration_history,
+    );
     assert_eq!(timings.len(), 1);
     assert_eq!(timings[0].name, "gate");
     assert_eq!(timings[0].elapsed_secs, 200);
@@ -151,7 +154,10 @@ fn published_drain_matches_live_view_at_each_time() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = open(dir.path());
     let idle = crate::drain_view::DrainSnapshot::capture(&coordinator.state).unwrap();
-    assert_eq!(idle.at(NOW), coordinator.state.drain_view(NOW).unwrap());
+    assert_eq!(
+        idle.at(wrq_core::UnixMillis::from_millis(NOW)),
+        coordinator.state.drain_view(NOW).unwrap()
+    );
     let id = submit(&mut coordinator, "job-1", Some("45m"));
     let model = submit(&mut coordinator, "", None);
     let frozen = submit(&mut coordinator, "job-2", Some("5m"));
@@ -174,7 +180,10 @@ fn published_drain_matches_live_view_at_each_time() {
     coordinator.state.jobs.get_mut(&frozen).unwrap().frozen = true;
     let snapshot = crate::drain_view::DrainSnapshot::capture(&coordinator.state).unwrap();
     for now in [0, NOW, NOW + 999, NOW + 10_000_000] {
-        assert_eq!(snapshot.at(now), coordinator.state.drain_view(now).unwrap());
+        assert_eq!(
+            snapshot.at(wrq_core::UnixMillis::from_millis(now)),
+            coordinator.state.drain_view(now).unwrap()
+        );
     }
     coordinator.state.jobs.get_mut(&id).unwrap().job_file = "invalid".into();
     assert!(crate::drain_view::DrainSnapshot::capture(&coordinator.state).is_err());
@@ -194,7 +203,7 @@ fn published_queue_matches_loop_after_config_reload_on_mixed_state() {
     coordinator.state.jobs.get_mut(&held).unwrap().held = Some("waiting for review".into());
     coordinator.state.jobs.get_mut(&ended).unwrap().phase = Phase::Ended;
     coordinator.state.set_queue_hold(Some(wrq_core::QueueHold {
-        since_ms: 1234,
+        since: wrq_core::UnixMillis::from_millis(1234),
         reason: "maintenance".into(),
     }));
     let mut http = crate::http::HttpServer::bind("127.0.0.1:0", dir.path(), "fixture").unwrap();
@@ -261,7 +270,7 @@ fn snapshot_queue_status_matches_loop_after_reload() {
             coordinator
                 .state
                 .set_queue_hold(held.then(|| wrq_core::QueueHold {
-                    since_ms: NOW,
+                    since: wrq_core::UnixMillis::from_millis(NOW),
                     reason: "test".into(),
                 }));
             let snapshot = cache.publish(&mut coordinator.state, "fixture");
@@ -292,7 +301,7 @@ fn snapshot_queue_status_matches_held_pool_host_cap() {
     pool.hosts.get_mut("0").unwrap().ledger.reload(config);
     coordinator.state.pool = Some(pool);
     coordinator.state.set_queue_hold(Some(wrq_core::QueueHold {
-        since_ms: NOW,
+        since: wrq_core::UnixMillis::from_millis(NOW),
         reason: "pool hold".into(),
     }));
     let mut cache = crate::jobs::ListViewCache::default();
@@ -355,7 +364,7 @@ fn socket_queue_status_answers_snapshot_while_loop_blocked() {
         coordinator
             .state
             .set_queue_hold(held.then(|| wrq_core::QueueHold {
-                since_ms: 7,
+                since: wrq_core::UnixMillis::from_millis(7),
                 reason: "test".into(),
             }));
         crate::http::publish_list_snapshot(&snapshots, &mut coordinator);
@@ -423,7 +432,10 @@ fn queue_status_answers_the_hold_and_the_drain() {
     let held = coordinator
         .handle(&Request::new("queue-status"), NOW)
         .unwrap();
-    assert_eq!(held.queue_hold.map(|hold| hold.since_ms), Some(NOW));
+    assert_eq!(
+        held.queue_hold.map(|hold| hold.since.as_millis()),
+        Some(NOW)
+    );
     // Asking never changes the hold.
     assert!(coordinator.state.queue_hold().is_some());
     let drain = held.drain.unwrap();
@@ -458,13 +470,13 @@ fn queue_status_is_a_read_that_saves_and_clones_nothing() {
     let mut coordinator = open(dir.path());
     // A hold that only the memory has: a request that saved the state would store it.
     coordinator.state.set_queue_hold(Some(wrq_core::QueueHold {
-        since_ms: 7,
+        since: wrq_core::UnixMillis::from_millis(7),
         reason: "memory only".into(),
     }));
     let reply = coordinator
         .handle(&Request::new("queue-status"), NOW)
         .unwrap();
-    assert_eq!(reply.queue_hold.map(|hold| hold.since_ms), Some(7));
+    assert_eq!(reply.queue_hold.map(|hold| hold.since.as_millis()), Some(7));
     assert_eq!(reply.version, wrq_core::PROTOCOL_VERSION);
     let stored = coordinator.store.load().unwrap();
     assert!(

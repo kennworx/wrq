@@ -1,7 +1,7 @@
 /// An ended model check whose container's state directory was copied into the attempt.
 fn copied_state(runner: &Runner, attempt: &mut crate::Attempt) -> std::path::PathBuf {
     attempt.id = "j1".into();
-    attempt.host = "pve".into();
+    attempt.host = "host1".into();
     attempt.phase = crate::Phase::Ended;
     attempt.expectation = Some(wrq_core::Expectation::Pass);
     let state = runner.directory("j1").join("outputs/state");
@@ -117,7 +117,7 @@ fn accepted_fixture(root: &tempfile::TempDir) -> Vec<Object> {
         .iter()
         .map(|job| {
             let id: &'static str = Box::leak(format!("container-{job}").into_boxed_str());
-            let mut labels = labels(Some(ME), "pve", job);
+            let mut labels = labels(Some(ME), "host1", job);
             if *job == "young" {
                 labels["wrq.created"] = u64::MAX.to_string().into();
             }
@@ -131,6 +131,7 @@ fn accepted_fixture(root: &tempfile::TempDir) -> Vec<Object> {
     objects
 }
 
+// r[verify jobs.orphan-coverage]
 #[test]
 fn an_unlisted_covered_attempt_without_state_is_swept_after_the_grace() {
     let root = tempfile::tempdir().unwrap();
@@ -151,6 +152,7 @@ fn an_unlisted_covered_attempt_without_state_is_swept_after_the_grace() {
     assert_eq!(daemon.removed(), ["container container-older"]);
 }
 
+// r[verify jobs.orphan-coverage]
 #[test]
 fn without_a_trusted_coverage_every_accepted_attempt_stays_protected() {
     for coverage in [
@@ -175,7 +177,7 @@ fn maintenance_does_not_evict_an_attempt_with_a_stuck_copy() {
     let root = tempfile::tempdir().unwrap();
     let runner = Runner {
         config: RunnerConfig {
-            host: "pve".into(),
+            host: "host1".into(),
             retention_age: std::time::Duration::ZERO,
             disk_floor: 0,
             ..RunnerConfig::default()
@@ -184,7 +186,7 @@ fn maintenance_does_not_evict_an_attempt_with_a_stuck_copy() {
     };
     let mut ended = attempt();
     ended.id = "old".into();
-    ended.host = "pve".into();
+    ended.host = "host1".into();
     ended.phase = crate::Phase::Ended;
     ended.cleaned = true;
     ended.ended_ms = Some(1);
@@ -197,13 +199,14 @@ fn maintenance_does_not_evict_an_attempt_with_a_stuck_copy() {
     assert!(runner.has_attempt("old").unwrap());
 }
 
+// r[verify storage.log-expiry]
 #[test]
 fn a_maintenance_pass_keeps_no_attempts_output_and_expiry_keeps_its_facts() {
     let _docker = crate::MockEngine::install();
     let root = tempfile::tempdir().unwrap();
     let runner = Runner {
         config: RunnerConfig {
-            host: "pve".into(),
+            host: "host1".into(),
             retention_age: std::time::Duration::from_millis(1),
             disk_floor: 0,
             ..RunnerConfig::default()
@@ -212,7 +215,7 @@ fn a_maintenance_pass_keeps_no_attempts_output_and_expiry_keeps_its_facts() {
     };
     let mut ended = attempt();
     ended.id = "old".into();
-    ended.host = "pve".into();
+    ended.host = "host1".into();
     ended.phase = crate::Phase::Ended;
     ended.cleaned = true;
     ended.ended_ms = Some(1);
@@ -258,10 +261,75 @@ fn a_maintenance_pass_keeps_no_attempts_output_and_expiry_keeps_its_facts() {
         "a veto must leave no expiration marker"
     );
     assert!(runner.prune_attempt("old", 2, || true).unwrap().is_some());
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(runner.expired_path("old")).unwrap()).unwrap();
+    assert_eq!(record["started_ms"], ended.started_ms);
+    assert_eq!(
+        record["steps"][0]["timestamp_ms"],
+        ended.steps[0].timestamp_ms
+    );
     let expired = runner.recover_attempt("old").unwrap();
     assert_eq!(expired.steps.len(), 1, "the facts it keeps");
     assert!(expired.log.is_empty(), "the log it drops");
     assert!(!root.path().join("old").exists());
+}
+
+// r[verify storage.log-expiry]
+#[test]
+fn cached_expiration_keeps_the_outcome_but_not_replay_state_or_another_jobs_identity() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner = runner_of(&root, ME);
+    let mut ended = attempt();
+    ended.phase = crate::Phase::Ended;
+    ended.cleaned = true;
+    ended.outcome = Some(crate::Outcome::Failed(17));
+    ended.omitted = 4;
+    ended.seen.insert("job".into(), [3, 1]);
+    let cursor = crate::logs::LogCursor {
+        last_ms: 123,
+        count_at_last_ms: 1,
+    };
+    ended.log_cursors.insert("job".into(), [cursor; 2]);
+    let path = runner.expired_path(&ended.id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, crate::encode_attempt_record(&ended).unwrap()).unwrap();
+
+    let recovered = runner.recover_attempt(&ended.id).unwrap();
+    assert_eq!(recovered.outcome, ended.outcome);
+    assert_eq!(recovered.omitted, 0);
+    assert!(recovered.seen.is_empty());
+    assert!(recovered.log_cursors.is_empty());
+
+    std::fs::rename(path, runner.expired_path("other")).unwrap();
+    let error = runner.recover_attempt("other").unwrap_err();
+    assert!(error.to_string().contains("mismatched attempt id"));
+}
+
+#[test]
+fn quarantine_does_not_overwrite_a_symlinked_evidence_target_or_delete_the_attempt() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let _fake = crate::MockEngine::install();
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner = runner_of(&root, ME);
+    let saved = attempt();
+    let directory = runner.directory(&saved.id);
+    fs::create_dir(&directory).unwrap();
+    runner.save(&saved).unwrap();
+    let conn = rusqlite::Connection::open(root.path().join("attempts.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE attempts SET phase = 'invalid' WHERE id = ?1",
+        [&saved.id],
+    )
+    .unwrap();
+    let target = directory.join("output");
+    fs::write(&target, "original output").unwrap();
+    symlink("output", directory.join("unreadable-error.json")).unwrap();
+
+    runner.maintain_with(|| {}).unwrap();
+    assert_eq!(fs::read_to_string(target).unwrap(), "original output");
+    assert!(runner.has_attempt(&saved.id).unwrap());
+    assert!(!runner.directory(&format!("{}.unreadable", saved.id)).exists());
 }
 
 #[test]
@@ -272,8 +340,8 @@ fn quarantine_unreadable_handles_db_only_corrupt_row_without_directory() {
     let _ = crate::SqliteAttemptDb::open(root.path()).unwrap();
     let conn = rusqlite::Connection::open(root.path().join("attempts.sqlite")).unwrap();
     conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, log_count, record)
-         VALUES ('db-only', 'Running', 0, 0, 0, 0, 0, 'not-json')",
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, log_count)
+         VALUES ('db-only', 'invalid', 0, 0, 0, 0, 0)",
         [],
     )
     .unwrap();

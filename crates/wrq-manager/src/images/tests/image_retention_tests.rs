@@ -1,6 +1,7 @@
 use crate::image_retention::{
     observe_configured, observe_start, observe_version, versions, Schedule,
 };
+use wrq_core::UnixMillis;
 
 fn config(keep: usize, names: &[String]) -> wrq_runner::RunnerConfig {
     wrq_runner::RunnerConfig {
@@ -249,15 +250,20 @@ fn pending_switches_survive_restart_until_each_daily_pass() {
 fn the_prune_runs_once_after_a_switch_and_at_most_daily() {
     let mut schedule = Schedule {
         version: "1.0.0".into(),
-        last_ms: 0,
+        last_ms: UnixMillis::default(),
         pending: Vec::new(),
     };
+    let at = UnixMillis::from_millis;
     let day = 86_400_000;
-    assert!(schedule.due(day));
-    schedule.last_ms = day;
-    assert!(!schedule.due(day + 1));
-    assert!(schedule.due(2 * day));
-    schedule.last_ms = 2 * day;
-    assert!(!schedule.due(2 * day + 1));
-    assert!(schedule.due(3 * day));
+    assert!(schedule.due(at(day)));
+    schedule.last_ms = at(day);
+    assert!(!schedule.due(at(day - 1)));
+    assert!(!schedule.due(at(day + 1)));
+    assert!(!schedule.due(at(2 * day - 1)));
+    assert!(schedule.due(at(2 * day)));
+    schedule.last_ms = at(2 * day);
+    assert!(!schedule.due(at(2 * day + 1)));
+    assert!(schedule.due(at(3 * day)));
+    schedule.last_ms = at(u64::MAX - 1);
+    assert!(!schedule.due(at(u64::MAX)));
 }

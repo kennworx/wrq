@@ -4,4 +4,4 @@
 - [x] The ledger holds a container job above the cap at the cap; a TLA or Quint job is untouched.
 - [x] `ContainerJob::capped_to` lowers the job's quota to the cap; the runner starts the job with it.
 - [x] `wrq status`, the job page and the Running page say "declared X, capped to Y"; the out-of-memory reason names the cap.
-- [x] `examples/pve/host.toml` and `docs/pve-operator.md` carry the key at 8 GiB with the reason.
+- [x] `examples/job-host/host.toml` and the operator guide carry the key at 8 GiB with the reason.

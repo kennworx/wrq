@@ -93,11 +93,12 @@ impl Drop for Fixture {
         }
         let stopped = self.server.wait().unwrap();
         let root = self.root();
-        owned::remove_runner_objects(
-            &root.join("state/attempts"),
-            &format!("client-{}", root.file_name().unwrap().to_string_lossy()),
-        );
-        if root.join("state/builds").exists() {
+        if self.docker.is_none() {
+            owned::remove_runner_objects(
+                &root.join("state/attempts"),
+                &format!("client-{}", root.file_name().unwrap().to_string_lossy()),
+            );
+        } else if root.join("state/builds").exists() {
             self.clean_build_images();
         }
         assert!(

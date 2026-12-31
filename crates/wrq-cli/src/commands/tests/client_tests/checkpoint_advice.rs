@@ -4,7 +4,7 @@ fn checkpointed(engine: &str) -> wrq_manager::Job {
     serde_json::from_value(serde_json::json!({
         "id":"abc", "name":"model", "source":{"project":"test", "worktree":"/a", "agent":null},
         "job_file":"", "args":[], "tree":"", "phase":"Paused", "outcome":null, "size":"Small",
-        "submitted_ms":0, "cpu_ids":[], "attempt":null, "fault":null, "lease_until":0,
+        "submitted_at":"1970-01-01T00:00:00.000Z", "cpu_ids":[], "attempt":null, "fault":null, "lease_until":"1970-01-01T00:00:00.000Z",
         "tla":{"configuration":"Spec.cfg","size":null,"identity":"tlc x"},
         "checkpoint":{"attempt":"abc", "recovery":{"cpus":4,"fingerprint":55}},
         "checkpoint_workers":(engine == "tlc").then_some(4)

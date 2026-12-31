@@ -150,7 +150,7 @@ struct ArchiveGrant {
     executor: EndpointId,
     content_hash: String,
     path: PathBuf,
-    expires_at_ms: u64,
+    expires_at: wrq_core::UnixMillis,
 }
 
 #[derive(Clone, Debug)]
@@ -166,7 +166,7 @@ struct LogGrant {
 pub struct PeerBlobRegistry {
     archives: RwLock<BTreeMap<String, ArchiveGrant>>,
     logs: RwLock<BTreeMap<String, LogGrant>>,
-    clock_ms: RwLock<Option<u64>>,
+    clock: RwLock<Option<wrq_core::UnixMillis>>,
 }
 
 impl PeerBlobRegistry {
@@ -179,20 +179,21 @@ impl PeerBlobRegistry {
     /// Override the current Unix millisecond clock (for deterministic tests).
     pub fn set_clock_ms(&self, now_ms: Option<u64>) {
         *self
-            .clock_ms
+            .clock
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = now_ms;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            now_ms.map(wrq_core::UnixMillis::from_millis);
     }
 
-    fn now_ms(&self) -> u64 {
+    fn now(&self) -> wrq_core::UnixMillis {
         if let Some(fixed) = *self
-            .clock_ms
+            .clock
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
         {
             return fixed;
         }
-        crate::service::now()
+        crate::service::now_unix()
     }
 
     /// Authorize `executor` to fetch the job input archive for `attempt_id` while the accepted
@@ -218,7 +219,7 @@ impl PeerBlobRegistry {
                     executor,
                     content_hash,
                     path,
-                    expires_at_ms,
+                    expires_at: wrq_core::UnixMillis::from_millis(expires_at_ms),
                 },
             );
         Ok(())
@@ -288,7 +289,7 @@ impl PeerBlobStore for PeerBlobRegistry {
                     .ok_or(PeerBlobRefusal::Unauthorized)?;
                 if grant.executor != caller
                     || !constant_time_hash_eq(&grant.content_hash, &req.content_hash)
-                    || self.now_ms() >= grant.expires_at_ms
+                    || self.now() >= grant.expires_at
                 {
                     return Err(PeerBlobRefusal::Unauthorized);
                 }

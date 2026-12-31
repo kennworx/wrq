@@ -110,9 +110,9 @@ fn tla_check_packages_standalone_spec_cfg_extra_file_env_and_no_cache() {
         "source": {"project": "fixture", "worktree": "/fixture", "agent": null},
         "phase": "Ended",
         "outcome": "Passed",
-        "submitted_ms": 1000,
+        "submitted_at":"1970-01-01T00:00:01.000Z",
         "cpu_ids": [],
-        "lease_until": 0,
+        "lease_until":"1970-01-01T00:00:00.000Z",
         "size": "Big",
         "tla": {"configuration": "Spec.cfg", "size": null, "identity": "tlx abc"},
         "attempt": null

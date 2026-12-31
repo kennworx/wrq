@@ -1,8 +1,15 @@
 use super::*;
 use crate::engine::container_engine::ContainerEngine as _;
 use crate::{MockEngine, Runner, RunnerConfig};
-use serde_json::json;
 
+fn job_evidence(job: &str) -> VolumeOwnerEvidence {
+    VolumeOwnerEvidence {
+        labels: Some(BTreeMap::from([("wrq.job".into(), job.into())])),
+        ..Default::default()
+    }
+}
+
+// r[verify jobs.volume-reuse]
 #[test]
 fn runner_restores_volume_reservations_before_claim_or_attachment() {
     const HELD: &str = "private-cache-name";
@@ -15,7 +22,10 @@ fn runner_restores_volume_reservations_before_claim_or_attachment() {
     assert!(!root.join(FILE).exists(), "old state needs no store");
     let store = VolumeReservations::open(&root).unwrap();
     for name in [HELD, "wrq-blocked"] {
-        store.reserve(name, &json!({}), 0).unwrap().unwrap();
+        store
+            .reserve(name, &VolumeOwnerEvidence::default(), 0)
+            .unwrap()
+            .unwrap();
     }
     drop(store);
     let runner = open();
@@ -120,11 +130,18 @@ fn runner_refuses_to_open_unreadable_volume_reservations() {
 fn volume_reservations_reopen_with_exact_evidence() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let name = "project-scratch";
-    let evidence = json!({
-        "Labels": {"wrq.runner": "instance", "wrq.job": "job", "wrq.created": "1000"},
-        "CreatedAt": "2026-12-09T19:24:52Z",
-        "Options": {"device": "/scratch/project/job"}
-    });
+    let evidence = VolumeOwnerEvidence {
+        labels: Some(BTreeMap::from([
+            ("wrq.runner".into(), "instance".into()),
+            ("wrq.job".into(), "job".into()),
+            ("wrq.created".into(), "1000".into()),
+        ])),
+        created_at: Some("2026-12-09T19:24:52Z".into()),
+        options: Some(BTreeMap::from([(
+            "device".into(),
+            "/scratch/project/job".into(),
+        )])),
+    };
     let store = VolumeReservations::open(root.path()).unwrap();
     assert!(store.get(name).unwrap().is_none(), "pre-reservation state");
     let reservation = store.reserve(name, &evidence, 1234).unwrap().unwrap();
@@ -138,16 +155,17 @@ fn volume_reservations_reopen_with_exact_evidence() {
     assert_eq!(restored.generation, reservation.generation);
 }
 
+// r[verify jobs.volume-generation]
 #[test]
 fn volume_reservations_reject_duplicate_mismatched_and_stale_writes() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let store = VolumeReservations::open(root.path()).unwrap();
-    let owner = json!({"wrq.job": "old-job"});
+    let owner = job_evidence("old-job");
     let first = store.reserve("claim", &owner, 100).unwrap().unwrap();
     let other = store.reserve("other", &owner, 100).unwrap().unwrap();
     let peer = VolumeReservations::open(root.path()).unwrap();
     assert!(peer
-        .reserve("claim", &json!({"wrq.job": "new-job"}), 200)
+        .reserve("claim", &job_evidence("new-job"), 200)
         .unwrap()
         .is_none());
     let retained = peer.get("claim").unwrap().unwrap();
@@ -180,15 +198,16 @@ fn volume_reservations_reject_duplicate_mismatched_and_stale_writes() {
     assert!(store.get("claim").unwrap().is_none());
 }
 
+// r[verify storage.volume-commit]
 #[test]
 fn volume_reservations_failed_writes_do_not_publish_or_forget_reservations() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let store = VolumeReservations::open(root.path()).unwrap();
-    let owner = json!({"wrq.job": "job"});
+    let owner = job_evidence("job");
     let held = store.reserve("held", &owner, 100).unwrap().unwrap();
     let db = Connection::open(root.path().join(FILE)).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER fail_reserve BEFORE INSERT ON volume_reservations BEGIN
+        "CREATE TRIGGER fail_reserve BEFORE INSERT ON volume_reservation_evidence BEGIN
              SELECT RAISE(ABORT, 'reservation write failed');
          END;
          CREATE TRIGGER fail_release BEFORE DELETE ON volume_reservations BEGIN
@@ -218,4 +237,44 @@ fn volume_reservations_unreadable_state_is_not_an_empty_store() {
         VolumeReservations::open(root.path()),
         Err(crate::Error::Sqlite(_))
     ));
+}
+
+// r[verify storage.runner-preflight]
+#[test]
+fn volume_reservations_reject_legacy_json_without_mutating_it() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = root.path().join(FILE);
+    let wal = root.path().join(format!("{FILE}-wal"));
+    {
+        let db = Connection::open(&path).unwrap();
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE volume_reservations (
+                 generation INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+                 owner_evidence TEXT NOT NULL, reserved_ms INTEGER NOT NULL
+             );
+             INSERT INTO volume_reservations (name, owner_evidence, reserved_ms)
+             VALUES ('private-cache', '{}', 100);",
+        )
+        .unwrap();
+    }
+    let before = std::fs::read(&path).unwrap();
+    let before_wal = std::fs::read(&wal).unwrap();
+    let open_error = VolumeReservations::open(root.path()).err().unwrap();
+    let restore_error = VolumeReservations::restore_names(root.path()).unwrap_err();
+    for error in [open_error, restore_error] {
+        assert!(
+            error
+                .to_string()
+                .contains("use a fresh volume reservation database"),
+            "{error}"
+        );
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::read(wal).unwrap(), before_wal);
 }

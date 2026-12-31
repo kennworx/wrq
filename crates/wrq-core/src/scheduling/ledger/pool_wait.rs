@@ -4,6 +4,13 @@
 use super::{
     pool_size, AdmissionLimit, CpuId, Frozen, JobId, Ledger, LoadWait, Resolved, Side, Waiting,
 };
+use crate::UnixMillis;
+use std::time::Duration;
+
+/// Round partial seconds up for settling messages and waiting numbers.
+pub(super) fn settling_display_secs(remaining: Duration) -> u64 {
+    remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0)
+}
 
 impl Ledger {
     pub(super) fn shared_pool_wait(&self, job: &Waiting, resolved: &Resolved) -> Option<LoadWait> {
@@ -98,7 +105,7 @@ impl Ledger {
         let size = pool_size(ids);
         let declared = self.pool_used_by(lent);
         let reason = if let Some(frozen) = self.pool_overload_hold(lent) {
-            self.overload_hold_reason(frozen, self.load_at_ms)
+            self.overload_hold_reason(frozen, self.load_at)
         } else if compact && resolved.cpus > size {
             format!("only {size} eligible CPU IDs")
         } else if size == 0 || (self.load_overbooking() && resolved.cpus > size) {
@@ -143,8 +150,8 @@ impl Ledger {
         }) {
             return Some(format!("waiting for {id} start confirmation"));
         }
-        let secs = self.settling_secs(lent);
-        (secs > 0).then(|| format!("settling ({secs} s)"))
+        let remaining = self.settling_remaining(lent);
+        (!remaining.is_zero()).then(|| format!("settling ({} s)", settling_display_secs(remaining)))
     }
 
     pub(super) fn pool_overload_hold(&self, lent: bool) -> Option<&Frozen> {
@@ -166,16 +173,17 @@ impl Ledger {
             .find(|f| &f.admission.id == id && f.load_pct.is_some())?;
         Some(format!(
             "tests pool: {}",
-            self.overload_hold_reason(frozen, now)
+            self.overload_hold_reason(frozen, UnixMillis::from_millis(now))
         ))
     }
 
-    fn overload_hold_reason(&self, frozen: &Frozen, now: u64) -> String {
+    fn overload_hold_reason(&self, frozen: &Frozen, now: UnixMillis) -> String {
         let Some(pct) = frozen.load_pct else {
             return "job frozen on overload".into();
         };
-        let age = frozen.load_hold_since_ms.map_or_else(String::new, |since| {
-            format!("; load hold {} s", now.saturating_sub(since) / 1000)
+        let age = frozen.load_hold_since.map_or_else(String::new, |since| {
+            let held = now.saturating_duration_since(since);
+            format!("; load hold {} s", held.as_secs())
         });
         let thaw = if frozen.load_thaw_requested
             || frozen.withdrawing
@@ -184,7 +192,7 @@ impl Ledger {
             "awaiting runner thaw confirmation".into()
         } else {
             let load = self
-                .pool_load(self.config.home(Side::General), now)
+                .pool_load_at(self.config.home(Side::General), now)
                 .map_or_else(
                     || "waiting for a fresh reading".into(),
                     |p| format!("now {:.1}%", p.avg10),
@@ -208,7 +216,7 @@ impl Ledger {
                 .pool_overload_hold(false)
                 .filter(|_| self.pin(job, resolved).is_none())
             {
-                let reason = self.overload_hold_reason(frozen, self.load_at_ms);
+                let reason = self.overload_hold_reason(frozen, self.load_at);
                 return Some(LoadWait::Plain(format!("tests pool: {reason}")));
             }
         }
@@ -261,10 +269,10 @@ impl Ledger {
     }
 
     pub(super) fn pool_settling(&self, lent: bool) -> bool {
-        self.pending_overbooked_start(lent) || self.settling_secs(lent) > 0
+        self.pending_overbooked_start(lent) || !self.settling_remaining(lent).is_zero()
     }
 
-    fn settling_secs(&self, lent: bool) -> u64 {
+    fn settling_remaining(&self, lent: bool) -> Duration {
         let last_overbooked = if lent {
             self.last_lent_overbooked_ms
         } else {
@@ -278,10 +286,10 @@ impl Ledger {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
-        last.map_or(0, |last| {
-            last.saturating_add(u64::from(self.config.admit_by_load.settle_secs) * 1000)
-                .saturating_sub(self.load_at_ms.max(last))
-                .div_ceil(1000)
+        last.map_or(Duration::ZERO, |last| {
+            let settle = Duration::from_secs(self.config.admit_by_load.settle_secs);
+            let now = self.load_at.max(last);
+            last.saturating_add(settle).saturating_duration_since(now)
         })
     }
 
@@ -290,9 +298,10 @@ impl Ledger {
         job: &Waiting,
         resolved: &Resolved,
         order: &[&Waiting],
-    ) -> Option<u64> {
+    ) -> Option<Duration> {
         let share = self.share_without(job, resolved, order, AdmissionLimit::IgnoreSettling)?;
-        let secs = self.settling_secs(false);
-        (!share.lent && !self.pending_overbooked_start(false) && secs > 0).then_some(secs)
+        let remaining = self.settling_remaining(false);
+        (!share.lent && !self.pending_overbooked_start(false) && !remaining.is_zero())
+            .then_some(remaining)
     }
 }

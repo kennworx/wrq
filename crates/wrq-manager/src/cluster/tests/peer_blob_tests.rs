@@ -66,6 +66,8 @@ impl PeerBlobStore for TamperedBlobStore {
     }
 }
 
+// r[verify cluster.peer-blob-access]
+// r[verify cluster.peer-auth]
 #[tokio::test]
 async fn valid_archive_and_log_delivery_and_unauthorized_refusals_in_both_directions() {
     let dir = TempDir::new().unwrap();
@@ -311,6 +313,7 @@ async fn valid_archive_and_log_delivery_and_unauthorized_refusals_in_both_direct
     third_link.shutdown().await;
 }
 
+// r[verify cluster.peer-blob-integrity]
 #[tokio::test]
 async fn hash_mismatch_oversize_malformed_and_truncation_refusals_leave_no_unverified_files() {
     let dir = TempDir::new().unwrap();

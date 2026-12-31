@@ -74,9 +74,9 @@ impl Waiters {
         let task = crate::io_runtime().spawn(async move {
             match fut.await {
                 Ok(code) => {
-                    crate::runner::phase_mark(&id, "wait_returned", crate::runner::now());
+                    crate::runner::phase_mark(&id, "wait_returned", crate::clock::now_unix());
                     notes.note(&container_owned, Some(code));
-                    crate::runner::phase_mark(&id, "exit_noted", crate::runner::now());
+                    crate::runner::phase_mark(&id, "exit_noted", crate::clock::now_unix());
                     pending.store(true, Ordering::Release);
                     let _sent = wake.send(());
                 }

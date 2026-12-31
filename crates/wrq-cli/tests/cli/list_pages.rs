@@ -1,3 +1,6 @@
+use crate::*;
+
+// r[verify client.snapshot-age]
 #[test]
 fn ls_all_pages_over_http_without_socket() {
     let home = tempfile::tempdir_in("../../tmp").unwrap();
@@ -65,7 +68,7 @@ fn ls_following_next_visits_each_job_once() {
                 .unwrap()
                 .unwrap();
             assert_eq!(request.url(), path);
-            let job = serde_json::from_value(serde_json::json!({"id":id,"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Queued","outcome":null,"submitted_ms":0,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap();
+            let job = serde_json::from_value(serde_json::json!({"id":id,"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Queued","outcome":null,"submitted_at":"1970-01-01T00:00:00.000Z","cpu_ids":[],"attempt":null,"fault":null,"lease_until":"1970-01-01T00:00:00.000Z"})).unwrap();
             let response = wrq_manager::Response {
                 version: wrq_core::PROTOCOL_VERSION,
                 jobs: vec![job],
@@ -163,7 +166,7 @@ fn ls_prints_one_page_and_a_working_more_command() {
                     "/api/v1/client/ls?before=job-0049"
                 }
             );
-            let jobs: Vec<wrq_manager::Job> = (page * 50..page * 50 + 50).map(|n| serde_json::from_value(serde_json::json!({"id":format!("job-{n:04}"),"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Queued","outcome":null,"submitted_ms":0,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap()).collect();
+            let jobs: Vec<wrq_manager::Job> = (page * 50..page * 50 + 50).map(|n| serde_json::from_value(serde_json::json!({"id":format!("job-{n:04}"),"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Queued","outcome":null,"submitted_at":"1970-01-01T00:00:00.000Z","cpu_ids":[],"attempt":null,"fault":null,"lease_until":"1970-01-01T00:00:00.000Z"})).unwrap()).collect();
             let response = wrq_manager::Response {
                 version: wrq_core::PROTOCOL_VERSION,
                 jobs,
@@ -193,6 +196,7 @@ fn ls_prints_one_page_and_a_working_more_command() {
     assert_eq!(fake.calls(), Vec::<String>::new());
 }
 
+// r[verify client.list-cursor]
 #[test]
 fn ls_all_pages_collects_5050_jobs() {
     let home = tempfile::tempdir_in("../../tmp").unwrap();
@@ -217,7 +221,7 @@ fn ls_all_pages_collects_5050_jobs() {
                 format!("/api/v1/client/ls?before=job-{:04}", page * 50 - 1)
             };
             assert_eq!(request.url(), expected);
-            let jobs: Vec<wrq_manager::Job> = (page * 50..page * 50 + 50).map(|n| serde_json::from_value(serde_json::json!({"id":format!("job-{n:04}"),"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":if n < 50 { "Running" } else { "Ended" },"outcome":null,"submitted_ms":0,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap()).collect();
+            let jobs: Vec<wrq_manager::Job> = (page * 50..page * 50 + 50).map(|n| serde_json::from_value(serde_json::json!({"id":format!("job-{n:04}"),"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":if n < 50 { "Running" } else { "Ended" },"outcome":null,"submitted_at":"1970-01-01T00:00:00.000Z","cpu_ids":[],"attempt":null,"fault":null,"lease_until":"1970-01-01T00:00:00.000Z"})).unwrap()).collect();
             let response = wrq_manager::Response {
                 version: wrq_core::PROTOCOL_VERSION,
                 jobs,
@@ -262,6 +266,7 @@ fn ls_all_pages_collects_5050_jobs() {
     assert_eq!(fake.calls(), Vec::<String>::new());
 }
 
+// r[verify client.list-cursor]
 #[test]
 fn ls_all_pages_refuses_a_repeated_cursor() {
     let home = tempfile::tempdir_in("../../tmp").unwrap();

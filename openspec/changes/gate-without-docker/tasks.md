@@ -5,5 +5,5 @@
 - [x] Drop the `docker-job` service, its socket and the CI image's shim; `DOCKER_HOST` names an unreachable address.
 - [x] The gate step `no-docker` (`just/scripts/no-docker-check.sh`, `just/lib/docker-text.txt`).
 - [x] Tests: `wrq_ci.rs`, `just/tests/no-docker-check-test.sh`, `just/tests/e2e-test.sh`, `gate.fail-no-docker`.
-- [x] Say it in `AGENTS.md`, `just/README.md` and `docs/pve-operator.md`.
+- [x] Say it in `AGENTS.md`, `just/README.md` and the operator guide.
 - [x] Validate the OpenSpec change and run project checks.

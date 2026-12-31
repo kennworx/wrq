@@ -353,6 +353,7 @@ fn spot_preemption_fenced_opted_in_creates_successor_and_runs_on_replacement_hos
     assert_eq!(rig.job("spot-job").outcome, Some(Outcome::Passed));
 }
 
+// r[verify cluster.placement-lease]
 #[test]
 fn spot_preemption_leased_non_opted_in_ends_host_lost_and_departs() {
     let (mut rig, runner, cloud, mut reconciler) = setup_spot_rig(true, false);
@@ -381,6 +382,7 @@ fn spot_preemption_leased_non_opted_in_ends_host_lost_and_departs() {
     rig.step(160_001);
 }
 
+// r[verify cluster.host-contact]
 #[test]
 fn spot_preemption_unleased_ends_host_lost_regardless_of_rerun_on_loss() {
     for rerun_on_loss in [true, false] {
@@ -390,7 +392,7 @@ fn spot_preemption_unleased_ends_host_lost_regardless_of_rerun_on_loss() {
         runner.0.lock().unwrap().silent = true;
         let _ = reconciler.reconcile_now(&mut rig.coordinator, None, 10_000);
 
-        // Advance past contact down + lost_grace_secs (default 15s + 600s = 615s).
+        // Advance past contact down + lost_grace (default 15s + 600s = 615s).
         rig.step(16_000);
         rig.step(700_000);
         assert_eq!(

@@ -26,6 +26,7 @@ fn placement_cancel_after_undelivered_launch_keeps_cancellation() {
         .all(|call| call.verb != PLACEMENT_LAUNCH));
 }
 
+// r[verify cluster.placement-launch]
 #[test]
 fn placement_restart_recovers_the_issued_but_undelivered_grant() {
     let (mut rig, peer) = rig(Some("runner"), true);
@@ -62,6 +63,8 @@ fn placement_restart_recovers_the_issued_but_undelivered_grant() {
     );
 }
 
+// r[verify cluster.placement-abandon]
+// r[verify cluster.placement-cleanup]
 #[test]
 fn placement_abandoned_prepare_keeps_its_hold_until_cleanup() {
     let (mut rig, peer) = rig(Some("runner"), true);
@@ -93,6 +96,7 @@ fn restart(rig: &mut Rig, now: u64) {
     rig.settle(now);
 }
 
+// r[verify cluster.placement-launch]
 #[test]
 fn placement_recovers_a_lost_prepare_reply_and_a_lost_launch_reply() {
     let (mut rig, peer) = rig(Some("runner"), true);

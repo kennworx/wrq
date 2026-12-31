@@ -3,7 +3,8 @@
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, Row};
 use serde_json::Value;
-use wrq_core::{JobId, JobKind, Ledger, MemoryCap, Size};
+use std::time::Duration;
+use wrq_core::{JobId, JobKind, Ledger, MemoryCap, Size, UnixMillis};
 
 use super::{forge_view, gib, job_notes, lease_expiry_note, CommonListRecord, ModelListFields};
 use crate::{
@@ -126,8 +127,8 @@ fn encode(
         note,
         cpu_ids,
     } = display_facts(db, row, snapshot, id, now)?;
-    let attempt_start = unsigned(row, "attempt_started_ms")?;
-    let attempt_end = unsigned(row, "attempt_ended_ms")?;
+    let attempt_start = unsigned(row, "attempt_started_ms")?.map(UnixMillis::from_millis);
+    let attempt_end = unsigned(row, "attempt_ended_ms")?.map(UnixMillis::from_millis);
     let counted = unsigned(row, "attempt_log_lines")?;
     let attempt = unsigned(row, "attempt_number")?.context("missing attempt number")?;
     let platforms = row
@@ -171,7 +172,8 @@ fn encode(
         queued_s_ago: 0,
         cap_s: limits.cap,
         enforced_cap_s: None,
-        observed_cap_s: unsigned(row, "attempt_timeout_ms")?.map(|ms| ms / 1000),
+        observed_cap_s: unsigned(row, "attempt_timeout_ms")?
+            .map(|ms| Duration::from_millis(ms).as_secs()),
         lines: counted.unwrap_or_default(),
         live: false,
         container_count: unsigned(row, "attempt_container_count")?
@@ -180,8 +182,10 @@ fn encode(
         exit_code: row.get("exit_code")?,
         expected: row.get("expected")?,
         note,
-        submitted_ms: unsigned(row, "submitted_ms")?.context("missing submission time")?,
-        ended_ms: unsigned(row, "actual_ended_ms")?.or(attempt_end),
+        submitted_at: wrq_core::UnixMillis::from_millis(
+            unsigned(row, "submitted_ms")?.context("missing submission time")?,
+        ),
+        ended_ms: unsigned(row, "actual_ended_ms")?.or(attempt_end.map(UnixMillis::as_millis)),
         archive_sha256,
         source_tree_sha256,
         model,
@@ -190,7 +194,7 @@ fn encode(
         selected_host,
         display_host: row.get("host")?,
         model_config,
-        stopping_ms: None,
+        stopping_at: None,
         cap_running: None,
         log: counted
             .is_none()

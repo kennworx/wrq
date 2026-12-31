@@ -1,3 +1,6 @@
+// r[verify cluster.peer-offer]
+// r[verify cluster.peer-expiry]
+// r[verify cluster.peer-decision]
 #[test]
 fn executor_intake_enforces_all_contract_transitions_fencing_and_restart_log_reauth() {
     let dir = TempDir::new().unwrap();
@@ -65,6 +68,13 @@ fn executor_intake_enforces_all_contract_transitions_fencing_and_restart_log_rea
         &archive_hash,
     );
     bad_kind.kind = PeerKind::Tla;
+    let mut malformed = bad_kind.clone();
+    malformed.grant.expires_at = "not a timestamp".into();
+    let refusal = exec.handle_offer(owner, &malformed, 10_000).unwrap_err();
+    assert_eq!(refusal.reason, PeerReason::StaleLease);
+    assert!(refusal.decision_grant.is_none());
+    assert!(exec.refusals.is_empty());
+
     assert_eq!(
         exec.handle_offer(owner, &bad_kind, 10_000)
             .unwrap_err()
@@ -88,7 +98,9 @@ fn executor_intake_enforces_all_contract_transitions_fencing_and_restart_log_rea
     let mut bad_replay = bad_offer.clone();
     bad_replay.grant = Grant {
         sequence: 2,
-        expires_at_ms: 60_000,
+        expires_at: wrq_core::UnixMillis::from_millis(60_000)
+            .to_utc_text()
+            .unwrap(),
     };
     assert_eq!(
         exec.handle_offer(owner, &bad_replay, 15_000)
@@ -177,7 +189,9 @@ fn executor_intake_enforces_all_contract_transitions_fencing_and_restart_log_rea
                 attempt: offer.attempt.clone(),
                 grant: Grant {
                     sequence: 2,
-                    expires_at_ms: 75_000,
+                    expires_at: wrq_core::UnixMillis::from_millis(75_000)
+                        .to_utc_text()
+                        .unwrap(),
                 },
             },
             20_000,
@@ -192,7 +206,9 @@ fn executor_intake_enforces_all_contract_transitions_fencing_and_restart_log_rea
                 attempt: offer.attempt.clone(),
                 grant: Grant {
                     sequence: 3,
-                    expires_at_ms: 95_000,
+                    expires_at: wrq_core::UnixMillis::from_millis(95_000)
+                        .to_utc_text()
+                        .unwrap(),
                 },
             },
             20_000,
@@ -245,7 +261,9 @@ fn executor_intake_enforces_all_contract_transitions_fencing_and_restart_log_rea
                 attempt: offer.attempt.clone(),
                 grant: Grant {
                     sequence: 3,
-                    expires_at_ms: 85_000,
+                    expires_at: wrq_core::UnixMillis::from_millis(85_000)
+                        .to_utc_text()
+                        .unwrap(),
                 },
             },
             31_000,
@@ -330,7 +348,9 @@ fn executor_intake_enforces_all_contract_transitions_fencing_and_restart_log_rea
                     attempt: offer2.attempt.clone(),
                     grant: Grant {
                         sequence: 2,
-                        expires_at_ms: 80_000
+                        expires_at: wrq_core::UnixMillis::from_millis(80_000)
+                            .to_utc_text()
+                            .unwrap()
                     }
                 },
                 45_000

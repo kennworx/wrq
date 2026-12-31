@@ -26,14 +26,14 @@ At its own start, each runner version SHALL record its expected image names and 
 
 ### Requirement: Preview possible orphan images without adoption
 
-The dry-run SHALL inventory image references without a `wrq.managed` label whose local names start `wrq-` or match `ruex-ci-<pid>-<timestamp>-job*` with numeric pid and timestamp. It SHALL also list dangling images with their sizes. Every listed image SHALL show its age from Docker's creation time, or unknown when that time cannot be read. The inventory SHALL run independently of managed-version records and SHALL NOT remove or adopt images. It SHALL say that removal needs `--adopt-unlabelled`, which is not available in this step.
+For image references without a `wrq.managed` label, the dry-run SHALL inventory only local names starting with `wrq-`. It SHALL also list dangling images with their sizes. Every listed image SHALL show its age from Docker's creation time, or unknown when that time cannot be read. The inventory SHALL run independently of managed-version records and SHALL NOT remove or adopt images. It SHALL say that removal needs `--adopt-unlabelled`, which is not available in this step.
 
 #### Scenario: Missing managed records
 - **WHEN** the managed preview refuses because version records are unavailable
 - **THEN** the dry-run still lists the separate read-only orphan inventory
 
 #### Scenario: Another tenant's named image
-- **WHEN** an unlabelled named image does not match either pattern
+- **WHEN** another tenant's unlabelled CI image has a name outside the local `wrq-` prefix
 - **THEN** the inventory does not list that name
 
 #### Scenario: Dangling image

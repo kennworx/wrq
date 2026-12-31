@@ -1,3 +1,4 @@
+// r[verify ci.task-sampling]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -20,7 +21,7 @@ fn docker_ci_usage_counts_host_labelled_workflow_and_service_only() {
                         Reading {
                             written: Some([("8:0".to_owned(), 7)].into()),
                             cpu_millis: 100,
-                            cpu_sampled_at_ms: Some(crate::runner::now()),
+                            cpu_sampled_at: Some(crate::clock::now_unix()),
                             cpu_usage_usec: None,
                             cpu_throttled_usec: None,
                             cpu_pressure_usec: None,

@@ -7,7 +7,7 @@ The runner currently misclassifies that completed attempt as an interrupted star
 
 - Accept `stopped` only when non-running with valid start and finish timestamps, finish after start.
 - Preserve existing exit-code, OOM, timeout and saved stop-reason precedence.
-- Test inspect data without Docker or access to pve.
+- Test inspect data without Docker or access to the job host.
 
 ## Capabilities
 

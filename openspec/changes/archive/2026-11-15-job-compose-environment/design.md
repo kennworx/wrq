@@ -11,7 +11,7 @@ interpolated values; they identify the action, status and environment names. Vol
 failures likewise omit resolved names. Do not log Compose config output.
 
 The generated override continues to enforce the admitted resources. Test parsing through
-JobFile, real ruex fixture resolution through Compose, and restart/cancel through Runner.
+JobFile, CI fixture resolution through Compose, and restart/cancel through Runner.
 
 The optional `env_file` is deferred: parsing files, path resolution, precedence and shipment
 would add an additional interface beyond the required table. This change does not alter job

@@ -20,6 +20,20 @@ pub(crate) struct Observer {
 struct Watch {
     directory: PathBuf,
     events: Option<PathBuf>,
+    docker_events: [PathBuf; 2],
+}
+
+impl Watch {
+    fn new(directory: &Path, root: &Path, id: &str) -> Self {
+        Self {
+            directory: directory.into(),
+            events: None,
+            docker_events: [
+                root.join(format!("system.slice/docker-{id}.scope/memory.events")),
+                root.join(format!("docker/{id}/memory.events")),
+            ],
+        }
+    }
 }
 
 struct State {
@@ -28,10 +42,10 @@ struct State {
     stopped: bool,
     /// When the cgroup tree was last searched for a container group.
     located_at: Option<Instant>,
+    descendants: Option<u64>,
 }
 
-/// The least time between two searches of the cgroup tree for groups not found yet. The search
-/// walks the whole tree, and it ran every 2 ms for a container whose group never appeared.
+/// Retry interval for a missing group when the cgroup tree has not changed.
 const LOCATE_EVERY: Duration = Duration::from_millis(250);
 
 impl Observer {
@@ -41,6 +55,7 @@ impl Observer {
             watches: BTreeMap::new(),
             stopped: false,
             located_at: None,
+            descendants: None,
         }));
         let shared = Arc::clone(&state);
         let thread = state
@@ -75,19 +90,20 @@ impl Observer {
 
     pub(crate) fn observe(&self, directory: &Path, containers: &mut [Container]) {
         let mut state = self.state.lock().expect("observer state");
-        if state.root.is_none() {
+        let State {
+            root: Some(root),
+            watches,
+            ..
+        } = &mut *state
+        else {
             return;
-        }
+        };
         for container in containers.iter() {
             // Full runtime IDs are also safe evidence filenames and exact cgroup selectors.
             if container.id.len() == 64 && container.id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                state
-                    .watches
+                watches
                     .entry(container.id.clone())
-                    .or_insert_with(|| Watch {
-                        directory: directory.into(),
-                        events: None,
-                    });
+                    .or_insert_with(|| Watch::new(directory, root, &container.id));
             }
         }
         state.sample(true);
@@ -119,28 +135,44 @@ impl Drop for Observer {
 }
 
 impl State {
-    /// Read each watched group's events, and look for the groups not found yet: at once when
-    /// `locate_now` (a container was just observed), else after `LOCATE_EVERY`.
+    /// Read watched groups and discover newly created ones without walking an idle tree.
     fn sample(&mut self, locate_now: bool) {
         let Some(root) = &self.root else {
             return;
         };
-        let missing: BTreeSet<String> = self
-            .watches
-            .iter()
-            .filter(|(_, watch)| watch.events.is_none())
-            .map(|(id, _)| id.clone())
-            .collect();
-        if !missing.is_empty()
-            && (locate_now
+        // Compose create registers IDs before start creates their cgroups.
+        // Probe Docker's exact systemd and cgroupfs paths on every sample: a
+        // container can start, OOM and disappear between two tree searches.
+        for watch in self.watches.values_mut().filter(|w| w.events.is_none()) {
+            watch.events = watch
+                .docker_events
+                .iter_mut()
+                .find(|p| p.is_file())
+                .map(std::mem::take);
+        }
+        if self.watches.values().any(|watch| watch.events.is_none()) {
+            // The daemon can choose a parent not exposed by container inspect.
+            // cgroup v2 reports new descendants even under a nested custom parent.
+            let count = descendant_count(root);
+            let changed = count != self.descendants;
+            self.descendants = count;
+            if locate_now
+                || changed
                 || self
                     .located_at
-                    .is_none_or(|at| at.elapsed() >= LOCATE_EVERY))
-        {
-            self.located_at = Some(Instant::now());
-            for (id, path) in locate(root, &missing) {
-                if let Some(watch) = self.watches.get_mut(&id) {
-                    watch.events = Some(path.join("memory.events"));
+                    .is_none_or(|at| at.elapsed() >= LOCATE_EVERY)
+            {
+                let missing = self
+                    .watches
+                    .iter()
+                    .filter(|(_, watch)| watch.events.is_none())
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                self.located_at = Some(Instant::now());
+                for (id, path) in locate(root, &missing) {
+                    if let Some(watch) = self.watches.get_mut(&id) {
+                        watch.events = Some(path.join("memory.events"));
+                    }
                 }
             }
         }
@@ -155,6 +187,12 @@ impl State {
             !text.is_some_and(|text| killed(&text) && persist(&watch.directory, id, &text).is_ok())
         });
     }
+}
+
+fn descendant_count(root: &Path) -> Option<u64> {
+    let stat = fs::read_to_string(root.join("cgroup.stat")).ok()?;
+    stat.lines()
+        .find_map(|line| line.strip_prefix("nr_descendants ")?.parse().ok())
 }
 
 /// The cgroup directory of each of `ids` found under `root`: its `docker-<id>.scope`,

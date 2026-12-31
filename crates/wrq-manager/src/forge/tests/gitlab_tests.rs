@@ -124,7 +124,10 @@ fn gitlab_api_pagination_etag_rate_limit_and_crud() {
         GitlabScope::Projects(vec!["a/b".into()]),
     );
     let poller = Gitlab::with_accept(cfg.clone(), Gitlab::effective_accept(&cfg, None));
-    assert_eq!(Gitlab::poll_interval_ms(&poller), 5_000);
+    assert_eq!(
+        Gitlab::poll_interval(&poller),
+        std::time::Duration::from_secs(5)
+    );
     assert_eq!(
         Gitlab::poll_credentials(&poller).as_deref(),
         Some("glpat-test-token")
@@ -162,7 +165,7 @@ fn gitlab_api_pagination_etag_rate_limit_and_crud() {
         42,
         "wrq-job-1",
         &["wrq-ci".into()],
-        1800,
+        std::time::Duration::from_secs(1800),
     )
     .unwrap();
     assert_eq!(created.runner_id, 77);
@@ -184,6 +187,7 @@ fn gitlab_api_pagination_etag_rate_limit_and_crud() {
     assert!(seen[2].contains("If-None-Match: \"etag-1\""));
 }
 
+// r[verify ci.gitlab-policy]
 #[test]
 fn gitlab_group_poll_eligibility_and_ssrf_guard() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

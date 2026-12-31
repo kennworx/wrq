@@ -21,8 +21,8 @@ STUB
 cat >"$work/bin/wrq" <<'FAKE'
 #!/usr/bin/env bash
 # version always runs; ls is the coordinator: up (default), down (a connection fault) or hang; run is the job.
-# config show --json is the client's own answer: WRQ_CONTEXT, else the config file (FAKE_FILE_CONTEXT), else pve.
-effective="${WRQ_CONTEXT:-${FAKE_FILE_CONTEXT:-pve}}"
+# config show --json is the client's own answer: WRQ_CONTEXT, else the config file (FAKE_FILE_CONTEXT), else default.
+effective="${WRQ_CONTEXT:-${FAKE_FILE_CONTEXT:-default}}"
 case "$1" in
     version) echo 'wrq 0.0.0 (fake)' ;;
     config)
@@ -100,13 +100,13 @@ calls() { cat "$state/calls"; }
 # auto: the coordinator answers, so wrq runs the job (the filterset follows --) and the script does not.
 go auto-up test
 [ "$status" -eq 0 ] || fail "exit $status"
-[ "$(calls)" = 'wrq run test -- test(x) context=pve' ] || fail 'wrq did not run the test job with the filterset'
+[ "$(calls)" = 'wrq run test -- test(x) context=default' ] || fail 'wrq did not run the test job with the filterset'
 grep -Fq 'test clippy: passed' "$work/out" && grep -Fq 'test: passed in' "$work/out" || fail 'the terminal lacks the step result and the invocation result'
 grep -Fq 'job output line' "$log" && grep -Fq 'wrq: job abc123 passed' "$log" || fail 'the log lacks the job output and the wrq line'
 ! grep -Fq 'wrq: job' "$work/out" || fail 'the wrq line reached the terminal'
 echo 'ci-via-test: auto runs the recipe as a wrq job when the coordinator answers'
 
-# The Docker context for wrq is the client's own (WRQ_CONTEXT, else the config file, else pve); WRQ_CI_DOCKER_CONTEXT is a deprecated alias
+# The Docker context for wrq is the client's own (WRQ_CONTEXT, else the config file, else default); WRQ_CI_DOCKER_CONTEXT is a deprecated alias
 # that WRQ_CONTEXT beats, and the log says it is deprecated.
 go context gate WRQ_CI_DOCKER_CONTEXT=far
 [ "$(calls)" = 'wrq run gate context=far' ] || fail 'wrq did not follow WRQ_CI_DOCKER_CONTEXT'
@@ -128,7 +128,7 @@ resolved() { (cd "$work/tree" && env -u WRQ_CONTEXT -u WRQ_CI_DOCKER_CONTEXT -u 
 [ "$(resolved FAKE_FILE_CONTEXT=filed)" = filed ] || fail 'wrq_context ignored the config file'
 [ "$(resolved FAKE_FILE_CONTEXT=filed WRQ_CI_DOCKER_CONTEXT=far)" = far ] || fail 'the alias did not beat the file'
 [ "$(resolved FAKE_FILE_CONTEXT=filed WRQ_CI_DOCKER_CONTEXT=far WRQ_CONTEXT=mine)" = mine ] || fail 'WRQ_CONTEXT did not win'
-[ "$(resolved PATH="$work/nobin:/usr/bin:/bin")" = pve ] || fail 'no client did not give pve'
+[ "$(resolved PATH="$work/nobin:/usr/bin:/bin")" = default ] || fail 'no client did not give default'
 echo 'ci-via-test: the image script and the others read the same context'
 
 # auto probes the host it then runs on: the coordinator answers on the CI context only, with WRQ_CONTEXT unset (the default setup) or set.
@@ -151,18 +151,18 @@ refuses() { # <what the log must name>
     [ "$status" -eq 69 ] || fail "exit $status, not 69"
     [ -z "$(grep -v '^cargo ' "$state/calls")" ] || fail 'something started: neither the script nor a wrq job may'
     if [ "$recipe" = clippy ] || [ "$recipe" = test ]; then
-        grep -Fq 'error: wrq is not answering on pve: CI is not run outside the queue; start wrq-runner (' "$log" || fail 'the log lacks the refusal'
+        grep -Fq 'error: wrq is not answering on default: CI is not run outside the queue; start wrq-runner (' "$log" || fail 'the log lacks the refusal'
     else
-        grep -Fq "error: wrq is not answering on pve: $refused" "$log" || fail 'the log lacks the refusal'
+        grep -Fq "error: wrq is not answering on default: $refused" "$log" || fail 'the log lacks the refusal'
     fi
     grep -Fq "$1" "$log" || fail "the refusal does not name $1"
-    grep -Fq 'wrq is not answering on pve' "$work/out" || fail 'the terminal lacks the refusal'
+    grep -Fq 'wrq is not answering on default' "$work/out" || fail 'the terminal lacks the refusal'
 }
 go auto-down clippy FAKE_COORDINATOR=down
 refuses 'wrq ls'
 echo 'ci-via-test: auto stops with 69 and starts nothing when the coordinator is down'
 go auto-late clippy FAKE_COORDINATOR=late WRQ_CI_PROBE_SECS=
-[ "$status" -eq 0 ] && [ "$(calls)" = 'wrq run clippy context=pve' ] || fail 'a 12s answer did not pass the default probe'
+[ "$status" -eq 0 ] && [ "$(calls)" = 'wrq run clippy context=default' ] || fail 'a 12s answer did not pass the default probe'
 go auto-retry clippy FAKE_COORDINATOR=retry
 [ "$status" -eq 0 ] || fail 'a failed probe was not retried'
 before="$SECONDS"
@@ -174,15 +174,15 @@ echo 'ci-via-test: auto stops within the probe bound when nothing answers'
 # The coordinator answers with another protocol: not "not answering", and the client's own message is shown. Nothing starts.
 go auto-mismatch clippy FAKE_COORDINATOR=mismatch
 [ "$status" -eq 64 ] && [ -z "$(calls)" ] || fail "a protocol mismatch exited $status or started something"
-grep -Fq 'error: wrq answers on pve but speaks another protocol: wrq: protocol mismatch: update the client to protocol 4; redeploy the runner from this checkout' "$log" || fail 'the log lacks the protocol refusal'
-grep -Fq 'just runner-deploy' "$log" && grep -Fq 'WRQ_BIN' "$log" || fail 'the refusal does not say how to go on'
+grep -Fq 'error: wrq answers on default but speaks another protocol: wrq: protocol mismatch: update the client to protocol 4' "$log" || fail 'the log lacks the protocol refusal'
+grep -Fq 'WRQ_BIN' "$log" || fail 'the refusal does not say how to select a matching client'
 ! grep -Fq 'not answering' "$log" "$work/out" || fail 'a protocol mismatch was called "not answering"'
 grep -Fq 'speaks another protocol' "$work/out" || fail 'the terminal lacks the protocol refusal'
 grep -Fq 'wrq self-update' "$log" && grep -Fq 'WRQ_CI_SELF_UPDATE=1' "$log" || fail 'the refusal does not offer wrq self-update'
 echo 'ci-via-test: auto names a protocol mismatch and starts nothing'
 # WRQ_CI_SELF_UPDATE=1: the client of an older protocol is replaced by `wrq self-update`, not built, the log says so, and the job runs.
 go mismatch-update clippy FAKE_COORDINATOR=mismatch WRQ_CI_SELF_UPDATE=1 PATH="$work/cargobin:$work/bin:$PATH"
-[ "$status" -eq 0 ] && [ "$(calls)" = $'wrq self-update\nwrq run clippy context=pve' ] || fail "the mismatched client was not updated, then used (exit $status)"
+[ "$status" -eq 0 ] && [ "$(calls)" = $'wrq self-update\nwrq run clippy context=default' ] || fail "the mismatched client was not updated, then used (exit $status)"
 grep -Fq 'ci-via: protocol mismatch: running wrq self-update' "$log" || fail 'the log does not say the client is updated'
 # An update that fails leaves the refusal, with the update's own output.
 go mismatch-update-fail clippy FAKE_COORDINATOR=mismatch WRQ_CI_SELF_UPDATE=1 FAKE_SELF_UPDATE=fail
@@ -191,7 +191,7 @@ grep -Fq 'cannot write /usr/local/bin/wrq' "$log" && grep -Fq 'speaks another pr
 echo 'ci-via-test: WRQ_CI_SELF_UPDATE=1 replaces a mismatched client with wrq self-update'
 go auto-broken clippy FAKE_COORDINATOR=broken
 [ "$status" -eq 1 ] && [ -z "$(calls)" ] || fail "another failure of the probe exited $status or started something"
-grep -Fq 'ls on pve failed with exit 1: wrq: the runner container is confused' "$log" || fail 'the log lacks the failure output'
+grep -Fq 'ls on default failed with exit 1: wrq: the runner container is confused' "$log" || fail 'the log lacks the failure output'
 ! grep -Fq 'not answering' "$log" || fail 'another failure was called "not answering"'
 echo 'ci-via-test: auto shows the output of any other probe failure'
 go auto-noclient clippy PATH="$work/nobin:/usr/bin:/bin"
@@ -202,12 +202,12 @@ echo 'ci-via-test: auto stops with 69 when there is no wrq client'
 # (nobin keeps the fake wrq off PATH; cargobin holds the fake cargo.)
 nowrq="$work/cargobin:$work/nobin:/usr/bin:/bin"
 go build-first clippy PATH="$nowrq"
-[ "$(calls)" = $'cargo build --release -p wrq-cli\nwrq run clippy context=pve' ] || fail 'the client was not built, then used'
+[ "$(calls)" = $'cargo build --release -p wrq-cli\nwrq run clippy context=default' ] || fail 'the client was not built, then used'
 [ -x "$work/tree/tmp/wrq" ] && grep -Fq 'ci-via: no wrq client; building it' "$log" || fail 'tmp/wrq is missing or the log does not say it was built'
 (cd "$work/tree" && env VIA_STATE="$state" WRQ_CI_PROBE_SECS=2 PATH="$nowrq" WRQ_CI_DEPTH=1 bash just/scripts/ci-via.sh clippy >/dev/null 2>&1)
 [ "$(grep -c '^cargo ' "$state/calls")" -eq 1 ] || fail 'the second run built the client again'
 go build-target clippy PATH="$nowrq" CARGO_TARGET_DIR=elsewhere
-[ "$(calls)" = $'cargo build --release -p wrq-cli\nwrq run clippy context=pve' ] || fail 'a CARGO_TARGET_DIR build was not used'
+[ "$(calls)" = $'cargo build --release -p wrq-cli\nwrq run clippy context=default' ] || fail 'a CARGO_TARGET_DIR build was not used'
 echo 'ci-via-test: a missing client is built once into tmp/wrq'
 
 # A failed build, or no cargo: auto stops (the log says why); forced wrq fails; script never builds.
@@ -225,13 +225,13 @@ echo 'ci-via-test: a failed build or no cargo stops auto; script mode is refused
 # The client is WRQ_BIN, then wrq on PATH (the one installed on the machine), then tmp/wrq; only then a build (above).
 cp "$work/bin/wrq" "$work/own-wrq"
 go bin clippy PATH="$work/nobin:/usr/bin:/bin" WRQ_BIN="$work/own-wrq"
-[ "$(calls)" = 'wrq run clippy context=pve' ] || fail 'WRQ_BIN was not used'
+[ "$(calls)" = 'wrq run clippy context=default' ] || fail 'WRQ_BIN was not used'
 TMP_WRQ=1 go tmpwrq clippy PATH="$work/nobin:/usr/bin:/bin"
-[ "$(calls)" = 'wrq run clippy context=pve' ] || fail 'tmp/wrq was not used'
+[ "$(calls)" = 'wrq run clippy context=default' ] || fail 'tmp/wrq was not used'
 TMP_WRQ=1 go path-first clippy FAKE_SHOW_BIN=1
-[ "$(calls)" = $'wrq run clippy context=pve\nbin '"$work/bin/wrq" ] || fail 'wrq on PATH did not come before tmp/wrq'
+[ "$(calls)" = $'wrq run clippy context=default\nbin '"$work/bin/wrq" ] || fail 'wrq on PATH did not come before tmp/wrq'
 TMP_WRQ=1 go bin-first clippy FAKE_SHOW_BIN=1 WRQ_BIN="$work/own-wrq"
-[ "$(calls)" = $'wrq run clippy context=pve\nbin '"$work/own-wrq" ] || fail 'WRQ_BIN did not come before wrq on PATH'
+[ "$(calls)" = $'wrq run clippy context=default\nbin '"$work/own-wrq" ] || fail 'WRQ_BIN did not come before wrq on PATH'
 echo 'ci-via-test: the client comes from WRQ_BIN, tmp/wrq or PATH'
 
 # Script mode is refused for each recipe before any client or script runs.
@@ -250,7 +250,7 @@ grep -Fq 'bypasses the queue' "$log" && fail 'a refused run claims to run'
 go forbid-off gate WRQ_CI_VIA=script WRQ_CI_FORBID_SCRIPT=0
 [ "$status" -eq 64 ] && [ -z "$(calls)" ] || fail 'script mode was accepted with WRQ_CI_FORBID_SCRIPT=0'
 go forbid-auto clippy WRQ_CI_FORBID_SCRIPT=1
-[ "$status" -eq 0 ] && [ "$(calls)" = 'wrq run clippy context=pve' ] || fail 'the forbid variable stopped a wrq job'
+[ "$status" -eq 0 ] && [ "$(calls)" = 'wrq run clippy context=default' ] || fail 'the forbid variable stopped a wrq job'
 go forbid-auto-down clippy WRQ_CI_FORBID_SCRIPT=1 FAKE_COORDINATOR=down
 refuses 'wrq ls'
 echo 'ci-via-test: WRQ_CI_FORBID_SCRIPT=1 refuses the script with 64 and leaves wrq jobs alone'

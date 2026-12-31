@@ -1,3 +1,4 @@
+// r[verify api.service-state]
 #[test]
 fn the_queue_route_answers_the_hold_and_what_a_restart_waits_for() {
     let fixture = Fixture::new();
@@ -241,6 +242,7 @@ impl Fixture {
     }
 }
 
+// r[verify api.snapshot-age]
 #[test]
 fn jobs_and_hosts_stamp_the_snapshot_they_actually_read() {
     let fixture = Fixture::spawn(
@@ -251,6 +253,11 @@ fn jobs_and_hosts_stamp_the_snapshot_they_actually_read() {
     let stamp = |path| {
         let (status, headers, _) = fixture.raw("GET", path);
         assert_eq!(status, 200);
+        if path == "/api/v1/jobs" {
+            assert!(headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("X-Wrq-Snapshot-Age-Ms") && value.parse::<u64>().is_ok()
+            }));
+        }
         let value = headers
             .into_iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("X-Wrq-Snapshot"))
@@ -308,6 +315,7 @@ pub(crate) fn get_while_serving(
     client.join().unwrap()
 }
 
+// r[verify api.pool-state]
 #[test]
 fn http_config_ledger_history_and_shared_controls() {
     let fixture = Fixture::new();
@@ -391,7 +399,7 @@ fn write_log(directory: &std::path::Path, lines: &[(u64, &str, &str, bool)], end
                 "stream": stream,
                 "text": text,
                 "newline": newline,
-                "timestamp_ms": sequence * 1000,
+                "timestamp": wrq_core::UnixMillis::from_millis(sequence * 1000).to_utc_text().unwrap(),
                 "service": "job"
             }))
             .unwrap()

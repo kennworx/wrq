@@ -6,7 +6,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Barrier,
+        Barrier,
     },
     time::{Duration, Instant},
 };
@@ -78,15 +78,26 @@ fn read(address: &str, path: &str) -> (f64, String, usize) {
     (elapsed, timing, response.len() - split - 4)
 }
 
+fn report(label: &str, mut times: Vec<f64>) {
+    times.sort_by(f64::total_cmp);
+    println!(
+        "{label} p50={:.3} p95={:.3} max={:.3} ms",
+        crate::stats::percentile(&times, 50),
+        crate::stats::percentile(&times, 95),
+        times.last().unwrap()
+    );
+}
+
 fn burst(address: &str, slow: bool) {
-    let count = 100 + usize::from(slow);
-    let barrier = Arc::new(Barrier::new(count));
-    let mut times = std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for n in 0..count {
-            let barrier = Arc::clone(&barrier);
+    // The jobs read uses one of the 32 ordinary HTTP slots, not an extra slot.
+    const READS: usize = 32;
+    let barrier = Barrier::new(READS);
+    let times = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(READS);
+        for n in 0..READS {
+            let barrier = &barrier;
             handles.push(scope.spawn(move || {
-                let path = if n == 100 {
+                let path = if slow && n == READS - 1 {
                     "/api/v1/jobs"
                 } else if n % 2 == 0 {
                     "/api/v1/queue"
@@ -114,23 +125,19 @@ fn burst(address: &str, slow: bool) {
         println!("jobs: {elapsed:.3} ms");
     }
     for path in ["/api/v1/queue", "/api/v1/hosts"] {
-        let mut handlers: Vec<_> = times
+        let handlers = times
             .iter()
             .filter(|(name, _, _)| *name == path)
             .map(|(_, _, handler)| *handler)
             .collect();
-        handlers.sort_by(f64::total_cmp);
-        println!(
-            "{path} handler p50={:.3} p95={:.3} max={:.3} ms",
-            handlers[24], handlers[47], handlers[49]
-        );
+        report(&format!("{path} handler"), handlers);
     }
-    times.retain(|(path, _, _)| *path != "/api/v1/jobs");
-    times.sort_by(|a, b| a.1.total_cmp(&b.1));
-    println!(
-        "burst slow={slow} p50={:.3} p95={:.3} max={:.3} ms",
-        times[49].1, times[94].1, times[99].1
-    );
+    let fast_reads = times
+        .into_iter()
+        .filter(|(path, _, _)| *path != "/api/v1/jobs")
+        .map(|(_, elapsed, _)| elapsed)
+        .collect();
+    report(&format!("burst slow={slow}"), fast_reads);
 }
 
 #[test]

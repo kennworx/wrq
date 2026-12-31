@@ -3,8 +3,8 @@
 
 use super::{
     config, manager_credential, source, transport, wait_command, wait_request,
-    wait_with_request_inner, AtomicBool, Ordering, Outcome, Path, Request, Result, TlaCommand,
-    Write,
+    wait_with_request_inner, AtomicBool, Duration, Ordering, Outcome, Path, Request, Result,
+    TlaCommand, UnixMillis, Write,
 };
 
 pub(super) fn tla(command: &TlaCommand, out: &mut impl Write, stop: &AtomicBool) -> Result<u8> {
@@ -162,18 +162,20 @@ pub(crate) fn build_tla_summary(
     let outcome = job
         .and_then(|j| j.outcome.as_ref())
         .map_or_else(|| fallback_outcome_label(exit_code), outcome_kind_label);
-    let running_ms = job.map_or(0, |j| {
-        let attempt_ms = stored_facts.map_or_else(
+    let running = job.map_or(Duration::ZERO, |j| {
+        let attempt = stored_facts.map_or_else(
             || {
-                j.attempt.as_ref().map_or(0, |a| {
-                    a.ended_ms
-                        .unwrap_or(a.started_ms)
-                        .saturating_sub(a.started_ms)
-                })
+                j.attempt
+                    .as_ref()
+                    .and_then(|a| a.ended_ms.map(|end| (a.started_ms, end)))
+                    .map_or(Duration::ZERO, |(start, end)| {
+                        UnixMillis::from_millis(end)
+                            .saturating_duration_since(UnixMillis::from_millis(start))
+                    })
             },
-            |f| f.elapsed_ms,
+            |f| Duration::from_millis(f.elapsed_ms),
         );
-        j.prior_running_ms.saturating_add(attempt_ms)
+        Duration::from_millis(j.prior_running_ms).saturating_add(attempt)
     });
     wrq_runner::TlaSummary {
         id: id.to_owned(),
@@ -184,7 +186,7 @@ pub(crate) fn build_tla_summary(
         violation_name: violation.and_then(|v| v.name),
         parse_error,
         counts,
-        running_ms,
+        running_ms: u64::try_from(running.as_millis()).unwrap_or(u64::MAX),
         trace_length: trace.states.len(),
         actions: trace.actions,
         lasso: trace.lasso,

@@ -16,4 +16,4 @@ Throwaway test data can live on tmpfs to reduce disk writes, but the pages count
 
 ## Impact
 
-Container job submission, local and pool admission, and Compose runtime memory limits. No host configuration key or Compose mount rewrite. The ruex stack and disk-write measurement are separate from this change.
+Container job submission, local and pool admission, and Compose runtime memory limits. No host configuration key or Compose mount rewrite. The external project's stack and disk-write measurement are separate from this change.

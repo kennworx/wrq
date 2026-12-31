@@ -10,4 +10,4 @@ Per-container memory limits let a job's containers collectively exceed its memor
 ## Impact
 
 - Affected capability: `container-runner`.
-- pve needs an updated host helper to enforce the group limit.
+- The job host needs an updated host helper to enforce the group limit.

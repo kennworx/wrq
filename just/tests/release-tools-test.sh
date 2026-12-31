@@ -39,6 +39,7 @@ touch "$TEST_PROJECT/empty-llvm"
 if bash "$work/installer" >"$work/empty.log" 2>&1; then
     echo 'empty release version accepted' >&2; exit 1
 fi
+# r[verify jobs.tools-verification]
 grep -F 'release-llvm-cov: unexpected version output' "$work/empty.log" >/dev/null
 grep -Fx 'empty diagnostic 20' "$work/empty.log" >/dev/null
 if grep -Fx 'empty diagnostic 21' "$work/empty.log"; then

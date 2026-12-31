@@ -1,6 +1,7 @@
 import { useAuthSessionQuery, useConfigQuery, useHostsQuery, useJobsQuery, useLogoutMutation, useQueueQuery, useStatusQuery } from "./api/queries";
 import { ChartNoAxesColumn, CircleCheck, Download, LogOut, Server, Settings } from "lucide-react";
 import clsx from "clsx";
+import type { ReactNode } from "react";
 import { diskFigures, diskReports, worstDisk } from "./lib/disk";
 import { JobPage } from "./pages/JobPage";
 import { Front } from "./pages/Front";
@@ -49,7 +50,7 @@ function AppBrand({ version }: { version?: string }) {
 
 function AppNav({ path, statsPage }: { path: string; statsPage: boolean }) {
   return (
-    <nav className="flex flex-wrap items-center gap-1 max-sm:order-last max-sm:w-full max-sm:flex-nowrap max-sm:justify-between sm:ml-4 lg:shrink-0">
+    <nav className="flex flex-wrap items-center gap-1 max-sm:order-last max-sm:w-full max-sm:flex-nowrap max-sm:justify-between sm:ml-4 lg:mr-auto lg:shrink-0">
       {TABS.map(([href, label, Icon]) => {
         const active = href === "/stats" ? statsPage : path === href;
         return (
@@ -79,18 +80,16 @@ const STALE_SNAPSHOT_SECONDS = 10;
 function ConnectionStatus({
   narrow,
   hosts,
-  version,
+  downHosts,
   isError,
   errorMessage,
-  dataUpdatedAt,
   snapshotAgeSeconds,
 }: {
   narrow: boolean;
   hosts: Host[] | undefined;
-  version?: string;
+  downHosts: Host[];
   isError: boolean;
   errorMessage?: string;
-  dataUpdatedAt: number;
   snapshotAgeSeconds?: number;
 }) {
   const disks = diskReports(hosts);
@@ -104,13 +103,8 @@ function ConnectionStatus({
   const diskTone = diskAlert?.disk.short
     ? "text-red-600 dark:text-red-400"
     : diskAlert && "text-amber-700 dark:text-amber-400";
-  const downHosts = (hosts ?? []).filter((host) => host.state === "down" || host.available === false);
   const stale = snapshotAgeSeconds !== undefined && snapshotAgeSeconds >= STALE_SNAPSHOT_SECONDS;
-  const hostCount = hosts ? `${hosts.length - downHosts.length}/${hosts.length} hosts up` : undefined;
-  const liveTitle = [
-    dataUpdatedAt ? `Live · ${new Date(dataUpdatedAt).toLocaleTimeString()}` : "Connecting…",
-    hostCount,
-  ].filter(Boolean).join(" · ");
+  if (!isError && !stale && downHosts.length === 0 && !diskAlert) return null;
 
   if (narrow) {
     const summary = isError
@@ -119,11 +113,7 @@ function ConnectionStatus({
         ? `${downHosts.length} ${downHosts.length === 1 ? "host" : "hosts"} down`
         : stale
           ? `stale · ${snapshotAgeSeconds}s`
-          : diskAlert
-            ? `${diskAlert.host} disk ${diskAlert.disk.short ? "short" : "low"}`
-            : dataUpdatedAt
-              ? "Live"
-              : "connecting…";
+          : diskAlert && `${diskAlert.host} disk ${diskAlert.disk.short ? "short" : "low"}`;
     const summaryTone = isError || downHosts.length
       ? "text-red-600 dark:text-red-400"
       : stale
@@ -133,12 +123,9 @@ function ConnectionStatus({
       <details className="ml-auto min-w-0 flex-1 text-right text-xs text-zinc-500 dark:text-zinc-400">
         <summary className={clsx("cursor-pointer truncate py-2 tabular-nums", summaryTone)}>{summary}</summary>
         <div className="absolute inset-x-3 top-full rounded-lg border border-zinc-200 bg-white p-3 text-left shadow-md dark:border-zinc-800 dark:bg-zinc-950">
-          <p>
-            job runner · {window.location.host}
-            {version && <span title={version}> · {shortVersion(version)}</span>}
-          </p>
-          {hostCount && <p>{hostCount}</p>}
           {isError && <p className="wrap-anywhere">{errorMessage}</p>}
+          {snapshotAgeSeconds !== undefined && (stale || isError) && <p>Last snapshot: {snapshotAgeSeconds}s ago</p>}
+          {downHosts.map((host) => <p key={host.host}>{host.host}: {host.state ?? "unavailable"}</p>)}
           {diskAlert && diskDetails.map((line) => <p key={line} className="wrap-anywhere">{line}</p>)}
         </div>
       </details>
@@ -185,14 +172,25 @@ function ConnectionStatus({
             <span className="size-2 rounded-full bg-amber-500 ring-4 ring-amber-500/15 lg:shrink-0" />
             <span className="tabular-nums text-amber-700 dark:text-amber-400">stale · {snapshotAgeSeconds}s</span>
           </>
-        ) : (
-          <span role="img" className="relative flex size-2 lg:shrink-0" title={liveTitle} aria-label={liveTitle}>
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-            <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
-          </span>
-        )}
+        ) : null}
       </div>
     </div>
+  );
+}
+
+function ConnectionDetails({ hostCount, version, updatedAt }: { hostCount?: string; version?: string; updatedAt: number }) {
+  const lastRefresh = updatedAt ? new Date(updatedAt) : undefined;
+  return (
+    <details className="text-sm text-zinc-600 dark:text-zinc-400">
+      <summary className="w-fit cursor-pointer rounded hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 dark:hover:text-zinc-100">Connection details</summary>
+      <dl className="mt-2 grid w-fit max-w-full grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        <dt>Manager</dt>
+        <dd className="wrap-anywhere">{window.location.host}{version && <span title={version}> · {shortVersion(version)}</span>}</dd>
+        {hostCount && <><dt>Hosts</dt><dd>{hostCount}</dd></>}
+        <dt>Last refresh</dt>
+        <dd>{lastRefresh ? <time dateTime={lastRefresh.toISOString()}>{lastRefresh.toLocaleTimeString()}</time> : "Not yet refreshed"}</dd>
+      </dl>
+    </details>
   );
 }
 
@@ -247,6 +245,7 @@ function AppContent({
   queueHeld,
   usage,
   version,
+  connectionDetails,
 }: {
   path: string;
   statsPage: boolean;
@@ -263,12 +262,17 @@ function AppContent({
   queueHeld: boolean;
   usage?: string | null;
   version?: string;
+  connectionDetails: ReactNode;
 }) {
   if (job) return <JobPage key={job} id={job} />;
   if (path === "/hosts") {
-    if (hostsPending) return <p>Loading…</p>;
-    if (hostsError || !hosts) return <p>Could not load hosts: {hostsError?.message}</p>;
-    return <Hosts hosts={hosts} jobs={jobList} queueHeld={queueHeld} usage={usage} version={version} />;
+    if (hostsPending || hostsError || !hosts) {
+      return <>
+        {connectionDetails}
+        {hostsPending ? <p>Loading…</p> : <p>Could not load hosts: {hostsError?.message}</p>}
+      </>;
+    }
+    return <Hosts hosts={hosts} jobs={jobList} queueHeld={queueHeld} usage={usage} version={version} connectionDetails={connectionDetails} />;
   }
   if (path === "/ended") return <Ended jobs={jobList} />;
   if (statsPage) return <Stats jobs={jobList} path={path} />;
@@ -322,6 +326,8 @@ export function App() {
   // What a restart waits for is asked only while the queue is held, and an answer kept from an earlier hold is not shown.
   const queue = useQueueQuery(Boolean(queueHold));
   const hosts = useHostsQuery();
+  const downHosts = (hosts.data ?? []).filter((host) => host.state === "down" || host.available === false);
+  const hostCount = hosts.data ? `${hosts.data.length - downHosts.length}/${hosts.data.length} hosts up` : undefined;
   const config = useConfigQuery(path === "/config");
   const job = path.match(/^\/jobs\/([\w-]+)\/?$/)?.[1];
 
@@ -338,10 +344,9 @@ export function App() {
           <ConnectionStatus
             narrow={narrow}
             hosts={hosts.data}
-            version={status.data?.version}
+            downHosts={downHosts}
             isError={jobs.isError}
             errorMessage={jobs.error?.message}
-            dataUpdatedAt={jobs.dataUpdatedAt}
             snapshotAgeSeconds={snapshotAgeSeconds}
           />
           <NeedsDecision jobs={jobList} />
@@ -363,7 +368,7 @@ export function App() {
       <ElasticTargets targets={status.data?.elastic_targets} />
       <PeerQueues peers={status.data?.peer_queues} />
       <StealPlaceholders placeholders={status.data?.steal_placeholders} />
-      {queueHold && <QueueBanner hold={queueHold} jobs={jobList} drain={queue.data?.queue_hold?.since_ms === queueHold.since_ms ? queue.data.drain : undefined} />}
+      {queueHold && <QueueBanner hold={queueHold} jobs={jobList} drain={queue.data?.queue_hold?.since === queueHold.since ? queue.data.drain : undefined} />}
       <main className="mx-auto max-w-7xl space-y-5 px-6 py-6 max-sm:px-3 max-sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
         {recovering != null && (
           <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
@@ -386,6 +391,7 @@ export function App() {
           queueHeld={Boolean(queueHold)}
           usage={status.data?.usage}
           version={status.data?.version}
+          connectionDetails={path === "/hosts" && <ConnectionDetails hostCount={hostCount} version={status.data?.version} updatedAt={jobs.dataUpdatedAt} />}
         />
       </main>
     </div>

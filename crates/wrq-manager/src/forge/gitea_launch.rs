@@ -9,7 +9,7 @@ use crate::forgejo_job::{
 };
 use anyhow::{Context, Result};
 pub use claim::VerifiedClaim;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -212,11 +212,12 @@ impl LaunchPlan {
 
     /// The declaration to submit to the ledger, with the pre-claim CPU and memory demand.
     pub fn job_file(&self, config: &ForgejoConfig) -> String {
-        let timeout = config.ci_cap_secs.saturating_add(config.grace_secs);
+        let timeout = Duration::from_secs(config.ci_cap_secs)
+            .saturating_add(Duration::from_secs(config.grace_secs));
         format!(
-            "[jobs.{JOB_NAME}]\nkind = \"container\"\ncpus = {}\nmemory = \"{}MiB\"\ntimeout = \"{timeout}s\"\n\
+            "[jobs.{JOB_NAME}]\nkind = \"container\"\ncpus = {}\nmemory = \"{}MiB\"\ntimeout = \"{}s\"\n\
              compose = \"{COMPOSE_FILE}\"\nservice = \"{SERVICE}\"\n",
-            self.profile.cpus, self.profile.memory_mib,
+            self.profile.cpus, self.profile.memory_mib, timeout.as_secs(),
         )
     }
 
@@ -461,9 +462,12 @@ const OUTCOME_RETRY_DELAY: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const OUTCOME_RETRY_DELAY: Duration = Duration::from_millis(5);
 
-/// Persisted, secret-free launch parameters for one Gitea Actions job.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct GiteaCiRequest {
+stored_record! {
+{
+    /// Secret-free launch parameters for one Gitea Actions job.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+}
+pub(crate) struct GiteaCiRequest as GiteaCiRecord : "GiteaCiRequest" {
     /// Gitea REST API v1 base URL (no trailing slash).
     pub(crate) api_url: String,
     /// Path to the Gitea admin API token file (never the secret contents).
@@ -484,9 +488,11 @@ pub(crate) struct GiteaCiRequest {
     /// Admitted memory limit in MiB.
     pub(crate) memory_mib: u64,
     /// Validated Gitea forge config used to build `LaunchPlan`.
+    ~[serde(with = "wrq_core::stored_host_config::gitea")]
     pub(crate) config: GiteaConfig,
     /// Queue priority (`0` when `priority-low` is requested, else `50`).
     pub(crate) priority: i32,
+}
 }
 
 impl GiteaCiRequest {
@@ -528,11 +534,9 @@ impl GiteaCiRequest {
 
     /// Render the `.wrq.toml` declaration submitted to the ledger.
     pub(crate) fn named_job_file(&self, name: &str) -> String {
-        let timeout_secs = self
-            .config
-            .ci_cap_secs
-            .saturating_add(self.config.grace_secs)
-            .max(60);
+        let timeout = Duration::from_secs(self.config.ci_cap_secs)
+            .saturating_add(Duration::from_secs(self.config.grace_secs))
+            .max(Duration::from_secs(60));
         let key = if name.is_empty() { JOB_NAME } else { name };
         let mut job = toml::Table::new();
         job.insert("kind".into(), "container".into());
@@ -540,7 +544,7 @@ impl GiteaCiRequest {
         job.insert("service".into(), SERVICE.into());
         job.insert("cpus".into(), i64::from(self.cpus).into());
         job.insert("memory".into(), format!("{}m", self.memory_mib).into());
-        job.insert("timeout".into(), format!("{timeout_secs}s").into());
+        job.insert("timeout".into(), format!("{}s", timeout.as_secs()).into());
         let mut jobs = toml::Table::new();
         jobs.insert(key.into(), toml::Value::Table(job));
         let mut root = toml::Table::new();

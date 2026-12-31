@@ -52,11 +52,19 @@ pub(crate) fn prune_archives(
     now: std::time::SystemTime,
     age: std::time::Duration,
 ) -> Result<Removed> {
+    prune_directory(&root.join("archives"), needed, now, age)
+}
+
+pub(crate) fn prune_directory(
+    directory: &Path,
+    needed: &std::collections::BTreeSet<PathBuf>,
+    now: std::time::SystemTime,
+    age: std::time::Duration,
+) -> Result<Removed> {
     let mut removed = Removed::default();
-    let archives = root.join("archives");
-    if at(archives.try_exists(), "check archives", &archives)? {
-        for entry in at(fs::read_dir(&archives), "list archives", &archives)? {
-            let path = at(entry, "read archive entry", &archives)?.path();
+    if at(directory.try_exists(), "check archives", directory)? {
+        for entry in at(fs::read_dir(directory), "list archives", directory)? {
+            let path = at(entry, "read archive entry", directory)?.path();
             if needed.contains(&path) {
                 continue;
             }

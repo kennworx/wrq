@@ -10,6 +10,7 @@ use std::{
 use wrq_core::JobFile;
 use wrq_runner::{Outcome, Phase, RunRequest, Runner, RunnerConfig};
 
+// r[verify storage.checkpoint-protection]
 #[test]
 #[expect(
     clippy::too_many_lines,

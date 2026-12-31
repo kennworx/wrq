@@ -109,7 +109,11 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
     let temporary = fixture_path.with_extension("new");
     let mut fixture = crate::pool_service_tests::ended_attempt();
     fixture.id = "log-fixture".into();
-    fs::write(&temporary, serde_json::to_vec(&fixture).unwrap()).unwrap();
+    fs::write(
+        &temporary,
+        wrq_runner::encode_attempt_record(&fixture).unwrap(),
+    )
+    .unwrap();
     fs::rename(&temporary, &fixture_path).unwrap();
     assert_eq!(
         call(&check).log_state,
@@ -287,12 +291,14 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
         ))
     });
     assert_eq!(expired.outcome, Some(wrq_runner::Outcome::Failed(23)));
-    // Exercise compatibility with an expiration marker left by an older runner.
+    // Publish the same expiration marker as the runner's retention pass.
     let marker = runner_root.join("attempts/expired").join(&job.id);
-    let mut facts = serde_json::to_value(&expired).unwrap();
-    facts["log"] = serde_json::json!([]);
     let staging = marker.with_extension("new");
-    fs::write(&staging, serde_json::to_vec(&facts).unwrap()).unwrap();
+    fs::write(
+        &staging,
+        wrq_runner::encode_attempt_record(&expired).unwrap(),
+    )
+    .unwrap();
     fs::rename(&staging, &marker).unwrap();
     crate::pool_service::cache(&coordinator_root, &expired, true).unwrap();
     assert!(

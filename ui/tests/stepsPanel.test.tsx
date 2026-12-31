@@ -61,8 +61,8 @@ test("profile live CPU expires when its last sample becomes stale", () => {
 
 test("earlier attempts have labelled on-demand log sections", () => {
   currentJob = { ...page("running", []), attempt_number: 2, attempts: [
-    { attempt: 0, ran_s: 30, started_at: 1000, ended_at: 31000, waited_s: 20 },
-    { attempt: 1, ran_s: 40, started_at: null, ended_at: 91000, waited_s: 10 },
+    { attempt: 0, ran_s: 30, started_at: "1970-01-01T00:00:01.000Z", ended_at: "1970-01-01T00:00:31.000Z", waited_s: 20 },
+    { attempt: 1, ran_s: 40, started_at: null, ended_at: "1970-01-01T00:01:31.000Z", waited_s: 10 },
   ] } as JobDetail;
   const { container } = render(<JobPage id="job" />);
   const sections = container.querySelectorAll("details");
@@ -74,9 +74,9 @@ test("earlier attempts have labelled on-demand log sections", () => {
 });
 
 test("a_job_with_three_attempts_shows_attempt_running_and_total", () => {
-  currentJob = { ...page("running", []), elapsed_s: 10, attempt_number: 2, attempt_started_ms: NOW - 10000, attempts: [
-    { attempt: 0, ran_s: 30, started_at: 1000, ended_at: 31000, waited_s: 20 },
-    { attempt: 1, ran_s: 40, started_at: 51000, ended_at: 91000, waited_s: 10 },
+  currentJob = { ...page("running", []), elapsed_s: 10, attempt_number: 2, attempt_started_at: new Date(NOW - 10000).toISOString(), attempts: [
+    { attempt: 0, ran_s: 30, started_at: "1970-01-01T00:00:01.000Z", ended_at: "1970-01-01T00:00:31.000Z", waited_s: 20 },
+    { attempt: 1, ran_s: 40, started_at: "1970-01-01T00:00:51.000Z", ended_at: "1970-01-01T00:01:31.000Z", waited_s: 10 },
   ] } as JobDetail;
   const { container } = render(<JobPage id="job" />);
   expect(container.textContent).toContain("attempt 3, running 10s (total 1m20s)");
@@ -85,7 +85,7 @@ test("a_job_with_three_attempts_shows_attempt_running_and_total", () => {
 });
 
 test("attempt timing uses the server elapsed time despite browser clock skew", () => {
-  currentJob = { ...page("running", []), elapsed_s: 10, attempt_number: 1, attempt_started_ms: NOW - 3600000, attempts: [
+  currentJob = { ...page("running", []), elapsed_s: 10, attempt_number: 1, attempt_started_at: new Date(NOW - 3600000).toISOString(), attempts: [
     { attempt: 0, ran_s: 30, started_at: null, ended_at: null, waited_s: 20 },
   ] };
   const { container } = render(<JobPage id="job" />);
@@ -95,9 +95,9 @@ test("attempt timing uses the server elapsed time despite browser clock skew", (
 });
 
 test("a_wait_between_attempts_is_its_own_row_and_not_running_time", () => {
-  currentJob = { ...page("running", []), elapsed_s: 10, attempt_number: 2, attempt_started_ms: NOW - 10000, attempts: [
-    { attempt: 0, ran_s: 30, started_at: 1000, ended_at: 31000, waited_s: 20 },
-    { attempt: 1, ran_s: 40, started_at: 51000, ended_at: 91000, waited_s: 10 },
+  currentJob = { ...page("running", []), elapsed_s: 10, attempt_number: 2, attempt_started_at: new Date(NOW - 10000).toISOString(), attempts: [
+    { attempt: 0, ran_s: 30, started_at: "1970-01-01T00:00:01.000Z", ended_at: "1970-01-01T00:00:31.000Z", waited_s: 20 },
+    { attempt: 1, ran_s: 40, started_at: "1970-01-01T00:00:51.000Z", ended_at: "1970-01-01T00:01:31.000Z", waited_s: 10 },
   ] } as JobDetail;
   const { container } = render(<JobPage id="job" />);
   expect(container.textContent).toContain("Wait after attempt 120s");
@@ -106,7 +106,7 @@ test("a_wait_between_attempts_is_its_own_row_and_not_running_time", () => {
 });
 
 test("a_single_attempt_job_page_is_unchanged", () => {
-  currentJob = { ...page("running", []), attempt_number: 0, attempts: [], attempt_started_ms: NOW - 10000 };
+  currentJob = { ...page("running", []), attempt_number: 0, attempts: [], attempt_started_at: new Date(NOW - 10000).toISOString() };
   const { container } = render(<JobPage id="job" />);
   expect(container.textContent).not.toContain("attempt 1, running");
   expect(container.textContent).not.toContain("Wait after attempt");
@@ -114,7 +114,7 @@ test("a_single_attempt_job_page_is_unchanged", () => {
 });
 
 test("unknown_times_show_as_unknown_never_zero", () => {
-  currentJob = { ...page("paused", []), attempt_number: 2, attempt_started_ms: null, attempts: [
+  currentJob = { ...page("paused", []), attempt_number: 2, attempt_started_at: null, attempts: [
     { attempt: 0, ran_s: 30, started_at: null, ended_at: null, waited_s: null },
   ] } as JobDetail;
   const { container } = render(<JobPage id="job" />);
@@ -125,10 +125,10 @@ test("unknown_times_show_as_unknown_never_zero", () => {
 
 test("queued and paused attempts keep their own running time", () => {
   const attempts = [
-    { attempt: 0, ran_s: 30, started_at: 1000, ended_at: 31000, waited_s: 20 },
-    { attempt: 1, ran_s: 40, started_at: 51000, ended_at: 91000, waited_s: null },
+    { attempt: 0, ran_s: 30, started_at: "1970-01-01T00:00:01.000Z", ended_at: "1970-01-01T00:00:31.000Z", waited_s: 20 },
+    { attempt: 1, ran_s: 40, started_at: "1970-01-01T00:00:51.000Z", ended_at: "1970-01-01T00:01:31.000Z", waited_s: null },
   ];
-  currentJob = { ...page("queued", []), attempt_number: 2, attempts, attempt_started_ms: null };
+  currentJob = { ...page("queued", []), attempt_number: 2, attempts, attempt_started_at: null };
   const view = render(<JobPage id="job" />);
   expect(view.container.textContent).toContain("attempt 3, running 0s (total 1m10s)");
   currentJob = { ...currentJob, state: "paused", attempt_number: 1 };

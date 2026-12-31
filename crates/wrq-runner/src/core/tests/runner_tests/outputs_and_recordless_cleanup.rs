@@ -65,6 +65,7 @@ fn outputs_replaces_existing_root_and_reports_unreaped_and_other_errors() {
     assert!(err.to_string().contains("copy boom"), "{err}");
 }
 
+// r[verify jobs.project-cleanup]
 #[test]
 fn cleanup_recordless_tears_down_owned_and_job_made_but_keeps_persistent_and_foreign() {
     use crate::{Runner, RunnerConfig};

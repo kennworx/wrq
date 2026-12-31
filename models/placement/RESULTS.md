@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-placement` | passes | 24056 | 114199 | 10 | 28 s | `5834bc007511` |
+| `model-placement` | passes | 24056 | 114199 | 10 | 22 s | `df8f1b69c79d` |
 
-<!-- models-results sha256: 42777c7386dd6243c8b059f4cf68580f202162df7f7f8844ab382163d9170eb3 9c244ca6d3c0f42be06bdded0dc27e7d9bb00b1f7ec1c041734d7615dde160f7 5834bc0075110852c1cb23f970b2aaf054002d13b0a5e0890e2ca3afc96a3836 -->
+<!-- models-results sha256: 4f13d396166ec1f1f80e61a501b31e389814b08f053c5b8fccd1caec1bcc40f4 d922aae81ffbf4cf4c59261fb8f38f2483c6cb42a45ab6f9a34010c090494c4e df8f1b69c79d3a473f0ae55379ff2e8f3a36d83010a84d4b77df7330968baccb -->

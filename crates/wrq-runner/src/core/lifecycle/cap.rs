@@ -266,7 +266,9 @@ impl Runner {
         reason: Outcome,
         ids: &[String],
     ) -> Result<()> {
-        let requested_ms = *attempt.cap_stop_requested_ms.get_or_insert_with(now);
+        let requested = *attempt
+            .cap_stop_requested_ms
+            .get_or_insert_with(crate::clock::now_unix);
         self.save(attempt)?;
         if !self.unpause_for_cap_stop(attempt, ids)? {
             return Ok(());
@@ -319,7 +321,7 @@ impl Runner {
         let exited = containers
             .iter()
             .find(|c| is_main(attempt, c))
-            .is_some_and(|main| exited_before_cap_stop(main, requested_ms));
+            .is_some_and(|main| exited_before_cap_stop(main, requested));
         if exited {
             attempt.stop_reason = None;
             if let Some(outcome) = decide(attempt, &containers, false) {

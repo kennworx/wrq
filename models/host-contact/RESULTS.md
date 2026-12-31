@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-host-contact` | passes | 7131 | 270503 | 9 | 27 s | `0abf1571277b` |
+| `model-host-contact` | passes | 6497 | 251129 | 9 | 4 s | `ceb1d1fb7044` |
 
-<!-- models-results sha256: b4b0854cbcd166af4f8a4e1bffb0a6c1cc980be4f1db3bf470f3908bce1da65f cbb7806038a07b68e7c2b324f4c912ef7274a869d3f529dc9d0144767e06570e 0abf1571277bd5efe44ca95d88967e57e7324fbfe7c35aa63a125ad15e4daea5 -->
+<!-- models-results sha256: 42c4f06342a1963e57c7bef8e7ad2207b29e4db10b90ad26405181eb3f3d944e 94098829bb0d8b467de60721d6516f9252d374e720e90b5856fa451f66ff76d7 ceb1d1fb7044db094f92e72a37ecd20cfdb6b3c5c23a2041de51ab1fc970f7d6 -->

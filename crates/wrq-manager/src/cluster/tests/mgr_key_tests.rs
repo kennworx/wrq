@@ -1,6 +1,7 @@
 use super::{create_key, load};
 use std::{fs, os::unix::fs::symlink};
 
+// r[verify cluster.manager-key]
 #[test]
 fn mgr_key_competing_creation_keeps_the_installed_identity() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -10,6 +11,7 @@ fn mgr_key_competing_creation_keeps_the_installed_identity() {
     assert!(create_key(&dir.path().join("a".repeat(300))).is_err());
 }
 
+// r[verify cluster.manager-key]
 #[test]
 fn mgr_key_refuses_non_private_files_without_replacing_them() {
     use std::os::unix::fs::PermissionsExt as _;

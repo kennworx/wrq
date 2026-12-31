@@ -1,3 +1,4 @@
+// r[verify api.submit-body]
 #[test]
 fn oversized_submit_is_rejected_before_the_body_arrives() {
     let fixture = Fixture::new();
@@ -11,6 +12,7 @@ fn oversized_submit_is_rejected_before_the_body_arrives() {
     assert!(String::from_utf8_lossy(&response[..n]).starts_with("HTTP/1.0 413"));
 }
 
+// r[verify api.submit-body]
 #[test]
 fn submit_rejects_wrong_media_and_corrupt_archive() {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -46,7 +48,7 @@ fn submit_rejects_wrong_media_and_corrupt_archive() {
             size: None,
             identity: None,
             x_wrq_lease: None,
-            x_wrq_lease_window_ms: None,
+            x_wrq_lease_window: None,
             x_wrq_rerun_on_loss: None,
             x_wrq_critical: None,
             x_wrq_no_cache: None,
@@ -88,6 +90,7 @@ fn submit_rejects_wrong_media_and_corrupt_archive() {
     }
 }
 
+// r[verify api.submit-query]
 #[test]
 fn submit_rejects_unbounded_or_invalid_metadata() {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -115,7 +118,7 @@ fn submit_rejects_unbounded_or_invalid_metadata() {
             size: None,
             identity: None,
             x_wrq_lease: None,
-            x_wrq_lease_window_ms: None,
+            x_wrq_lease_window: None,
             x_wrq_rerun_on_loss: None,
             x_wrq_critical: None,
             x_wrq_no_cache: None,
@@ -153,6 +156,7 @@ fn submit_rejects_unbounded_or_invalid_metadata() {
     }
 }
 
+// r[verify api.submit-model]
 #[test]
 fn model_submit_rejects_partial_or_mismatched_metadata() {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -173,7 +177,7 @@ fn model_submit_rejects_partial_or_mismatched_metadata() {
         size: None,
         identity: None,
         x_wrq_lease: None,
-        x_wrq_lease_window_ms: None,
+        x_wrq_lease_window: None,
         x_wrq_rerun_on_loss: None,
         x_wrq_critical: None,
         x_wrq_no_cache: None,
@@ -246,7 +250,7 @@ fn generated_submit_matches_exec_and_retries() {
         size: None,
         identity: None,
         x_wrq_lease: submission.lease.clone(),
-        x_wrq_lease_window_ms: submission.lease_window_ms.map(|ms| ms.to_string()),
+        x_wrq_lease_window: submission.lease_window_ms.map(|ms| format!("{ms}ms")),
         x_wrq_rerun_on_loss: submission.rerun_on_loss.then(|| "true".into()),
         x_wrq_critical: submission.critical.then(|| "true".into()),
         x_wrq_no_cache: None,
@@ -260,7 +264,13 @@ fn generated_submit_matches_exec_and_retries() {
             job_file: submission.job_file.clone(),
         },
     };
-    for _ in 0..2 {
+    for (header, override_value, status) in [
+        ("X-Wrq-Lease-Window-Ms", Some("1320500"), "400"),
+        ("X-Wrq-Lease-Window", Some("1320500"), "400"),
+        ("X-Wrq-Lease-Window", Some("1ns"), "400"),
+        ("X-Wrq-Lease-Window", None, "200"),
+        ("X-Wrq-Lease-Window", None, "200"),
+    ] {
         let request = wrq_api::client::wrq::client_submit::request(
             &format!("http://{}", http.address),
             &input,
@@ -270,23 +280,34 @@ fn generated_submit_matches_exec_and_retries() {
         socket
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        write!(socket, "POST {} HTTP/1.0\r\nHost: fixture\r\nContent-Type: {}\r\nX-Wrq-Lease: {}\r\nX-Wrq-Lease-Window-Ms: {}\r\nX-Wrq-Rerun-On-Loss: {}\r\nContent-Length: {}\r\n\r\n", request.uri().path_and_query().unwrap(), request.headers()["content-type"].to_str().unwrap(), request.headers()["x-wrq-lease"].to_str().unwrap(), request.headers()["x-wrq-lease-window-ms"].to_str().unwrap(), request.headers()["x-wrq-rerun-on-loss"].to_str().unwrap(), request.body().len()).unwrap();
+        write!(socket, "POST {} HTTP/1.0\r\nHost: fixture\r\nContent-Type: {}\r\nX-Wrq-Lease: {}\r\n{header}: {}\r\nX-Wrq-Rerun-On-Loss: {}\r\nContent-Length: {}\r\n\r\n", request.uri().path_and_query().unwrap(), request.headers()["content-type"].to_str().unwrap(), request.headers()["x-wrq-lease"].to_str().unwrap(), override_value.unwrap_or(request.headers()["x-wrq-lease-window"].to_str().unwrap()), request.headers()["x-wrq-rerun-on-loss"].to_str().unwrap(), request.body().len()).unwrap();
         socket.write_all(request.body()).unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
         let (headers, body) = response.split_once("\r\n\r\n").unwrap();
-        assert!(headers.starts_with("HTTP/1.0 200"), "{response}");
+        assert!(
+            headers.starts_with(&format!("HTTP/1.0 {status}")),
+            "{response}"
+        );
+        if status != "200" {
+            continue;
+        }
         let actual: serde_json::Value = serde_json::from_str(body).unwrap();
         let typed: wrq_api::types::ClientStatus =
             serde_json::from_value(serde_json::to_value(&expected).unwrap()).unwrap();
         let mut expected = serde_json::to_value(typed).unwrap()["jobs"][0].clone();
         let mut actual = actual["jobs"][0].clone();
         assert!(
-            actual["lease_until"].as_u64().unwrap()
-                >= actual["submitted_ms"].as_u64().unwrap() + 1_320_500
+            wrq_core::UnixMillis::from_utc_text(actual["lease_until"].as_str().unwrap())
+                .unwrap()
+                .as_millis()
+                >= wrq_core::UnixMillis::from_utc_text(actual["submitted_at"].as_str().unwrap())
+                    .unwrap()
+                    .as_millis()
+                    + 1_320_500
         );
         // Separate coordinator roots and submission clocks are fixture-specific.
-        for key in ["tree", "submitted_ms", "lease_until"] {
+        for key in ["tree", "submitted_at", "lease_until"] {
             actual.as_object_mut().unwrap().remove(key);
             expected.as_object_mut().unwrap().remove(key);
         }

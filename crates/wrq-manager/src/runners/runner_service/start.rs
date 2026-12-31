@@ -14,13 +14,13 @@ pub(super) fn check_start_confirmation_request(
         CLAIMED_START, FENCED_CLAIMED_START, FENCED_START, MODEL_START, PLACEMENT_LAUNCH,
         PLACEMENT_PREPARE,
     };
-    let budget = request.start_confirm_budget_secs.is_some();
+    let has_window = request.start_confirm_window_secs.is_some();
     ensure!(
         request.verb != PLACEMENT_LAUNCH
-            || (!budget && request.start_confirm_deadline_ms.is_none()),
-        "start confirmation budget and deadline belong on placement prepare"
+            || (!has_window && request.start_confirm_deadline_ms.is_none()),
+        "start confirmation window and deadline belong on placement prepare"
     );
-    if budget {
+    if has_window {
         ensure!(
             matches!(
                 request.verb.as_str(),
@@ -31,10 +31,10 @@ pub(super) fn check_start_confirmation_request(
                     | MODEL_START
                     | PLACEMENT_PREPARE
             ),
-            "start confirmation budget requires a start or placement prepare"
+            "start confirmation window requires a start or placement prepare"
         );
     }
-    if budget || request.verb == CLOSE_START || request.start_confirmation_instance.is_some() {
+    if has_window || request.verb == CLOSE_START || request.start_confirmation_instance.is_some() {
         ensure!(
             request.start_confirmation_instance.as_deref() == Some(runner.instance()),
             "start confirmation runner instance mismatch"

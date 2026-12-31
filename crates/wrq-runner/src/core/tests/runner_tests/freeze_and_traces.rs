@@ -47,7 +47,10 @@ fn check_freeze_recovery(frozen: bool) {
             recovery_start - 20
         };
         let mut state = serde_json::to_value(attempt).unwrap();
-        state["freeze_intent"] = serde_json::json!({"frozen": frozen, "at_ms": at});
+        state["freeze_intent"] = serde_json::json!({
+            "frozen": frozen,
+            "at": wrq_core::UnixMillis::from_millis(at).to_utc_text().unwrap()
+        });
         let updated: crate::Attempt = serde_json::from_value(state).unwrap();
         runner.save(&updated).unwrap();
         for container in &ids[..applied] {
@@ -124,7 +127,7 @@ fn overload_freeze_recovers_unpause_after_main_exit() {
     attempt.overload_freeze.since_ms = Some(now - 420_000);
     attempt.freeze_intent = Some(crate::model::FreezeIntent {
         frozen: false,
-        at_ms: now - 400_000,
+        at_ms: wrq_core::UnixMillis::from_millis(now - 400_000),
     });
     runner.save(&attempt).unwrap();
     let main = attempt.main_container_id.as_deref().unwrap();
@@ -315,10 +318,29 @@ fn cancel_racing_a_noted_exit_is_cancelled() {
 
 #[test]
 fn detailed_poll_marks_are_limited_to_young_attempts() {
-    assert!(crate::runner::detailed_poll_enabled(1_000, 1_000));
-    assert!(crate::runner::detailed_poll_enabled(1_000, 30_999));
-    assert!(!crate::runner::detailed_poll_enabled(1_000, 31_000));
+    let ms = wrq_core::UnixMillis::from_millis;
+    assert!(crate::runner::detailed_poll_enabled(ms(1_000), ms(999)));
+    assert!(crate::runner::detailed_poll_enabled(ms(1_000), ms(1_000)));
+    assert!(crate::runner::detailed_poll_enabled(ms(1_000), ms(30_999)));
+    assert!(!crate::runner::detailed_poll_enabled(ms(1_000), ms(31_000)));
     crate::runner::take_phase_events();
     crate::runner::detailed_mark("old", "poll_begin", false);
     assert!(crate::runner::take_phase_events().is_empty());
+}
+#[test]
+fn frozen_age_saturates_at_the_saved_counter_limit_and_on_clock_rollback() {
+    let ms = wrq_core::UnixMillis::from_millis;
+    let mut time = crate::FreezeTime {
+        since_ms: Some(5),
+        total_ms: u64::MAX - 1,
+        last_unfreeze_ms: Some(u64::MAX - 1),
+        ..Default::default()
+    };
+    assert_eq!(time.elapsed_ms(4), u64::MAX - 1);
+    assert_eq!(time.elapsed_ms(8), u64::MAX);
+    time.close(ms(8));
+    assert_eq!(time.total_ms, u64::MAX);
+    assert_eq!(time.since_ms, None);
+    assert!(!time.recently_unfrozen(u64::MAX - 2));
+    assert!(time.recently_unfrozen(u64::MAX));
 }

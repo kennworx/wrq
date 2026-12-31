@@ -2,8 +2,8 @@
 //! Removes verified resources and copied engine state while retaining logs and results.
 
 use super::{
-    boot_id, directory_bytes, docker, fs, now, phase_mark, watch_teardown, Attempt, Container,
-    Docker, Path, Phase, Result, Runner, VolumeRemoval, COPY_STILL_RUNNING, TEARDOWN_WARNING_SECS,
+    boot_id, directory_bytes, docker, fs, phase_mark, watch_teardown, Attempt, Container, Docker,
+    Path, Phase, Result, Runner, VolumeRemoval, COPY_STILL_RUNNING, TEARDOWN_WARNING_SECS,
 };
 
 impl Runner {
@@ -21,7 +21,7 @@ impl Runner {
         if !self.quota_removals.due(&attempt.id) {
             return Ok(());
         }
-        phase_mark(&attempt.id, "teardown_begin", now());
+        phase_mark(&attempt.id, "teardown_begin", crate::clock::now_unix());
         let id = attempt.id.clone();
         let started = std::time::Instant::now();
         let result = watch_teardown(
@@ -31,7 +31,7 @@ impl Runner {
             |message| eprintln!("wrq: {message}"),
             || {
                 if self
-                    .placement_settlement(&id)
+                    .placement_settlement_times(&id)
                     .is_ok_and(|grant| grant.is_some())
                 {
                     docker::with_read_deadline(
@@ -53,7 +53,7 @@ impl Runner {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&attempt.id);
-            phase_mark(&attempt.id, "teardown_end", now());
+            phase_mark(&attempt.id, "teardown_end", crate::clock::now_unix());
             self.queue_cpu_quota_removal(&attempt.id)?;
         }
         result
@@ -331,7 +331,7 @@ impl Runner {
                     };
                     Ok(bytes > self.config.state_copy_max_bytes)
                 };
-                phase_mark(&attempt.id, "state_copy_begin", now());
+                phase_mark(&attempt.id, "state_copy_begin", crate::clock::now_unix());
                 let copied = if attempt.expectation.is_some() {
                     crate::state_select::copy_with_delays(
                         &source,
@@ -349,7 +349,7 @@ impl Runner {
                     )
                     .map(|_| ())
                 };
-                phase_mark(&attempt.id, "state_copy_end", now());
+                phase_mark(&attempt.id, "state_copy_end", crate::clock::now_unix());
                 match copied {
                     Err(error)
                         if matches!(

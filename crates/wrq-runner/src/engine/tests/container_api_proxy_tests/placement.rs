@@ -1,3 +1,5 @@
+// r[verify ci.live-placement]
+// r[verify ci.create-fence]
 #[test]
 fn ordered_ci_reclaim_waits_for_the_create_then_moves_its_task() {
     let fake = crate::MockEngine::install();
@@ -97,6 +99,7 @@ fn ordered_ci_reclaim_waits_for_the_create_then_moves_its_task() {
     assert_eq!(fake.docker(&["volume", "rm", "wrq-tools"]).code, 0);
 }
 
+// r[verify ci.live-placement]
 #[test]
 fn ci_socket_growth_moves_tasks_and_sets_placement_for_later_creates() {
     let fake = crate::MockEngine::install();
@@ -170,7 +173,7 @@ fn ci_socket_growth_moves_tasks_and_sets_placement_for_later_creates() {
             || Ok(()),
         )
         .unwrap();
-    drop(accept(&listener));
+    discard_startup_probe(&listener);
     assert_create(&socket, &listener, "8,9,10,11,12");
     move_refused(&runner, "0", "outcome is unknown");
     assert_eq!(fake.docker(&["rm", "step"]).code, 0);

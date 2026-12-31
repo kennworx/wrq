@@ -4,18 +4,20 @@ use std::time::Duration;
 async fn paused_tokio_time_advances_instant_and_epoch_ms() {
     let t0 = crate::clock::instant();
     let s0 = crate::clock::std_instant();
-    let m0 = crate::clock::now_ms();
+    let m0 = crate::clock::now_unix();
+    assert_eq!(crate::clock::now_ms(), m0.as_millis());
 
     tokio::time::advance(Duration::from_secs(5)).await;
     crate::clock::sleep(Duration::from_millis(250)).await;
 
     let t1 = crate::clock::instant();
     let s1 = crate::clock::std_instant();
-    let m1 = crate::clock::now_ms();
+    let m1 = crate::clock::now_unix();
 
     assert!(t1.saturating_duration_since(t0) >= Duration::from_millis(5250));
     assert!(s1.saturating_duration_since(s0) >= Duration::from_millis(5250));
-    assert!(m1.saturating_sub(m0) >= 5250);
+    assert!(m1.saturating_duration_since(m0) >= Duration::from_millis(5250));
+    assert_eq!(crate::clock::now_ms(), m1.as_millis());
 }
 
 #[test]

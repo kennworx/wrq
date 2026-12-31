@@ -1,11 +1,36 @@
 use crate::{series::Series, Counts};
+use std::time::Duration;
+
+fn ms(value: u64) -> Duration {
+    Duration::from_millis(value)
+}
+
+#[tokio::test(start_paused = true)]
+async fn series_records_virtual_utc_and_saturates_numeric_milliseconds() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = root.path().join("series");
+    let mut series = Series::open(&path, 10).unwrap();
+    let before = crate::clock::now_unix();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    series
+        .heartbeat(Duration::MAX, Duration::from_secs(10))
+        .unwrap();
+    let row = &read_records(&path)[0];
+    assert_eq!(
+        row.wall_ms,
+        before.saturating_add(Duration::from_secs(2)).as_millis()
+    );
+    assert_eq!(row.running_ms, u64::MAX);
+    assert_eq!(row.resolution_ms, 10_000);
+    assert!(!row.coarse);
+}
 
 #[test]
 fn series_writes_only_the_fact_spool() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let path = root.path().join("series.sqlite");
     let mut series = Series::open(&path, 10).unwrap();
-    series.heartbeat(10_000, 10_000).unwrap();
+    series.heartbeat(ms(10_000), ms(10_000)).unwrap();
     assert_eq!(
         crate::series::read_facts(&path.with_extension("facts.jsonl"))
             .unwrap()
@@ -24,8 +49,8 @@ fn sequenced_facts_ignore_a_partial_line_and_reject_corrupt_complete_lines() {
     let spool = path.with_extension("facts.jsonl");
     assert_eq!(crate::series::read_facts(&spool).unwrap(), Vec::new());
     let mut series = Series::open(&path, 10).unwrap();
-    series.heartbeat(10_000, 60_000).unwrap();
-    series.heartbeat(20_000, 60_000).unwrap();
+    series.heartbeat(ms(10_000), ms(60_000)).unwrap();
+    series.heartbeat(ms(20_000), ms(60_000)).unwrap();
     fs::OpenOptions::new()
         .append(true)
         .open(&spool)
@@ -50,7 +75,7 @@ fn append_after_a_torn_tail_keeps_the_spool_readable() {
     let path = root.path().join("series");
     let spool = path.with_extension("facts.jsonl");
     let mut series = Series::open(&path, 10).unwrap();
-    series.heartbeat(10_000, 10_000).unwrap();
+    series.heartbeat(ms(10_000), ms(10_000)).unwrap();
     fs::OpenOptions::new()
         .append(true)
         .open(&spool)
@@ -59,7 +84,7 @@ fn append_after_a_torn_tail_keeps_the_spool_readable() {
         .unwrap();
     // The supervisor restarts after being killed mid-write.
     let mut again = Series::open(&path, 10).unwrap();
-    again.heartbeat(20_000, 10_000).unwrap();
+    again.heartbeat(ms(20_000), ms(10_000)).unwrap();
     let facts = crate::series::read_facts(&spool).unwrap();
     assert_eq!(facts.len(), 2);
     assert!(matches!(
@@ -82,8 +107,8 @@ fn spool_retains_sequenced_levels() {
                     generated: depth * 20,
                     queue: depth,
                 },
-                depth * 100,
-                60_000,
+                ms(depth * 100),
+                ms(60_000),
             )
             .unwrap();
     }
@@ -108,8 +133,8 @@ fn heartbeat_and_resume_keep_the_previous_level_baseline() {
                 generated: 15,
                 queue: 5,
             },
-            100,
-            10_000,
+            ms(100),
+            ms(10_000),
         )
         .unwrap();
     series
@@ -120,14 +145,14 @@ fn heartbeat_and_resume_keep_the_previous_level_baseline() {
                 generated: 18,
                 queue: 6,
             },
-            150,
-            10_000,
+            ms(150),
+            ms(10_000),
         )
         .unwrap();
-    series.heartbeat(200, 10_000).unwrap();
+    series.heartbeat(ms(200), ms(10_000)).unwrap();
     drop(series);
     let mut series = Series::open(&path, 100).unwrap();
-    series.resume(300, 10_000).unwrap();
+    series.resume(ms(300), ms(10_000)).unwrap();
     series
         .level(
             Counts {
@@ -136,8 +161,8 @@ fn heartbeat_and_resume_keep_the_previous_level_baseline() {
                 generated: 25,
                 queue: 7,
             },
-            400,
-            10_000,
+            ms(400),
+            ms(10_000),
         )
         .unwrap();
     let rows = read_records(&path);
@@ -200,12 +225,12 @@ fn spool_keeps_resume_count() {
                 generated: 1,
                 queue: 1,
             },
-            1,
-            10_000,
+            ms(1),
+            ms(10_000),
         )
         .unwrap();
-    series.resume(2, 10_000).unwrap();
-    series.heartbeat(3, 10_000).unwrap();
+    series.resume(ms(2), ms(10_000)).unwrap();
+    series.heartbeat(ms(3), ms(10_000)).unwrap();
     series
         .level(
             Counts {
@@ -214,8 +239,8 @@ fn spool_keeps_resume_count() {
                 generated: 2,
                 queue: 1,
             },
-            4,
-            10_000,
+            ms(4),
+            ms(10_000),
         )
         .unwrap();
     let rows = read_records(&root.path().join("series"));
@@ -251,7 +276,7 @@ fn tlx_accounted_memory_uses_the_reported_unit() {
 fn heartbeat_before_first_progress_marks_counters_unknown() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut series = Series::open(&root.path().join("series"), 10).unwrap();
-    series.heartbeat(10_000, 10_000).unwrap();
+    series.heartbeat(ms(10_000), ms(10_000)).unwrap();
     let rows = read_records(&root.path().join("series"));
     assert!(!rows[0].counts_known);
     series
@@ -262,8 +287,8 @@ fn heartbeat_before_first_progress_marks_counters_unknown() {
                 generated: 1,
                 queue: 1,
             },
-            11_000,
-            10_000,
+            ms(11_000),
+            ms(10_000),
         )
         .unwrap();
     assert!(read_records(&root.path().join("series"))[1].counts_known);
@@ -281,16 +306,16 @@ fn coordinator_series_seeds_the_level_baseline() {
                 generated: 15,
                 queue: 5,
             },
-            100,
-            10_000,
+            ms(100),
+            ms(10_000),
         )
         .unwrap();
-    original.heartbeat(200, 10_000).unwrap();
-    original.heartbeat(300, 10_000).unwrap();
+    original.heartbeat(ms(200), ms(10_000)).unwrap();
+    original.heartbeat(ms(300), ms(10_000)).unwrap();
     let rows = read_records(&root.path().join("original"));
     let mut resumed = Series::open(&root.path().join("resumed"), 3).unwrap();
     resumed.seed(&rows);
-    resumed.resume(400, 10_000).unwrap();
+    resumed.resume(ms(400), ms(10_000)).unwrap();
     resumed
         .level(
             Counts {
@@ -299,8 +324,8 @@ fn coordinator_series_seeds_the_level_baseline() {
                 generated: 25,
                 queue: 7,
             },
-            500,
-            10_000,
+            ms(500),
+            ms(10_000),
         )
         .unwrap();
     let rows = read_records(&root.path().join("resumed"));
@@ -320,16 +345,16 @@ fn seed_does_not_move_back_the_baseline_of_a_spool_that_has_facts() {
         queue: depth,
     };
     let mut earlier = Series::open(&root.path().join("earlier"), 10).unwrap();
-    earlier.level(counts(1), 100, 10_000).unwrap();
+    earlier.level(counts(1), ms(100), ms(10_000)).unwrap();
     let prior = read_records(&root.path().join("earlier"));
     let mut first = Series::open(&path, 10).unwrap();
     first.seed(&prior);
-    first.level(counts(5), 200, 10_000).unwrap();
+    first.level(counts(5), ms(200), ms(10_000)).unwrap();
     // The supervisor restarts inside the same attempt: the prior series must not win.
     let mut again = Series::open(&path, 10).unwrap();
     again.seed(&prior);
-    again.level(counts(5), 300, 10_000).unwrap();
-    again.level(counts(6), 400, 10_000).unwrap();
+    again.level(counts(5), ms(300), ms(10_000)).unwrap();
+    again.level(counts(6), ms(400), ms(10_000)).unwrap();
     let rows = read_records(&path);
     assert_eq!(rows.len(), 2);
     assert_eq!(

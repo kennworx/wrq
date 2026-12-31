@@ -9,7 +9,7 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use wrq_core::UpdateConfig;
+use wrq_core::{UnixMillis, UpdateConfig};
 
 #[derive(Default)]
 pub(crate) struct Checks {
@@ -83,7 +83,7 @@ impl Updates {
         running: &str,
     ) {
         if c.switching_to.is_none() && c.state.pool.is_none() {
-            let now = Instant::now();
+            let now = wrq_runner::clock::std_instant();
             self.tick_at(
                 &c.root,
                 c.state.ledger.config().update.as_ref(),
@@ -112,7 +112,8 @@ impl Updates {
         let Some(config) = config else { return };
         if self.in_flight.is_some()
             || self.last_started.is_some_and(|started| {
-                now.duration_since(started) < Duration::from_secs(config.interval_secs.get())
+                now.saturating_duration_since(started)
+                    < Duration::from_secs(config.interval_secs.get())
             })
         {
             return;
@@ -177,9 +178,11 @@ pub(crate) fn request_build_as(
     release: &str,
     trigger: crate::Trigger,
 ) -> Result<String> {
-    let short = commit.get(..7).unwrap_or(commit);
-    let secs = u64::try_from(crate::service::now().div_euclid(1000)).unwrap_or(0);
-    let version = format!("{release}-{short}-{}", wrq_core::format_utc_stamp(secs));
+    let version = release_version(
+        release,
+        commit,
+        UnixMillis::from_millis(crate::service::now()),
+    );
     let build = crate::VersionBuild::new(
         &config.repository,
         &config.branch,
@@ -190,6 +193,12 @@ pub(crate) fn request_build_as(
     let store = crate::autoupdate::open(root)?;
     let policy = matches!(trigger, crate::Trigger::Autoupdate).then_some(config);
     crate::VersionBuildQueue::new(&store, root).request_with_policy(build, policy)
+}
+
+pub(super) fn release_version(release: &str, commit: &str, at: UnixMillis) -> String {
+    let short = commit.get(..7).unwrap_or(commit);
+    let stamp = wrq_core::format_utc_stamp(at.as_millis() / 1000);
+    format!("{release}-{short}-{stamp}")
 }
 
 #[cfg(test)]

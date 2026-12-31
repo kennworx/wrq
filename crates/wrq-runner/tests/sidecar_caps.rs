@@ -1,4 +1,4 @@
-//! A container job whose sidecars declare caps runs inside its one quota: ruex's `test` entry,
+//! A container job whose sidecars declare caps runs inside its one quota: the fixture's `test` entry,
 //! 8 CPUs and 8 GiB with two sidecars capped at 2 CPUs and 3 GiB, on the fake Docker, whichever
 //! number of CPU ids the ledger assigned.
 #![expect(clippy::unwrap_used, reason = "test failures carry their call site")]
@@ -272,8 +272,10 @@ fn expected() -> Vec<(String, String, u64, u64)> {
         .to_vec()
 }
 
+// r[verify jobs.cpu-quota]
+// r[verify jobs.sidecar-caps]
 #[test]
-fn the_ruex_test_entry_runs_with_8_cpus_and_its_sidecar_caps_inside_the_quota() {
+fn the_demo_test_entry_runs_with_8_cpus_and_its_sidecar_caps_inside_the_quota() {
     assert_eq!(run_with(&[0, 1, 2, 3, 4, 5, 6, 7]), expected());
 }
 

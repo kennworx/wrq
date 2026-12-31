@@ -2,8 +2,8 @@
 //! Durable receipts fence delayed starts and distinguish preparation from execution.
 
 use super::{
-    boot_id, fs, io, now, phase_mark, valid_id, Attempt, Duration, Error, Instant, PathBuf, Phase,
-    PlacementPreparation, Result, RunRequest, Runner, StartMode, StartReceipt,
+    boot_id, fs, io, phase_mark, valid_id, Attempt, Duration, Error, Instant, PathBuf, Phase,
+    PlacementPreparation, Result, RunRequest, Runner, StartMode, StartReceipt, UnixMillis,
 };
 
 impl Runner {
@@ -22,7 +22,8 @@ impl Runner {
                 Some(_) => Ok(attempt),
             };
         }
-        if now() >= until_ms {
+        let until = UnixMillis::from_millis(until_ms);
+        if crate::clock::now_unix() >= until {
             return Err(Error::Invalid("placement preparation expired".into()));
         }
         if request.job.tools && request.job.image.is_some() {
@@ -35,7 +36,7 @@ impl Runner {
             None,
             (&[], false, false),
             None,
-            StartMode::PreparePlacement(until_ms),
+            StartMode::PreparePlacement(until),
             || Ok(()),
         )
     }
@@ -86,13 +87,13 @@ impl Runner {
         if attempt.boot_id != boot_id()?
             || attempt
                 .placement_prepare_until_ms
-                .is_some_and(|until| now() >= until)
+                .is_some_and(|until| crate::clock::now_unix() >= until)
         {
             return self.cancel(id);
         }
         self.install_placement_grant(id, instance, deadline_ms, false)?;
         attempt.placement_preparation = None;
-        attempt.started_ms = now();
+        attempt.started_ms = crate::clock::now_unix().as_millis();
         self.save(&attempt)?;
         match self.launch_created(
             &attempt,
@@ -145,7 +146,7 @@ impl Runner {
         }
     }
 
-    /// Save a monotonic launch budget, measured from receipt, before preparation can begin.
+    /// Save the launch window against a monotonic clock before preparation can begin.
     /// The caller holds the attempt lock. A repeated request cannot renew an existing receipt.
     pub fn stage_start_confirmation(
         &self,
@@ -186,7 +187,7 @@ impl Runner {
         let (process, origin) = &self.start_clock;
         if receipt.process != *process || origin.elapsed() >= receipt.expires {
             return Err(Error::Invalid(
-                "start confirmation budget exhausted or receipt lost on restart".into(),
+                "start confirmation window elapsed or receipt lost on restart".into(),
             ));
         }
         Ok(())
@@ -223,13 +224,13 @@ impl Runner {
         });
         self.check_placement_launch(&attempt.id, leased)?;
         self.check_start_confirmation(&attempt.id)?;
-        let begin_ms = now();
-        phase_mark(&attempt.id, "container_start_begin", begin_ms);
+        let begin = crate::clock::now_unix();
+        phase_mark(&attempt.id, "container_start_begin", begin);
         self.compose(attempt, &["start", &attempt.service])?;
-        let end_ms = now();
-        phase_mark(&attempt.id, "container_start_end", end_ms);
+        let end = crate::clock::now_unix();
+        phase_mark(&attempt.id, "container_start_end", end);
         if let Some((scope, evidence)) = image_use {
-            self.capture_launch_image_use(scope, attempt, evidence, begin_ms, end_ms);
+            self.capture_launch_image_use(scope, attempt, evidence, begin, end);
         }
         for id in ids {
             self.waiters.start(&attempt.id, id);

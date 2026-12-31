@@ -18,4 +18,4 @@ The runner's stop left no trace on the jobs it left running, so after a host sto
 
 ## Impact
 
-`wrq-runner` (`Runner::note_runner_stop`, `decide`), `wrq-coordinator` (`drain`, `service`), `docs/pve-operator.md`, the glossary. The serve-pool coordinator and the separate `serve_runner` are unchanged.
+`wrq-runner` (`Runner::note_runner_stop`, `decide`), `wrq-coordinator` (`drain`, `service`), the operator guide, the glossary. The serve-pool coordinator and the separate `serve_runner` are unchanged.

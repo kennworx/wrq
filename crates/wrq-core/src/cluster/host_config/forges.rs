@@ -110,7 +110,7 @@ pub struct ForgejoConfig {
     /// Default memory in GiB when the job omits a memory label.
     #[serde(default = "default_ci_memory_gib")]
     pub default_memory_gib: u32,
-    /// The Forgejo API address the poll asks, such as `https://git.pve.local/api/v1`.
+    /// The Forgejo API address the poll asks, such as `https://git.example.test/api/v1`.
     #[serde(default)]
     pub api_url: String,
     /// Which jobs the poll asks for; `scope = "repositories"` when the key is omitted.
@@ -125,8 +125,10 @@ pub struct ForgejoConfig {
     pub freeze_ready: Vec<String>,
     /// Cumulative load-freeze seconds per CI attempt; defaults to 120.
     #[serde(default = "default_ci_freeze_cap_secs")]
+    #[serde(rename = "freeze_cap", with = "crate::duration_text::nonzero_seconds")]
     pub freeze_cap_secs: std::num::NonZeroU32,
     /// Poll interval in seconds; defaults to two seconds when omitted from TOML.
+    #[serde(rename = "poll_interval", with = "crate::duration_text::seconds")]
     pub poll_interval_secs: u64,
     /// Path to the read-only API token file. Its permissions must be `0600`.
     pub token_file: String,
@@ -135,9 +137,11 @@ pub struct ForgejoConfig {
     pub priority: i32,
     /// The longest a CI task may run, in seconds; it becomes the runner's `runner.timeout`.
     #[serde(default = "default_ci_cap_secs")]
+    #[serde(rename = "ci_cap", with = "crate::duration_text::seconds")]
     pub ci_cap_secs: u64,
     /// Seconds a one-job container job may run past the CI cap before wrq stops it.
     #[serde(default = "default_grace_secs")]
+    #[serde(rename = "grace", with = "crate::duration_text::seconds")]
     pub grace_secs: u64,
     /// The `forgejo-runner` image that runs a one-job.
     #[serde(default = "default_image")]
@@ -171,7 +175,7 @@ pub struct ForgejoConfig {
     /// an instance with a private name answers to it.
     #[serde(default)]
     pub network: Option<String>,
-    /// `host:ip` entries (`git.pve.local:host-gateway`) written as `extra_hosts` of the one-job and
+    /// `host:ip` entries (`git.example.test:host-gateway`) written as `extra_hosts` of the one-job and
     /// as `--add-host` options of the containers its runner creates.
     #[serde(default)]
     pub extra_hosts: Vec<String>,
@@ -216,8 +220,10 @@ struct RawForgejoConfig {
     #[serde(default)]
     freeze_ready: Vec<String>,
     #[serde(default = "default_ci_freeze_cap_secs")]
+    #[serde(rename = "freeze_cap", with = "crate::duration_text::nonzero_seconds")]
     freeze_cap_secs: std::num::NonZeroU32,
     #[serde(default = "default_forgejo_interval")]
+    #[serde(rename = "poll_interval", with = "crate::duration_text::seconds")]
     poll_interval_secs: u64,
     token_file: String,
     priority: Option<i32>,
@@ -345,7 +351,7 @@ fn forgejo_config(name: &str, raw: RawForgejoConfig) -> Result<ForgejoConfig, Co
         ("memory_values_gib", raw.memory_values_gib.contains(&0)),
         ("default_cpus", raw.default_cpus == 0),
         ("default_memory_gib", raw.default_memory_gib == 0),
-        ("poll_interval_secs", raw.poll_interval_secs == 0),
+        ("poll_interval", raw.poll_interval_secs == 0),
     ] {
         if has_zero {
             return Err(invalid(key, "must be above zero"));

@@ -41,9 +41,12 @@ use std::{
 
 use schema_backup::isolated::{self, Working};
 use wrq_core::version_order as order;
+use wrq_runner::clock;
 
 const CHILD: &str = "WRQ_LAUNCHER_CHILD";
 const WORKING_LEDGER: &str = "WRQ_WORKING_LEDGER";
+// Schema 22 changed timestamp units without a migration. Later raises may still stage copies.
+const FIRST_TYPED_TIME_SCHEMA: u32 = 22;
 
 type Diagnostic = (Vec<u8>, Option<mpsc::Sender<()>>);
 // A blocked sink must never delay a startup decision or a fallback.
@@ -207,7 +210,7 @@ fn select(root: &Path, args: &[OsString], stop: &Arc<AtomicBool>) -> Result<Opti
             return Ok(None);
         }
         let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP, SIGQUIT])?;
-        let mut clock = watch::Watch::new(Instant::now());
+        let mut clock = watch::Watch::new(clock::std_instant());
         let mut prepared = match prepare_start(root, &version, &binary, schema, stop, &mut clock)? {
             Preparation::Start(prepared) => prepared,
             Preparation::Skip { marker_written } => {
@@ -218,10 +221,10 @@ fn select(root: &Path, args: &[OsString], stop: &Arc<AtomicBool>) -> Result<Opti
         };
         let token = uuid::Uuid::new_v4().to_string();
         if prepared.work.is_none() {
-            clock = watch::Watch::new(Instant::now());
+            clock = watch::Watch::new(clock::std_instant());
         }
         clock.track_good = schema.is_some();
-        let launched = Instant::now();
+        let launched = clock::std_instant();
         let Some(mut child) = spawn_candidate(
             &binary,
             args,
@@ -418,14 +421,24 @@ fn prepare_start(
     clock: &mut watch::Watch,
 ) -> Result<Preparation> {
     let target = volume.unwrap_or(wrq_manager::LEDGER_SCHEMA);
-    let prepared =
-        prepare_isolated(root, version, binary, target, stop, clock).map(|work| Prepared {
-            backup: work
-                .as_ref()
-                .and_then(Working::snapshot)
-                .map(Path::to_owned),
-            work,
-        });
+    let prepared = if let Some(schema) = ledger_schema(root)?.filter(|schema| *schema < target) {
+        // A ledger mismatch is not a failed build. Do not mark the candidate unusable.
+        anyhow::ensure!(
+            schema >= FIRST_TYPED_TIME_SCHEMA || target < FIRST_TYPED_TIME_SCHEMA,
+            "ledger schema {schema} is not supported; use a fresh database (expected schema {target})"
+        );
+        prepare_isolated(root, version, binary, (schema, target), stop, clock).map(|work| {
+            Prepared {
+                backup: work.snapshot().map(Path::to_owned),
+                work: Some(work),
+            }
+        })
+    } else {
+        Ok(Prepared {
+            backup: None,
+            work: None,
+        })
+    };
     if stop.load(Ordering::Relaxed) {
         diagnostic("wrq: stopped before starting the candidate".into());
         return Ok(Preparation::Stop);
@@ -453,13 +466,10 @@ fn prepare_isolated(
     root: &Path,
     version: &str,
     binary: &Path,
-    target: u32,
+    (schema, target): (u32, u32),
     stop: &AtomicBool,
     clock: &mut watch::Watch,
-) -> Result<Option<Working>> {
-    let Some(schema) = ledger_schema(root)?.filter(|schema| *schema < target) else {
-        return Ok(None);
-    };
+) -> Result<Working> {
     let checked = || -> Result<()> {
         let facts = wrq_manager::launcher_facts(binary)?;
         anyhow::ensure!(
@@ -477,7 +487,7 @@ fn prepare_isolated(
         );
         Ok(())
     };
-    checked().with_context(|| format!("refusing schema raise for {version} at {}: use the stopped-runner backup and manual rollback procedure in docs/pve-operator.md", root.join("state.sqlite").display()))?;
+    checked().with_context(|| format!("refusing schema raise for {version} at {}: use the stopped-runner backup and manual rollback procedure in mdbook/operating/runner-maintenance.md", root.join("state.sqlite").display()))?;
     isolated::prepare(
         root,
         version,
@@ -486,12 +496,11 @@ fn prepare_isolated(
         isolated::available,
         |step, count| clock.copied(step, count),
     )
-    .map(Some)
 }
 
 fn backup_disposition(published: bool, backup: Option<&Path>) -> String {
     if published {
-        return "; published ledger retained; reselecting against the committed schema".into();
+        return "; published ledger retained".into();
     }
     match backup {
         Some(path) => format!(
@@ -585,7 +594,7 @@ fn supervise(
     let done = Arc::clone(&finished);
     let reader = wrq_runner::spawn_named("launcher-stderr", move || stderr_tail(stderr, &done));
     let end = watch::supervise(root, child, signals, version, token, clock, work);
-    let elapsed = launched.elapsed();
+    let elapsed = clock::std_instant().saturating_duration_since(launched);
     if end.is_err() {
         if let Ok(pid) = i32::try_from(child.id()) {
             forward(-pid, libc::SIGKILL);
@@ -630,6 +639,15 @@ fn ledger_schema(root: &Path) -> Result<Option<u32>> {
     let schema = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .with_context(|| format!("cannot read ledger schema {}", path.display()))?;
+    if schema == 0
+        && !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Ok(None);
+    }
     Ok(Some(schema))
 }
 

@@ -1,40 +1,40 @@
- Network ruex-ci-78546-1794214239_default Creating 
- Volume ruex-ci-78546-1794214239_exchange Creating 
- Volume ruex-ci-78546-1794214239_exchange Creating 
- Network ruex-ci-78546-1794214239_default Creating 
- Volume ruex-ci-78546-1794214239_exchange Created 
- Volume ruex-ci-78546-1794214239_exchange Created 
- Network ruex-ci-78546-1794214239_default Created 
- Network ruex-ci-78546-1794214239_default Created 
- Container ruex-ci-78546-1794214239-db-1 Creating 
- Container ruex-ci-78546-1794214239-db-1 Created 
- Container ruex-ci-78546-1794214239-db-1 Starting 
- Container ruex-ci-78546-1794214239-db-1 Started 
- Image ruex-ci-78546-1794214239-job-pg Building 
- Image ruex-ci-78546-1794214239-job-pg Building 
+ Network demo-ci-78546-1794214239_default Creating 
+ Volume demo-ci-78546-1794214239_exchange Creating 
+ Volume demo-ci-78546-1794214239_exchange Creating 
+ Network demo-ci-78546-1794214239_default Creating 
+ Volume demo-ci-78546-1794214239_exchange Created 
+ Volume demo-ci-78546-1794214239_exchange Created 
+ Network demo-ci-78546-1794214239_default Created 
+ Network demo-ci-78546-1794214239_default Created 
+ Container demo-ci-78546-1794214239-db-1 Creating 
+ Container demo-ci-78546-1794214239-db-1 Created 
+ Container demo-ci-78546-1794214239-db-1 Starting 
+ Container demo-ci-78546-1794214239-db-1 Started 
+ Image demo-ci-78546-1794214239-job-pg Building 
+ Image demo-ci-78546-1794214239-job-pg Building 
 Sending build context to Docker daemon  2.622MB
-STEP 1/6: FROM localhost/ruex-ci:1.99.1-14-amd64
+STEP 1/6: FROM localhost/demo-ci:1.99.1-14-amd64
 STEP 2/6: ARG RUN
 --> 7d8561ce02df
-STEP 3/6: LABEL ruex.ci.run=${RUN}
+STEP 3/6: LABEL demo.ci.run=${RUN}
 --> d5060040a984
 STEP 4/6: COPY . /work
 --> ef440d03ae3b
-STEP 5/6: RUN bad="$(find /work -name target -type d -prune; find /work/.cargo -mindepth 1 ! -name config.toml; ls -d /work/.git /work/tmp /work/crates/ruex-gateway/contract         /work/crates/ruex-gateway/src/contract_types.rs /work/crates/ruex-gateway/src/contract_api.rs 2>/dev/null)";     [ -z "$bad" ] || { echo "the build context holds what .dockerignore leaves out:" >&2; echo "$bad" >&2; exit 1; }
+STEP 5/6: RUN bad="$(find /work -name target -type d -prune; find /work/.cargo -mindepth 1 ! -name config.toml; ls -d /work/.git /work/tmp /work/crates/demo-gateway/contract         /work/crates/demo-gateway/src/contract_types.rs /work/crates/demo-gateway/src/contract_api.rs 2>/dev/null)";     [ -z "$bad" ] || { echo "the build context holds what .dockerignore leaves out:" >&2; echo "$bad" >&2; exit 1; }
 --> 044c00342234
 STEP 6/6: LABEL "com.docker.compose.image.builder"="classic"
-COMMIT docker.io/library/ruex-ci-78546-1794214239-job-pg
+COMMIT docker.io/library/demo-ci-78546-1794214239-job-pg
 --> 5d90e263a33a
-Successfully tagged docker.io/library/ruex-ci-78546-1794214239-job-pg:latest
+Successfully tagged docker.io/library/demo-ci-78546-1794214239-job-pg:latest
 5d90e263a33a857b4fd1efbf6a4d32d99d83e7d34d2b897e1da27fb097349c91
 Successfully built 5d90e263a33a
-Successfully tagged ruex-ci-78546-1794214239-job-pg
- Image ruex-ci-78546-1794214239-job-pg Built 
- Image ruex-ci-78546-1794214239-job-pg Built 
- Container ruex-ci-78546-1794214239-db-1 Waiting 
- Container ruex-ci-78546-1794214239-db-1 Healthy 
- Container ruex-ci-78546-1794214239-job-pg-run-952dfbbc3255 Creating 
- Container ruex-ci-78546-1794214239-job-pg-run-952dfbbc3255 Created 
+Successfully tagged demo-ci-78546-1794214239-job-pg
+ Image demo-ci-78546-1794214239-job-pg Built 
+ Image demo-ci-78546-1794214239-job-pg Built 
+ Container demo-ci-78546-1794214239-db-1 Waiting 
+ Container demo-ci-78546-1794214239-db-1 Healthy 
+ Container demo-ci-78546-1794214239-job-pg-run-952dfbbc3255 Creating 
+ Container demo-ci-78546-1794214239-job-pg-run-952dfbbc3255 Created 
 bun install v1.4.4 (38afee6c8)
 
 + @typespec/compiler@1.17.0
@@ -56,14 +56,14 @@ TypeSpec compiler v1.17.0
 Compilation completed successfully.
 
 [step 1 codegen: passed in 2s]
-using the server in RUEX_PG_URL; no database composed or destroyed
-   Compiling ruex-gateway v0.1.0 (/work/crates/ruex-gateway)
-   Compiling ruex-cli v0.1.0 (/work/crates/ruex-cli)
+using the server in DEMO_PG_URL; no database composed or destroyed
+   Compiling demo-gateway v0.1.0 (/work/crates/demo-gateway)
+   Compiling demo-cli v0.1.0 (/work/crates/demo-cli)
     Finished `test` profile [unoptimized] target(s) in 45.07s
 ────────────
  Nextest run ID e5fe5294-9229-4b10-82af-b8545ee11c0a with nextest profile: default
     Starting 6 tests across 2 binaries (178 tests and 36 binaries skipped)
-        FAIL [   0.003s] (1/6) ruex-core::integration ci_probe::fail_3
+        FAIL [   0.003s] (1/6) demo-core::integration ci_probe::fail_3
   stdout ───
 
     running 1 test
@@ -78,11 +78,11 @@ using the server in RUEX_PG_URL; no database composed or destroyed
 
   stderr ───
 
-    thread 'ci_probe::fail_3' (535) panicked at crates/ruex-core/tests/ci_probe.rs:43:5:
+    thread 'ci_probe::fail_3' (535) panicked at crates/demo-core/tests/ci_probe.rs:43:5:
     third failure
     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
-        FAIL [   0.003s] (2/6) ruex-core::integration ci_probe::fail_4
+        FAIL [   0.003s] (2/6) demo-core::integration ci_probe::fail_4
   stdout ───
 
     running 1 test
@@ -97,11 +97,11 @@ using the server in RUEX_PG_URL; no database composed or destroyed
 
   stderr ───
 
-    thread 'ci_probe::fail_4' (536) panicked at crates/ruex-core/tests/ci_probe.rs:47:5:
+    thread 'ci_probe::fail_4' (536) panicked at crates/demo-core/tests/ci_probe.rs:47:5:
     fourth failure
     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
-        FAIL [   0.003s] (3/6) ruex-core::integration ci_probe::fail_2
+        FAIL [   0.003s] (3/6) demo-core::integration ci_probe::fail_2
   stdout ───
 
     running 1 test
@@ -116,11 +116,11 @@ using the server in RUEX_PG_URL; no database composed or destroyed
 
   stderr ───
 
-    thread 'ci_probe::fail_2' (537) panicked at crates/ruex-core/tests/ci_probe.rs:39:5:
+    thread 'ci_probe::fail_2' (537) panicked at crates/demo-core/tests/ci_probe.rs:39:5:
     second failure
     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
-        FAIL [   0.003s] (4/6) ruex-core::integration ci_probe::fail_6
+        FAIL [   0.003s] (4/6) demo-core::integration ci_probe::fail_6
   stdout ───
 
     running 1 test
@@ -135,11 +135,11 @@ using the server in RUEX_PG_URL; no database composed or destroyed
 
   stderr ───
 
-    thread 'ci_probe::fail_6' (541) panicked at crates/ruex-core/tests/ci_probe.rs:55:5:
+    thread 'ci_probe::fail_6' (541) panicked at crates/demo-core/tests/ci_probe.rs:55:5:
     sixth failure
     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
-        FAIL [   0.003s] (5/6) ruex-core::integration ci_probe::fail_5
+        FAIL [   0.003s] (5/6) demo-core::integration ci_probe::fail_5
   stdout ───
 
     running 1 test
@@ -154,11 +154,11 @@ using the server in RUEX_PG_URL; no database composed or destroyed
 
   stderr ───
 
-    thread 'ci_probe::fail_5' (542) panicked at crates/ruex-core/tests/ci_probe.rs:51:5:
+    thread 'ci_probe::fail_5' (542) panicked at crates/demo-core/tests/ci_probe.rs:51:5:
     fifth failure
     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
-        FAIL [   0.003s] (6/6) ruex-core::integration ci_probe::fail_long
+        FAIL [   0.003s] (6/6) demo-core::integration ci_probe::fail_long
   stdout ───
 
     running 1 test
@@ -173,7 +173,7 @@ using the server in RUEX_PG_URL; no database composed or destroyed
 
   stderr ───
 
-    thread 'ci_probe::fail_long' (543) panicked at crates/ruex-core/tests/ci_probe.rs:34:5:
+    thread 'ci_probe::fail_long' (543) panicked at crates/demo-core/tests/ci_probe.rs:34:5:
     report line 1: the cluster is stuck waiting for a lease
     report line 2: the cluster is stuck waiting for a lease
     report line 3: the cluster is stuck waiting for a lease
@@ -378,18 +378,18 @@ using the server in RUEX_PG_URL; no database composed or destroyed
 
 ────────────
      Summary [   0.007s] 6 tests run: 0 passed, 6 failed, 178 skipped
-        FAIL [   0.003s] (1/6) ruex-core::integration ci_probe::fail_3
-        FAIL [   0.003s] (2/6) ruex-core::integration ci_probe::fail_4
-        FAIL [   0.003s] (3/6) ruex-core::integration ci_probe::fail_2
-        FAIL [   0.003s] (4/6) ruex-core::integration ci_probe::fail_6
-        FAIL [   0.003s] (5/6) ruex-core::integration ci_probe::fail_5
-        FAIL [   0.003s] (6/6) ruex-core::integration ci_probe::fail_long
+        FAIL [   0.003s] (1/6) demo-core::integration ci_probe::fail_3
+        FAIL [   0.003s] (2/6) demo-core::integration ci_probe::fail_4
+        FAIL [   0.003s] (3/6) demo-core::integration ci_probe::fail_2
+        FAIL [   0.003s] (4/6) demo-core::integration ci_probe::fail_6
+        FAIL [   0.003s] (5/6) demo-core::integration ci_probe::fail_5
+        FAIL [   0.003s] (6/6) demo-core::integration ci_probe::fail_long
 error: test run failed
 Slowest 20 tests (seconds):
-0.003    (1/6) ruex-core::integration ci_probe::fail_3
-0.003    (1/6) ruex-core::integration ci_probe::fail_3
-0.003    (2/6) ruex-core::integration ci_probe::fail_4
-0.003    (2/6) ruex-core::integration ci_probe::fail_4
-0.003    (3/6) ruex-core::integration ci_probe::fail_2
+0.003    (1/6) demo-core::integration ci_probe::fail_3
+0.003    (1/6) demo-core::integration ci_probe::fail_3
+0.003    (2/6) demo-core::integration ci_probe::fail_4
+0.003    (2/6) demo-core::integration ci_probe::fail_4
+0.003    (3/6) demo-core::integration ci_probe::fail_2
 [step 1 compile-and-test: failed (exit 100) in 45s]
 error: recipe `nextest` failed with exit code 100

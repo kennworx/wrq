@@ -22,8 +22,8 @@ Node and no OpenSpec CLI, so the gate passed without the validation.
 
 `.forgejo/ci-image/Dockerfile`, `just/deps/openspec.version`, `just/deps/ci-image-tag`, `.wrq.toml`, `just/scripts/ci-run.sh`, `justfile`,
 `just/scripts/openspec-check.sh`, `just/tests/openspec-test.sh`, `just/scripts/ci-checks.sh`, `just/lib/ci-report.awk`, `just/tests/ci-output-cases/`,
-`just/README.md`, `AGENTS.md`, `.bosun/briefs/dev.md`.
+`just/README.md`, `AGENTS.md`.
 
 ## Non-goals
 
-The ruex repository, and a network fetch of the CLI at run time.
+The external repository, and a network fetch of the CLI at run time.

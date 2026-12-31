@@ -12,6 +12,7 @@ fn heartbeat_interval_accepts_test_override_and_defaults() {
     std::env::remove_var("WRQ_HEARTBEAT_INTERVAL_MS");
 }
 
+// r[verify jobs.quint-prepare]
 #[test]
 fn quint_expansion_uses_emitted_wrapper_and_prepare_inputs() {
     let file = wrq_core::JobFile::parse("[jobs.q]\nkind='quint'\nmodel='holder.qnt'\nmodule='holder'\ninit='init'\nstep='step'\ninvariants=['Safe']\nconstraint='now <= 6'").unwrap();
@@ -76,6 +77,7 @@ fn quint_expansion_uses_emitted_wrapper_and_prepare_inputs() {
     assert!(!args.contains(&"--invariants".to_owned()));
 }
 
+// r[verify jobs.quint-prepare]
 #[test]
 fn quint_supervisor_refuses_identity_mismatch_and_prepare_failure() {
     use std::{fs, os::unix::fs::PermissionsExt};
@@ -164,6 +166,7 @@ fn quint_preparation_past_its_cap_is_stopped() {
     assert_eq!(facts.pause_kind, Some(crate::PauseKind::Cap));
 }
 
+// r[verify jobs.quint-prepare]
 #[test]
 fn quint_preparation_crosses_its_cap_while_running() {
     let facts = capped_quint_preparation(0);
@@ -176,7 +179,7 @@ fn quint_preparation_crosses_its_cap_while_running() {
 #[test]
 fn a_stopped_preparation_settles_with_reason_cap_and_the_existing_error() {
     let facts = capped_quint_preparation(1_000);
-    let pause = crate::lifecycle::cap_stop(&facts, 30_000);
+    let pause = crate::lifecycle::cap_stop(&facts, std::time::Duration::from_secs(30));
     let (outcome, end) = crate::lifecycle::checkpoint_end(
         &crate::retention_tests::attempt(),
         None,

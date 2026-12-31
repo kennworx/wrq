@@ -11,8 +11,8 @@ use std::{
 /// Runner-issued identity of one readiness reply, scoped to its runner instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimToken {
-    instance: String,
-    number: u64,
+    pub(crate) instance: String,
+    pub(crate) number: u64,
 }
 
 impl ClaimToken {

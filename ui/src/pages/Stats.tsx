@@ -252,19 +252,19 @@ function Totals({ totals, window, metrics }: { totals: StatsTotals; window: stri
   );
 }
 
-const since = (ms: number) => `since ${new Date(ms).toLocaleString()}`;
+const since = (utc: string) => `since ${new Date(utc).toLocaleString()}`;
 const gaugeText = (value: StatsGauge | null, scale = 1, suffix = "") => value == null ? "no data" : `${(value.mean / scale).toFixed(1)}${suffix} / ${(value.max / scale).toFixed(1)}${suffix}`;
 
 /** Recorded host and pool gauges and counter changes, independent of the job filters. */
 function Allocations({ metrics }: { metrics: StatsMetrics | null | undefined }) {
   const poolTotals = metrics?.pool_totals ?? [];
-  const firstSample = metrics?.sample_hosts.reduce<number | null>((first, host) => first == null ? host.since_ms : Math.min(first, host.since_ms), null);
+  const firstSample = metrics?.sample_hosts.reduce<string | null>((first, host) => first == null || host.since < first ? host.since : first, null);
   return <Card title="Allocation figures">
     <p className="px-4 py-2 text-xs text-zinc-500 dark:text-zinc-400">Mean / max over the selected window; counters are changes in the window. {!metrics?.sample_hosts.length ? "Samples: no data in this window." : `Samples ${since(firstSample!)}.`} {!metrics?.sample_hosts.length ? "" : `Throttled: ${metrics.throttled_seconds == null ? "no data" : dur(metrics.throttled_seconds)} (all hosts).`}</p>
     {metrics?.host_totals.map((host) => <p key={host.host ?? "unknown"} className="px-4 text-xs text-zinc-500 dark:text-zinc-400">{host.host ?? "Unknown host"}: {hours(host.cpu_hours)} CPU·h, {hours(host.memory_gib_hours)} GiB·h, throttled {host.throttled_seconds == null ? "no data" : dur(host.throttled_seconds)}</p>)}
-    {metrics?.sample_hosts.map((host) => <p key={host.host ?? "unknown"} className="px-4 text-xs text-zinc-500 dark:text-zinc-400">{host.host ?? "Unknown host"} samples {since(host.since_ms)}</p>)}
+    {metrics?.sample_hosts.map((host) => <p key={host.host ?? "unknown"} className="px-4 text-xs text-zinc-500 dark:text-zinc-400">{host.host ?? "Unknown host"} samples {since(host.since)}</p>)}
     <p className="px-4 pt-2 text-xs text-zinc-500 dark:text-zinc-400">{poolTotals.length ? "Per-pool samples. Samples without a pool are included only in host totals." : "Per-pool samples: no data in this window."}</p>
-    {poolTotals.map((row) => <p key={JSON.stringify([row.host, row.pool])} className="px-4 text-xs text-zinc-500 dark:text-zinc-400">{row.host} · {row.pool}: {hours(row.cpu_hours)} CPU·h, {hours(row.memory_gib_hours)} GiB·h, throttled {row.throttled_seconds == null ? "no data" : dur(row.throttled_seconds)}; samples {since(row.since_ms)}</p>)}
+    {poolTotals.map((row) => <p key={JSON.stringify([row.host, row.pool])} className="px-4 text-xs text-zinc-500 dark:text-zinc-400">{row.host} · {row.pool}: {hours(row.cpu_hours)} CPU·h, {hours(row.memory_gib_hours)} GiB·h, throttled {row.throttled_seconds == null ? "no data" : dur(row.throttled_seconds)}; samples {since(row.since)}</p>)}
     {!metrics?.allocations.length ? <p className="px-4 py-3 text-sm">No allocation data in this window.</p> : metrics.allocations.map((row) => {
       const figures = [
         ["CPU use", gaugeText(row.used_cpu_millis, 1000, " CPUs")],
@@ -287,7 +287,7 @@ function Allocations({ metrics }: { metrics: StatsMetrics | null | undefined }) 
       }
       return <div key={`${row.host}:${row.scope}`} className="border-t border-zinc-200 p-4 dark:border-zinc-800">
         <h3 className="text-sm font-semibold">{row.host} · {row.scope}</h3>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">Allocation records {since(row.since_ms)}{row.scope === "host" && !metrics.host_totals.some((host) => host.host === row.host) ? "; samples: no data in this window" : ""}</p>
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">Allocation records {since(row.since)}{row.scope === "host" && !metrics.host_totals.some((host) => host.host === row.host) ? "; samples: no data in this window" : ""}</p>
         <dl className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">{figures.map(([label, value]) => <div key={label}><dt className="text-xs text-zinc-500 dark:text-zinc-400">{label}</dt><dd className="text-sm tabular-nums">{value}</dd></div>)}</dl>
       </div>;
     })}

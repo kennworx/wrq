@@ -31,7 +31,7 @@ fn paused_check_fixture(pause: wrq_runner::Pause) -> Fixture {
                 peak_memory: 1 << 30,
                 ..wrq_runner::ResourceUse::default()
             },
-            last_output_ms: None,
+            last_output_at: None,
             steps: vec![],
             diagnostics: vec![],
             series: vec![],
@@ -168,10 +168,15 @@ fn the_time_bound_is_the_share_of_the_window_with_a_job_waiting_for_memory_or_cp
     let all = totals(&[], &waits, 4, 0, hours(10));
     assert!((all.memory_bound - 0.3).abs() < 1e-9);
     assert!((all.cpu_bound - 0.7).abs() < 1e-9);
-    // No time observed, no share.
-    assert!(totals(&[], &waits, 4, hours(10), hours(10)).cpu_bound.abs() < 1e-9);
+    // No time observed (even if the clock is behind the start), no share.
+    for now in [hours(9), hours(10)] {
+        let empty = totals(&[], &waits, 4, hours(10), now);
+        assert!(empty.hours.abs() < 1e-9);
+        assert!(empty.cpu_bound.abs() < 1e-9);
+    }
 }
 
+// r[verify api.stats-totals]
 #[test]
 fn the_stats_answer_carries_the_host_totals_over_every_job_whatever_the_filters() {
     use std::collections::BTreeMap;

@@ -2,6 +2,7 @@
 //! Retains queue identity across refused starts and fenced host loss.
 
 use super::{JobId, Pool, PoolError, QueueHold, RetiredPlacement};
+use crate::UnixMillis;
 
 impl Pool {
     pub(super) fn number_waiting(&mut self) {
@@ -35,10 +36,11 @@ impl Pool {
         now_ms: u64,
         proved: impl Fn(&JobId) -> bool,
     ) -> Result<Vec<(JobId, u32)>, PoolError> {
+        let now = UnixMillis::from_millis(now_ms);
         let expired: Vec<_> = self
             .hosts
             .values_mut()
-            .flat_map(|host| host.ledger.abandon_expired_starts(now_ms, false, &proved))
+            .flat_map(|host| host.ledger.abandon_expired_starts(now, false, &proved))
             .collect();
         if !expired.is_empty() {
             self.number_waiting();

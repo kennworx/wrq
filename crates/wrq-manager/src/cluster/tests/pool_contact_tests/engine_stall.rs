@@ -1,22 +1,23 @@
+// r[verify cluster.host-answer]
 #[test]
 fn stalled_engine_replies_do_not_count_as_host_answers() {
     let responsive_reply = RunnerReply {
-        host: Some("pve1".into()),
+        host: Some("host1".into()),
         ..RunnerReply::default()
     };
     let stalled_reply = RunnerReply {
-        host: Some("pve1".into()),
+        host: Some("host1".into()),
         engine_stalled_secs: Some(30),
         ..RunnerReply::default()
     };
-    assert!(crate::pool_contact::replied("pve1", &Ok(responsive_reply)));
-    assert!(!crate::pool_contact::replied("pve1", &Ok(stalled_reply)));
+    assert!(crate::pool_contact::replied("host1", &Ok(responsive_reply)));
+    assert!(!crate::pool_contact::replied("host1", &Ok(stalled_reply)));
 
     let responsive_fault: anyhow::Error = crate::runner_transport::RunnerFault {
         message: "busy".into(),
         safe_to_release: false,
         start_refused: false,
-        host: Some("pve1".into()),
+        host: Some("host1".into()),
         instance: None,
         engine_stalled_secs: None,
     }
@@ -25,13 +26,13 @@ fn stalled_engine_replies_do_not_count_as_host_answers() {
         message: "container engine polling stalled for 30 s".into(),
         safe_to_release: false,
         start_refused: false,
-        host: Some("pve1".into()),
+        host: Some("host1".into()),
         instance: None,
         engine_stalled_secs: Some(30),
     }
     .into();
-    assert!(crate::pool_contact::replied("pve1", &Err(responsive_fault)));
-    assert!(!crate::pool_contact::replied("pve1", &Err(stalled_fault)));
+    assert!(crate::pool_contact::replied("host1", &Err(responsive_fault)));
+    assert!(!crate::pool_contact::replied("host1", &Err(stalled_fault)));
 
     // Exercise note_engine_stall on a runner whose container listing fails past engine_stall_after.
     let fake = wrq_runner::MockEngine::install();
@@ -100,7 +101,7 @@ fn stalled_engine_replies_do_not_count_as_host_answers() {
     rig.coordinator.contact_tick(30_000).unwrap();
     assert_eq!(
         rig.pool().host_state("0"),
-        Some(HostState::Silent { since_ms: 30_000 })
+        Some(HostState::Silent { since: wrq_core::UnixMillis::from_millis(30_000) })
     );
     rig.coordinator
         .state
@@ -133,7 +134,7 @@ fn stalled_engine_replies_do_not_count_as_host_answers() {
     assert!(!rig.pool().has_retired_placement("0"));
     assert_eq!(
         rig.pool().host_state("0"),
-        Some(HostState::Silent { since_ms: 30_000 })
+        Some(HostState::Silent { since: wrq_core::UnixMillis::from_millis(30_000) })
     );
 }
 

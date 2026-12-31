@@ -16,4 +16,4 @@
 
 - [x] Tests: `stats_tests.rs`, `history_query_tests.rs`, `history_tests.rs` (cli), `ui/tests/stats.test.tsx`.
 - [x] `outcome_counted` (`at_cap` for a cap stop) in the stats answer, the run-history filter and `wrq tla runs`; the Stats page's "At cap" column, outcome filter and verdict.
-- [x] `API.md`, `docs/pve-operator.md`, the `coordinator-api` delta.
+- [x] `API.md`, the operator guide, the `coordinator-api` delta.

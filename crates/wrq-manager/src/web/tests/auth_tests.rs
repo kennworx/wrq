@@ -2,6 +2,27 @@ use super::*;
 use axum::http::HeaderValue;
 use wrq_runner::test_http::{TestHttpServer, TestResponse};
 
+#[test]
+fn pending_login_expires_at_the_exact_whole_second() {
+    let auth = AuthState::from_config(Some(sample_config("http://127.0.0.1:9")))
+        .unwrap()
+        .unwrap();
+    let issued_at = pending_login_time(10);
+    let pending = PendingLogin {
+        provider: "mock".to_owned(),
+        code_verifier: "verifier".to_owned(),
+        redirect_uri: "http://localhost/auth/callback".to_owned(),
+        mode: LoginMode::Browser,
+        expires_at: issued_at.saturating_add(PENDING_LOGIN_TTL),
+    };
+    assert!(auth.insert_pending("live".to_owned(), pending.clone(), issued_at));
+    assert!(auth.insert_pending("expired".to_owned(), pending, issued_at));
+    assert!(auth.take_pending("live", pending_login_time(609)).is_some());
+    assert!(auth
+        .take_pending("expired", pending_login_time(610))
+        .is_none());
+}
+
 fn sample_config(issuer: &str) -> AuthConfig {
     AuthConfig {
         providers: vec![OidcProviderConfig {
@@ -393,6 +414,7 @@ fn oidc_callback_rejects_disallowed_identity_uses_userinfo_and_handles_errors() 
     idp_thread.join().unwrap();
 }
 
+// r[verify mcp.access]
 #[test]
 fn http_server_middleware_gates_api_and_mcp_with_bearer_and_cookie() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -526,14 +548,15 @@ fn auth_helpers_cover_public_base_url_secrets_cookies_and_hmac() {
             code_verifier: "v".to_owned(),
             redirect_uri: "http://localhost/auth/callback".to_owned(),
             mode: LoginMode::Browser,
-            expires_at: 1,
+            expires_at: pending_login_time(1),
         },
-        0,
+        pending_login_time(0),
     );
     let bad = handle_auth_route(&Method::GET, "/auth/login", None, &headers, Some(&auth)).unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_GATEWAY);
 
     // login_callback with unknown provider -> 400
+    let pending_now = pending_login_time(unix_now_secs());
     auth.insert_pending(
         "ghost-state".to_owned(),
         PendingLogin {
@@ -541,9 +564,9 @@ fn auth_helpers_cover_public_base_url_secrets_cookies_and_hmac() {
             code_verifier: "v".to_owned(),
             redirect_uri: "http://localhost/auth/callback".to_owned(),
             mode: LoginMode::Browser,
-            expires_at: unix_now_secs() + 60,
+            expires_at: pending_now.saturating_add(Duration::from_secs(60)),
         },
-        unix_now_secs(),
+        pending_now,
     );
     let ghost = handle_auth_route(
         &Method::GET,
@@ -567,9 +590,9 @@ fn auth_helpers_cover_public_base_url_secrets_cookies_and_hmac() {
             code_verifier: "v".to_owned(),
             redirect_uri: "http://localhost/auth/callback".to_owned(),
             mode: LoginMode::Browser,
-            expires_at: unix_now_secs() + 60,
+            expires_at: pending_now.saturating_add(Duration::from_secs(60)),
         },
-        unix_now_secs(),
+        pending_now,
     );
     let disc_fail = handle_auth_route(
         &Method::GET,
@@ -631,6 +654,8 @@ fn auth_helpers_cover_public_base_url_secrets_cookies_and_hmac() {
 
     // insert_pending enforces MAX_PENDING_LOGINS cap
     let capped_auth = AuthState::from_config(Some(cfg)).unwrap().unwrap();
+    let pending_now = pending_login_time(now);
+    let expires_at = pending_now.saturating_add(Duration::from_secs(60));
     for i in 0..MAX_PENDING_LOGINS {
         assert!(capped_auth.insert_pending(
             format!("s-{i}"),
@@ -639,9 +664,9 @@ fn auth_helpers_cover_public_base_url_secrets_cookies_and_hmac() {
                 code_verifier: "v".to_owned(),
                 redirect_uri: "https://wrq.example.com/auth/callback".to_owned(),
                 mode: LoginMode::Browser,
-                expires_at: now + 60,
+                expires_at,
             },
-            now,
+            pending_now,
         ));
     }
     assert!(!capped_auth.insert_pending(
@@ -651,8 +676,8 @@ fn auth_helpers_cover_public_base_url_secrets_cookies_and_hmac() {
             code_verifier: "v".to_owned(),
             redirect_uri: "https://wrq.example.com/auth/callback".to_owned(),
             mode: LoginMode::Browser,
-            expires_at: now + 60,
+            expires_at,
         },
-        now,
+        pending_now,
     ));
 }

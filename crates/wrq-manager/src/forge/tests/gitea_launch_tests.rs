@@ -17,7 +17,8 @@ use crate::{
         launch::{self as gitea_launch, apply_status, GiteaCiRequest},
         Gitea,
     },
-    Manager, SqliteStore,
+    runner_transport::RunnerRequest,
+    Manager, SqliteStore, Store,
 };
 
 struct EnvGuard(&'static str);
@@ -51,8 +52,8 @@ fn gitea_host_toml(api_url: &str, token_file: &Path) -> String {
          default_memory_gib = 4\n\
          ci_cap = '10m'\n\
          grace = '1m'\n\
-         freeze_cap_secs = 65\n\
-         poll_interval_secs = 2\n\
+         freeze_cap = '65s'\n\
+         poll_interval = '2s'\n\
          network = 'gitea-net'\n\
          extra_hosts = ['gitea.local:10.0.0.5']\n\
          ca_file = '/etc/ssl/gitea-ca.crt'\n",
@@ -103,6 +104,7 @@ fn serve_http_sequence(
     })
 }
 
+// r[verify ci.attempt-failure]
 #[test]
 fn gitea_ci_request_and_status_mapping() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -155,6 +157,8 @@ fn gitea_ci_request_and_status_mapping() {
     assert_eq!(attempt.outcome, Some(Outcome::Timeout));
 }
 
+// r[verify ci.gitea-result]
+// r[verify ci.private-launch]
 #[test]
 fn gitea_launch_start_read_outcome_and_views_end_to_end() {
     let _engine = wrq_runner::MockEngine::install();
@@ -179,13 +183,17 @@ fn gitea_launch_start_read_outcome_and_views_end_to_end() {
     let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let api_url = format!("http://{}/api/v1", api_listener.local_addr().unwrap());
     let host = HostConfig::parse(&gitea_host_toml(&api_url, &token)).unwrap();
-    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let db_path = dir.path().join("state.sqlite");
+    let store = SqliteStore::open(&db_path).unwrap();
     let mut coordinator =
         Manager::open(store, dir.path().to_path_buf(), host.clone(), 30_000).unwrap();
 
     let (settings, pin) = Gitea::settings_for(&coordinator.state, Some("gitea")).unwrap();
     assert!(pin.is_none());
-    assert_eq!(Gitea::poll_interval_ms(&settings), 2_000);
+    assert_eq!(
+        Gitea::poll_interval(&settings),
+        std::time::Duration::from_secs(2)
+    );
     assert_eq!(
         Gitea::poll_credentials(&settings).as_deref(),
         Some("gitea-admin-token")
@@ -228,8 +236,8 @@ fn gitea_launch_start_read_outcome_and_views_end_to_end() {
             Some("gitea"),
             &[("org/repo".to_owned(), waiting)],
             false,
-            1_000,
-            600_000,
+            wrq_core::UnixMillis::from_millis(1_000),
+            crate::forge_adapter::FORGET_AFTER,
         )
         .unwrap();
     let job_id = coordinator.state.jobs.keys().next().unwrap().clone();
@@ -239,6 +247,41 @@ fn gitea_launch_start_read_outcome_and_views_end_to_end() {
     assert!(job.public().gitea_ci.is_none());
     assert!(job.figures_key().is_some());
     assert_eq!(job.waiting_figures_key(), job.figures_key());
+
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    let seconds: (i64, i64, i64, i64) = db
+        .query_row(
+            "SELECT value__gitea_ci__config__ci_cap_secs, value__gitea_ci__config__grace_secs,
+                    value__gitea_ci__config__freeze_cap_secs,
+                    value__gitea_ci__config__poll_interval_secs
+             FROM ledger_job WHERE record_id = ?1",
+            [&job.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(seconds, (600, 60, 65, 2));
+    let saved = coordinator.store.load().unwrap().unwrap();
+    assert_eq!(saved.jobs.get(&job_id).unwrap().gitea_ci, job.gitea_ci);
+
+    let mut start = RunnerRequest::new("runner-start", &job.id);
+    start.job = Some(job);
+    let wire = serde_json::to_value(&start).unwrap();
+    let config = &wire["job"]["gitea_ci"]["config"];
+    assert_eq!(config["ci_cap"], "10m");
+    assert_eq!(config["grace"], "1m");
+    assert_eq!(config["freeze_cap"], "65s");
+    assert_eq!(config["poll_interval"], "2s");
+    for field in [
+        "ci_cap_secs",
+        "grace_secs",
+        "freeze_cap_secs",
+        "poll_interval_secs",
+    ] {
+        assert!(config.get(field).is_none());
+    }
+    let received: RunnerRequest = serde_json::from_value(wire).unwrap();
+    let job = received.job.unwrap();
+    assert_eq!(job.gitea_ci, start.job.unwrap().gitea_ci);
 
     // Exercise Gitea wording in http_views and pool_contact.
     let mut frozen_job = job.clone();
@@ -412,6 +455,7 @@ fn gitea_launch_start_read_outcome_and_views_end_to_end() {
     assert_eq!(seen.len(), 13);
 }
 
+// r[verify ci.named-pollers]
 #[test]
 fn named_pollers_and_pool_mode_step_configured_gitea_forges() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -449,7 +493,7 @@ fn named_pollers_and_pool_mode_step_configured_gitea_forges() {
     // Pool mode: host_config_for, settings_for, and NamedPollers find the pool host.
     let pool = Pool::new(
         vec![PoolHost {
-            name: "pve".into(),
+            name: "host1".into(),
             context: "local".into(),
             container: "wrq".into(),
             platform: "linux/amd64".into(),
@@ -466,7 +510,7 @@ fn named_pollers_and_pool_mode_step_configured_gitea_forges() {
     let mut pool_coord =
         Manager::open_pool(store2, dir.path().to_path_buf(), pool, 30_000).unwrap();
     let (_settings, pin) = Gitea::settings_for(&pool_coord.state, Some("gitea")).unwrap();
-    assert_eq!(pin, Some(("pve".to_owned(), "linux/amd64".to_owned())));
+    assert_eq!(pin, Some(("host1".to_owned(), "linux/amd64".to_owned())));
     let mut pool_pollers = Box::new(NamedPollers::default());
     pool_pollers.step(&mut pool_coord, 1_000);
     pool_pollers.finish();

@@ -1,8 +1,9 @@
 //! Local expiry enforcement, independent of the pool runner's process and locks.
 
 use crate::{
+    clock::now_unix as now,
     docker::{self, Docker as _},
-    runner::{now, Error, Result},
+    runner::{Error, Result},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,31 +15,46 @@ use std::{
     thread,
     time::Duration,
 };
+use wrq_core::UnixMillis;
 
 #[cfg(test)]
 #[path = "tests/placement_expiry_tests.rs"]
 mod tests;
 
 const SCAN_INTERVAL: Duration = Duration::from_millis(200);
-const STOP_BOUND_MS: u64 = 5_000;
+const STOP_BOUND: Duration = Duration::from_secs(5);
 // 30 s for logs, 30 s for cleanup's Docker calls, 15 s for delivery and clock error.
+const SETTLEMENT_INTERVAL: Duration = Duration::from_secs(75);
 /// Maximum interval between a verified stop and receipt of a cleaned settlement.
-pub const PLACEMENT_SETTLEMENT_MS: u64 = 75_000;
+pub const PLACEMENT_SETTLEMENT_MS: u64 = SETTLEMENT_INTERVAL.as_secs() * 1_000;
 pub(crate) const SETTLEMENT_CLEANUP_BOUND: Duration = Duration::from_secs(30);
+
+fn stop_bound(deadline: UnixMillis, now: UnixMillis) -> Duration {
+    let remaining = deadline
+        .saturating_add(STOP_BOUND)
+        .saturating_duration_since(now);
+    // Detection and sealing use part of the window. If it was missed, still try to stop
+    // the containers; late verification is never backdated.
+    if remaining.is_zero() {
+        STOP_BOUND
+    } else {
+        remaining.min(STOP_BOUND)
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 struct Lease {
     host: String,
     instance: String,
-    deadline_ms: u64,
+    deadline_ms: UnixMillis,
     #[serde(default)]
     engine: Option<String>,
     #[serde(default)]
     sealed: bool,
     #[serde(default)]
-    verified_ms: Option<u64>,
+    verified_ms: Option<UnixMillis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    settlement_stop_ms: Option<u64>,
+    settlement_stop_ms: Option<UnixMillis>,
 }
 
 fn engine_store() -> Result<String> {
@@ -101,7 +117,11 @@ impl Lease {
     }
 
     fn due(&self) -> bool {
-        self.verified_ms.is_none() && (self.sealed || self.deadline_ms <= now())
+        self.verified_ms.is_none() && (self.sealed || self.expired_at(now()))
+    }
+
+    fn expired_at(&self, at: UnixMillis) -> bool {
+        at >= self.deadline_ms
     }
 }
 
@@ -211,11 +231,9 @@ fn enforce(path: &Path) -> Result<()> {
     if let Some(stopped) = lease.settlement_stop_ms {
         // The record is already sealed. Do not hold the lock over engine calls.
         drop(lock);
-        let deadline = stopped.saturating_add(PLACEMENT_SETTLEMENT_MS);
+        let deadline = stopped.saturating_add(SETTLEMENT_INTERVAL);
         if now() < deadline {
-            match docker::with_read_deadline(Duration::from_millis(STOP_BOUND_MS), || {
-                verify_retained_stop(attempt, &lease)
-            }) {
+            match docker::with_read_deadline(STOP_BOUND, || verify_retained_stop(attempt, &lease)) {
                 Ok(false) => return record_absence(path),
                 Ok(true) if now() < deadline => return Ok(()),
                 _ => (),
@@ -232,17 +250,7 @@ fn enforce(path: &Path) -> Result<()> {
         // A sealed record cannot be renewed. The scan deduplicates in-flight stops.
         drop(lock);
     }
-    let remaining = lease
-        .deadline_ms
-        .saturating_add(STOP_BOUND_MS)
-        .saturating_sub(now());
-    // Detection and sealing have already used part of the original budget. If it was
-    // missed, still try to stop the containers; late verification is never backdated.
-    let budget = match remaining {
-        0 => STOP_BOUND_MS,
-        remaining => remaining.min(STOP_BOUND_MS),
-    };
-    docker::with_read_deadline(Duration::from_millis(budget), || {
+    docker::with_read_deadline(stop_bound(lease.deadline_ms, now()), || {
         stop_owned(attempt, &lease)
     })?;
     record_absence(path)
@@ -295,7 +303,8 @@ impl crate::Runner {
         let _lock = lease_lock(&path)?;
         let held = read_optional(&path)?;
         let now = now();
-        if deadline_ms <= now {
+        let deadline = UnixMillis::from_millis(deadline_ms);
+        if deadline <= now {
             return Err(invalid("placement lease expired"));
         }
         let mut lease = match held {
@@ -310,18 +319,18 @@ impl crate::Runner {
             None => Lease {
                 host: self.config().host.clone(),
                 instance: instance.into(),
-                deadline_ms: 0,
+                deadline_ms: UnixMillis::from_millis(0),
                 engine: Some(engine),
                 sealed: false,
                 verified_ms: None,
                 settlement_stop_ms: None,
             },
         };
-        if deadline_ms > lease.deadline_ms {
-            lease.deadline_ms = deadline_ms;
+        if deadline > lease.deadline_ms {
+            lease.deadline_ms = deadline;
             lease.write(&path)?;
         }
-        Ok(lease.deadline_ms)
+        Ok(lease.deadline_ms.as_millis())
     }
 
     pub(crate) fn record_placement_settlement(&self, id: &str) {
@@ -341,9 +350,7 @@ impl crate::Runner {
             return Ok(());
         }
         self.check_live_lease(&lease, now())?;
-        docker::with_read_deadline(Duration::from_millis(STOP_BOUND_MS), || {
-            verify_retained_stop(id, &lease)
-        })?;
+        docker::with_read_deadline(STOP_BOUND, || verify_retained_stop(id, &lease))?;
         let _lock = lease_lock(&path)?;
         let mut lease = Lease::read(&path)?;
         let stopped = now();
@@ -355,13 +362,22 @@ impl crate::Runner {
 
     /// A verified stop, with the execution deadline held at sealing. Refuses expired grants.
     pub fn placement_settlement(&self, id: &str) -> Result<Option<(u64, u64)>> {
+        Ok(self
+            .placement_settlement_times(id)?
+            .map(|(deadline, stop)| (deadline.as_millis(), stop.as_millis())))
+    }
+
+    pub(crate) fn placement_settlement_times(
+        &self,
+        id: &str,
+    ) -> Result<Option<(UnixMillis, UnixMillis)>> {
         let Some(lease) = read_optional(&self.lease_path(id)?)? else {
             return Ok(None);
         };
         let Some(stopped) = lease.settlement_stop_ms else {
             return Ok(None);
         };
-        if now() >= stopped.saturating_add(PLACEMENT_SETTLEMENT_MS)
+        if now() >= stopped.saturating_add(SETTLEMENT_INTERVAL)
             || lease.host != self.config().host
             || lease.instance != self.instance()
         {
@@ -379,6 +395,10 @@ impl crate::Runner {
 
     /// Read the deadline for a report or launch. Legacy attempts have no local grant.
     pub fn placement_deadline(&self, id: &str) -> Result<Option<u64>> {
+        Ok(self.live_placement_deadline(id)?.map(UnixMillis::as_millis))
+    }
+
+    pub(crate) fn live_placement_deadline(&self, id: &str) -> Result<Option<UnixMillis>> {
         let lease = read_optional(&self.lease_path(id)?)?;
         lease
             .map(|lease| {
@@ -391,14 +411,14 @@ impl crate::Runner {
     /// Check the local store before the runner proves that an elapsed grant left no containers.
     pub fn check_placement_cleanup(&self, id: &str, deadline_ms: u64) -> Result<()> {
         let now = now();
-        if now < deadline_ms {
+        if now < UnixMillis::from_millis(deadline_ms) {
             return Err(Error::Invalid(
                 "issued placement grant has not expired".into(),
             ));
         }
         if let Some(lease) = read_optional(&self.lease_path(id)?)? {
             let engine = docker::with_read_deadline(Duration::from_secs(1), engine_store)?;
-            if lease.deadline_ms > now
+            if !lease.expired_at(now)
                 || lease.instance != self.instance()
                 || lease.host != self.config().host
                 || lease.engine.as_ref() != Some(&engine)
@@ -426,11 +446,11 @@ impl crate::Runner {
         self.check_live_lease(&lease, now())
     }
 
-    fn check_live_lease(&self, lease: &Lease, now: u64) -> Result<()> {
+    fn check_live_lease(&self, lease: &Lease, now: UnixMillis) -> Result<()> {
         if lease.host != self.config().host || lease.instance != self.instance() {
             return Err(Error::Invalid("placement lease owner mismatch".into()));
         }
-        if lease.sealed || lease.deadline_ms <= now {
+        if lease.sealed || lease.expired_at(now) {
             return Err(Error::Invalid("placement lease expired".into()));
         }
         Ok(())

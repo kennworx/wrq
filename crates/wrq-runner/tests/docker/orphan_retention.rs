@@ -1,3 +1,5 @@
+use crate::*;
+
 #[test]
 fn docker_orphans_grace_and_retention() {
     let _docker = wrq_runner::MockEngine::install();
@@ -82,6 +84,7 @@ fn docker_orphans_grace_and_retention() {
     assert!(retained.directory("acceptance").exists());
 }
 
+// r[verify jobs.orphan-scope]
 #[test]
 fn docker_sweep_preserves_coordinator_live_attempt_without_local_state() {
     let _docker = wrq_runner::MockEngine::install();
@@ -309,14 +312,15 @@ fn docker_output_failure_preserves_stop_reason_and_rejects_bad_input() {
     let _ = wrq_runner::SqliteAttemptDb::open(&attempts).unwrap();
     let conn = rusqlite::Connection::open(attempts.join("attempts.sqlite")).unwrap();
     conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid JSON')",
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms) VALUES ('broken', 'invalid', 0, 0, 0, 1)",
         [],
     )
     .unwrap();
-    assert!(matches!(
-        runner.attempt("broken"),
-        Err(wrq_runner::Error::Json(_))
-    ));
+    assert!(runner
+        .attempt("broken")
+        .unwrap_err()
+        .to_string()
+        .contains("invalid attempt phase"));
     runner.resources("").unwrap_err();
     for (id, output, compose) in [
         ("bad.id", "good", "compose.yml"),
@@ -364,6 +368,7 @@ fn docker_output_failure_preserves_stop_reason_and_rejects_bad_input() {
     ));
 }
 
+// r[verify jobs.outputs]
 #[test]
 fn docker_directory_outputs_replace_interrupted_copy() {
     let _docker = wrq_runner::MockEngine::install();

@@ -344,6 +344,7 @@ fn complete_checkpoint_replaces_previous_generation() {
     );
 }
 
+// r[verify jobs.checkpoint-retention]
 #[test]
 fn interrupted_copy_and_changed_source_leave_old_generation() {
     let (_root, state, offset) = fixture();

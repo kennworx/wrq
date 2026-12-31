@@ -1,3 +1,5 @@
+use crate::*;
+
 #[test]
 fn submit_preserves_rerun_on_loss_from_container_and_model_job_files() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -317,6 +319,7 @@ fn submit_http_matches_exec_and_down_address_falls_back() {
     }
 }
 
+// r[verify api.submit-retry]
 #[test]
 #[expect(
     clippy::too_many_lines,

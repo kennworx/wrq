@@ -3,7 +3,7 @@
 ### Requirement: Remote recipes use the same local recipe
 
 `just ci gate`, `just ci test <filterset>` and `just ci clippy` SHALL execute the
-root recipe in a source image on `WRQ_CI_DOCKER_CONTEXT` (default pve). CPU and
+root recipe in a source image on `WRQ_CI_DOCKER_CONTEXT` (default `default`). CPU and
 memory caps SHALL default to 4 and 8g. The source image SHALL be built `FROM` the generic job image, which holds no
 project tool, is `linux/amd64` only and has a tag computed from its Dockerfile, its install script and its mise
 pins: `just ci image` SHALL build it on that host with the content tag in `just/deps/job-image` and move

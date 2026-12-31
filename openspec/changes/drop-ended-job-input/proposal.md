@@ -1,7 +1,7 @@
 ## Why
 
 Issue #268: the coordinator kept the input of every ended job (its tree and `.tar.gz` under
-`archives/`) for as long as the job's attempt directory existed, so on pve it held 427 MB in 41,889 files
+`archives/`) for as long as the job's attempt directory existed, so on the job host it held 427 MB in 41,889 files
 for finished jobs and grew with every submission. The owner's order (2026-11-18): drop a job's input as soon
 as the job has ended; wrq does not restart a finished job.
 
@@ -13,7 +13,7 @@ as the job has ended; wrq does not restart a finished job.
   paused job, a lapsed foreground lease, a lost host), after the ending state was saved.
 - A paused job keeps its input for `wrq tla resume`; cancelling it ends it and removes the input. Jobs with
   identical input share one tree, kept until the last of them has ended.
-- `docs/pve-operator.md` and `DESIGN.md` say an input lives only while its job has not ended.
+- The operator guide and `DESIGN.md` say an input lives only while its job has not ended.
 
 ## Capabilities
 
@@ -23,7 +23,7 @@ as the job has ended; wrq does not restart a finished job.
 ## Impact
 
 `crates/wrq-coordinator` (`coordinator.rs`, `pool_contact.rs`, `service.rs`, `pool_service.rs`),
-`docs/pve-operator.md`, `DESIGN.md`.
+The operator guide, `DESIGN.md`.
 
 ## Non-goals
 

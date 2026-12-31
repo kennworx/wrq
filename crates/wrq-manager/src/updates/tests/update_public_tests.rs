@@ -193,6 +193,7 @@ fn public_update_replies_before_handoff() {
     switched(result, NEW);
 }
 
+// r[verify storage.schema-rollback]
 #[test]
 fn public_update_apply_and_manual_rollback_keep_running_jobs() {
     let _fake = MockEngine::install();
@@ -235,7 +236,7 @@ fn public_update_apply_and_manual_rollback_keep_running_jobs() {
         let writer = db.version_build_db().unchecked_transaction().unwrap();
         writer
             .execute(
-                "UPDATE runner_versions SET json = json WHERE version = ?1",
+                "UPDATE runner_versions SET build_finished_ms = build_finished_ms WHERE version = ?1",
                 [NEW],
             )
             .unwrap();
@@ -482,12 +483,13 @@ fn advertise_rollback() {
     std::env::set_var(crate::HANDOVER_ROLLBACK, "1");
 }
 
+// r[verify storage.schema-rollback]
 #[test]
 fn public_update_rollback_checks_committed_schema() {
     let _fake = MockEngine::install();
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = &dir.path().canonicalize().unwrap();
-    let db = fixture(root, crate::LEDGER_SCHEMA + 1);
+    let db = fixture(root, crate::LEDGER_SCHEMA);
     db.record_runner_version(&VersionRecord {
         version: NEW.into(),
         replaces: Some(OLD.into()),
@@ -498,14 +500,31 @@ fn public_update_rollback_checks_committed_schema() {
     let (result, ()) = serve(root, NEW, false, |url| {
         wait(|| call(root, &Request::new("status")).recovering.is_none());
         advertise_rollback();
+        for schema in [crate::LEDGER_SCHEMA - 1, crate::LEDGER_SCHEMA + 1] {
+            tests::install(root, OLD, schema, false);
+            let (code, reply) = post(url, serde_json::json!({"verb":"rollback"}));
+            assert_eq!(code, 400, "{reply}");
+            let error = reply["error"].as_str().unwrap();
+            assert!(error.contains("rollback refused"), "{error}");
+            assert!(
+                error.contains(&format!("ledger schema {schema}")),
+                "{error}"
+            );
+            assert!(!root.join("ledger-backups").exists());
+            assert!(!root.join("update-rollback.json").exists());
+        }
+        tests::install(root, OLD, crate::LEDGER_SCHEMA, false);
         // Model the next runner committing its migration; do not run the old binary on it.
         db.version_build_db()
             .pragma_update(None, "user_version", crate::LEDGER_SCHEMA + 1)
             .unwrap();
         let (code, reply) = post(url, serde_json::json!({"verb":"rollback"}));
         assert_eq!(code, 400, "{reply}");
-        assert!(reply.to_string().contains("rollback refused"), "{reply}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.contains("rollback refused: ledger schema"), "{error}");
+        assert!(!error.contains("fresh database"), "{error}");
         assert!(!root.join("ledger-backups").exists());
+        assert!(!root.join("update-rollback.json").exists());
         db.version_build_db()
             .pragma_update(None, "user_version", crate::LEDGER_SCHEMA)
             .unwrap();

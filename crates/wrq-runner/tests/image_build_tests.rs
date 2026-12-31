@@ -18,6 +18,9 @@ fn tree(path: &Path) -> wrq_core::ContainerJob {
 
 const NAMED_JOB: &str = "[images.checker]\ndockerfile = 'Base.Dockerfile'\n[jobs.check]\nkind = 'container'\ncompose = 'compose.yml'\nservice = 'job'\ncpus = 1\nmemory = '1GiB'\ntimeout = '1m'\nimage = 'checker'\ntools = false\n";
 
+// r[verify jobs.image-declaration]
+// r[verify jobs.image-version]
+// r[verify jobs.image-sources]
 #[test]
 fn named_image_versions_only_the_declared_inputs() {
     let source = tempfile::tempdir().unwrap();
@@ -85,6 +88,7 @@ fn named_image_versions_only_the_declared_inputs() {
     }
 }
 
+// r[verify jobs.image-ignore]
 #[test]
 fn named_image_versions_the_uploaded_directory_without_ignore_controls() {
     let source = tempfile::tempdir().unwrap();
@@ -116,6 +120,7 @@ fn named_image_versions_the_uploaded_directory_without_ignore_controls() {
     assert!(BuildInputs::declared(root, job).unwrap_err().to_string().contains("Base.Dockerfile:2: COPY/ADD source `.dockerignore`: build context ignore controls are not image inputs"));
 }
 
+// r[verify jobs.image-version]
 #[test]
 fn named_image_hashes_local_inputs_of_multistage_onbuild_triggers() {
     let source = tempfile::tempdir().unwrap();
@@ -618,6 +623,10 @@ fn image_build_copy_does_not_block_other_keys() {
     );
 }
 
+// r[verify jobs.image-build]
+// r[verify jobs.image-log]
+// r[verify jobs.image-failure]
+// r[verify jobs.image-quota]
 #[test]
 fn image_build_outlives_waiters_streams_logs_and_shares_failure() {
     let fake = MockEngine::install();

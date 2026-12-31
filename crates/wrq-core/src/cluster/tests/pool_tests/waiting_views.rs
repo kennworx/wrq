@@ -106,7 +106,7 @@ fn pool_expected_start_uses_host_ledger_and_global_hold() {
         "expected start in about 6m20s (estimate from the last 20 runs of gate: median 9m40s); estimate for the first position; assumes interchangeable CPUs; ignores lending, shares and holds"
     );
     pool.hold_queue(QueueHold {
-        since_ms: 0,
+        since: crate::UnixMillis::from_millis(0),
         reason: String::new(),
     });
     let held = pool
@@ -151,7 +151,7 @@ fn pool_waiting_view_reports_memory_both_priority_and_hold() {
         "#2 of 2, behind 1 job of higher priority; needs 1 CPU; 0 free of 2 general; 0 of 0 TLA CPUs lent; 2 general CPUs held by 1 job; needs 2.0 GiB; 1.0 GiB free of 7.0 GiB; memory held by 1 job"
     );
     pool.hold_queue(QueueHold {
-        since_ms: 75_104_000,
+        since: crate::UnixMillis::from_millis(75_104_000),
         reason: "deploy".into(),
     });
     assert_eq!(

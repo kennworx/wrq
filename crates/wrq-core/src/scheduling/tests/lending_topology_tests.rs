@@ -1,6 +1,6 @@
 use crate::{HostConfig, JobId, JobKind, JobRequest, Ledger, Size};
 
-fn pve(cap: u32, mix: bool, with_topology: bool) -> Ledger {
+fn hybrid_ledger(cap: u32, mix: bool, with_topology: bool) -> Ledger {
     let config = HostConfig::parse(&format!("[cpus]\ntla=[4,5,6,7,8,9,10,11,12,13,14,15]\ngeneral=[16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]\nmix={mix}\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[container]\nmay_borrow_tla=true\nborrow_tla_max_cpus={cap}\n[sizes.small]\ncpus=1\nmemory='1GiB'\nmay_borrow=false")).unwrap();
     let mut ledger = Ledger::new(config);
     if with_topology {
@@ -33,6 +33,7 @@ fn tla() -> JobRequest {
     }
 }
 
+// r[verify sched.lent-pool]
 #[test]
 fn lent_pool_respects_required_core_kind() {
     let mut config = HostConfig::parse("lend_tla_as_pool=true\n[cpus]\ntla=[4,5,6,7]\ngeneral=[16,17]\npolicy='require-efficiency'\n[memory]\ntotal='8GiB'\nreserve='1GiB'\n").unwrap();
@@ -52,12 +53,12 @@ fn lent_pool_respects_required_core_kind() {
 
 #[test]
 fn lent_cpus_are_whole_performance_cores() {
-    let mut ledger = pve(12, false, true);
+    let mut ledger = hybrid_ledger(12, false, true);
     start(&mut ledger, container("fill", 16));
     let admission = start(&mut ledger, container("borrower", 8));
     assert_eq!(admission.cpus, (4..12).collect::<Vec<_>>());
     assert_eq!(admission.borrowed, admission.cpus);
-    let mut partial = pve(12, false, true);
+    let mut partial = hybrid_ledger(12, false, true);
     let pool = start(&mut partial, container("fill", 12));
     let admission = start(&mut partial, container("borrower", 8));
     assert_eq!(admission.cpus, (4..12).collect::<Vec<_>>());
@@ -68,7 +69,7 @@ fn lent_cpus_are_whole_performance_cores() {
 #[test]
 fn a_tla_thread_makes_its_sibling_unlendable() {
     for mix in [false, true] {
-        let mut ledger = pve(12, mix, true);
+        let mut ledger = hybrid_ledger(12, mix, true);
         start(&mut ledger, container("fill", 16));
         assert_eq!(start(&mut ledger, tla()).cpus, vec![4]);
         let admission = start(&mut ledger, container("borrower", 8));
@@ -79,7 +80,7 @@ fn a_tla_thread_makes_its_sibling_unlendable() {
 
 #[test]
 fn insufficient_whole_cores_keep_the_job_waiting() {
-    let mut ledger = pve(12, false, true);
+    let mut ledger = hybrid_ledger(12, false, true);
     start(&mut ledger, container("fill", 16));
     start(&mut ledger, tla());
     ledger.submit(container("borrower", 12)).unwrap();
@@ -90,9 +91,10 @@ fn insufficient_whole_cores_keep_the_job_waiting() {
     );
 }
 
+// r[verify sched.loan-topology]
 #[test]
 fn odd_lending_rounds_up_and_cap_counts_the_full_core() {
-    let mut ledger = pve(8, false, true);
+    let mut ledger = hybrid_ledger(8, false, true);
     start(&mut ledger, container("fill", 16));
     let admission = start(&mut ledger, container("borrower", 7));
     assert_eq!(admission.cpus, (4..12).collect::<Vec<_>>());
@@ -100,7 +102,7 @@ fn odd_lending_rounds_up_and_cap_counts_the_full_core() {
         ledger.rounding_notice(&JobId::new("borrower")),
         Some("rounded up from 7 to 8 CPUs (4 cores)")
     );
-    let mut limited = pve(7, false, true);
+    let mut limited = hybrid_ledger(7, false, true);
     start(&mut limited, container("fill", 16));
     limited.submit(container("borrower", 7)).unwrap();
     assert!(limited.admit_next().is_none());
@@ -112,7 +114,7 @@ fn odd_lending_rounds_up_and_cap_counts_the_full_core() {
 
 #[test]
 fn a_waiting_tla_job_blocks_topology_aware_lending() {
-    let mut ledger = pve(12, false, true);
+    let mut ledger = hybrid_ledger(12, false, true);
     start(&mut ledger, container("fill", 16));
     ledger.submit(tla()).unwrap();
     assert!(ledger.hold(&JobId::new("model")));
@@ -140,7 +142,7 @@ fn full_tests_pool_keeps_its_waiting_reason() {
 
 #[test]
 fn earlier_borrowers_reduce_the_whole_core_cap() {
-    let mut ledger = pve(10, false, true);
+    let mut ledger = hybrid_ledger(10, false, true);
     start(&mut ledger, container("fill", 16));
     assert_eq!(
         start(&mut ledger, container("first", 4)).borrowed,
@@ -154,6 +156,7 @@ fn earlier_borrowers_reduce_the_whole_core_cap() {
         .contains("the tests pool (16 of 16 CPUs admitted)"));
 }
 
+// r[verify sched.loan-topology]
 #[test]
 fn an_efficiency_cpu_is_not_lent_from_the_tla_side() {
     let config = HostConfig::parse("[cpus]\ntla=[16,17,18,19]\ngeneral=[0,1,2,3]\nmix=false\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[container]\nmay_borrow_tla=true\nborrow_tla_max_cpus=4").unwrap();
@@ -170,7 +173,7 @@ fn an_efficiency_cpu_is_not_lent_from_the_tla_side() {
 
 #[test]
 fn required_performance_may_borrow_when_the_tests_pool_is_full() {
-    let mut ledger = pve(12, false, true);
+    let mut ledger = hybrid_ledger(12, false, true);
     let mut config = ledger.config().clone();
     config.cpu_policy = crate::CpuPolicy::RequirePerformance;
     ledger.reload(config);
@@ -180,13 +183,14 @@ fn required_performance_may_borrow_when_the_tests_pool_is_full() {
     assert_eq!(admission.borrowed, admission.cpus);
 }
 
+// r[verify sched.loan-topology]
 #[test]
 fn without_topology_the_lending_choice_remains_unchanged() {
-    let mut ledger = pve(4, true, false);
+    let mut ledger = hybrid_ledger(4, true, false);
     start(&mut ledger, container("fill", 16));
     let admission = start(&mut ledger, container("borrower", 4));
     assert_eq!(admission.cpus, vec![4, 5, 6, 7]);
-    let mut unknown = pve(4, true, false);
+    let mut unknown = hybrid_ledger(4, true, false);
     let mut topology = crate::ledger_topology_tests::topology();
     topology.source = crate::CpuTopologySource::Unknown;
     unknown.observe_topology(Some(topology));

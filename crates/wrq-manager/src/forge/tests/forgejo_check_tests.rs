@@ -342,10 +342,10 @@ fn without_a_readable_registration_reach_has_no_host_to_look_for() {
 #[test]
 fn the_instance_host_is_the_name_without_scheme_user_port_or_path() {
     for (api, host) in [
-        ("https://git.pve.local/api/v1", "git.pve.local"),
-        ("http://git.pve.local:3000/api/v1", "git.pve.local"),
-        ("https://user@git.pve.local:3000", "git.pve.local"),
-        ("git.pve.local/api/v1", "git.pve.local"),
+        ("https://git.example.test/api/v1", "git.example.test"),
+        ("http://git.example.test:3000/api/v1", "git.example.test"),
+        ("https://user@git.example.test:3000", "git.example.test"),
+        ("git.example.test/api/v1", "git.example.test"),
     ] {
         assert_eq!(instance_host(api), host, "{api}");
     }

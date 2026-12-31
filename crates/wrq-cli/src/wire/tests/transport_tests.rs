@@ -1,20 +1,20 @@
 use super::{
-    drain_pipe, exec_args, exec_deadline, exhausted, failure, refusal_message, CALL_SECONDS,
-    LEASE_SECONDS, RECONNECT_SECONDS,
+    drain_pipe, exec_args, exec_deadline, exhausted, failure, refusal_message, CALL_TIMEOUT,
+    RECONNECT_WINDOW,
 };
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::time::Duration;
 
 #[test]
 fn production_timeouts_leave_room_for_reconnection() {
-    assert_eq!(CALL_SECONDS, 10);
-    assert_eq!(RECONNECT_SECONDS, 600);
-    assert_eq!(LEASE_SECONDS, 660);
+    assert_eq!(CALL_TIMEOUT, Duration::from_secs(10));
+    assert_eq!(RECONNECT_WINDOW, Duration::from_secs(600));
 }
 
 #[test]
 fn silent_exec_reaches_the_default_deadline_at_ten_seconds() {
-    use std::{cell::Cell, os::unix::process::CommandExt, process::Command, time::Duration};
+    use std::{cell::Cell, os::unix::process::CommandExt, process::Command};
 
     let mut child = Command::new("sleep")
         .arg("30")
@@ -34,23 +34,44 @@ fn silent_exec_reaches_the_default_deadline_at_ten_seconds() {
     };
     // An unanswered call has not drained its pipes. Sample both deadline edges:
     // TERM at 10 s and KILL after another second if the pipes are still held.
-    let (_, expired) = super::wait_exec(
-        &mut child,
-        Duration::from_secs(CALL_SECONDS),
-        || false,
-        elapsed,
-    )
-    .unwrap();
+    let (_, expired) = super::wait_exec(&mut child, CALL_TIMEOUT, || false, elapsed).unwrap();
     assert!(expired);
     assert_eq!(polls.get(), 4);
 }
 
 #[test]
+fn zero_exec_timeout_does_not_expire() {
+    use std::{cell::Cell, os::unix::process::CommandExt, process::Command};
+
+    let mut child = Command::new("true").process_group(0).spawn().unwrap();
+    let checked = Cell::new(false);
+    let (status, expired) = super::wait_exec(
+        &mut child,
+        Duration::ZERO,
+        || checked.replace(true),
+        || Duration::MAX,
+    )
+    .unwrap();
+    assert!(status.success());
+    assert!(!expired);
+}
+
+#[test]
 fn call_bound_accepts_the_previous_thirty_second_override() {
     std::env::remove_var("WRQ_CALL_SECS");
-    assert_eq!(super::call_seconds().unwrap(), 10);
+    assert_eq!(super::call_timeout().unwrap(), Duration::from_secs(10));
     std::env::set_var("WRQ_CALL_SECS", "30");
-    assert_eq!(super::call_seconds().unwrap(), 30);
+    assert_eq!(super::call_timeout().unwrap(), Duration::from_secs(30));
+    std::env::set_var("WRQ_CALL_SECS", u64::MAX.to_string());
+    assert_eq!(
+        super::call_timeout().unwrap(),
+        Duration::from_secs(u64::MAX)
+    );
+    std::env::set_var("WRQ_CALL_SECS", "1.5");
+    assert_eq!(
+        super::call_timeout().unwrap_err().to_string(),
+        "WRQ_CALL_SECS must be an unsigned integer"
+    );
 }
 
 #[test]
@@ -61,8 +82,8 @@ fn request_deadlines_preserve_slow_calls_and_keep_http_lists_short() {
     for verb in ["submit", "submit-from"] {
         for exec in [false, true] {
             assert_eq!(
-                super::request_call_seconds(&Request::new(verb), exec).unwrap(),
-                630
+                super::request_timeout(&Request::new(verb), exec).unwrap(),
+                Duration::from_secs(630)
             );
         }
     }
@@ -80,34 +101,52 @@ fn request_deadlines_preserve_slow_calls_and_keep_http_lists_short() {
         "images-build-stop",
     ] {
         assert_eq!(
-            super::request_call_seconds(&Request::new(verb), true).unwrap(),
-            30,
+            super::request_timeout(&Request::new(verb), true).unwrap(),
+            Duration::from_secs(30),
             "{verb}"
         );
     }
     let mut list = Request::new("ls");
-    assert_eq!(super::request_call_seconds(&list, false).unwrap(), 10);
-    assert_eq!(super::request_call_seconds(&list, true).unwrap(), 30);
-    list.id = Some("job".into());
-    assert_eq!(super::request_call_seconds(&list, true).unwrap(), 10);
-    std::env::set_var("WRQ_CALL_SECS", "2");
-    assert_eq!(super::request_call_seconds(&list, false).unwrap(), 2);
     assert_eq!(
-        super::request_call_seconds(&Request::new("status"), false).unwrap(),
-        2
+        super::request_timeout(&list, false).unwrap(),
+        Duration::from_secs(10)
+    );
+    assert_eq!(
+        super::request_timeout(&list, true).unwrap(),
+        Duration::from_secs(30)
+    );
+    list.id = Some("job".into());
+    assert_eq!(
+        super::request_timeout(&list, true).unwrap(),
+        Duration::from_secs(10)
+    );
+    std::env::set_var("WRQ_CALL_SECS", "2");
+    assert_eq!(
+        super::request_timeout(&list, false).unwrap(),
+        Duration::from_secs(2)
+    );
+    assert_eq!(
+        super::request_timeout(&Request::new("status"), false).unwrap(),
+        Duration::from_secs(2)
     );
     std::env::set_var("WRQ_CALL_SECS", "900");
     assert_eq!(
-        super::request_call_seconds(&Request::new("submit"), false).unwrap(),
-        900
+        super::request_timeout(&Request::new("submit"), false).unwrap(),
+        Duration::from_mins(15)
     );
 }
 
 #[test]
 fn exhausted_reports_last_timeout_and_failure_count() {
-    let message = exhausted("the coordinator did not answer within 10 s", 120, 3);
-    assert!(message.contains("within 10 s"), "{message}");
-    assert!(message.contains("3 failed calls"), "{message}");
+    let wait = Duration::from_millis(120_999);
+    assert_eq!(
+        exhausted("the coordinator did not answer within 10 s", wait, 3),
+        "the coordinator did not answer within 10 s\nwrq: gave up after waiting 120 s for the coordinator (WRQ_RECONNECT_SECS); 3 failed calls"
+    );
+    assert_eq!(
+        super::reconnecting(wait),
+        "wrq: lost the coordinator, reconnecting (up to 120 s)"
+    );
 }
 
 #[test]
@@ -115,18 +154,18 @@ fn refusal_counts_only_connection_failures() {
     assert_eq!(refusal_message("refused", 0), "refused");
     assert_eq!(refusal_message("refused", 1), "refused; 1 failed call");
     assert_eq!(refusal_message("refused", 2), "refused; 2 failed calls");
-    assert!(exhausted("timeout", 1, 1).contains("1 failed call"));
-    assert!(!exhausted("timeout", 1, 1).contains("1 failed calls"));
+    assert!(exhausted("timeout", Duration::from_secs(1), 1).contains("1 failed call"));
+    assert!(!exhausted("timeout", Duration::from_secs(1), 1).contains("1 failed calls"));
 }
 
 #[test]
 fn the_transport_execs_in_the_given_container() {
     assert_eq!(
-        exec_args("pve", "wrq-acceptance", "ls"),
+        exec_args("host", "wrq-acceptance", "ls"),
         [
             "docker",
             "--context",
-            "pve",
+            "host",
             "exec",
             "-i",
             "wrq-acceptance",
@@ -161,7 +200,7 @@ fn drain_pipe_reports_a_read_failure() {
 #[test]
 fn exec_deadline_keeps_docker_diagnostics_on_one_line() {
     assert_eq!(
-        exec_deadline(b"ssh warning\nmore detail\n", 10).0,
+        exec_deadline(b"ssh warning\nmore detail\n", Duration::from_secs(10)).0,
         "Docker exec did not answer within 10 s: ssh warning more detail"
     );
 }

@@ -5,6 +5,10 @@ use super::{
     Admitted, Attempt, CpuHistory, DiskUse, ForgeSource, Job, Outcome, Phase,
     ATTEMPT_CLEANUP_PENDING,
 };
+use std::time::Duration;
+use wrq_core::UnixMillis;
+
+const CPU_READING_FRESHNESS: Duration = Duration::from_secs(40);
 
 impl Job {
     pub(crate) fn pool_source(&self, legacy_forge: Option<&str>) -> wrq_core::PoolJobSource {
@@ -32,6 +36,7 @@ impl Job {
     /// Keep the first end evidence reported for an attempt.
     pub(super) fn record_attempt_end(&mut self, attempt: &wrq_runner::Attempt) {
         let number = self.attempt_number;
+        let started_at = UnixMillis::from_millis(attempt.started_ms);
         if let Some(previous) = number.checked_sub(1).and_then(|n| {
             self.attempts
                 .iter_mut()
@@ -40,8 +45,8 @@ impl Job {
             if previous.waited_s.is_none() {
                 previous.waited_s = previous
                     .ended_at
-                    .and_then(|end| attempt.started_ms.checked_sub(end))
-                    .map(|ms| ms / 1000);
+                    .filter(|&end| started_at >= end)
+                    .map(|end| started_at.saturating_duration_since(end).as_secs());
             }
         }
         if let Some(end) = &attempt.end {
@@ -50,8 +55,8 @@ impl Job {
                 .binary_search_by_key(&end.attempt, |row| row.attempt)
             {
                 let mut row = end.clone();
-                row.started_at = Some(attempt.started_ms);
-                row.ended_at = attempt.ended_ms;
+                row.started_at = Some(started_at);
+                row.ended_at = attempt.ended_ms.map(UnixMillis::from_millis);
                 self.attempts.insert(index, row);
             }
         }
@@ -220,18 +225,22 @@ impl Job {
     /// Effective `(started_ms, ended_ms)` for elapsed-time views: the current attempt's timestamps
     /// once started (`started_ms > 0`) or ended, or the job's admission timestamp while
     /// `Running`/`Stopping` before the runner reports a started attempt.
-    pub(crate) fn active_times(&self) -> Option<(u64, Option<u64>)> {
+    pub(crate) fn active_timestamps(&self) -> Option<(UnixMillis, Option<UnixMillis>)> {
         if let Some(attempt) = self
             .attempt
             .as_ref()
             .filter(|a| a.started_ms > 0 || a.ended_ms.is_some())
         {
-            return Some((attempt.started_ms, attempt.ended_ms));
+            return Some((attempt.started_at(), attempt.ended_at()));
         }
         matches!(self.phase, Phase::Running | Phase::Stopping)
             .then_some(self.admitted_ms)
             .flatten()
-            .map(|start| (start, self.ended_ms))
+            .map(|start| (UnixMillis::from_millis(start), self.ended_at()))
+    }
+
+    pub(crate) fn ended_at(&self) -> Option<UnixMillis> {
+        self.ended_ms.map(UnixMillis::from_millis)
     }
 
     /// The memory limit from an observed attempt or its retained admission, in bytes.
@@ -393,13 +402,20 @@ impl Job {
     /// The last successful CPU reading's age, or None if the job has never been sampled.
     #[must_use]
     pub fn cpu_reading_age_ms(&self, now: u64) -> Option<u64> {
-        (self.meter.used_at_ms != 0).then(|| now.saturating_sub(self.meter.used_at_ms))
+        self.cpu_reading_age(UnixMillis::from_millis(now))
+            .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    fn cpu_reading_age(&self, now: UnixMillis) -> Option<Duration> {
+        (self.meter.used_at_ms != 0)
+            .then(|| now.saturating_duration_since(UnixMillis::from_millis(self.meter.used_at_ms)))
     }
 
     /// Whether a recent CPU reading excludes a running container.
     #[must_use]
     pub fn cpu_reading_partial(&self, now: u64) -> bool {
-        self.cpu_reading_age_ms(now).is_some_and(|ms| ms <= 40_000)
+        self.cpu_reading_age(UnixMillis::from_millis(now))
+            .is_some_and(|age| age <= CPU_READING_FRESHNESS)
             && self
                 .attempt
                 .as_ref()
@@ -415,11 +431,15 @@ impl Job {
         self.attempt
             .as_ref()
             .and_then(|attempt| attempt.usage.cpu_reading_reason.as_deref())
-            .or_else(|| match self.cpu_reading_age_ms(now) {
-                None => Some("not sampled yet"),
-                Some(ms) if ms > 40_000 => Some("sampler has not reported a recent reading"),
-                Some(_) => None,
-            })
+            .or_else(
+                || match self.cpu_reading_age(UnixMillis::from_millis(now)) {
+                    None => Some("not sampled yet"),
+                    Some(age) if age > CPU_READING_FRESHNESS => {
+                        Some("sampler has not reported a recent reading")
+                    }
+                    Some(_) => None,
+                },
+            )
     }
 
     /// Whether this job came from a CI forge (Forgejo, GitHub, GitLab, or Gitea).

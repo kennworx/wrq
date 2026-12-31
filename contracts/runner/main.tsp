@@ -29,7 +29,7 @@ model Sequence {
 
 model PlacementGrant {
   instance: string;
-  deadline_ms: uint64;
+  @format("date-time") deadline: string;
 }
 
 model PlacementMove {
@@ -69,7 +69,7 @@ enum ClosedStart {
 model LogLine {
   sequence: uint64;
   newline: boolean;
-  timestamp_ms: uint64;
+  @format("date-time") timestamp: string;
   service: string;
   stream: LogStream;
   text: string;
@@ -126,9 +126,9 @@ model JobControlReply {
   model_never_started?: string;
   closed_start?: ClosedStart;
   placement_prepared?: boolean;
-  placement_stop_ms?: uint64;
+  @format("date-time") placement_stopped_at?: string;
   placement_cleaning_up?: string;
-  placement_deadline_ms?: uint64;
+  @format("date-time") placement_deadline?: string;
   lent_create_settled?: boolean;
   unfreeze_ack?: boolean;
 }
@@ -161,11 +161,11 @@ model RunnerStartRequest {
   images?: unknown;
   size?: unknown;
   model_dispatch_instance?: string;
-  start_confirm_deadline_ms?: uint64;
-  start_confirm_budget_secs?: uint64;
+  @format("date-time") start_confirm_deadline?: string;
+  start_confirm_window?: string;
   start_confirmation_instance?: string;
   placement_prepare_instance?: string;
-  placement_prepare_until_ms?: uint64;
+  @format("date-time") placement_prepare_until?: string;
   placement_grant?: PlacementGrant;
 }
 

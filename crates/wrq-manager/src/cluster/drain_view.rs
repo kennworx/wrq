@@ -4,7 +4,8 @@
 use crate::{jobs::ListSnapshot, Job, Request, Response, State};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
+use wrq_core::UnixMillis;
 use wrq_runner::Phase;
 
 /// A running job against its time cap, in seconds.
@@ -66,7 +67,10 @@ pub(crate) fn queue_status_from_snapshot(
             state.ledger.deploy_hold_limit_minutes,
             now,
         ),
-        drain: Some(state.drain_jobs(snapshot.client_jobs.iter().map(AsRef::as_ref), now)?),
+        drain: Some(state.drain_jobs(
+            snapshot.client_jobs.iter().map(AsRef::as_ref),
+            UnixMillis::from_millis(now),
+        )?),
         head_waiting: snapshot.head_waiting.clone(),
         head_memory_split: snapshot.head_memory_split,
         elastic_targets: snapshot.elastic_targets.clone(),
@@ -75,7 +79,14 @@ pub(crate) fn queue_status_from_snapshot(
 }
 
 /// The immutable inputs needed to refresh a published drain view without the coordinator loop.
-pub(crate) struct DrainSnapshot(Vec<(DrainJob, u64, u64, Option<wrq_runner::FreezeTime>)>);
+pub(crate) struct DrainSnapshot(
+    Vec<(
+        DrainJob,
+        Duration,
+        UnixMillis,
+        Option<wrq_runner::FreezeTime>,
+    )>,
+);
 
 impl DrainSnapshot {
     pub(crate) fn capture(state: &State) -> Result<Self> {
@@ -91,8 +102,8 @@ impl DrainSnapshot {
                 let attempt = source.attempt.as_ref().expect("drain jobs have attempts");
                 (
                     job,
-                    source.prior_running_ms,
-                    attempt.started_ms,
+                    Duration::from_millis(source.prior_running_ms),
+                    UnixMillis::from_millis(attempt.started_ms),
                     attempt.overload_freeze.clone(),
                 )
             })
@@ -103,7 +114,7 @@ impl DrainSnapshot {
     /// Build holder timing once from the published drain and bounded recent container history.
     pub(crate) fn estimate_timings(
         &self,
-        now: u64,
+        now: UnixMillis,
         history: &crate::duration_history::DurationHistory,
     ) -> Vec<wrq_core::EstimateTiming> {
         self.at(now)
@@ -130,16 +141,13 @@ impl DrainSnapshot {
             .collect()
     }
 
-    pub(crate) fn at(&self, now: u64) -> DrainView {
+    pub(crate) fn at(&self, now: UnixMillis) -> DrainView {
         let mut jobs: Vec<_> = self
             .0
             .iter()
             .map(|(job, prior, started, freeze)| {
                 let mut job = job.clone();
-                job.running_s = prior
-                    .saturating_add(now.saturating_sub(*started))
-                    .saturating_sub(freeze.as_ref().map_or(0, |f| f.elapsed_ms(now)))
-                    / 1000;
+                job.running_s = running_time(*prior, *started, now, freeze.as_ref()).as_secs();
                 job.left_s = job.cap_s.saturating_sub(job.running_s);
                 job
             })
@@ -148,6 +156,19 @@ impl DrainSnapshot {
         let idle_in_s = idle_bound(&jobs);
         DrainView { jobs, idle_in_s }
     }
+}
+
+fn running_time(
+    prior: Duration,
+    started: UnixMillis,
+    now: UnixMillis,
+    freeze: Option<&wrq_runner::FreezeTime>,
+) -> Duration {
+    let frozen = Duration::from_millis(freeze.map_or(0, |f| f.elapsed_ms(now.as_millis())));
+    prior
+        .saturating_add(now.saturating_duration_since(started))
+        .min(Duration::from_millis(u64::MAX))
+        .saturating_sub(frozen)
 }
 
 fn idle_bound(jobs: &[DrainJob]) -> u64 {
@@ -159,10 +180,14 @@ fn idle_bound(jobs: &[DrainJob]) -> u64 {
 impl State {
     /// The drain view at `now`, in Unix milliseconds.
     pub(crate) fn drain_view(&self, now: u64) -> Result<DrainView> {
-        self.drain_jobs(self.jobs.values(), now)
+        self.drain_jobs(self.jobs.values(), UnixMillis::from_millis(now))
     }
 
-    fn drain_jobs<'a>(&self, input: impl Iterator<Item = &'a Job>, now: u64) -> Result<DrainView> {
+    fn drain_jobs<'a>(
+        &self,
+        input: impl Iterator<Item = &'a Job>,
+        now: UnixMillis,
+    ) -> Result<DrainView> {
         let mut jobs = Vec::new();
         for job in input.filter(|job| {
             !job.frozen
@@ -172,16 +197,13 @@ impl State {
                 matches!(job.phase, Phase::Running | Phase::Stopping),
                 &job.attempt,
             ) {
-                let running_s = job
-                    .prior_running_ms
-                    .saturating_add(now.saturating_sub(attempt.started_ms))
-                    .saturating_sub(
-                        attempt
-                            .overload_freeze
-                            .as_ref()
-                            .map_or(0, |f| f.elapsed_ms(now)),
-                    )
-                    / 1000;
+                let running_s = running_time(
+                    Duration::from_millis(job.prior_running_ms),
+                    UnixMillis::from_millis(attempt.started_ms),
+                    now,
+                    attempt.overload_freeze.as_ref(),
+                )
+                .as_secs();
                 let cap_s = self.cap_s(job, &attempt.host)?;
                 jobs.push(DrainJob {
                     id: job.id.clone(),

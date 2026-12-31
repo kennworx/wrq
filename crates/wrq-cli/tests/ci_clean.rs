@@ -1,6 +1,6 @@
 //! Script-level check of the CI cleanup (`just/scripts/ci-clean.sh`) against a fake Docker client: the
-//! listing by `wrq.ci.run` also returns a ruex-like object with no label and another run's object,
-//! the worst a listing can do, and only the object whose inspected labels name the run is removed.
+//! listing by `wrq.ci.run` also returns a Compose container, another run's container and an
+//! unlabelled container. Only the container whose inspected labels name the run is removed.
 //! No Docker is needed.
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
@@ -30,10 +30,10 @@ fn ci_cleanup_removes_only_the_runs_labelled_objects() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     fs::create_dir_all(path.join("labels")).unwrap();
-    fs::write(path.join("containers"), "mine\nruex\nother-run\nbare\n").unwrap();
+    fs::write(path.join("containers"), "mine\ndemo\nother-run\nbare\n").unwrap();
     for (id, labels) in [
         ("mine", "    \"wrq.ci.run\": \"this-run\",\n"),
-        ("ruex", "    \"com.docker.compose.project\": \"ruex\",\n"),
+        ("demo", "    \"com.docker.compose.project\": \"demo\",\n"),
         ("other-run", "    \"wrq.ci.run\": \"another-run\",\n"),
         ("bare", ""),
     ] {
@@ -62,7 +62,7 @@ fn ci_cleanup_removes_only_the_runs_labelled_objects() {
     assert_eq!(removed, ["container rm --force mine"], "{removed:?}");
     assert_eq!(
         fs::read_to_string(path.join("containers")).unwrap(),
-        "ruex\nother-run\nbare\n"
+        "demo\nother-run\nbare\n"
     );
 }
 

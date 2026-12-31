@@ -43,7 +43,7 @@ impl<S: Store> Manager<S> {
                 "changing logs.dir requires a refreshed runner unit and restart"
             );
             anyhow::ensure!(
-                config.retention.attempts == runner.config().retention_age.as_secs(),
+                config.retention.attempts == runner.config().retention_age,
                 "changing retention.attempts requires a runner restart; the running config stays"
             );
             let references = wrq_runner::RunnerConfig::image_references;

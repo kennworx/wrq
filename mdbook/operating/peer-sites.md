@@ -1,6 +1,6 @@
 # Manager ↔ Manager (Peer Sites)
 
-Two independent `wrq` sites (for example your lab and a friend's lab) can share spare capacity through **peer-site work stealing**. Each site keeps its own manager, runners, secrets, and local priority—local jobs always come first, and a peer only steals waiting jobs that the owner explicitly exposes.
+Two independent `wrq` sites can exchange filtered views of waiting jobs. Each site keeps its own manager, runners and secrets. The live manager link synchronizes queues and tracks timeouts. The claim, execution and completion rules below describe the peer protocol, not an automatic transfer of every advertised job.
 
 ## Transport and ALPNs
 
@@ -11,7 +11,17 @@ Manager-to-manager communication runs over **`iroh`** using the same manager Ed2
 | `wrq/peer/1` | Bidirectional authenticated RPCs (`contracts/peer/main.tsp`, postcard/irpc) | 16 MiB max frame; mutual `EndpointId` allowlist check before decoding any frame |
 | `wrq/peer-blob/1` | Content-addressed transfer of job input archives and bounded final log blobs | Defaults: 256 MiB archive cap, 16 MiB log cap; full `sha256:<hex>` verified into temp file before persisting or unpacking |
 
-Both inbound and outbound connections verify the remote `EndpointId` against `[[peers]]` before reading any request header. Display names (`name = "friend-lab"`) are for UI/CLI readability only—authentication is strictly by Ed25519 public key.
+#### `cluster.peer-auth`
+
+Each manager checks the remote `EndpointId` against `[[peers]]` before processing peer requests. Neither a display name nor a key supplied in a message grants access.
+
+#### `cluster.peer-framing`
+
+The RPC link refuses an incompatible ALPN at connection time and rejects incoming and outgoing frames larger than 16 MiB.
+
+#### `cluster.peer-transport`
+
+A manager cannot start the peer runtime and an iroh runner hub together. Use LAN QUIC or Docker contexts for runners on a manager serving peers.
 
 ## Configuring peer sites in `pool.toml`
 
@@ -62,34 +72,82 @@ kinds = ["container"]
 
 ### 1. Reconnect reconciliation and push-sync (`queue_sync`)
 
-There is no long-poll. On every connect or reconnect, both sides reconcile:
-1. Exchange read-only `policy` (coarse kinds, platforms, ceilings, and whether forge or privileged jobs are accepted—never accept lists or details of other peers).
-2. The owner pushes a filtered `queue_sync` **snapshot** of stealable waiting jobs (self-sufficient container jobs waiting at least `peer_after_secs`, passing the leave policy, and matching the peer's `policy` filter).
-3. Thereafter, the owner pushes incremental **deltas** (added/updated/removed `entry_id`s) and periodic freshness **heartbeats** over bidirectional streams returning `QueueSyncAck { applied_seq, needs_snapshot }`. Any sequence gap triggers an immediate snapshot resync; silence beyond `peer_queue_stale_secs` marks that peer queue stale and excludes it from stealing.
-4. Any finished pre-expiry results held across a disconnect are pushed via `complete`.
+On connection the managers exchange read-only `policy` summaries: kinds, platforms, ceilings and whether they accept forge or privileged jobs. Owners push `queue_sync` messages rather than waiting for peers to poll.
+
+#### `cluster.peer-filter`
+
+The owner advertises only waiting jobs that meet `peer_after_secs`, its sharing rules and the recipient's policy. A queue hold suppresses all entries; pinned, held and host-local jobs stay private.
+
+#### `cluster.peer-sync`
+
+The owner sends a snapshot, followed by deltas for changed or removed entries and heartbeats when nothing changes. The receiver acknowledges the applied sequence and requests a new snapshot on a gap.
+
+#### `cluster.peer-freshness`
+
+A disconnected peer's queue or one silent beyond `peer_queue_stale_secs` is stale and cannot supply new steal candidates.
 
 ### 2. Steal claim, offer, and blob transfer
 
-1. When a peer site has spare local capacity, it selects a candidate from fresh peer queues (respecting `steal_priority`, `steal_max_cpus`, and `steal_max_timeout_secs`), reserves a local **steal placeholder** in its ledger, and sends `claim`.
-2. The owner grants at most one claim per `entry_id` and sends an `offer` carrying an opaque attempt ID, lease ID, initial grant (at most **60 s** ahead), resource spec, and archive `sha256:<hex>` content hash—never raw archive bytes or credentials.
-3. The executor accepts the offer, binds it to one local host, and fetches the archive over `wrq/peer-blob/1` (authorized strictly for the authenticated executor of that live `(attempt_id, content_hash)`), verifying the full SHA-256 digest before unpacking and running.
+#### `cluster.peer-selection`
 
-### 3. Leases, completion, and take-back
+Waiting local work takes precedence. For spare capacity, the executor selects an eligible entry by `steal_priority` within `steal_max_cpus` and `steal_max_timeout_secs`, skipping entries it already holds.
 
-- The owner renews the lease every **15 s** (`renew`); before acceptance is confirmed, it resends the full immutable `offer` with a refreshed grant.
-- Clock error and expiry stop enforcement are each bounded at **5 s** (`deadline - 5 s` fencing on acceptance, definitive refusals via `decision_grant`, and finished reports).
-- When the stolen job ends, the executor pushes `complete` and transfers bounded final logs over `wrq/peer-blob/1` to the authenticated owner, which stores the outcome and logs as if the job ran locally.
-- If connectivity drops and no definitive terminal evidence arrives, the owner waits **90 s after the last issued deadline**, then returns the job to `queued` (no `rerun_on_loss` opt-in needed) and increments `max_steal_failures_per_peer` for that peer so another peer or local/elastic host can run it.
+#### `cluster.peer-placeholder`
 
-## Privacy and error sanitization
-
-Every `queue_sync` entry discloses only:
-- opaque per-peer `entry_id`,
-- canonical forge project URL (`https://github.com/martynovs/wrq`) or bare project name, `job_name`, optional `branch`,
-- `kind`, `platform`, `cpus`, `memory_mib`, `timeout_secs`, and coarse `wait_secs`.
-
-Local worktree paths, owner labels, private keys, tokens, hostnames, host breakdowns, accept lists, and other peers are **never** sent across `wrq/peer/1`. Transport and boundary errors are sanitized before serialization to the fixed wire error `Failure::Transport("peer call failed")`, keeping underlying diagnostics local.
+The executor reserves local capacity before sending `claim`. A claim that times out without acceptance releases that capacity after `steal_claim_timeout_secs`.
 
 #### `cluster.peer-steal`
 
-Allowlisted peer sites exchange filtered queue snapshots and deltas without exposing local worktree paths, tokens, or hostnames, granting at most one steal claim per entry and returning sanitized completion results.
+The owner grants only one outstanding claim for a job, even when two peers ask under different entry IDs. A competing claim receives `Taken`.
+
+The `offer` identifies the attempt, lease, resources and input archive by hash, not by archive bytes or download credentials.
+
+#### `cluster.peer-offer`
+
+The executor refuses unsolicited offers. Repeating an accepted offer with identical facts preserves its host binding; changing those facts under the same identity is a conflict.
+
+#### `cluster.peer-blob-access`
+
+Only the designated executor may fetch a live offer's archive and only the owner may fetch its final logs. Each request must match the authorized attempt and content hash.
+
+#### `cluster.peer-blob-integrity`
+
+Both ends enforce blob size limits. The receiver verifies the full SHA-256 digest before publishing a file and discards incomplete or mismatched transfers.
+
+### 3. Leases, completion, and take-back
+
+#### `cluster.peer-renewal`
+
+The owner issues grants at most 60 seconds ahead and renews every 15 seconds. It resends the full offer until acceptance, then sends `renew`. Cancellation stops renewals.
+
+#### `cluster.peer-decision`
+
+The owner accepts an offer decision only before the issued grant's deadline minus five seconds. A refusal must identify the original `decision_grant` to settle the offer.
+
+#### `cluster.peer-expiry`
+
+At the five-second safety margin the executor can no longer record a successful finish under that grant. An expired attempt keeps its capacity until the executor confirms it stopped.
+
+#### `cluster.peer-take-back`
+
+Without a definitive outcome, the owner requeues the job 90 seconds after the last issued deadline, even for an unacknowledged offer. This does not require `rerun_on_loss`.
+
+#### `cluster.peer-failures`
+
+Each timeout counts against `max_steal_failures_per_peer` for that job. Reaching the limit excludes that peer, not other peers or the owner's hosts.
+
+#### `cluster.peer-completion`
+
+On reconnect, the owner accepts a retained pre-expiry result for the same attempt or a job still queued after take-back. It stores the outcome and final logs, but rejects a late result once the job starts locally or passes to another peer.
+
+## Privacy and error sanitization
+
+#### `cluster.peer-privacy`
+
+Queue entries use opaque per-peer IDs and a project URL stripped of credentials or a bare project name. They exclude local paths, owner labels, tokens, hostnames, accept lists and other peers.
+
+The remaining fields are `job_name`, optional `branch`, `kind`, `platform`, `cpus`, `memory_mib`, `timeout_secs` and coarse `wait_secs`. An executor authorized to fetch an archive can read its contents.
+
+#### `cluster.peer-errors`
+
+RPC failures expose only `Failure::Transport("peer call failed")` to the peer. The underlying diagnostics stay local.

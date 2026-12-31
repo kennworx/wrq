@@ -56,6 +56,7 @@ fn source_digest_command_prints_json_and_text() {
     assert!(text.contains(&archive_sha), "{text}");
 }
 
+// r[verify client.submit-receipt]
 #[test]
 fn submit_receipt_verification_and_coordinator_enforcement() {
     use crate::client::verify_submit_receipt;

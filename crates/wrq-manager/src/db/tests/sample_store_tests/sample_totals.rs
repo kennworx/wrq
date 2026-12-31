@@ -33,7 +33,7 @@ fn stats_snapshot_keeps_pool_and_host_totals_consistent_across_a_writer_commit()
     let reader = SqliteSampleStore::open(&path).unwrap();
     let writer = SqliteSampleStore::open(&path).unwrap();
     let mut entry = sample("ci", None);
-    entry.host = Some("pve".into());
+    entry.host = Some("host1".into());
     entry.pool = Some("tests".into());
     entry.ts_ms = 1;
     writer.write(&entry).unwrap();
@@ -53,13 +53,13 @@ fn stats_snapshot_keeps_pool_and_host_totals_consistent_across_a_writer_commit()
 fn pool_window_totals_keep_lent_tests_and_unattributed_use_separate() {
     let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
     let values = [
-        ("pve", Some("lent"), 1_u32, 1),
-        ("pve", Some("tests"), 2, 3),
-        ("pve", None, 4, 7),
+        ("host1", Some("lent"), 1_u32, 1),
+        ("host1", Some("tests"), 2, 3),
+        ("host1", None, 4, 7),
         ("remote", Some("tests"), 8, 1),
     ];
     for (index, (host, pool, usage, counter)) in values.into_iter().enumerate() {
-        let mut entry = sample(if host == "pve" { "same" } else { "remote" }, None);
+        let mut entry = sample(if host == "host1" { "same" } else { "remote" }, None);
         entry.ts_ms = 60_000 + i64::try_from(index).unwrap() * 5_000;
         entry.host = Some(host.into());
         entry.pool = pool.map(str::to_owned);
@@ -77,8 +77,8 @@ fn pool_window_totals_keep_lent_tests_and_unattributed_use_separate() {
     let raw = store.grouped_window_totals(60_000, 119_999, true).unwrap();
     assert_eq!(raw.len(), 3);
     for (total, (host, pool, usage, seconds)) in raw.iter().zip([
-        ("pve", "lent", 1, 1.0),
-        ("pve", "tests", 2, 2.0),
+        ("host1", "lent", 1, 1.0),
+        ("host1", "tests", 2, 2.0),
         ("remote", "tests", 8, 1.0),
     ]) {
         assert_eq!(total.host.as_deref(), Some(host));
@@ -115,7 +115,7 @@ fn pool_throttling_does_not_bridge_missing_boundary_counter() {
     ] {
         let mut entry = sample("ci", None);
         entry.ts_ms = ts;
-        entry.host = Some("pve".into());
+        entry.host = Some("host1".into());
         entry.pool = pool.map(str::to_owned);
         entry.cpu_throttled_usec = counter;
         store.write(&entry).unwrap();
@@ -227,7 +227,7 @@ fn window_throttling_does_not_duplicate_baseline_when_host_changes() {
     old.cpu_throttled_usec = Some(20_000_000);
     let mut new = old.clone();
     new.ts_ms = 200;
-    new.host = Some("pve".into());
+    new.host = Some("host1".into());
     new.cpu_throttled_usec = Some(30_000_000);
     store.write_batch(&[old, new]).unwrap();
     let totals = store.window_totals(100, 200).unwrap();

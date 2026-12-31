@@ -7,6 +7,20 @@ sources = [
   "ui/tests/**/*.test.{ts,tsx}",
 ]
 
+[[source]]
+globs = ["just/scripts/api-fresh-check.sh"]
+case-words = ["git"]
+
+[[source]]
+globs = [
+  "just/tests/runner-restart-test.sh",
+  "just/tests/tools-namespace-test.sh",
+  "just/tests/rust-tools-record-test.sh",
+  "just/tests/npm-tools-test.sh",
+  "just/tests/release-tools-test.sh",
+]
+case-words = ["refuses", "wrq-tools-exec", "grep", "test", "just"]
+
 [forge]
 url = "https://github.com/martynovs/wrq"
 branch = "main"

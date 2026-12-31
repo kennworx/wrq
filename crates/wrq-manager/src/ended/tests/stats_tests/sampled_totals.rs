@@ -1,3 +1,9 @@
+fn assert_metric_time(value: &Value, millis: impl TryInto<i64>) {
+    let expected = wrq_core::format_utc_millis(millis.try_into().ok().unwrap()).unwrap();
+    assert_eq!(value.as_str(), Some(expected.as_str()));
+}
+
+// r[verify api.stats-totals]
 #[test]
 fn stats_window_uses_retained_samples_and_allocation_records() {
     use crate::allocation_snapshot::{AllocationFigures, AllocationSnapshot};
@@ -74,8 +80,9 @@ fn stats_window_uses_retained_samples_and_allocation_records() {
     let (_, body) = fixture.get("/api/v1/stats?window=all");
     assert!((body["totals"]["used_cpu_h"].as_f64().unwrap() - 25.0 / 3600.0).abs() < 1e-8);
     assert_sampled_host_totals(&body);
-    assert_eq!(body["metrics"]["samples_since_ms"], timestamp);
-    assert_eq!(body["metrics"]["allocations_since_ms"], timestamp);
+    assert_metric_time(&body["metrics"]["samples_since"], timestamp);
+    assert_metric_time(&body["metrics"]["allocations_since"], timestamp);
+    assert!(body["metrics"].get("samples_since_ms").is_none());
     assert_eq!(body["metrics"]["allocations"][0]["ratio"]["mean"], 1.0);
     assert_eq!(body["metrics"]["allocations"][1]["ratio"]["max"], 1.5);
     let rows = body["metrics"]["allocations"].as_array().unwrap();
@@ -88,7 +95,8 @@ fn stats_window_uses_retained_samples_and_allocation_records() {
         assert_eq!(row["used_cpu_millis"]["max"], 3000.0);
         assert_eq!(row["used_memory"]["mean"], 2048.0);
         assert_eq!(row["used_memory"]["max"], 3072.0);
-        assert_eq!(row["since_ms"], timestamp);
+        assert_metric_time(&row["since"], timestamp);
+        assert!(row.get("since_ms").is_none());
     }
     for row in rows.iter().filter(|row| row["host"] == "later") {
         let expected = if row["scope"] == "host" {
@@ -96,17 +104,18 @@ fn stats_window_uses_retained_samples_and_allocation_records() {
         } else {
             timestamp + 5000
         };
-        assert_eq!(row["since_ms"], expected);
+        assert_metric_time(&row["since"], expected);
     }
-    assert_eq!(body["metrics"]["sample_hosts"][0]["since_ms"], timestamp);
-    assert_eq!(
-        body["metrics"]["sample_hosts"][1]["since_ms"],
-        timestamp + 5000
+    assert_metric_time(&body["metrics"]["sample_hosts"][0]["since"], timestamp);
+    assert_metric_time(
+        &body["metrics"]["sample_hosts"][1]["since"],
+        timestamp + 5000,
     );
     let (_, week) = fixture.get("/api/v1/stats?window=7d");
     assert_eq!(week["totals"]["used_cpu_h"], body["totals"]["used_cpu_h"]);
 }
 
+// r[verify api.sample-coverage]
 #[test]
 fn stats_pool_totals_report_only_attributed_samples_and_their_start() {
     use crate::sample_store::{ContainerId, Sample, SampleStore, SqliteSampleStore};
@@ -156,7 +165,7 @@ fn stats_pool_totals_report_only_attributed_samples_and_their_start() {
     let (status, body) = fixture.get("/api/v1/stats?window=all");
     assert_eq!(status, 200);
     let metrics = &body["metrics"];
-    assert_eq!(metrics["sample_hosts"][0]["since_ms"], old);
+    assert_metric_time(&metrics["sample_hosts"][0]["since"], old);
     assert_eq!(metrics["host_totals"][0]["throttled_seconds"], 13.0);
     let rows = metrics["pool_totals"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
@@ -166,7 +175,7 @@ fn stats_pool_totals_report_only_attributed_samples_and_their_start() {
     ]) {
         assert_eq!(row["host"], "fixture");
         assert_eq!(row["pool"], pool);
-        assert_eq!(row["since_ms"], start);
+        assert_metric_time(&row["since"], start);
         assert!((row["cpu_hours"].as_f64().unwrap() * 720.0 - cpu).abs() < 1e-9);
         assert!((row["memory_gib_hours"].as_f64().unwrap() * 720.0 - memory).abs() < 1e-9);
         assert_eq!(row["throttled_seconds"], throttled);
@@ -176,7 +185,7 @@ fn stats_pool_totals_report_only_attributed_samples_and_their_start() {
     store.retain(now + 120_000, 60_000, 86_400_000).unwrap();
     let (_, rolled) = fixture.get("/api/v1/stats?window=all");
     let lent = &rolled["metrics"]["pool_totals"][0];
-    assert_eq!(lent["since_ms"], recent.div_euclid(60_000) * 60_000);
+    assert_metric_time(&lent["since"], recent.div_euclid(60_000) * 60_000);
     assert_eq!(lent["cpu_hours"], rows[0]["cpu_hours"]);
     assert_eq!(lent["memory_gib_hours"], rows[0]["memory_gib_hours"]);
     assert_eq!(lent["throttled_seconds"], Value::Null);
@@ -224,6 +233,7 @@ fn new_containers_report_throttling_by_host_and_overall() {
     assert_eq!(body["metrics"]["throttled_seconds"], 5.0);
 }
 
+// r[verify api.allocation-counters]
 #[test]
 fn retained_rollups_do_not_report_throttling_as_zero() {
     use crate::sample_store::{ContainerId, Sample, SampleStore, SqliteSampleStore};
@@ -278,6 +288,7 @@ fn retained_rollups_do_not_report_throttling_as_zero() {
     assert_eq!(recent_window["metrics"]["throttled_seconds"], 0.0);
 }
 
+// r[verify api.allocation-counters]
 #[test]
 fn throttling_uses_zero_when_history_expired_and_missing_counters_are_unknown() {
     use crate::sample_store::{ContainerId, Sample, SampleStore, SqliteSampleStore};
@@ -346,6 +357,7 @@ fn assert_sampled_host_totals(body: &Value) {
     assert_eq!(later_host["throttled_seconds"], 3.0);
 }
 
+// r[verify api.allocation-counters]
 #[test]
 fn allocation_windows_report_missing_and_reset_counters() {
     use crate::allocation_snapshot::{AllocationFigures, AllocationSnapshot};
@@ -356,7 +368,7 @@ fn allocation_windows_report_missing_and_reset_counters() {
     assert_eq!(empty["metrics"]["host_totals"], json!([]));
     assert_eq!(empty["metrics"]["sampled_memory_gib_h"], Value::Null);
     assert_eq!(empty["metrics"]["allocations"], json!([]));
-    assert_eq!(empty["metrics"]["allocations_since_ms"], Value::Null);
+    assert_eq!(empty["metrics"]["allocations_since"], Value::Null);
     let now = crate::service::now();
     for (ts, cpus, ratio, reclaims, failed_reclaims, freezes, frozen_usec) in [
         (now - 10_000, 2, 0.5, 10, 5, 4, 100),
@@ -417,6 +429,6 @@ fn allocation_windows_report_missing_and_reset_counters() {
         })
         .unwrap();
     let (_, hour) = fixture.get("/api/v1/stats?window=1h");
-    assert_eq!(hour["metrics"]["allocations_since_ms"], now - 7_200_000);
+    assert_metric_time(&hour["metrics"]["allocations_since"], now - 7_200_000);
     assert_eq!(hour["metrics"]["allocations"].as_array().unwrap().len(), 2);
 }

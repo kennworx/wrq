@@ -9,6 +9,7 @@ use std::{
     fs,
     io::{BufRead, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,8 +23,8 @@ pub struct Resources {
 }
 
 /// Progress printed less often than tlx's makes a level time coarse.
-fn coarse(resolution_ms: u64) -> bool {
-    resolution_ms > crate::supervisor::progress_resolution_ms(wrq_core::Engine::Tlx)
+fn coarse(resolution: Duration) -> bool {
+    resolution > crate::supervisor::progress_resolution(wrq_core::Engine::Tlx)
 }
 
 pub(crate) fn accounted(line: &str) -> Option<u64> {
@@ -208,8 +209,8 @@ impl Series {
     pub fn level(
         &mut self,
         counts: Counts,
-        running_ms: u64,
-        resolution_ms: u64,
+        running: Duration,
+        resolution: Duration,
     ) -> std::io::Result<()> {
         self.latest = counts;
         self.counts_known = true;
@@ -224,31 +225,40 @@ impl Series {
             counts,
             level_baseline: counts,
             counts_known: true,
-            running_ms,
-            resolution_ms,
-            coarse: coarse(resolution_ms),
+            running_ms: crate::runner::millis(running),
+            resolution_ms: crate::runner::millis(resolution),
+            coarse: coarse(resolution),
             merged: false,
             resumes: 0,
-            wall_ms: crate::runner::now(),
+            wall_ms: crate::clock::now_unix().as_millis(),
             resources: self.resources.clone(),
         };
         self.last_level = counts;
         self.append(record)
     }
 
-    pub fn heartbeat(&mut self, running_ms: u64, resolution_ms: u64) -> std::io::Result<()> {
-        self.marker("heartbeat", running_ms, resolution_ms)
+    pub fn heartbeat(&mut self, running: Duration, resolution: Duration) -> std::io::Result<()> {
+        self.marker("heartbeat", running, resolution)
     }
 
-    pub fn resume(&mut self, running_ms: u64, resolution_ms: u64) -> std::io::Result<()> {
-        self.marker("resume", running_ms, resolution_ms)
+    pub fn resume(&mut self, running: Duration, resolution: Duration) -> std::io::Result<()> {
+        self.marker("resume", running, resolution)
     }
 
-    pub fn engine_memory(&mut self, running_ms: u64, resolution_ms: u64) -> std::io::Result<()> {
-        self.marker("engine_memory", running_ms, resolution_ms)
+    pub fn engine_memory(
+        &mut self,
+        running: Duration,
+        resolution: Duration,
+    ) -> std::io::Result<()> {
+        self.marker("engine_memory", running, resolution)
     }
 
-    fn marker(&mut self, kind: &str, running_ms: u64, resolution_ms: u64) -> std::io::Result<()> {
+    fn marker(
+        &mut self,
+        kind: &str,
+        running: Duration,
+        resolution: Duration,
+    ) -> std::io::Result<()> {
         let counts = self.latest;
         let record = Record {
             kind: kind.into(),
@@ -258,12 +268,12 @@ impl Series {
             counts,
             level_baseline: self.last_level,
             counts_known: self.counts_known,
-            running_ms,
-            resolution_ms,
-            coarse: coarse(resolution_ms),
+            running_ms: crate::runner::millis(running),
+            resolution_ms: crate::runner::millis(resolution),
+            coarse: coarse(resolution),
             merged: false,
             resumes: u64::from(kind == "resume"),
-            wall_ms: crate::runner::now(),
+            wall_ms: crate::clock::now_unix().as_millis(),
             resources: self.resources.clone(),
         };
         self.append(record)

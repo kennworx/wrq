@@ -3,7 +3,7 @@
 
 use super::{
     detailed_mark, docker, fs, now, phase_mark, relative, Attempt, BTreeMap, BTreeSet, Compose,
-    Error, ModelStart, Path, PathBuf, Result, Round, RunRequest, Runner, COMPONENT_JOB,
+    Error, ModelStart, Path, PathBuf, Result, Round, RunRequest, Runner, UnixMillis, COMPONENT_JOB,
     LABEL_COMPONENT, LABEL_MANAGED,
 };
 
@@ -118,12 +118,24 @@ impl Runner {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         if action.first() == Some(&"create") {
-            phase_mark(&attempt.id, "compose_client_spawn_begin", now());
-            phase_mark(&attempt.id, "compose_client_spawn_end", now());
+            phase_mark(
+                &attempt.id,
+                "compose_client_spawn_begin",
+                crate::clock::now_unix(),
+            );
+            phase_mark(
+                &attempt.id,
+                "compose_client_spawn_end",
+                crate::clock::now_unix(),
+            );
         }
         let output = engine.compose(&args, &envs, std::time::Duration::from_secs(600))?;
         if action.first() == Some(&"create") {
-            phase_mark(&attempt.id, "compose_client_wait_end", now());
+            phase_mark(
+                &attempt.id,
+                "compose_client_wait_end",
+                crate::clock::now_unix(),
+            );
         }
         if !output.status.success() {
             if action.first() == Some(&"create")
@@ -380,11 +392,12 @@ pub(crate) fn checkpoint_files(
 )]
 pub(crate) fn stamp(
     doc: &mut serde_norway::Value,
-    started: u64,
+    started: UnixMillis,
     project_name: &str,
     instance: &str,
     container_labels: &[(&str, &str)],
 ) {
+    let started = started.as_millis().to_string();
     for section in ["services", "networks", "volumes"] {
         if let Some(serde_norway::Value::Mapping(entries)) = doc.get_mut(section) {
             for (name, entry) in entries {
@@ -393,7 +406,7 @@ pub(crate) fn stamp(
                 {
                     continue;
                 }
-                entry["labels"]["wrq.created"] = started.to_string().into();
+                entry["labels"]["wrq.created"] = started.clone().into();
                 entry["labels"]["wrq.runner"] = instance.into();
                 if section == "services" {
                     for (key, value) in container_labels {
@@ -409,8 +422,8 @@ pub(crate) fn stamp(
     if let Some(serde_norway::Value::Mapping(services)) = doc.get_mut("services") {
         for service in services.values_mut() {
             if service.get("build").is_some() {
-                service["build"]["labels"]["wrq.image.created"] = started.to_string().into();
-                service["build"]["labels"]["wrq.created"] = started.to_string().into();
+                service["build"]["labels"]["wrq.image.created"] = started.clone().into();
+                service["build"]["labels"]["wrq.created"] = started.clone().into();
                 service["build"]["labels"]["wrq.image.runner"] = instance.into();
             }
             service["restart"] = "no".into();

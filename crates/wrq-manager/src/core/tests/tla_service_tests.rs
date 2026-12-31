@@ -16,7 +16,7 @@ use wrq_runner::{Outcome, Phase, RunRequest, Runner, RunnerConfig};
 mod e2e;
 
 pub(crate) fn config() -> HostConfig {
-    HostConfig::parse(&format!("[cpus]\ntla=[0]\ngeneral=[]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[sizes.small]\ncpus=1\nmemory='512MiB'\ntime_cap='30s'\n[tla]\ntlx_rev='{}'", include_str!("../../../../../just/deps/tlx.rev").trim())).unwrap()
+    HostConfig::parse(&format!("[cpus]\ntla=[0]\ngeneral=[]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[disk]\nmin_free='1GiB'\nmin_free_percent=0\n[sizes.small]\ncpus=1\nmemory='512MiB'\ntime_cap='30s'\n[tla]\ntlx_rev='{}'", include_str!("../../../../../just/deps/tlx.rev").trim())).unwrap()
 }
 
 pub(crate) fn open(root: &Path) -> Manager<SqliteStore> {
@@ -29,7 +29,7 @@ pub(crate) fn open(root: &Path) -> Manager<SqliteStore> {
     .unwrap()
 }
 
-fn submission() -> crate::Submission {
+pub(crate) fn submission() -> crate::Submission {
     model_submission(
         "Tiny",
         include_bytes!("../../../../wrq-runner/tests/fixtures/tla/Tiny.tla"),
@@ -68,6 +68,7 @@ fn quint_submission(host: &HostConfig, settings: &str) -> crate::Submission {
     input
 }
 
+// r[verify jobs.model-compose]
 #[test]
 fn overlapping_quint_starts_use_their_own_compose_files() {
     let docker = wrq_runner::MockEngine::install();
@@ -117,7 +118,15 @@ fn overlapping_quint_starts_use_their_own_compose_files() {
     let attempts = root.join("attempts");
     let runner = Arc::new(Runner::new(attempts.clone(), config.clone()).unwrap());
     let mut tasks = std::collections::BTreeMap::new();
-    crate::service::tick(&mut coordinator, &runner, &mut tasks, &mut 0, true, 1000).unwrap();
+    crate::service::tick(
+        &mut coordinator,
+        &runner,
+        &mut tasks,
+        &mut None,
+        true,
+        Duration::from_secs(1),
+    )
+    .unwrap();
     assert_eq!(tasks.len(), inputs.len());
     let started: Vec<_> = tasks
         .into_values()
@@ -370,6 +379,7 @@ fn cancelled_model_releases_ledger_after_runner_settles() {
     assert_eq!(coordinator.state.ledger.running(), []);
 }
 
+// r[verify jobs.model-cache]
 #[test]
 fn docker_tla_resubmission_after_restart_with_retained_error() {
     resubmission_after_restart(false, None);

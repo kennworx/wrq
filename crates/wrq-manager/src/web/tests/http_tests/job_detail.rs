@@ -40,7 +40,7 @@ fn http_job_detail_usage_profile_from_recent_attempts() {
         job.name = "gate".into();
         job.job_file = "[jobs.gate]\nkind='container'\ncpus=3\nmemory='128MiB'\ntimeout='5s'\ncompose='compose.yml'\nservice='job'\n".into();
         job.phase = wrq_runner::Phase::Running;
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":now - 15000, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(now - 15000).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
         let template = job.clone();
         let key = template.figures_key().unwrap();
         let figures = crate::run_figures::RunFigures {
@@ -90,7 +90,7 @@ fn http_job_detail_usage_profile_from_recent_attempts() {
             past.id.clone_from(&id);
             past.phase = wrq_runner::Phase::Ended;
             past.admitted = Some(serde_json::from_value(serde_json::json!({"cpus":4, "cpu_rounded_from":3, "pool_size":null, "memory_mib":128, "cap_secs":null, "disk_cap_mib":null})).unwrap());
-            past.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":1000, "ended_ms":41000, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+            past.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(41000).to_utc_text().unwrap(), "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
             coordinator.state.jobs.insert(id.clone(), past);
             store
                 .save_figures(&id, 0, Some(&key), "passed", 41000 + n, &figures)
@@ -154,7 +154,7 @@ fn http_ended_job_detail_usage_profile_has_own_series() {
         job.job_file = "[jobs.gate]\nkind='container'\ncpus=3\nmemory='128MiB'\ntimeout='5s'\ncompose='compose.yml'\nservice='job'\n".into();
         job.phase = wrq_runner::Phase::Ended;
         job.admitted = Some(serde_json::from_value(serde_json::json!({"cpus":4, "cpu_rounded_from":3, "pool_size":null, "memory_mib":128, "cap_secs":null, "disk_cap_mib":null})).unwrap());
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":1000, "ended_ms":21000, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(21000).to_utc_text().unwrap(), "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
         coordinator
             .samples
             .as_ref()
@@ -201,7 +201,7 @@ fn http_job_detail_reports_sample_coverage() {
     let fixture = Fixture::with_state(|coordinator| {
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.phase = wrq_runner::Phase::Running;
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":12345, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(12345).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
     });
     let (status, detail) = fixture.get("/api/v1/jobs/job-1");
     assert_eq!(status, 200);
@@ -220,9 +220,9 @@ fn http_ended_job_detail_includes_saved_attempt_figures() {
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.phase = wrq_runner::Phase::Ended;
         job.attempt = Some(serde_json::from_value(serde_json::json!({
-            "host":"fixture", "started_ms":100, "ended_ms":200, "memory_limit":0,
+            "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(100).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(200).to_utc_text().unwrap(), "memory_limit":0,
             "usage":{"cpu_millis":1000,"peak_cpu_millis":1500,"memory":100,"peak_memory":200},
-            "last_output_ms":150, "steps":[{"timestamp_ms":110,"depth":1,"name":"compile","status":"started"}],
+            "last_output_at":"1970-01-01T00:00:00.150Z", "steps":[{"timestamp":"1970-01-01T00:00:00.110Z","depth":1,"name":"compile","status":"started"}],
             "series":[{"timestamp_ms":150,"cpu_millis":1000,"memory":100,"containers":{}}], "diagnostics":[]
         })).unwrap());
         let figures = crate::run_figures::RunFigures {
@@ -282,11 +282,11 @@ fn http_job_detail_reports_partial_coverage_for_unknown_attempt_times() {
             error: None,
             reason: wrq_runner::EndReason::Exited,
             ran_s: 1,
-            started_at: Some(1),
+            started_at: Some(wrq_core::UnixMillis::from_millis(1)),
             ended_at: None,
             waited_s: None,
         });
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":12345, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(12345).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
         coordinator
             .samples
             .as_ref()
@@ -391,7 +391,7 @@ fn http_job_detail_reports_running_samples_and_recent_figures() {
         job.name = "gate".into();
         job.job_file = "[jobs.gate]\nkind='container'\ncpus=1\nmemory='128MiB'\ntimeout='5s'\ncompose='compose.yml'\nservice='job'\n".into();
         job.phase = wrq_runner::Phase::Running;
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":12345, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(12345).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
         let key = crate::run_figures::FiguresKey::Container {
             project: job.source.project.clone(),
             job: job.name.clone(),
@@ -453,11 +453,11 @@ fn http_job_detail_reports_current_attempt_start() {
     let fixture = Fixture::with_state(|coordinator| {
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.phase = wrq_runner::Phase::Running;
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":12345, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(12345).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
     });
     assert_eq!(
-        fixture.get("/api/v1/jobs/job-1").1["attempt_started_ms"],
-        12345
+        fixture.get("/api/v1/jobs/job-1").1["attempt_started_at"],
+        "1970-01-01T00:00:12.345Z"
     );
 }
 

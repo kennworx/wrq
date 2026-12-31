@@ -123,8 +123,8 @@ pub(in crate::http_tests) struct ClientJob {
         skip_serializing_if = "Option::is_none"
     )]
     pub main_service: Option<String>,
-    #[serde(rename = "submitted_ms")]
-    pub submitted_ms: u64,
+    #[serde(rename = "submitted_at")]
+    pub submitted_at: String,
     #[serde(rename = "cpu_ids")]
     pub cpu_ids: Vec<u32>,
     #[serde(rename = "attempt", deserialize_with = "required_option")]
@@ -145,10 +145,10 @@ pub(in crate::http_tests) struct ClientJob {
     pub frozen: bool,
     #[serde(rename = "pause_requested")]
     pub pause_requested: bool,
-    #[serde(rename = "stopping_ms", deserialize_with = "required_option")]
-    pub stopping_ms: Option<u64>,
-    #[serde(rename = "ended_ms", deserialize_with = "required_option")]
-    pub ended_ms: Option<u64>,
+    #[serde(rename = "stopping_at", deserialize_with = "required_option")]
+    pub stopping_at: Option<String>,
+    #[serde(rename = "ended_at", deserialize_with = "required_option")]
+    pub ended_at: Option<String>,
     #[serde(rename = "size", deserialize_with = "required_option")]
     pub size: Option<String>,
     #[serde(rename = "ci")]
@@ -176,7 +176,7 @@ pub(in crate::http_tests) struct ClientJob {
     #[serde(rename = "host_state", deserialize_with = "required_option")]
     pub host_state: Option<String>,
     #[serde(rename = "lease_until")]
-    pub lease_until: u64,
+    pub lease_until: String,
 }
 
 #[derive(Deserialize, Serialize)]

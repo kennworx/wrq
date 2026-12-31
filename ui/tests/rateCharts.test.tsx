@@ -75,6 +75,7 @@ test("hover_shares_the_crosshair_and_shows_the_tooltip", () => {
   expect(container.querySelector("[role='tooltip']")).toBeNull();
 });
 
+// r[verify ui.model-progress]
 test("a_resumed_job_marks_each_resume_on_one_continuous_chart", () => {
   const { container } = render(<RateCard tla={tla({ resumes: [150, 9999] })} />);
   // One marker a chart; the one past the series is left out. The line stays one polyline over all points.

@@ -1,6 +1,42 @@
 // Actual room and warmup tests; included in the original test module.
 
 #[test]
+fn settling_rounds_up_and_stops_at_the_saturated_deadline() {
+    let mut ledger = Ledger::new(host_with(
+        "[0,1,2,3]",
+        "[]",
+        100,
+        "[admit_by_load]\nenabled=true\nsettle='30s'\nwarmup='0s'\n",
+    ));
+    let load = |pct| (0..4).map(|cpu| (cpu, [pct, pct])).collect();
+    let started = u64::MAX - 1_001;
+    ledger.observe_cpu_loads(load(0.0), started);
+    submit(&mut ledger, container("first", 4, 1));
+    let first = ledger.admit_next().unwrap();
+    assert!(ledger.confirm_pool_start(&first.id, started));
+    submit(&mut ledger, container("next", 1, 1));
+
+    for (now, seconds) in [(started - 1, 2), (started, 2), (u64::MAX - 1, 1)] {
+        ledger.observe_cpu_loads(load(0.0), now);
+        assert_eq!(
+            ledger
+                .waiting_numbers(&id("next"), &[])
+                .unwrap()
+                .settle_secs,
+            Some(seconds)
+        );
+        assert_eq!(
+            ledger.waiting_reason(&id("next")).unwrap(),
+            format!("settling ({seconds} s)")
+        );
+        assert!(ledger.admit_next().is_none());
+    }
+    ledger.observe_cpu_loads(load(0.0), u64::MAX);
+    assert_eq!(ledger.admit_next().unwrap().id, id("next"));
+}
+
+// r[verify sched.load-room]
+#[test]
 fn target_load_pct_gates_admissions_directly() {
     let config = HostConfig::parse(
         "
@@ -15,8 +51,8 @@ enabled = true
 target_load_pct = 85
 hold_pressure_pct = 98
 resume_pressure_pct = 75
-settle_secs = 30
-warmup_secs = 0
+settle = '30s'
+warmup = '0s'
 ",
     )
     .unwrap();
@@ -102,7 +138,7 @@ enabled = true
 target_load_pct = 95
 hold_pressure_pct = 98
 resume_pressure_pct = 75
-settle_secs = 30
+settle = '30s'
 ",
     )
     .unwrap();
@@ -150,6 +186,7 @@ settle_secs = 30
     assert_eq!(ledger.admit_next().unwrap().id, id("gate"));
 }
 
+// r[verify sched.warmup]
 #[test]
 fn warmup_secs_mixes_settled_actual_use_with_warming_declared_cpus_and_is_configurable() {
     let config = HostConfig::parse(
@@ -165,8 +202,8 @@ enabled = true
 target_load_pct = 95
 hold_pressure_pct = 98
 resume_pressure_pct = 75
-settle_secs = 10
-warmup_secs = 120
+settle = '10s'
+warmup = '120s'
 ",
     )
     .unwrap();
@@ -217,6 +254,7 @@ warmup_secs = 120
     assert_eq!(ledger.admit_next().unwrap().id, id("later"));
 }
 
+// r[verify sched.warmup]
 #[test]
 fn warmup_secs_handles_unconfirmed_starts_declared_floor_and_reclaim_age() {
     let config = HostConfig::parse(
@@ -233,8 +271,8 @@ enabled = true
 target_load_pct = 95
 hold_pressure_pct = 98
 resume_pressure_pct = 75
-settle_secs = 0
-warmup_secs = 60
+settle = '0s'
+warmup = '60s'
 ",
     )
     .unwrap();
@@ -286,6 +324,7 @@ warmup_secs = 60
     assert_eq!(ledger.admit_next().unwrap().id, id("j3"));
 }
 
+// r[verify sched.reserved-pool]
 #[test]
 fn cpu_reservation_non_fitting_head_and_critical_lent_block() {
     // 1. Non-fitting aged head on both pools exercises cpu_reservation_reason + permits.

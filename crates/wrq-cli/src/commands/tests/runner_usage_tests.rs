@@ -32,7 +32,7 @@ fn runner_usage_prints_the_age_of_the_stored_minute() {
     .unwrap();
     let mut wire = serde_json::to_value(Response::default()).unwrap();
     wire["runner_usage_minute"] = serde_json::json!({
-        "ts_ms": now - 135_000, "build": "fixture", "process_cpu_ms": 2000,
+        "sampled_at": wrq_core::UnixMillis::from_millis(now - 135_000).to_utc_text().unwrap(), "build": "fixture", "process_cpu_ms": 2000,
         "rss_mib": 100, "threads": 4, "open_connections": null, "queue_waiting": 1, "queue_running": 3,
         "thread_groups": [{"thread": "exited", "cpu_ms": 500, "threads": 0}],
         "paths": [{"route": "/api/v1/jobs/{id}", "status_class": "2xx", "requests": 3,
@@ -63,6 +63,35 @@ fn runner_usage_prints_the_age_of_the_stored_minute() {
             io::ErrorKind::BrokenPipe
         );
     }
+}
+
+#[test]
+fn runner_usage_rejects_a_numeric_timestamp_instead_of_printing_a_false_age() {
+    let reply = Response {
+        runner_usage_minute: Some(wrq_api::types::RunnerUsageMinute {
+            sampled_at: "1735689600000".into(),
+            build: "fixture".into(),
+            process_cpu_ms: 0,
+            rss_mib: None,
+            threads: 1,
+            open_connections: None,
+            queue_waiting: None,
+            queue_running: None,
+            thread_groups: Vec::new(),
+            paths: Vec::new(),
+        }),
+        ..Response::default()
+    };
+    let mut out = Vec::new();
+    let error = super::runner_usage(&mut out, &reply).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(error.to_string(), "invalid runner usage timestamp");
+    assert!(!String::from_utf8(out)
+        .unwrap()
+        .contains("Runner usage minute"));
 }
 
 #[test]

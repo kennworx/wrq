@@ -6,7 +6,7 @@ Issue #1311 (part of #1105) lets Forgejo CI use idle TLA CPUs. The filtering soc
 
 - Add `lend_ci_as_pool`, off by default and requiring `lend_tla_as_pool`.
 - Keep the tests pool first. Eligible CI jobs may use the lent pool under the same CPU, load, memory and queue rules as other borrowers.
-- Keep admitted CI borrowers reclaimable after the switch is turned off. Do not change pve's host config.
+- Keep admitted CI borrowers reclaimable after the switch is turned off. Do not change the deployed host config.
 
 ## Capabilities
 

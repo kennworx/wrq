@@ -2,7 +2,7 @@
 
 ## Purpose
 Provide repeatable local Docker evidence for walking-skeleton acceptance checks
-1 to 3 and operator preparation for the manual pve deployment on #33.
+1 to 3 and operator preparation for the manual runner deployment on #33.
 
 ## Requirements
 
@@ -28,13 +28,13 @@ with short container attempts admitted by the production ledger.
 - **THEN** their admissions follow priority and FIFO
 - **AND** further short attempts verify skip-ahead, lending and memory blockage
 
-### Requirement: pve operator preparation
-The repository SHALL contain a parseable pve host config example using #25's CPU
+### Requirement: Runner operator preparation
+The repository SHALL contain a parseable host config example using #25's CPU
 lists and sizes, and notes for rootless Podman startup and interpreting current
 status output. Deployment recipes and the runner image are specified separately.
 
 #### Scenario: Read the example
-- **WHEN** the pve-layout test parses the example host config
+- **WHEN** the host-layout test parses the example host config
 - **THEN** it confirms TLA ids 16–31, general ids 0–11 and the default sizes
 
 ### Requirement: Evidence-aware runner memory-kill check

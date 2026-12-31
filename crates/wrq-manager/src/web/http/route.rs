@@ -77,7 +77,7 @@ fn route(request: &LegacyRequest, context: &ContextData) -> Result<serde_json::V
                         context,
                         &snapshot,
                         compact,
-                        crate::service::now(),
+                        crate::service::now_unix(),
                         true,
                     );
                 }

@@ -9,7 +9,7 @@ fn targeted_submit_and_cancel_update_in_memory_lease() {
     coordinator.handle(&submit, 10).unwrap();
     assert_eq!(
         coordinator.lease_deadlines.deadline("leased-new", "secret"),
-        Some(120_010)
+        Some(wrq_core::UnixMillis::from_millis(120_010))
     );
     let mut cancel = Request::new("cancel");
     cancel.id = Some("leased-new".into());
@@ -41,7 +41,7 @@ fn targeted_submit_and_cancel_restore_after_save_failure() {
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
     let db = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER fail_save BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'fault'); END;",
+        "CREATE TRIGGER fail_save BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'fault'); END;",
     )
     .unwrap();
     let before = serde_json::to_value(&coordinator.state).unwrap();
@@ -108,7 +108,7 @@ fn targeted_pool_save_failure_restores_queue_and_retries() {
     let before = serde_json::to_value(&coordinator.state).unwrap();
     let db = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER fail_save BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'fault'); END;",
+        "CREATE TRIGGER fail_save BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'fault'); END;",
     )
     .unwrap();
     let mut cancel = Request::new("cancel");
@@ -134,7 +134,7 @@ fn targeted_noop_submit_and_cancel_do_not_save() {
     submit.submission = Some(job);
     coordinator.handle(&submit, 1).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER fail_save BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'fault'); END;",
+        "CREATE TRIGGER fail_save BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'fault'); END;",
     )
     .unwrap();
     crate::manager::TEST_STATE_SERIALIZATIONS.set(0);

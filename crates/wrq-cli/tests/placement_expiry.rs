@@ -191,6 +191,8 @@ fn now_ms() -> u64 {
     .expect("Unix milliseconds fit in u64")
 }
 
+// r[verify cluster.placement-expiry]
+// r[verify cluster.placement-stop-proof]
 #[test]
 fn placement_expiry_removes_all_owned_containers_without_a_runner_service() {
     let fake = ExpiryDockerStub::new();
@@ -257,6 +259,7 @@ fn placement_expiry_preserves_a_live_renewed_lease() {
     assert!(fake.has_container("placement-main-1"));
 }
 
+// r[verify cluster.placement-stop-proof]
 #[test]
 fn placement_expiry_never_proves_a_stop_on_a_different_engine() {
     let fake = ExpiryDockerStub::new();
@@ -277,6 +280,7 @@ fn placement_expiry_never_proves_a_stop_on_a_different_engine() {
     assert!(record(dir.path())["verified_ms"].is_u64());
 }
 
+// r[verify cluster.placement-stop-proof]
 #[test]
 fn placement_expiry_retries_a_sealed_lease_when_removal_did_not_stop_it() {
     let fake = ExpiryDockerStub::new();

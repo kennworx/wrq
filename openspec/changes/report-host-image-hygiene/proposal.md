@@ -1,6 +1,6 @@
 ## Why
 
-The image pile on pve grew to thousands of images before it was noticed (#1246). #1249 makes the sweep's results and continued growth visible without asking the engine on each status read.
+The image pile on the job host grew to thousands of images before it was noticed (#1246). #1249 makes the sweep's results and continued growth visible without asking the engine on each status read.
 
 ## What Changes
 

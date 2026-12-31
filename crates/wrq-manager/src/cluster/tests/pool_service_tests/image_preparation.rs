@@ -96,7 +96,7 @@ fn pool_image_probe_waits_for_a_committed_host_pin() {
     request.submission = Some(submission);
     assert!(coordinator.handle(&request, 0).unwrap().error.is_none());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TRIGGER refuse_pin BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'pin save refused'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_pin BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'pin save refused'); END;").unwrap();
     let (send, receive) = mpsc::channel();
     let (release, pending) = mpsc::channel();
     let remotes: Runners =

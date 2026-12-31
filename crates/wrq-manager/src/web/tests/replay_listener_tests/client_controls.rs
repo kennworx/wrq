@@ -97,11 +97,10 @@ fn direct_client_cancel_preserves_legacy_wire() {
             if status == 200 {
                 let answer: crate::Response = serde_json::from_slice(&body).unwrap();
                 assert_eq!(answer.jobs[0].phase, wrq_runner::Phase::Stopping);
-                let stopped = answer.jobs[0].stopping_ms.unwrap();
-                body = String::from_utf8(body)
-                    .unwrap()
-                    .replace(&format!("\"stopping_ms\":{stopped}"), "\"stopping_ms\":0")
-                    .into_bytes();
+                let mut value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert!(value["jobs"][0]["stopping_at"].is_string());
+                value["jobs"][0]["stopping_at"] = "1970-01-01T00:00:00.000Z".into();
+                body = serde_json::to_vec(&value).unwrap();
             }
             fixture.configure(move |coordinator| {
                 let phase = coordinator.state.jobs["job-1"].phase;
@@ -114,6 +113,7 @@ fn direct_client_cancel_preserves_legacy_wire() {
     }
 }
 
+// r[verify jobs.manager-override]
 #[test]
 fn direct_client_cancel_checks_manager_credential_on_the_tick() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -154,7 +154,7 @@ fn direct_client_cancel_checks_manager_credential_on_the_tick() {
             if status == 200 {
                 // The successful privileged cancel stamps the current stop time.
                 let mut value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                value["jobs"][0]["stopping_ms"] = 0.into();
+                value["jobs"][0]["stopping_at"] = "1970-01-01T00:00:00.000Z".into();
                 assert_eq!(
                     answer.jobs[0].manager_note.as_deref(),
                     Some("cancelled by the Manager")
@@ -251,9 +251,11 @@ fn seed_lease(coordinator: &mut crate::Manager<crate::SqliteStore>) {
     let job = coordinator.state.jobs.get_mut("job-1").unwrap();
     job.source.worktree = "/owner".into();
     job.lease = Some(LEASE_CREDENTIAL.into());
-    coordinator
-        .lease_deadlines
-        .renew("job-1", LEASE_CREDENTIAL, 1, 0);
+    coordinator.lease_deadlines.renew_until(
+        "job-1",
+        LEASE_CREDENTIAL,
+        wrq_core::UnixMillis::from_millis(1),
+    );
 }
 
 #[test]
@@ -330,7 +332,10 @@ fn direct_client_lease_preserves_legacy_wire_and_renewal_count() {
                     .lease_deadlines
                     .deadline("job-1", LEASE_CREDENTIAL)
                     .unwrap();
-                assert_eq!(deadline > 1, renewals != 0);
+                assert_eq!(
+                    deadline > wrq_core::UnixMillis::from_millis(1),
+                    renewals != 0
+                );
             });
             (stable_headers(wire_headers), body)
         };

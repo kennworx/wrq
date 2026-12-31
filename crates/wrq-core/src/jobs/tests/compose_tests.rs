@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use crate::compose::{Compose, ComposeError, MountProblem};
 
-const RUEX_CI: &str = include_str!("../../../tests/fixtures/ruex-ci.yml");
-const RUEX_DB: &str = include_str!("../../../tests/fixtures/ruex-db.yml");
+const DEMO_CI: &str = include_str!("../../../tests/fixtures/demo-ci.yml");
+const DEMO_DB: &str = include_str!("../../../tests/fixtures/demo-db.yml");
 const ROOT: &str = "/work";
 
+// r[verify jobs.tmpfs-size]
 #[test]
 fn tmpfs_counts_started_services_inheritance_and_both_mount_forms() {
     let compose = load(
@@ -29,6 +30,7 @@ fn tmpfs_counts_started_services_inheritance_and_both_mount_forms() {
     assert_eq!(replaced.tmpfs_bytes("job").unwrap(), 0);
 }
 
+// r[verify jobs.tmpfs-size]
 #[test]
 fn tmpfs_needs_one_positive_literal_size_per_mount() {
     for mount in [
@@ -61,6 +63,7 @@ fn tmpfs_needs_one_positive_literal_size_per_mount() {
         .contains("total tmpfs size is too large"));
 }
 
+// r[verify jobs.service-set]
 #[test]
 fn includes_are_refused_instead_of_skipping_service_and_mount_validation() {
     for include in ["[sub/compose.yml]", "[{path: sub/compose.yml}]", "[]"] {
@@ -69,6 +72,7 @@ fn includes_are_refused_instead_of_skipping_service_and_mount_validation() {
     }
 }
 
+// r[verify jobs.privilege-selectors]
 #[test]
 fn privileged_inheritance_requires_literal_file_and_service_selectors() {
     for extends in [
@@ -85,9 +89,10 @@ fn privileged_inheritance_requires_literal_file_and_service_selectors() {
     }
 }
 
+// r[verify jobs.privilege-resolution]
 #[test]
 fn privileged_services_follow_extends_and_only_started_services_count() {
-    let compose = ruex();
+    let compose = demo();
     assert_eq!(compose.privileged_services("job").unwrap(), BTreeSet::new());
     assert_eq!(
         compose.privileged_services("job-dtest").unwrap(),
@@ -106,6 +111,7 @@ fn privileged_services_follow_extends_and_only_started_services_count() {
     }
 }
 
+// r[verify jobs.privilege-resolution]
 #[test]
 fn privileged_services_resolve_yaml_merges() {
     let compose =
@@ -127,6 +133,7 @@ fn privileged_services_resolve_yaml_merges() {
     assert!(error.to_string().contains("nested YAML merge keys"));
 }
 
+// r[verify jobs.bind-sources]
 #[test]
 fn nested_compose_and_extended_mounts_are_checked_against_the_whole_job_tree() {
     for mount in [".:/data", "..:/data", "../src:/data"] {
@@ -174,10 +181,10 @@ fn load(main: &str) -> Result<Compose, ComposeError> {
     )
 }
 
-fn ruex() -> Compose {
+fn demo() -> Compose {
     let read = reader(&[
-        ("docker.compose/ci.yml", RUEX_CI),
-        ("docker.compose/db.yml", RUEX_DB),
+        ("docker.compose/ci.yml", DEMO_CI),
+        ("docker.compose/db.yml", DEMO_DB),
     ]);
     Compose::load(Path::new(ROOT), Path::new("docker.compose/ci.yml"), &read).unwrap()
 }
@@ -203,8 +210,8 @@ fn tree_bind(compose: &Compose, service: &str) -> Option<(String, PathBuf)> {
 }
 
 #[test]
-fn ruex_ci_file_loads_with_its_extended_db_file() {
-    let compose = ruex();
+fn demo_ci_file_loads_with_its_extended_db_file() {
+    let compose = demo();
     assert_eq!(
         compose.services().collect::<Vec<_>>(),
         ["db", "job", "job-dtest", "job-pg"]
@@ -213,7 +220,7 @@ fn ruex_ci_file_loads_with_its_extended_db_file() {
 
 #[test]
 fn a_service_starts_what_it_depends_on_and_nothing_else() {
-    let compose = ruex();
+    let compose = demo();
     assert_eq!(names(&compose.started_by("job").unwrap()), ["job"]);
     assert_eq!(names(&compose.started_by("db").unwrap()), ["db"]);
     assert_eq!(
@@ -226,6 +233,7 @@ fn a_service_starts_what_it_depends_on_and_nothing_else() {
     );
 }
 
+// r[verify jobs.service-set]
 #[test]
 fn what_a_service_starts_follows_depends_on_through_its_dependencies() {
     let compose = load(
@@ -243,7 +251,7 @@ fn a_dependency_cycle_ends() {
 
 #[test]
 fn a_service_that_is_not_in_the_file_is_an_error() {
-    let compose = ruex();
+    let compose = demo();
     let err = compose.started_by("nope").unwrap_err();
     assert!(matches!(&err, ComposeError::NoService { service, .. } if service == "nope"));
     assert_eq!(
@@ -263,7 +271,7 @@ fn a_dependency_that_is_not_in_the_file_is_an_error() {
 
 #[test]
 fn the_volumes_the_project_creates_are_the_declared_ones_that_are_not_external() {
-    let compose = ruex();
+    let compose = demo();
     // `exchange` is the run's own; the three others exist already.
     assert_eq!(compose.created_volumes(), ["exchange"]);
     assert_eq!(compose.created_networks(), [] as [String; 0]);
@@ -276,8 +284,8 @@ fn the_volumes_the_project_creates_are_the_declared_ones_that_are_not_external()
 }
 
 #[test]
-fn ruex_ci_file_has_no_mount_to_refuse() {
-    let compose = ruex();
+fn demo_ci_file_has_no_mount_to_refuse() {
+    let compose = demo();
     for service in ["job", "job-pg", "job-dtest", "db"] {
         assert_eq!(problem(&compose, service), None, "{service}");
     }
@@ -482,6 +490,7 @@ fn a_file_with_no_services_or_empty_sections_is_fine() {
     assert_eq!(names(&compose.started_by("a").unwrap()), ["a"]);
 }
 
+// r[verify jobs.service-set]
 #[test]
 fn a_service_starts_what_it_links_or_takes_volumes_or_a_namespace_from() {
     for setting in [
@@ -574,7 +583,7 @@ fn a_mount_that_replaces_another_with_a_different_form_still_replaces_it() {
 
 #[test]
 fn the_volumes_with_no_name_are_found_in_the_services_that_start() {
-    let compose = ruex();
+    let compose = demo();
     let started = compose.started_by("job-dtest").unwrap();
     let anonymous = compose.anonymous_mounts(&started);
     assert_eq!(anonymous.len(), 1);

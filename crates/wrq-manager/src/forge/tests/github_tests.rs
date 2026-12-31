@@ -98,6 +98,8 @@ image = "fixture"
     (config.clone(), dir, server)
 }
 
+// r[verify ci.github-cache]
+// r[verify ci.github-advisory]
 #[test]
 fn github_poll_follows_links_and_keeps_metadata_on_304() {
     let (config, _dir, server) = fixture(vec![
@@ -157,6 +159,8 @@ fn github_poll_follows_links_and_keeps_metadata_on_304() {
     server.join().unwrap();
 }
 
+// r[verify ci.github-backoff]
+// r[verify ci.github-cache]
 #[test]
 fn github_poll_stops_on_primary_limit_and_discards_cache_on_credential_change() {
     let (config, _dir, server) = fixture(vec![
@@ -187,6 +191,7 @@ fn github_poll_stops_on_primary_limit_and_discards_cache_on_credential_change() 
     server.join().unwrap();
 }
 
+// r[verify ci.github-backoff]
 #[test]
 fn github_poll_honors_retry_after_and_does_not_repeat_request() {
     for (status, headers) in [(403, "Retry-After: 60\r\n"), (429, "")] {
@@ -205,6 +210,7 @@ fn github_poll_honors_retry_after_and_does_not_repeat_request() {
     }
 }
 
+// r[verify ci.github-backoff]
 #[test]
 fn github_poll_distinguishes_secondary_limits_from_permission_errors() {
     let (config, _dir, server) = fixture(vec![
@@ -255,6 +261,8 @@ fn github_poll_keeps_page_validator_after_a_later_request_fails() {
     server.join().unwrap();
 }
 
+// r[verify ci.github-origin]
+// r[verify ci.github-cache]
 #[test]
 fn github_poll_rejects_untrusted_or_unmatched_responses() {
     for (replies, error) in [
@@ -301,6 +309,7 @@ fn github_poll_rejects_untrusted_or_unmatched_responses() {
     }
 }
 
+// r[verify ci.github-auth]
 #[test]
 fn github_poll_refuses_unsupported_config_and_malformed_auth_before_http() {
     let (mut config, _dir, server) = fixture(vec![]);
@@ -356,6 +365,7 @@ fn rerun(initiator: &str) -> String {
     )
 }
 
+// r[verify ci.github-attempt]
 #[test]
 fn github_poll_never_offers_jobs_from_a_different_attempt() {
     let other_attempt = QUEUED.replace(r#""run_id":17"#, r#""run_id":17,"run_attempt":2"#);
@@ -372,6 +382,7 @@ fn github_poll_never_offers_jobs_from_a_different_attempt() {
     server.join().unwrap();
 }
 
+// r[verify ci.github-attempt]
 #[test]
 fn github_poll_refuses_to_guess_the_attempt() {
     for run in [
@@ -388,6 +399,7 @@ fn github_poll_refuses_to_guess_the_attempt() {
     }
 }
 
+// r[verify ci.github-attempt]
 #[test]
 fn github_poll_refuses_a_next_link_to_another_attempt() {
     let (config, _dir, server) = fixture(vec![
@@ -412,6 +424,7 @@ fn github_poll_refuses_a_next_link_to_another_attempt() {
     server.join().unwrap();
 }
 
+// r[verify ci.github-rerun]
 #[test]
 fn github_policy_checks_both_actors_on_rerun() {
     for (run, jobs, reason) in [
@@ -471,6 +484,8 @@ fn github_policy_checks_both_actors_on_rerun() {
     server.join().unwrap();
 }
 
+// r[verify ci.github-policy]
+// r[verify ci.github-cache]
 #[test]
 fn github_policy_refuses_runs_before_they_reach_intake() {
     for (run, reason) in [
@@ -555,6 +570,7 @@ fn github_policy_refuses_runs_before_they_reach_intake() {
     }
 }
 
+// r[verify ci.github-policy]
 #[test]
 fn github_adapter_has_no_launch_or_startup_binding() {
     let (config, dir, server) = fixture(vec![
@@ -578,7 +594,10 @@ fn github_adapter_has_no_launch_or_startup_binding() {
     let copy = github.clone();
     assert!(github == copy);
     assert!(Github::new((*github.config).clone()) != copy);
-    assert_eq!(<Github as ForgeAdapter>::poll_interval_ms(&github), 5000);
+    assert_eq!(
+        <Github as ForgeAdapter>::poll_interval(&github),
+        std::time::Duration::from_secs(5)
+    );
     assert!(<Github as ForgeAdapter>::poll_credentials(&github).is_some());
     let (mut jobs, _) = <Github as ForgeAdapter>::poll(&github).unwrap();
     let (repo, job) = jobs.pop().unwrap();
@@ -593,6 +612,7 @@ fn github_adapter_has_no_launch_or_startup_binding() {
     server.join().unwrap();
 }
 
+// r[verify ci.github-scope]
 #[test]
 fn github_organization_scope_discovers_non_archived_repos() {
     let (mut config, _dir, server) = fixture(vec![

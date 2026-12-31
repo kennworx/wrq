@@ -7,6 +7,7 @@ fn a_final_observation_of_a_returning_host_leaves_no_lost_contact() {
     assert_eq!(rig.job("job-1").outcome, Some(Outcome::Passed));
 }
 
+// r[verify cluster.host-contact]
 #[test]
 fn expiry_precedence_preserves_a_terminal_reply_processed_first() {
     for delay in [0, 1] {
@@ -19,6 +20,7 @@ fn expiry_precedence_preserves_a_terminal_reply_processed_first() {
     }
 }
 
+// r[verify cluster.host-contact]
 #[test]
 fn expiry_precedence_preserves_host_lost_when_the_tick_is_processed_first() {
     let (mut rig, _, deadline) = grace_race();
@@ -34,6 +36,7 @@ fn expiry_precedence_preserves_host_lost_when_the_tick_is_processed_first() {
     assert_eq!(rig.job("job-1").ended_ms, Some(deadline));
 }
 
+// r[verify cluster.host-contact]
 #[test]
 fn expiry_precedence_tick_first_keeps_host_unavailable_for_an_uncleaned_reply() {
     let (mut rig, _, deadline) = grace_race();
@@ -85,11 +88,11 @@ fn expiry_precedence_keeps_a_live_reservation_after_a_late_reply() {
 
     // The returning answer reset the silence clock; a new outage gets its own grace.
     rig.coordinator
-        .contact_tick(late + policy.silent_after_secs * 1000)
+        .contact_tick(late + policy.silent_after.as_secs() * 1000)
         .unwrap();
     assert_eq!(
         rig.job("job-1").grace_left_secs,
-        Some(policy.lost_grace_secs)
+        Some(policy.lost_grace.as_secs())
     );
 }
 
@@ -98,16 +101,16 @@ fn grace_race() -> (Rig, wrq_core::ContactPolicy, u64) {
     rig.submit(container("job-1"));
     rig.step(0);
     let policy = rig.pool().hosts["0"].ledger.config().contact;
-    let since = policy.silent_after_secs * 1000;
+    let since = policy.silent_after.as_secs() * 1000;
     rig.silence("0");
     rig.coordinator
-        .contact_tick(since + policy.down_after_secs * 1000)
+        .contact_tick(since + policy.down_after.as_secs() * 1000)
         .unwrap();
     assert_eq!(
         rig.job("job-1").contact,
         JobContact::LostContact { since_ms: since }
     );
-    (rig, policy, since + policy.lost_grace_secs * 1000)
+    (rig, policy, since + policy.lost_grace.as_secs() * 1000)
 }
 
 fn reply_after_silence(rig: &mut Rig, at: u64, ended: bool) {

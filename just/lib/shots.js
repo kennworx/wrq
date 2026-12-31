@@ -20,7 +20,7 @@ const fs = require('fs');
     await page.locator('#queue-table .job-row').first().waitFor({ timeout: 120000 });
     // Exercise the shared job cell with a branch long enough to narrow in a table.
     const branch = 'impl/687-job-cell-line-1-is-the-project-job-and-branch';
-    const named = job => ({ ...job, source: { ...job.source, project: 'wrq', branch }, ...(job.name === 'clippy' ? { forgejo: { forge: 'forgejo', project: 'sergey/ruex', commit: null, run: null, ref: branch, run_url: null } } : {}) });
+    const named = job => ({ ...job, source: { ...job.source, project: 'wrq', branch }, ...(job.name === 'clippy' ? { forgejo: { forge: 'github', project: 'team/demo', commit: null, run: null, ref: branch, run_url: null } } : {}) });
     const jobList = async route => { const response = await route.fetch(); await route.fulfill({ response, json: (await response.json()).map(named) }); };
     const jobDetail = async route => {
       const response = await route.fetch();
@@ -329,15 +329,16 @@ const fs = require('fs');
     }
     // The Ended jobs page with a few outcomes: passed, failed with an explanation, as expected, error. The history list is replaced, and one TLA job's detail.
     const now = Date.now();
-    const done = (id, name, outcome, over = {}) => ({ ...gate, id, name, state: 'ended', outcome, live: false, note: null, cpu_ids: [], elapsed_s: 95, ended_ms: now - 600000, peak_mem_gib: 1.2, ...over });
-    const checked = done('3fa9c0de51b24c68aa10bd2e7f4c9a13', 'model', 'passed', { kind: 'tla', spec: 'Demo', size: 'small', expected: 'TypeOK is violated', elapsed_s: 4310, cpu_ids: [0, 1, 2, 3], ended_ms: now - 120000 });
+    const ago = ms => new Date(now - ms).toISOString();
+    const done = (id, name, outcome, over = {}) => ({ ...gate, id, name, state: 'ended', outcome, live: false, note: null, cpu_ids: [], elapsed_s: 95, ended_at: ago(600000), peak_mem_gib: 1.2, ...over });
+    const checked = done('3fa9c0de51b24c68aa10bd2e7f4c9a13', 'model', 'passed', { kind: 'tla', spec: 'Demo', size: 'small', expected: 'TypeOK is violated', elapsed_s: 4310, cpu_ids: [0, 1, 2, 3], ended_at: ago(120000) });
     const ended = [
       checked,
-      done('lint-ok', 'lint', 'passed', { written_bytes: 1610612736, ended_ms: now - 300000 }),
-      done('tests-red', 'unit tests', 'failed', { written_bytes: 0, exit_code: 12, note: 'step "integration" failed', elapsed_s: 612, ended_ms: now - 2 * 3600000 }),
-      done('build-err', 'build', 'error', { note: 'host lost; resubmit the job', elapsed_s: 40, ended_ms: now - 5 * 3600000 }),
-      done('slow-time', 'slow check', 'timeout', { elapsed_s: 3600, ended_ms: now - 26 * 3600000 }),
-      ...Array.from({ length: 9 }, (_, i) => done(`old-${i}`, `nightly ${i}`, 'passed', { ended_ms: now - (3 + i) * 86400000 })),
+      done('lint-ok', 'lint', 'passed', { written_bytes: 1610612736, ended_at: ago(300000) }),
+      done('tests-red', 'unit tests', 'failed', { written_bytes: 0, exit_code: 12, note: 'step "integration" failed', elapsed_s: 612, ended_at: ago(2 * 3600000) }),
+      done('build-err', 'build', 'error', { note: 'host lost; resubmit the job', elapsed_s: 40, ended_at: ago(5 * 3600000) }),
+      done('slow-time', 'slow check', 'timeout', { elapsed_s: 3600, ended_at: ago(26 * 3600000) }),
+      ...Array.from({ length: 9 }, (_, i) => done(`old-${i}`, `nightly ${i}`, 'passed', { ended_at: ago((3 + i) * 86400000) })),
     ];
     const tlaDetail = { ...checked, attempt_number: 1, steps: [], series: [], last_output_s_ago: null, peak_mem_gib: 1.2, tla: { running_s: 4310, cap_s: 7200, levels: [], progress: { depth: 14, generated: 30000000, distinct: 12400000, queue: 0, estimate: { state: 'withheld', reason: 'finished' } }, estimate_note: null, coarse: false, probe: null } };
     const history = route => { const q = new URL(route.request().url()).searchParams; const at = Number(q.get('offset') ?? 0); return route.fulfill({ json: { total: ended.length, jobs: ended.slice(at, at + Number(q.get('limit') ?? ended.length)).map(named) } }); };
@@ -360,11 +361,11 @@ const fs = require('fs');
     const stat = (kind, name, over) => ({ kind, name, latest_job: 'job-1', runs: 5, outcomes: { passed: 5 }, declared_gib: 8, peak_max_gib: 1.3, peak_median_gib: 1, peak_p95_gib: 1.25, ratio: 8 / 1.3, cpus: 2, peak_cpus_max: 1.5, running_s: { median: 600, p95: 900, max: 1000 }, cap_s: null, wait_s: { median: 30, p95: 125, max: 200 }, waste_gib_h: 1.1, ...over });
     const totals = { runs: 20, reserved_gib_h: 412.3, used_gib_h: 81.5, unused_share: 0.802, reserved_cpu_h: 63.4, used_cpu_h: 21.2, idle_cpu_h: 190.2, cpus: 16, hours: 24, memory_bound: 0.31, cpu_bound: 0.05 };
     const gauge = (mean, max) => ({ mean, max });
-    const allocation = { host: 'pve', scope: 'host', since_ms: now - 86400000, used_cpu_millis: gauge(3200, 8000), used_memory: gauge(8589934592, 17179869184), declared_cpus: gauge(12, 20), declared_memory_mib: gauge(32768, 49152), ratio: gauge(1.2, 1.5), cpu_waiting: gauge(1, 3), memory_waiting: gauge(0, 1), reclaims: 2, freezes: 0, frozen_usec: 0 };
-    const metrics = { sampled_memory_gib_h: 83.2, host_totals: [{ host: 'pve', cpu_hours: 21.2, memory_gib_hours: 83.2, throttled_seconds: 130 }], samples_since_ms: now - 86400000, sample_hosts: [{ host: 'pve', since_ms: now - 86400000 }], allocations_since_ms: now - 86400000, throttled_seconds: 130, allocations: [allocation, { ...allocation, scope: 'tests', cpu_waiting: null, memory_waiting: null }] };
+    const allocation = { host: 'host', scope: 'host', since: ago(86400000), used_cpu_millis: gauge(3200, 8000), used_memory: gauge(8589934592, 17179869184), declared_cpus: gauge(12, 20), declared_memory_mib: gauge(32768, 49152), ratio: gauge(1.2, 1.5), cpu_waiting: gauge(1, 3), memory_waiting: gauge(0, 1), reclaims: 2, freezes: 0, frozen_usec: 0 };
+    const metrics = { sampled_memory_gib_h: 83.2, host_totals: [{ host: 'host', cpu_hours: 21.2, memory_gib_hours: 83.2, throttled_seconds: 130 }], samples_since: allocation.since, sample_hosts: [{ host: 'host', since: allocation.since }], allocations_since: allocation.since, throttled_seconds: 130, allocations: [allocation, { ...allocation, scope: 'tests', cpu_waiting: null, memory_waiting: null }] };
     metrics.pool_totals = [
-      { host: 'pve', pool: 'tests', since_ms: now - 36000000, cpu_hours: 14.7, memory_gib_hours: 53.1, throttled_seconds: 95 },
-      { host: 'pve', pool: 'lent', since_ms: now - 18000000, cpu_hours: 2.3, memory_gib_hours: 8.6, throttled_seconds: null },
+      { host: 'host', pool: 'tests', since: ago(36000000), cpu_hours: 14.7, memory_gib_hours: 53.1, throttled_seconds: 95 },
+      { host: 'host', pool: 'lent', since: ago(18000000), cpu_hours: 2.3, memory_gib_hours: 8.6, throttled_seconds: null },
     ];
     const answer = { window: 'all', runs: 25, totals, metrics, sizes: [stat('tla', 'small', { runs: 8, outcomes: { passed: 4, oom: 4 }, declared_gib: 2, peak_max_gib: 2, ratio: 1, cap_s: 300 }), stat('tla', 'big', { runs: 2 }), stat('container', 'container', { runs: 15, outcomes: { passed: 15 } })].map(({ kind, latest_job, name, ...rest }) => ({ size: name, ...rest })), names: [
       stat('container', 'gate', {}),
@@ -374,13 +375,13 @@ const fs = require('fs');
     ] };
     const byProject = [
       ...answer.names.map(row => ({ ...row, project: 'wrq' })),
-      { ...answer.names[0], project: 'ruex ci', waste_gib_h: 0.2 },
-      { ...answer.names[2], project: 'ruex', name: 'ruex model', runs: 2, outcomes: { passed: 2 } },
+      { ...answer.names[0], project: 'demo ci', waste_gib_h: 0.2 },
+      { ...answer.names[2], project: 'demo', name: 'demo model', runs: 2, outcomes: { passed: 2 } },
     ];
     answer.overview = byProject.map(row => row.kind === 'container' ? row : {
       ...row, name: null, declared_gib: null, peak_max_gib: null, peak_median_gib: null, peak_p95_gib: null, ratio: null,
     });
-    answer.choices = { projects: ['ruex', 'ruex ci', 'wrq'], kinds: ['container', 'quint', 'tla'], truncated: false };
+    answer.choices = { projects: ['demo', 'demo ci', 'wrq'], kinds: ['container', 'quint', 'tla'], truncated: false };
     await page.route(url => url.pathname === '/api/v1/stats', route => {
       const query = new URL(route.request().url()).searchParams;
       const kind = query.get('kind');
@@ -406,7 +407,7 @@ const fs = require('fs');
         await page.goto('http://127.0.0.1:8080/stats/tla/wrq', { waitUntil: 'domcontentloaded' });
         const models = page.getByRole('region', { name: 'TLA job names' });
         await models.getByRole('link', { name: 'model', exact: true }).waitFor({ timeout: 120000 });
-        if (await models.getByRole('link', { name: 'ruex model', exact: true }).count()) {
+        if (await models.getByRole('link', { name: 'demo model', exact: true }).count()) {
           throw new Error('the wrq TLA details show a model from another project');
         }
         const modelFile = `stats-tla-wrq-${width}-${theme}.png`;

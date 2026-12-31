@@ -1,20 +1,21 @@
 //! Scheduling for runner image retention.
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fs, io::Write, path::Path};
+use std::{collections::BTreeSet, fs, io::Write, path::Path, time::Duration};
+use wrq_core::UnixMillis;
 
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const DAY: Duration = Duration::from_hours(24);
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Schedule {
     pub(crate) version: String,
-    pub(crate) last_ms: u64,
+    pub(crate) last_ms: UnixMillis,
     #[serde(default)]
     pub(crate) pending: Vec<String>,
 }
 
 impl Schedule {
-    pub(crate) fn due(&self, now: u64) -> bool {
-        now.saturating_sub(self.last_ms) >= DAY_MS
+    pub(crate) fn due(&self, now: UnixMillis) -> bool {
+        now.saturating_duration_since(self.last_ms) >= DAY
     }
 
     fn observe(&mut self, version: &str) {
@@ -32,7 +33,7 @@ fn load(root: &Path) -> anyhow::Result<Schedule> {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Schedule {
             version: String::new(),
-            last_ms: 0,
+            last_ms: UnixMillis::default(),
             pending: Vec::new(),
         }),
         Err(error) => Err(error.into()),
@@ -128,12 +129,12 @@ pub(crate) fn run_when_safe(
     ready: bool,
 ) {
     if ready {
-        run(root, current, config, now);
+        run(root, current, config, UnixMillis::from_millis(now));
     }
 }
 
 /// Called only under the maintenance exclusion shared with job admission.
-fn run(root: &Path, current: &str, config: &wrq_runner::RunnerConfig, now: u64) {
+fn run(root: &Path, current: &str, config: &wrq_runner::RunnerConfig, now: UnixMillis) {
     if config.image_names.is_empty() {
         return;
     }
@@ -146,7 +147,7 @@ fn run_inner(
     root: &Path,
     current: &str,
     config: &wrq_runner::RunnerConfig,
-    now: u64,
+    now: UnixMillis,
 ) -> anyhow::Result<()> {
     observe_version(root, current)?;
     let mut schedule = load(root)?;

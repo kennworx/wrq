@@ -83,7 +83,7 @@ pub(crate) fn refresh_memory<S: Store>(coordinator: &mut Manager<S>, now: u64) {
                     quota
                 };
                 let (samples, from) =
-                    recent_samples(&*store, &job.id, now, history.cpu_live_window_secs)?;
+                    recent_samples(&*store, &job.id, now, history.cpu_live_window)?;
                 let live = crate::run_figures::live_memory_peak(&samples, from)
                     .map_or(0, |bytes| bytes.div_ceil(MIB));
                 Some(measured.max(live).min(quota))
@@ -153,7 +153,7 @@ pub(crate) fn refresh_pool_memory<S: Store>(coordinator: &mut Manager<S>, now: u
                         quota
                     };
                     let (samples, from) =
-                        recent_samples(store, &job.id, now, history.cpu_live_window_secs)?;
+                        recent_samples(store, &job.id, now, history.cpu_live_window)?;
                     let live = crate::run_figures::live_memory_peak(&samples, from)
                         .map_or(0, |bytes| bytes.div_ceil(MIB));
                     Some(measured.max(live).min(quota))

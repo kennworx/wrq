@@ -8,7 +8,6 @@ use crate::{
 };
 use anyhow::{Context, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use fs2::FileExt;
 use std::{
     collections::BTreeMap,
     fs,
@@ -21,6 +20,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use wrq_core::UnixMillis;
 use wrq_runner::Phase;
 
 mod registration;
@@ -38,18 +38,22 @@ use retention::refresh_retention;
 pub(crate) use retention::retention_targets;
 pub(crate) use retention::{retired_attempts, runner_checkpoint_refs, runner_live_attempts};
 mod settlement;
+#[cfg(test)]
 pub(crate) use settlement::settle_task;
-use settlement::{cleanup_held, load_hold_runner, proves_absence};
+use settlement::{cleanup_held, load_hold_runner, proves_absence, settle_task_at};
 mod observation;
 pub(crate) use observation::{cache, observe_retention};
 use observation::{observe, observe_load};
 mod images;
-use images::{clear_host_image_checks, refresh_images};
-pub(crate) use images::{image_probe, refresh_reservations};
-mod admission;
+pub(crate) use images::image_probe;
 #[cfg(test)]
-pub(crate) use admission::{poll_request, request_start_proofs, tick_at};
-pub(crate) use admission::{tick, SUCCESSOR_WAIT};
+pub(crate) use images::refresh_reservations;
+use images::{clear_host_image_checks, refresh_images, refresh_reservations_at};
+mod admission;
+use admission::tick_unix;
+pub(crate) use admission::SUCCESSOR_WAIT;
+#[cfg(test)]
+pub(crate) use admission::{poll_request, request_start_proofs, tick, tick_at};
 
 pub(crate) type Tasks = BTreeMap<String, JoinHandle<Result<RunnerReply>>>;
 
@@ -101,14 +105,14 @@ fn sync_and_tick<S: Store>(
     tasks: &mut Tasks,
     elastic_reconciler: &mut crate::elastic_reconciler::ElasticReconciler,
     peer_runtime: Option<&mut crate::peer_runtime::PeerRuntime>,
-    now: u64,
+    now: UnixMillis,
 ) -> Result<()> {
     sync_hub_if_present(hub, coordinator, remotes, last_epoch)?;
-    let result = tick(coordinator, remotes, tasks, now);
-    coordinator.tick_elastic_dry_run(now);
-    let _ = elastic_reconciler.poll_async(coordinator, hub, now);
+    let result = tick_unix(coordinator, remotes, tasks, now);
+    coordinator.tick_elastic_dry_run(now.as_millis());
+    let _ = elastic_reconciler.poll_async(coordinator, hub, now.as_millis());
     if let Some(peer) = peer_runtime {
-        peer.tick(coordinator, now);
+        peer.tick(coordinator, now.as_millis());
     }
     result
 }
@@ -158,6 +162,7 @@ pub fn serve_pool_with_options(
         quic.as_ref().and_then(|q| q.iroh.as_ref()).is_none() || peer.is_none(),
         "cannot start both iroh runner hub and peer runtime on the same coordinator"
     );
+    let lock = claim_pool(root)?;
     crate::service::name_tick();
     let hub = quic
         .map(|opts| start_quic_hub(opts, &label).map(HubGuard))
@@ -187,6 +192,7 @@ pub fn serve_pool_with_options(
     .with_replay(crate::replay_listener::configured()?)?;
     let result = serve_inner_with_peer(
         root,
+        lock,
         pool,
         grace_ms,
         limits,
@@ -201,6 +207,12 @@ pub fn serve_pool_with_options(
     }
     drop(hub);
     result
+}
+
+pub(crate) fn claim_pool(root: &Path) -> Result<fs::File> {
+    let lock = crate::service::lock_state(root)?;
+    crate::service::check_coordinator_storage(root, None)?;
+    Ok(lock)
 }
 
 #[cfg(test)]
@@ -218,8 +230,10 @@ pub(crate) fn serve_inner(
     initial_remotes: &Runners,
     quic_hub: Option<Arc<crate::runner_quic::QuicRunnerHub>>,
 ) -> Result<()> {
+    fs::create_dir_all(root)?;
     serve_inner_with_peer(
         root,
+        claim_pool(root)?,
         startup,
         grace_ms,
         limits,
@@ -237,6 +251,7 @@ pub(crate) fn serve_inner(
 )]
 pub(crate) fn serve_inner_with_peer(
     root: &Path,
+    _lock: fs::File,
     startup: impl Into<ForgeStartup<wrq_core::Pool>>,
     grace_ms: u64,
     limits: ArchiveLimits,
@@ -246,19 +261,12 @@ pub(crate) fn serve_inner_with_peer(
     quic_hub: Option<Arc<crate::runner_quic::QuicRunnerHub>>,
     mut peer_runtime: Option<&mut crate::peer_runtime::PeerRuntime>,
 ) -> Result<()> {
+    let cache_max_age = crate::http_attempt_log::configured_max_age()?;
     let mut remotes = initial_remotes.clone();
     let mut last_reg_epoch = 0u64;
     let startup = startup.into();
-    fs::create_dir_all(root)?;
     let absolute = fs::canonicalize(root)?;
     let root = absolute.as_path();
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(root.join("coordinator.lock"))?;
-    lock.try_lock_exclusive()
-        .context("another coordinator owns this state directory")?;
     let sampling = crate::thread_cpu::start(crate::thread_cpu::INTERVAL);
     let path = root.join("coordinator.sock");
     if path.exists() {
@@ -281,7 +289,7 @@ pub(crate) fn serve_inner_with_peer(
     let mut elastic_reconciler =
         init_elastic_dry_run_from_hub(&mut coordinator, quic_hub.as_ref(), crate::service::now());
     let cap = coordinator.limits.compressed.saturating_mul(4).div_ceil(3) + 1024 * 1024;
-    coordinator.start_contact_clocks(crate::service::now());
+    coordinator.start_contact_clocks_at(crate::service::now_unix());
     coordinator.list_snapshots = Some(Arc::clone(&snapshots));
     crate::http::publish_list_snapshot(&snapshots, &mut coordinator);
     if let Some(sampling) = &sampling {
@@ -302,14 +310,12 @@ pub(crate) fn serve_inner_with_peer(
         &snapshots,
     );
     let mut tasks = recover_admissions(&coordinator, &remotes)?;
-    let mut inventory_at = 0;
-    let mut cpu_load_at = 0;
-    let mut cache_maintenance_at = 0;
-    let mut metric_maintenance_at = 0;
+    let mut inventory_at = UnixMillis::default();
+    let mut cpu_load_at = UnixMillis::default();
+    let mut cache_maintenance_at = UnixMillis::default();
+    let mut metric_maintenance_at = UnixMillis::default();
     let mut metric_maintenance = None;
-    let cache_age_ms = crate::http_attempt_log::configured_max_age_ms();
     let mut forge = coordinator.forge.poller();
-    let backfill = crate::ended_jobs::Backfill::start(root);
     crate::Startup::report(root, "service up", None);
     while !shutdown.load(Ordering::Relaxed) {
         let mut timing = crate::service::PassTiming::new();
@@ -332,7 +338,7 @@ pub(crate) fn serve_inner_with_peer(
             }
         };
         timing.mark_request(request);
-        let now = crate::service::now();
+        let now = crate::service::now_unix();
         sync_and_tick(
             quic_hub.as_ref(),
             &mut last_reg_epoch,
@@ -350,15 +356,15 @@ pub(crate) fn serve_inner_with_peer(
             &mut metric_maintenance,
         );
         timing.mark("observe_and_admit");
-        if now.saturating_sub(inventory_at) >= 5000 {
+        if now.saturating_duration_since(inventory_at) >= Duration::from_secs(5) {
             refresh(&mut coordinator, &remotes, &mut tasks)?;
             inventory_at = now;
         }
         refresh_cpu_load(&coordinator, &remotes, &mut tasks, &mut cpu_load_at, now);
         timing.mark("inventory");
-        if now.saturating_sub(cache_maintenance_at) >= 60_000 {
-            crate::http_attempt_log::maintain_state(root, &coordinator.state, now, cache_age_ms);
-            crate::build_log::expire(&coordinator, now);
+        if now.saturating_duration_since(cache_maintenance_at) >= Duration::from_mins(1) {
+            crate::http_attempt_log::maintain_state(root, &coordinator.state, now, cache_max_age);
+            crate::build_log::expire(&coordinator, now.as_millis());
             cache_maintenance_at = now;
         }
         crate::http::publish_list_snapshot_if_due(&snapshots, &mut coordinator);
@@ -369,11 +375,10 @@ pub(crate) fn serve_inner_with_peer(
     drop(acceptor.stop(|socket, command| {
         respond_socket(&mut coordinator, &remotes, socket, &command, &snapshots);
     })?);
-    drop(backfill);
     forge.finish();
-    let now = crate::service::now();
+    let now = crate::service::now_unix();
     for (id, task) in tasks {
-        settle_task(&mut coordinator, &id, join(task), now)?;
+        settle_task_at(&mut coordinator, &id, join(task), now)?;
     }
     fs::remove_file(path)?;
     Ok(())
@@ -424,7 +429,7 @@ pub(crate) fn respond_socket<S: Store>(
             socket,
             command,
             snapshots,
-            crate::service::now(),
+            crate::service::now_unix(),
         );
     }
     let replied = std::cell::RefCell::new(Vec::new());
@@ -436,7 +441,7 @@ pub(crate) fn respond_socket<S: Store>(
         &|coordinator| crate::http::publish_list_snapshot(snapshots, coordinator),
     );
     for host in replied.take() {
-        coordinator.host_answered(&host, crate::service::now());
+        coordinator.host_answered_at(&host, crate::service::now_unix());
     }
     detail
 }
@@ -446,10 +451,10 @@ pub(crate) fn refresh_cpu_load<S: Store>(
     coordinator: &Manager<S>,
     remotes: &Runners,
     tasks: &mut Tasks,
-    last: &mut u64,
-    now: u64,
+    last: &mut UnixMillis,
+    now: UnixMillis,
 ) {
-    if now.saturating_sub(*last) < 1_000 {
+    if now.saturating_duration_since(*last) < Duration::from_secs(1) {
         return;
     }
     *last = now;
@@ -477,17 +482,17 @@ pub(crate) fn refresh_cpu_load<S: Store>(
     }
 }
 
-pub(crate) fn respond_submit<S: Store>(
+fn respond_submit<S: Store>(
     coordinator: &mut Manager<S>,
     socket: std::os::unix::net::UnixStream,
     command: &crate::Request,
     snapshots: &Arc<std::sync::Mutex<crate::http::ListSnapshots>>,
-    now: u64,
+    now: UnixMillis,
 ) -> String {
-    let mut result = coordinator.handle(command, now);
+    let mut result = coordinator.handle(command, now.as_millis());
     let mut socket = Some(socket);
     if let Err(error) = &mut result {
-        if coordinator.defer_intake(error, now, || {
+        if coordinator.defer_intake_at(error, now, || {
             let socket = socket.take().expect("exec reply socket");
             let command = command.clone();
             let snapshots = Arc::clone(snapshots);
@@ -595,11 +600,21 @@ fn poll_retired_placements<S: Store>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn settle_retired_placement<S: Store>(
     coordinator: &mut Manager<S>,
     attempt: &str,
     result: Result<RunnerReply>,
     now: u64,
+) -> Result<()> {
+    settle_retired_placement_at(coordinator, attempt, result, UnixMillis::from_millis(now))
+}
+
+fn settle_retired_placement_at<S: Store>(
+    coordinator: &mut Manager<S>,
+    attempt: &str,
+    result: Result<RunnerReply>,
+    now: UnixMillis,
 ) -> Result<()> {
     let pool = coordinator.state.pool.as_mut().context("missing pool")?;
     let Some(retired) = pool.retired_placements.get(attempt) else {
@@ -615,7 +630,7 @@ pub(crate) fn settle_retired_placement<S: Store>(
         let host = retired.host.clone();
         pool.release_retired_placement(attempt);
         if reply.engine_stalled_secs.is_none() {
-            coordinator.host_answered(&host, now);
+            coordinator.host_answered_at(&host, now);
         }
         coordinator.urgent_unsaved = true;
     }

@@ -27,5 +27,5 @@ Now that everything wrq creates carries the wrq labels (#183), a recipe can remo
 
 ## Non-goals
 
-Running it on pve (the owner's by-hand `just docker-clean --dry-run` first), and any object without the
+Running it on the job host (the owner's by-hand `just docker-clean --dry-run` first), and any object without the
 wrq labels.

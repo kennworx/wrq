@@ -1,4 +1,4 @@
-//! Timestamped Docker output and ruex step markers. Replay counts are kept independently for
+//! Timestamped Docker output and CI step markers. Replay counts are kept independently for
 //! each container and stream. Retention leaves those positions intact; a replaced engine log
 //! starts new counts without changing the durable sequence of captured output.
 #![allow(
@@ -24,6 +24,7 @@ pub struct LogLine {
     pub sequence: u64,
     /// Whether the job terminated this record with a newline.
     pub newline: bool,
+    #[serde(rename = "timestamp", with = "wrq_core::utc_millis")]
     pub timestamp_ms: u64,
     pub service: String,
     pub stream: Stream,
@@ -85,6 +86,7 @@ impl LogPage {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LogCursor {
+    #[serde(rename = "last_at", with = "wrq_core::utc_millis")]
     pub(crate) last_ms: u64,
     pub(crate) count_at_last_ms: usize,
 }
@@ -110,6 +112,7 @@ impl LogCursor {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
+    #[serde(rename = "timestamp", with = "wrq_core::utc_millis")]
     pub timestamp_ms: u64,
     pub depth: u32,
     pub name: String,
@@ -473,7 +476,7 @@ pub(crate) fn parse(raw: &str, service: &str, stream: Stream) -> Option<LogLine>
     })
 }
 
-/// Parse a complete ruex step marker from one retained output record.
+/// Parse a complete CI step marker from one retained output record.
 pub fn step(line: &LogLine) -> Option<Step> {
     let marker = line.text.strip_prefix("[step ")?.strip_suffix(']')?;
     let (depth, rest) = marker.split_once(' ')?;

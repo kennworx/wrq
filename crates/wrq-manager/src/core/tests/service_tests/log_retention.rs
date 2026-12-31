@@ -79,7 +79,7 @@ fn docker_resumed_wait_warns_once_for_each_new_retention_gap() {
         serde_json::json!({
             "sequence": 1,
             "newline": true,
-            "timestamp_ms": 0,
+            "timestamp": "1970-01-01T00:00:00.000Z",
             "service": "job",
             "stream": "Stdout",
             "text": "line"

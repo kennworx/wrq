@@ -125,6 +125,7 @@ fn paused_report(kind: wrq_runner::PauseKind, reason: &str, happened: &str, opti
     }
 }
 
+// r[verify client.exit-status]
 #[test]
 fn paused_report_at_cap() {
     paused_report(

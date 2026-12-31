@@ -8,6 +8,10 @@ use std::{
     sync::{mpsc, Weak},
 };
 
+#[cfg(test)]
+#[path = "tests/update_status_tests.rs"]
+mod tests;
+
 pub(crate) type SwitchRequest = (PreparedApply, mpsc::SyncSender<Result<()>>, Weak<()>);
 
 impl crate::http::ContextData {
@@ -341,26 +345,32 @@ pub(crate) fn read(
     if let Some(version) = version {
         return progress(&store, &queue, &slots, version, jobs);
     }
+    // Flip the stored timestamp's sign bit to sort its unsigned magnitude as an INTEGER.
     let mut query = db.prepare(
-        "SELECT json FROM runner_versions ORDER BY
-        MAX(COALESCE(json_extract(json, '$.settled_ms'), 0),
-            COALESCE(json_extract(json, '$.applied_ms'), 0),
-            COALESCE(json_extract(json, '$.ended_ms'), 0),
-            COALESCE(json_extract(json, '$.build_finished_ms'), 0)) DESC, rowid DESC LIMIT 10",
+        "SELECT v.* FROM runner_versions v
+         ORDER BY (
+            SELECT MAX((ms | -9223372036854775808) - (ms & -9223372036854775808))
+            FROM (SELECT v.settled_ms AS ms
+                  UNION ALL SELECT v.applied_ms
+                  UNION ALL SELECT v.ended_ms
+                  UNION ALL SELECT v.build_finished_ms
+                  UNION ALL SELECT 0)
+         ) DESC, v.rowid DESC LIMIT 10",
     )?;
-    let history = query
-        .query_map([], |row| row.get::<_, String>(0))?
-        .map(|row| Ok(serde_json::from_str::<Value>(&row?)?))
-        .collect::<Result<Vec<_>>>()?;
+    let mut rows = query.query([])?;
+    let mut history = Vec::new();
+    while let Some(row) = rows.next()? {
+        history.push(crate::version_history::read_record(row)?);
+    }
     let builds = slots
         .iter()
         .map(|(version, _)| progress(&store, &queue, &slots, version, jobs))
         .collect::<Result<Vec<_>>>()?;
     let latest_failed = db
         .query_row(
-            "SELECT version, json_extract(json, '$.build_failure') IS NOT NULL
-         FROM runner_versions WHERE json_extract(json, '$.build_finished_ms') IS NOT NULL
-         ORDER BY json_extract(json, '$.build_finished_ms') DESC, version DESC LIMIT 1",
+            "SELECT version, build_failure IS NOT NULL
+             FROM runner_versions WHERE build_finished_ms IS NOT NULL
+             ORDER BY (build_finished_ms < 0) DESC, build_finished_ms DESC, version DESC LIMIT 1",
             [],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
         )
@@ -409,14 +419,15 @@ fn progress(
     };
     let started = job
         .and_then(|job| job.attempt.as_ref().map(|attempt| attempt.started_ms))
-        .or_else(|| record.as_ref()?.build_started_ms);
+        .or_else(|| record.as_ref()?.build_started_ms)
+        .map(wrq_core::UnixMillis::from_millis);
     let elapsed = started.map(|start| {
         let end = record
             .as_ref()
             .and_then(|record| record.build_finished_ms)
             .or_else(|| job.and_then(|job| job.ended_ms))
             .unwrap_or_else(crate::service::now);
-        end.saturating_sub(start)
+        wrq_core::UnixMillis::from_millis(end).saturating_duration_since(start)
     });
     let schema_changing = record
         .as_ref()
@@ -424,6 +435,7 @@ fn progress(
         .map(|schema| schema != crate::LEDGER_SCHEMA);
     Ok(
         json!({"version": version, "job_id": id, "state": state, "detail": detail,
-        "elapsed_ms": elapsed, "schema_changing": schema_changing, "has_job": job.is_some()}),
+        "elapsed_ms": elapsed.map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+        "schema_changing": schema_changing, "has_job": job.is_some()}),
     )
 }

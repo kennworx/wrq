@@ -1,3 +1,4 @@
+// r[verify jobs.admission-record]
 #[test]
 fn docker_pool_tick_commits_tla_host_and_resources_before_contacting_runner() {
     use crate::Store;
@@ -84,6 +85,7 @@ fn pool_volume_identity_distinguishes_sources_and_keys() {
     );
 }
 
+// r[verify jobs.cleanup-hold]
 #[test]
 fn pool_keeps_reservations_until_runner_cleanup_finishes() {
     for outcome in [
@@ -167,6 +169,7 @@ impl crate::runner_transport::RunnerClient for Retaining {
     }
 }
 
+// r[verify jobs.orphan-coverage]
 #[test]
 fn a_snapshot_carries_the_last_retain_reply_of_its_host_and_none_before_it() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();

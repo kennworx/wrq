@@ -12,5 +12,5 @@
 
 ## 3. Docs and meters
 
-- [x] `docs/pve-operator.md` (new section), `docs/privileged-jobs.md` and `docs/acceptance.md` say a job has one quota; no repo job file declares a per-sidecar value.
+- [x] The operator guide (new section), `docs/privileged-jobs.md` and `docs/acceptance.md` say a job has one quota; no repo job file declares a per-sidecar value.
 - [x] The job page shows one CPU and memory meter for the whole job, a line naming the sidecars that share it, and `oom_reason` (`GET /api/jobs/<id>`).

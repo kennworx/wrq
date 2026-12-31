@@ -41,6 +41,38 @@ fn estimate_start_median_and_overdue() {
 }
 
 #[test]
+fn estimate_start_keeps_full_second_range_and_stable_release_order() {
+    let first = EstimateHolder {
+        name: "first".into(),
+        typical_secs: Some(u64::MAX),
+        ..holder(0)
+    };
+    let second = EstimateHolder {
+        name: "second".into(),
+        ..first.clone()
+    };
+    let estimate = estimate_start(&input(&[first, second]));
+    let json = serde_json::to_value(&estimate).unwrap();
+    assert_eq!(json["in_secs"], u64::MAX);
+    assert_eq!(json["typical_secs"], u64::MAX);
+    assert_eq!(json["source"], "first");
+    let overdue = EstimateHolder {
+        typical_secs: Some(0),
+        ..holder(u64::MAX)
+    };
+    assert_eq!(
+        estimate_start(&input(&[overdue])),
+        StartEstimate::Available {
+            in_secs: 0,
+            source: "gate".into(),
+            typical_secs: 0,
+            samples: 20,
+            overdue_secs: u64::MAX,
+        }
+    );
+}
+
+#[test]
 fn estimate_start_overdue_note_describes_released_holders_only() {
     let mut a = holder(600);
     a.name = "a".into();

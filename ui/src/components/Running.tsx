@@ -15,12 +15,9 @@ function HostBadge({ job }: { job: Job }) {
   return <span title={slot(job)}><Badge tone={tone}>{label}</Badge></span>;
 }
 
-function MemDiskStats({ job, inline }: { job: Job; inline?: boolean }) {
-  const cls = inline
-    ? "text-xs tabular-nums text-zinc-500 dark:text-zinc-400 whitespace-nowrap"
-    : "mt-1 text-xs tabular-nums text-zinc-500 dark:text-zinc-400 whitespace-nowrap";
+function MemDiskStats({ job }: { job: Job }) {
   return (
-    <span className={cls}>
+    <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400 whitespace-normal">
       mem {trimZero(job.mem_gib)} GiB · disk {writtenText(job.written_bytes)}
       {job.memory_note && <span> · {job.memory_note}</span>}
     </span>
@@ -35,9 +32,9 @@ function CpuUsage({ job, duration, since, compact }: { job: Job; duration: strin
   const durEl = <span className="text-xs font-semibold tabular-nums text-zinc-900 dark:text-zinc-100 whitespace-nowrap" title={`since ${since}`}>{duration}</span>;
   if (!first || !latest || unavailable) {
     return (
-      <div className={compact ? "w-28" : "min-w-44"}>
+      <div className={compact ? "min-w-0" : "min-w-44"}>
         <div className="flex items-baseline justify-between gap-2">
-          <Muted className="truncate">{unavailable}</Muted>
+          <Muted className={compact ? "wrap-anywhere" : "truncate"}>{unavailable}</Muted>
           {durEl}
         </div>
       </div>
@@ -51,7 +48,7 @@ function CpuUsage({ job, duration, since, compact }: { job: Job; duration: strin
   const points = series.map(({ t, cpu }) => `${span > 0 ? 2 + (t - first.t) / span * 96 : 98},${y(cpu)}`).join(" ");
   const cpuText = compact ? `${trimZero(latest.cpu)}/${limit}` : `${trimZero(latest.cpu)} of ${limit} ${unit}`;
   return (
-    <div className={compact ? "w-28" : "min-w-52"}>
+    <div className={compact ? "min-w-0" : "min-w-52"}>
       <div className="flex items-baseline justify-between gap-2 tabular-nums">
         <span className="text-xs text-zinc-700 dark:text-zinc-300 whitespace-nowrap">{cpuText}</span>
         {durEl}
@@ -95,7 +92,7 @@ function TlaStatus({ tla, duration, since, compact }: { tla: TlaDetail | undefin
   );
   if (compact) {
     return (
-      <div className="min-w-28 text-right tabular-nums">
+      <div className="min-w-0 tabular-nums">
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
             {count(p.distinct)}
@@ -103,7 +100,7 @@ function TlaStatus({ tla, duration, since, compact }: { tla: TlaDetail | undefin
           </span>
           {durEl}
         </div>
-        <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
+        <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
           {count(p.queue)} q · lvl {p.depth} · {etaNode}
         </div>
       </div>
@@ -142,7 +139,7 @@ function RunningRow({ job, onChanged }: { job: Job; onChanged: () => void }) {
           copyInTitle
           hideKindAndBranch
           leadingMeta={<HostBadge job={job} />}
-          trailingMeta={<MemDiskStats job={job} inline />}
+          trailingMeta={<MemDiskStats job={job} />}
         />
       </Td>
       <Td className="w-80">
@@ -168,24 +165,22 @@ function MobileRunningRow({ job, onChanged }: { job: Job; onChanged: () => void 
       onClick={() => navigate(`/jobs/${job.id}`)}
     >
       <JobTitle job={job} truncateIdentity copyInTitle />
-      <div className="mt-1.5 flex items-center justify-between gap-2.5">
+      <JobMeta
+        job={job}
+        copyInTitle
+        hideKindAndBranch
+        leadingMeta={<HostBadge job={job} />}
+        className="mt-1.5"
+      />
+      <div className="mt-1"><MemDiskStats job={job} /></div>
+      <div className="mt-2 flex items-center justify-between gap-2.5">
         <div className="min-w-0 flex-1">
-          <JobMeta
-            job={job}
-            copyInTitle
-            hideKindAndBranch
-            leadingMeta={<HostBadge job={job} />}
-            className="mt-0"
-          />
-          <div className="mt-1"><MemDiskStats job={job} inline /></div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2.5">
           {job.kind === "container"
             ? <CpuUsage job={job} duration={duration} since={since} compact />
             : <TlaStatus tla={tla} duration={duration} since={since} compact />}
-          <div onClick={(e) => e.stopPropagation()}>
-            <JobControls compact job={job} onChanged={onChanged} />
-          </div>
+        </div>
+        <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
+          <JobControls compact job={job} onChanged={onChanged} />
         </div>
       </div>
     </div>

@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-/// Exit code for a wrq fault (`DESIGN.md`, section 6).
+/// Exit code for a wrq fault (book: `using/client-and-ui.md`).
 const EXIT_WRQ_ERROR: u8 = 70;
 
 /// wrq: one queue for TLA+, Quint and container jobs.
@@ -417,8 +417,7 @@ pub enum ClientCommand {
     },
     /// Replace this client with the one the runner runs (protocol and ledger always match), checked
     /// against the runner's sha256; the previous one stays as `wrq.old`. Prints the old and new
-    /// version. Fetches from `WRQ_URL` (default `https://wrq.pve.local`), else through the Docker
-    /// context.
+    /// version. Tries `WRQ_URL` if set, then the configured Docker context.
     SelfUpdate {
         /// The directory whose `wrq` to replace, instead of the running executable.
         #[arg(long)]

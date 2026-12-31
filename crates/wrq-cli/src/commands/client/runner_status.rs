@@ -2,8 +2,8 @@
 //! Renders retained runner measurements and startup information.
 
 use super::{
-    install, now_ms, recovering_note, span, transport, write_image_reports, Context, Request,
-    Result, Write,
+    install, now, recovering_note, span, transport, write_image_reports, Context, Duration,
+    Request, Result, UnixMillis, Write,
 };
 
 /// `wrq status --runner`: what the runner process uses of its own, as the runner reads it.
@@ -43,7 +43,7 @@ pub(super) fn runner_usage(out: &mut impl Write, reply: &wrq_manager::Response) 
         write_route_costs(out, rows)?;
     }
     if let Some(minute) = &reply.runner_usage_minute {
-        write_usage_minute(out, minute, now_ms())?;
+        write_usage_minute(out, minute, now())?;
     }
     Ok(0)
 }
@@ -51,9 +51,17 @@ pub(super) fn runner_usage(out: &mut impl Write, reply: &wrq_manager::Response) 
 fn write_usage_minute(
     out: &mut dyn Write,
     minute: &wrq_api::types::RunnerUsageMinute,
-    now: u64,
+    now: UnixMillis,
 ) -> std::io::Result<()> {
-    let age = span(now.saturating_sub(minute.ts_ms.saturating_add(60_000)) / 1000);
+    let ended = UnixMillis::from_utc_text(&minute.sampled_at)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid runner usage timestamp",
+            )
+        })?
+        .saturating_add(Duration::from_mins(1));
+    let age = span(now.saturating_duration_since(ended));
     let gauge = |value: Option<u64>| value.map_or_else(|| "unknown".into(), |n| n.to_string());
     writeln!(
         out,

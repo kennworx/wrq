@@ -41,6 +41,7 @@ fn pooled_ci_configs_share_the_cpuset_and_limit_each_profile() {
     }
 }
 
+// r[verify ci.registration-files]
 #[test]
 fn the_config_is_written_for_the_pinned_cpus_readable_by_its_owner_only() {
     let dir = root();
@@ -102,6 +103,8 @@ fn a_registration_that_is_not_a_private_regular_file_is_refused_before_anything_
     prepare(&request, &[0], "network", ("ci-j", "r1", "host")).unwrap();
 }
 
+// r[verify ci.registration-files]
+// r[verify ci.registration-redaction]
 #[test]
 fn a_malformed_registration_is_refused_with_its_line_before_anything_is_written() {
     let dir = root();
@@ -118,10 +121,56 @@ fn a_malformed_registration_is_refused_with_its_line_before_anything_is_written(
     let Err(error) = prepare(&request, &[0], "network", ("ci-j", "r1", "host")) else {
         panic!("a malformed registration was accepted");
     };
-    assert!(error.to_string().contains("malformed"), "{error:#}");
-    assert!(error.to_string().contains("line 3"), "{error:#}");
-    assert!(!format!("{error:#}").contains(TOKEN));
-    assert!(!request.config_file.exists());
+    let check = |error: anyhow::Error| {
+        assert!(!format!("{error:#}").contains(TOKEN));
+        assert!(error.to_string().contains("malformed"), "{error:#}");
+        assert!(error.to_string().contains("line 3"), "{error:#}");
+    };
+    check(error);
+    let mut local = request;
+    let snapshot = local.freeze_registration(dir.path()).unwrap().unwrap();
+    let tree = dir.path().join("archives/job");
+    check(crate::forgejo_ci::resolve_registration(&mut local, &tree).unwrap_err());
+    assert!(!local.config_file.exists());
+    drop(snapshot);
+    let path = local.registration_snapshot_path(dir.path()).unwrap().unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn registration_start_errors_never_echo_yaml_keys() {
+    let dir = root();
+    let config = host("u", "/t", &dir.path().join("cfg").to_string_lossy());
+    let forgejo = config.only_forgejo().unwrap();
+    for yaml in [
+        format!("{TOKEN}: 1\n{TOKEN}: 2\n"),
+        format!("server:\n  connections:\n    {TOKEN}: {{}}\n"),
+    ] {
+        let mut request = ci_job_request("h", "owner/repo", CiProfile::DEFAULT, forgejo).unwrap();
+        request.registration_bytes = Some(crate::forgejo_job::SecretBytes(yaml.into_bytes()));
+        let error = crate::forgejo_ci::resolve_registration(&mut request, dir.path()).unwrap_err();
+        assert!(!format!("{error:#}").contains(TOKEN));
+        assert!(!request.config_file.exists());
+    }
+}
+
+// r[verify ci.registration-files]
+#[test]
+fn inline_registration_does_not_overwrite_existing_files() {
+    let dir = root();
+    let config = host("u", "/t", &dir.path().to_string_lossy());
+    let forgejo = config.only_forgejo().unwrap();
+    let mut request = ci_job_request("h", "owner/repo", CiProfile::DEFAULT, forgejo).unwrap();
+    request.registration_bytes = Some(crate::forgejo_job::SecretBytes(runner_json().into_bytes()));
+    let old = request.config_file.with_extension("runner");
+    private_file(&old, 0o600, "existing registration");
+    crate::forgejo_ci::resolve_registration(&mut request, dir.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(old).unwrap(), "existing registration");
+    assert_eq!(mode(&request.registration_file), 0o600);
+    assert_eq!(
+        std::fs::read_to_string(request.registration_file).unwrap(),
+        runner_json()
+    );
 }
 
 #[test]
@@ -161,6 +210,7 @@ fn a_connections_registration_goes_into_the_private_config_and_is_not_copied_as_
         .contains(TOKEN));
 }
 
+// r[verify ci.registration-redaction]
 #[test]
 fn the_token_of_a_connections_registration_reaches_no_docker_call() {
     use crate::forgejo_ci::Prepared;

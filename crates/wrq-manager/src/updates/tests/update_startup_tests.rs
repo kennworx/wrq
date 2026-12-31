@@ -7,8 +7,8 @@ use std::{
 };
 use wrq_runner::MockEngine;
 
-#[test]
-fn image_recording_releases_handover_after_a_stuck_commit() {
+#[tokio::test(start_paused = true)]
+async fn image_recording_releases_handover_after_a_stuck_commit() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     crate::Startup::publish(dir.path(), "service up", None).unwrap();
     let (release, wait) = mpsc::channel::<()>();
@@ -17,7 +17,8 @@ fn image_recording_releases_handover_after_a_stuck_commit() {
         String::new()
     });
     let (_, progress) = mpsc::channel();
-    let mut task = ImageRecording::started(dir.path(), Ok(recording), progress, Instant::now());
+    let now = wrq_runner::clock::std_instant;
+    let mut task = ImageRecording::started(dir.path(), Ok(recording), progress, now());
     let config = wrq_runner::RunnerConfig {
         image_names: vec!["wrq-job:current".into()],
         ..Default::default()
@@ -26,13 +27,20 @@ fn image_recording_releases_handover_after_a_stuck_commit() {
     crate::image_retention::observe_version(dir.path(), &version).unwrap();
     let schedule = dir.path().join("versions/image-prune-schedule");
     let before = fs::read(&schedule).unwrap();
-    let later = Instant::now() + super::SWITCH_WAIT;
-    task.tick(dir.path(), &config, true, false, later);
+    let just_before = Duration::from_millis(1);
+    tokio::time::advance(super::SWITCH_WAIT - just_before).await;
+    task.tick(dir.path(), &config, true, true, now());
+    assert!(
+        task.blocks_switch(),
+        "a pending switch waits the full interval"
+    );
+    tokio::time::advance(just_before).await;
+    task.tick(dir.path(), &config, true, false, now());
     assert!(
         task.blocks_switch(),
         "elapsed time alone must not end recording"
     );
-    task.tick(dir.path(), &config, true, true, later);
+    task.tick(dir.path(), &config, true, true, now());
     assert!(!task.blocks_switch());
     assert!(crate::Startup::read(dir.path())
         .unwrap()

@@ -50,6 +50,10 @@ pub(crate) fn placement_wire_call(
 }
 
 include!("runner_service_tests/placement_fence.rs");
+fn wire_time(ms: u64) -> String {
+    wrq_core::UnixMillis::from_millis(ms).to_utc_text().unwrap()
+}
+
 include!("runner_service_tests/placement_start.rs");
 include!("runner_service_tests/placement_review.rs");
 include!("runner_service_tests/startup_and_recovery.rs");

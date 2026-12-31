@@ -35,12 +35,12 @@ pub fn log_sample_copy(detail: std::fmt::Arguments<'_>) {
 
 /// Retained high counters for each container and device, including containers no longer sampled.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct WrittenBytes(BTreeMap<String, ContainerWrites>);
+pub(crate) struct WrittenBytes(pub(crate) BTreeMap<String, ContainerWrites>);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct ContainerWrites {
-    name: String,
-    devices: BTreeMap<String, u64>,
+pub(crate) struct ContainerWrites {
+    pub(crate) name: String,
+    pub(crate) devices: BTreeMap<String, u64>,
 }
 
 impl WrittenBytes {
@@ -90,8 +90,10 @@ impl WrittenBytes {
 /// The newest ended jobs whose late samples are rejected.
 const FINISHED_LIMIT: usize = 500;
 
-/// Where the host's cgroup v2 tree is, unless `WRQ_CGROUP_ROOT` names another (the fake Docker's).
-const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+/// Host cgroup v2 tree shared by usage sampling and kernel OOM observation.
+pub(crate) fn cgroup_root() -> PathBuf {
+    std::env::var_os("WRQ_CGROUP_ROOT").map_or_else(|| "/sys/fs/cgroup".into(), PathBuf::from)
+}
 
 /// One container's use: CPU in thousandths of one CPU, memory in bytes (what `docker stats` calls
 /// usage: the cgroup's memory less its inactive file cache, which the kernel gives back at need).
@@ -99,7 +101,7 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 pub(crate) struct Reading {
     pub(crate) written: Option<BTreeMap<String, u64>>,
     pub(crate) cpu_millis: u64,
-    pub(crate) cpu_sampled_at_ms: Option<u64>,
+    pub(crate) cpu_sampled_at: Option<wrq_core::UnixMillis>,
     pub(crate) cpu_usage_usec: Option<u64>,
     pub(crate) cpu_throttled_usec: Option<u64>,
     pub(crate) cpu_pressure_usec: Option<u64>,
@@ -129,8 +131,8 @@ pub(crate) struct Sampled {
     pub(crate) sample_pools: Arc<crate::sample_pool::SamplePools>,
     pub(crate) pool_epoch: std::sync::atomic::AtomicU64,
     pub(crate) poll_inventory: Mutex<BTreeMap<String, crate::runner::PollInventory>>,
-    engine_poll_started_ms: std::sync::atomic::AtomicU64,
-    engine_poll_ok_ms: std::sync::atomic::AtomicU64,
+    // The last fresh listing, or the first sample pass if no listing has succeeded.
+    engine_poll_anchor: Mutex<Option<Instant>>,
     sampler: Arc<dyn Sampler>,
 }
 
@@ -152,7 +154,7 @@ struct FinishedRead {
     tree: Tree,
     readings: Readings,
     placement: Option<SamplePool>,
-    at: u64,
+    at: wrq_core::UnixMillis,
     host: Option<crate::cpu_pressure::HostInterval>,
 }
 
@@ -219,9 +221,7 @@ struct WrittenState {
 impl Default for Sampled {
     /// The cgroup tree of this host, or the one `WRQ_CGROUP_ROOT` names.
     fn default() -> Self {
-        let root =
-            std::env::var_os("WRQ_CGROUP_ROOT").map_or_else(|| CGROUP_ROOT.into(), PathBuf::from);
-        Self::new(Box::new(Cgroups::new(root)))
+        Self::new(Box::new(Cgroups::new(cgroup_root())))
     }
 }
 
@@ -237,8 +237,7 @@ impl Sampled {
             sample_pools: Arc::default(),
             pool_epoch: std::sync::atomic::AtomicU64::default(),
             poll_inventory: Mutex::default(),
-            engine_poll_started_ms: std::sync::atomic::AtomicU64::default(),
-            engine_poll_ok_ms: std::sync::atomic::AtomicU64::default(),
+            engine_poll_anchor: Mutex::new(None),
             sampler: sampler.into(),
         }
     }
@@ -401,39 +400,30 @@ impl Runner {
     /// the first sample pass.
     #[must_use]
     pub fn engine_poll_stalled(&self, limit: Duration) -> Option<Duration> {
-        self.engine_poll_stalled_at(limit, crate::runner::now())
+        self.engine_poll_stalled_at(limit, crate::clock::std_instant())
     }
 
-    pub(crate) fn engine_poll_stalled_at(&self, limit: Duration, now_ms: u64) -> Option<Duration> {
-        let limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
-        if limit_ms == 0 {
+    pub(crate) fn engine_poll_stalled_at(&self, limit: Duration, now: Instant) -> Option<Duration> {
+        if limit.is_zero() {
             return None;
         }
-        let started = self
+        let anchor = (*self
             .sampled
-            .engine_poll_started_ms
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if started == 0 {
-            return None;
-        }
-        let last_ok = self
-            .sampled
-            .engine_poll_ok_ms
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let anchor = if last_ok != 0 { last_ok } else { started };
-        let elapsed_ms = now_ms.saturating_sub(anchor);
-        (elapsed_ms >= limit_ms).then(|| Duration::from_millis(elapsed_ms))
+            .engine_poll_anchor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))?;
+        let elapsed = now.saturating_duration_since(anchor);
+        (elapsed >= limit).then_some(elapsed)
     }
 
     /// Take the usage of this runner's running containers. A slow job cannot delay
     /// publication of another job's readings.
     pub fn sample_stats(&self) {
-        let _ = self.sampled.engine_poll_started_ms.compare_exchange(
-            0,
-            crate::runner::now(),
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        self.sampled
+            .engine_poll_anchor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(crate::clock::std_instant);
         let trace = PassTrace::start();
         let started = Instant::now();
         let mut pass = self
@@ -478,9 +468,11 @@ impl Runner {
         self.sampled.begin_sample();
         let host = match state {
             InventoryState::Fresh(host) => {
-                self.sampled
-                    .engine_poll_ok_ms
-                    .store(crate::runner::now(), std::sync::atomic::Ordering::Relaxed);
+                *self
+                    .sampled
+                    .engine_poll_anchor
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(crate::clock::std_instant());
                 self.keep_listing(&jobs);
                 self.sampled.samples.finish_missing(listed);
                 host
@@ -495,7 +487,7 @@ impl Runner {
                 None
             }
         };
-        let at = crate::runner::now();
+        let at = crate::clock::now_unix();
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut waiting = BTreeSet::new();
         let mut started = BTreeSet::new();
@@ -707,13 +699,13 @@ pub struct LiveReading {
 }
 
 fn live_rate(readings: &Readings, reason: Option<&str>) -> Option<LiveReading> {
-    let at_ms = readings
+    let at = readings
         .iter()
-        .filter_map(|(_, reading)| reading.cpu_sampled_at_ms)
+        .filter_map(|(_, reading)| reading.cpu_sampled_at)
         .min()?;
     let (cpu_millis, memory) = usage(readings);
     Some(LiveReading {
-        at_ms,
+        at_ms: at.as_millis(),
         cpu_millis,
         memory,
         partial: reason.is_some(),
@@ -731,7 +723,7 @@ pub(crate) fn missing_cpu_reason<'a>(
             .find(|(key, _)| key == id)
             .map(|(_, reading)| reading);
         let reason = match reading {
-            Some(reading) if reading.cpu_sampled_at_ms.is_some() => return None,
+            Some(reading) if reading.cpu_sampled_at.is_some() => return None,
             Some(reading) if reading.cpu_usage_usec.is_some() => {
                 "waiting for a second counter reading"
             }

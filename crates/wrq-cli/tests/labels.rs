@@ -268,7 +268,7 @@ fn the_removal_scan_sees_the_forms_the_scripts_use() {
     for line in [
         "\"${docker[@]}\" \"$kind\" rm --force $ids >/dev/null 2>&1 || true",
         "docker_local image rm -f \"$2\"",
-        "docker --context pve stop --time -1 \"$id\"",
+        "docker --context host stop --time -1 \"$id\"",
         "if [ \"$a\" != \"$b\" ]; then \"${docker[@]}\" image rm \"$id\" >/dev/null 2>&1 || true; fi",
     ] {
         assert!(removes(line), "{line}");

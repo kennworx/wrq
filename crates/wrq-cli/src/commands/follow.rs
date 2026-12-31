@@ -184,9 +184,9 @@ impl Pace {
         failed: bool,
     ) -> Duration {
         if failed {
-            let seconds = 1_u64 << self.failures.min(4);
+            let delay = Duration::from_secs(1) * (1_u32 << self.failures.min(4));
             self.failures = self.failures.saturating_add(1);
-            return Duration::from_secs(seconds.min(10));
+            return delay.min(Duration::from_secs(10));
         }
         self.failures = 0;
         if more {
@@ -215,7 +215,7 @@ pub(crate) trait Sleeper {
 
 impl<F: FnMut(Duration)> Sleeper for F {
     fn now(&self) -> Instant {
-        Instant::now()
+        wrq_runner::clock::std_instant()
     }
     fn sleep(&mut self, duration: Duration) {
         self(duration);
@@ -253,13 +253,13 @@ fn retry_fault(
     {
         return Err(error);
     }
-    let wait = crate::transport::number("WRQ_RECONNECT_SECS", crate::transport::RECONNECT_SECONDS)?;
+    let wait = crate::transport::reconnect_window()?;
     if lost.is_none() {
         writeln!(err, "{}", crate::transport::reconnecting(wait))?;
     }
     let start = *lost.get_or_insert_with(|| sleep.now());
     *failures = failures.saturating_add(1);
-    if sleep.now().saturating_duration_since(start) >= Duration::from_secs(wait) {
+    if sleep.now().saturating_duration_since(start) >= wait {
         return Err(
             crate::transport::ConnectionFault(crate::transport::exhausted(
                 &error.to_string(),

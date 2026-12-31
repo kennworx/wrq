@@ -142,6 +142,7 @@ fn isolated_cancel_immediately_before_rename_preserves_original() {
     fixture.expect(3, "42,43");
 }
 
+// r[verify storage.schema-backup]
 #[test]
 fn isolated_rename_commits_wal_and_restart_cleanup_cannot_revert_it() {
     let fixture = Fixture::new();
@@ -184,6 +185,7 @@ fn isolated_rename_commits_wal_and_restart_cleanup_cannot_revert_it() {
     );
 }
 
+// r[verify storage.schema-publication]
 #[test]
 fn isolated_external_commit_and_path_replacement_survive_refusal() {
     for replaced in [false, true] {
@@ -360,6 +362,7 @@ fn isolated_stop_during_working_copy_keeps_completed_backup() {
     fixture.expect(3, "42");
 }
 
+// r[verify storage.schema-publication]
 #[test]
 fn isolated_wrong_schema_is_refused_without_touching_original() {
     let fixture = Fixture::new();

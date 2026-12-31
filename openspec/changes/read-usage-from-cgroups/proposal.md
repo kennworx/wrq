@@ -11,7 +11,7 @@ the runner sat at 16 to 22 percent CPU almost idle.
   CPU in thousandths of one CPU (from the growth of `usage_usec` between two samples), memory in
   bytes (current less inactive file cache, as `docker stats` counts it).
 - The runner unit mounts the host's cgroup tree read-only at `/host-cgroup` and sets
-  `WRQ_CGROUP_ROOT`; `docs/pve-operator.md` says so.
+  `WRQ_CGROUP_ROOT`; the operator guide says so.
 - The fake Docker writes the cgroup files of a container (`set_memory_use`, `set_cpu_usec`) under a
   tree that `FakeDocker::on_path` names in `WRQ_CGROUP_ROOT`. Its `hang_stats` and the test that used
   it are removed: nothing calls `docker stats` any more.
@@ -24,7 +24,7 @@ the runner sat at 16 to 22 percent CPU almost idle.
 ## Impact
 
 `wrq-runner` (`stats.rs`, `oom.rs`, `runner.rs`, `lifecycle.rs`), the fake Docker (`fixture.rs`), the
-unit written by `just runner-up`, `docs/pve-operator.md`, the GLOSSARY entry **Poll round**.
+unit written by `just runner-up`, the operator guide, the GLOSSARY entry **Poll round**.
 
 ## Non-goals
 

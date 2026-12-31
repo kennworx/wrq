@@ -1,5 +1,5 @@
 // One host, fixed tests/lent pools, six reusable job slots plus a tracked head.
-// CPU units are half pve CPUs; room arithmetic uses hundredths of those units.
+// One model CPU represents two host CPUs; room uses hundredths of a model CPU.
 // Ledger::admit_if for shared CPUs, optional exclusive lending, quota memory (MiB),
 // and the first image check. No counted memory, topology, reclaim, freeze,
 // multi-host placement, launch duration, or progress under arbitrary priority streams.
@@ -25,7 +25,7 @@ module admission {
   pure val settleTicks = 3
   pure val reserveAfter = 60
   pure val waitBound = max(rampMax, max(slowWindow, settleTicks)) + 1
-  pure val lowLoad = 40 // 5% of 16 pve CPUs, in hundredths of a model CPU.
+  pure val lowLoad = 40 // 5% of 16 host CPUs, in hundredths of a model CPU.
   pure val noStart = { grant: -1, origin: -1, receipt: -1, length: 0, observed: false }
   // Route 2 stands for exclusive TLA CPU IDs instead of the lent pool (route 1).
   pure val exclusiveRoute = 2

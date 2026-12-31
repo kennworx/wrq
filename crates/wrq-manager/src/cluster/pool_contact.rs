@@ -1,5 +1,5 @@
 //! Feeds each host's contact state machine with what the runners answer and with the clock, and
-//! applies its decisions to the queue and to the running jobs (`DESIGN.md`, section 7).
+//! applies its decisions to the queue and to the running jobs (book: `operating/state-and-restarts.md`).
 //!
 //! An answer from a runner is a contact event; a call that failed or timed out is a miss, which
 //! is no event, so the host's silence is judged by the periodic tick against its last answer. The
@@ -7,7 +7,9 @@
 //! end the job. Replies processed before that tick win even at or after the deadline.
 use crate::{runner_transport::RunnerFault, runner_transport::RunnerReply, Manager, Store};
 use anyhow::Result;
-use wrq_core::{host_lost_message, job_contact, HostEvent, JobAction, JobContact, JobId};
+use wrq_core::{
+    host_lost_message, job_contact, HostEvent, JobAction, JobContact, JobId, UnixMillis,
+};
 use wrq_runner::{Outcome, Phase};
 
 const HELD_CPU_REASON: &str = "host lost: waiting for the runner's cleanup proof";
@@ -219,14 +221,19 @@ pub(crate) fn answer_of<S: Store>(
 }
 
 impl<S: Store> Manager<S> {
+    #[cfg(test)]
+    pub(crate) fn start_contact_clocks(&mut self, now: u64) {
+        self.start_contact_clocks_at(UnixMillis::from_millis(now));
+    }
+
     /// Start every host's clock at `now` and mark it unavailable until its runner answers, so a
     /// restart of the coordinator is never mistaken for the silence of a host. Jobs already
     /// marked lost contact keep that status and get a fresh grace from `now`.
-    pub(crate) fn start_contact_clocks(&mut self, now: u64) {
+    pub(crate) fn start_contact_clocks_at(&mut self, now: UnixMillis) {
         if let Some(pool) = &mut self.state.pool {
             let names: Vec<String> = pool.hosts.keys().cloned().collect();
             for name in names {
-                pool.contact(&name, HostEvent::Answered, now);
+                pool.contact(&name, HostEvent::Answered, now.as_millis());
                 if let Some(host) = pool.hosts.get_mut(&name) {
                     host.available = false;
                 }
@@ -237,12 +244,17 @@ impl<S: Store> Manager<S> {
                 }
                 if let JobContact::LostContact { since_ms } = &mut job.contact {
                     if let Some(host) = job.host.as_ref().and_then(|name| pool.hosts.get(name)) {
-                        *since_ms = now;
-                        job.grace_left_secs = Some(host.ledger.config().contact.lost_grace_secs);
+                        *since_ms = now.as_millis();
+                        job.grace_left_secs =
+                            Some(host.ledger.config().contact.lost_grace.as_secs());
                     }
                 }
             }
         }
+    }
+
+    pub(crate) fn host_answered(&mut self, host: &str, now: u64) {
+        self.host_answered_at(host, UnixMillis::from_millis(now));
     }
 
     /// Record that `host`'s runner answered at `now`. A host that was silent or down is up again,
@@ -250,11 +262,11 @@ impl<S: Store> Manager<S> {
     /// to running before any final observation is applied. Do not expire
     /// here: a live attempt must keep its reservation. A job that already ended `host lost`
     /// stays ended, even if the answer and expiry tick have the same timestamp.
-    pub(crate) fn host_answered(&mut self, host: &str, now: u64) {
+    pub(crate) fn host_answered_at(&mut self, host: &str, now: UnixMillis) {
         let Some(pool) = &mut self.state.pool else {
             return;
         };
-        for change in pool.contact(host, HostEvent::Answered, now) {
+        for change in pool.contact(host, HostEvent::Answered, now.as_millis()) {
             eprintln!("wrq: host {host}: {change:?}");
         }
         let retiring = pool.has_retired_placement(host);
@@ -271,7 +283,7 @@ impl<S: Store> Manager<S> {
                     && job
                         .placement_lease
                         .as_ref()
-                        .is_none_or(|lease| lease.can_report(now))
+                        .is_none_or(|lease| lease.can_report(now.as_millis()))
             })
             .map(|job| job.id.clone())
             .collect();
@@ -306,16 +318,21 @@ impl<S: Store> Manager<S> {
             .is_some_and(|job| job.contact == JobContact::HostLost)
     }
 
+    #[cfg(test)]
+    pub(crate) fn contact_tick(&mut self, now: u64) -> Result<()> {
+        self.contact_tick_at(UnixMillis::from_millis(now))
+    }
+
     /// Advance every host's clock to `now`, then keep each running job in line with its host: a
     /// job on a silent host becomes lost contact, ends `error: host lost` when the grace passes,
     /// and is settled from its containers when the host answers first. Commits what changed.
-    pub(crate) fn contact_tick(&mut self, now: u64) -> Result<()> {
+    pub(crate) fn contact_tick_at(&mut self, now: UnixMillis) -> Result<()> {
         let crate::State { pool, jobs, .. } = &mut self.state;
         let Some(pool) = pool.as_mut() else {
             return Ok(());
         };
         let mut changed = false;
-        for (host, change) in pool.tick(now) {
+        for (host, change) in pool.tick(now.as_millis()) {
             eprintln!("wrq: host {host}: {change:?}");
             changed = true;
         }
@@ -344,31 +361,31 @@ impl<S: Store> Manager<S> {
             let take_back = job
                 .placement_lease
                 .as_ref()
-                .map(|lease| lease.take_back_at(pool.placement_lease));
+                .map(|lease| UnixMillis::from_millis(lease.take_back_at(pool.placement_lease)));
             // Up during startup is a clock baseline, not proof the runner answered.
             let (next, action) = if take_back.is_some_and(|deadline| now >= deadline) {
                 (JobContact::HostLost, JobAction::EndExpiredPlacement)
             } else if let Some(lease) = &job.placement_lease {
-                lease.lost_contact(job.contact, state, now)
+                lease.lost_contact(job.contact, state, now.as_millis())
             } else if job
                 .placement_preparation
                 .as_ref()
-                .is_some_and(|pending| pending.expired(now))
+                .is_some_and(|pending| pending.expired(now.as_millis()))
             {
                 (JobContact::HostLost, JobAction::EndHostLost)
             } else if state.is_up() {
                 (job.contact, JobAction::Keep)
             } else {
-                job_contact(job.contact, state, now, &policy)
+                job_contact(job.contact, state, now.as_millis(), &policy)
             };
             let left = match next {
                 JobContact::LostContact { since_ms } => Some(
                     take_back
                         .unwrap_or_else(|| {
-                            since_ms.saturating_add(policy.lost_grace_secs.saturating_mul(1000))
+                            UnixMillis::from_millis(since_ms).saturating_add(policy.lost_grace)
                         })
-                        .saturating_sub(now)
-                        / 1000,
+                        .saturating_duration_since(now)
+                        .as_secs(),
                 ),
                 JobContact::Running | JobContact::HostLost => None,
             };
@@ -440,7 +457,7 @@ impl<S: Store> Manager<S> {
                     losses,
                     pool.placement_lease.max_losses,
                 )));
-                job.ended_ms = Some(now);
+                job.ended_ms = Some(now.as_millis());
                 ended.push(job.id.clone());
             }
         }

@@ -102,12 +102,12 @@ fn dummy_job(id: &str) -> Job {
         "tree": "/tmp/wt",
         "phase": Phase::Queued,
         "outcome": null,
-        "submitted_ms": 1_000,
+        "submitted_at":"1970-01-01T00:00:01.000Z",
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap()
 }

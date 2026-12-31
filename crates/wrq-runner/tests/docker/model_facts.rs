@@ -1,3 +1,6 @@
+use crate::*;
+
+// r[verify jobs.supervisor-exit]
 #[test]
 fn docker_tla_missing_facts_settle_from_supervisor_exit() {
     tla_facts_cases(&["missing", "preparation-failed", "early-exit"]);
@@ -38,6 +41,7 @@ fn docker_tla_facts_expected_and_faults() {
     tla_facts_cases(&["expected", "engine-fault", "corrupt"]);
 }
 
+// r[verify jobs.model-no-checkpoint]
 #[test]
 fn docker_tla_facts_cap_and_missing_checkpoint() {
     tla_facts_cases(&["cap", "no-checkpoint"]);
@@ -48,6 +52,7 @@ fn docker_tla_facts_copy_and_tlc_checkpoint() {
     tla_facts_cases(&["copy-fault", "tlc-checkpoint", "tlc-partial"]);
 }
 
+// r[verify jobs.model-oom]
 #[test]
 fn docker_tla_facts_memory_and_cancel_precedence() {
     tla_facts_cases(&["oom", "oom-series", "cancel"]);

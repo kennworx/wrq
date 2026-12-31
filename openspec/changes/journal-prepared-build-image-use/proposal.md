@@ -1,6 +1,6 @@
 ## Why
 
-A prepared build can consume images before (or without) Compose. Advisory tag observations and the build output cannot prove the identities of its inputs ([#1831](https://git.pve.local/sergey/wrq/issues/1831)).
+A prepared build can consume images before (or without) Compose. Advisory tag observations and the build output cannot prove the identities of its inputs ([#1831](https://github.com/martynovs/wrq/issues/1831)).
 
 ## What changes
 

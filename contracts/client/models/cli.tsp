@@ -14,7 +14,7 @@ model HttpRouteCost {
 model RunnerThreadCpu { thread: string; cpu_ms: uint64; }
 model RunnerThreadMinute { ...RunnerThreadCpu; threads: uint64; }
 model RunnerUsageMinute {
-  ts_ms: uint64; build: string; process_cpu_ms: uint64;
+  @format("date-time") sampled_at: string; build: string; process_cpu_ms: uint64;
   rss_mib: uint64 | null; threads: uint64; open_connections: uint64 | null;
   queue_waiting: uint64 | null; queue_running: uint64 | null;
   thread_groups: RunnerThreadMinute[]; paths: HttpRouteCost[];
@@ -57,9 +57,9 @@ model ClientCapabilities {
 
 // Client responses preserve coordinator records, unlike the page's display records.
 model ClientAdmitted { cpus: uint32; cpu_rounded_from?: uint32; cpu_rounding?: string; pool_size: uint32 | null; pool_lent?: boolean; memory_mib: uint64; cap_secs: uint64 | null; disk_cap_mib: uint64 | null; }
-model ClientRunTrack { id: string; started_ms: uint64 | null; paused_ms: uint64; spec_hash: string | null; config_hash: string | null; }
-model ClientWait { from_ms: uint64; to_ms: uint64; memory: boolean; }
-model ClientMeter { cpu_ms: uint64; mem_mib_ms: uint64; used_at_ms: uint64; noted_ms: uint64; waits: ClientWait[]; }
+model ClientRunTrack { id: string; @format("date-time") started_at: string | null; paused: string; spec_hash: string | null; config_hash: string | null; }
+model ClientWait { @format("date-time") from: string; @format("date-time") to: string; memory: boolean; }
+model ClientMeter { cpu_ms: uint64; mem_mib_ms: uint64; @format("date-time") used_at: string; @format("date-time") noted_at: string; waits: ClientWait[]; }
 model ClientRecovery { cpus: uint32; fingerprint: uint64 | null; }
 model ClientCheckpoint { attempt: string; recovery: ClientRecovery; }
 model ClientResume { size: string | null; timeout_secs: uint64 | null; memory_mib: uint64 | null; }
@@ -70,16 +70,16 @@ model ClientExecFacts { output_truncated: boolean; exit_status: int32 | null; si
 model ClientContainerMemory { anon_mib: uint64; file_mib: uint64; active_file_mib: uint64; current_mib: uint64; container_name?: string; }
 model ClientResourceUse { cpu_millis: uint64; peak_cpu_millis: uint64; cpu_reading_reason?: string; cpu_reading_partial?: boolean; memory: uint64; peak_memory: uint64; written_bytes?: uint64; container_written_bytes?: Record<uint64>; container_count: uint64 | null; containers?: Record<ClientContainerMemory>; }
 model ClientResourceSample { timestamp_ms: uint64; cpu_millis: uint64; memory: uint64; containers?: Record<ClientContainerMemory>; }
-model ClientStep { timestamp_ms: uint64; depth: uint32; name: string; status: string; }
-model FreezeTime { since_ms: uint64 | null; total_ms: uint64; last_unfreeze_ms?: uint64 | null; }
-model ClientAttempt { overload_freeze?: FreezeTime; scratch_dir?: string | null; level_series: ClientLevel[]; level_sequence: uint64; facts: ClientExecFacts | null; host: string; started_ms: uint64; ended_ms: uint64 | null; memory_limit: uint64; usage: ClientResourceUse; last_output_ms: uint64 | null; steps: ClientStep[]; diagnostics: string[]; series: ClientResourceSample[]; frozen: boolean; pause_requested: boolean; oom_reason: string | null; log_lines: uint64 | null; }
+model ClientStep { @format("date-time") timestamp: string; depth: uint32; name: string; status: string; }
+model FreezeTime { @format("date-time") since: string | null; total: string; @format("date-time") last_unfreeze_at?: string | null; }
+model ClientAttempt { overload_freeze?: FreezeTime; scratch_dir?: string | null; level_series: ClientLevel[]; level_sequence: uint64; facts: ClientExecFacts | null; host: string; @format("date-time") started_at: string; @format("date-time") ended_at: string | null; memory_limit: uint64; usage: ClientResourceUse; @format("date-time") last_output_at: string | null; steps: ClientStep[]; diagnostics: string[]; series: ClientResourceSample[]; frozen: boolean; pause_requested: boolean; oom_reason: string | null; log_lines: uint64 | null; }
 model ClientTlaInput { configuration: string; size: string | null; identity: string; }
 union ClientExpectationName { "Pass" }
 model ClientExpectationFail { Fail: string; }
 union ClientExpectation { ClientExpectationName, ClientExpectationFail }
-model ClientReference { source: Source; name: string; submitted_ms: uint64 | null; }
+model ClientReference { source: Source; name: string; @format("date-time") submitted_at: string | null; }
 union ClientContactName { "Running", "HostLost" }
-model ClientContactDetails { since_ms: uint64; }
+model ClientContactDetails { @format("date-time") since: string; }
 model ClientContactLost { LostContact: ClientContactDetails; }
 union ClientContact { ClientContactName, ClientContactLost }
 model ClientSpread { mid: uint64; half: uint64; }
@@ -96,7 +96,7 @@ model ClientForgejoSource { forge: string; forge_name?: string; repo_id: uint64;
 model ClientWaiting { host: string; numbers: WaitingNumbers | null; short: string; full: string; truncated?: boolean; }
 union AttemptSignal { "None", "Unknown", { Named: string } }
 union AttemptEndReason { "Exited", "Cap", "Paused", "StoppedByWrq", "Cancelled", "Recovered" }
-model AttemptEnd { attempt: uint32; exit_code: int64 | null; signal: AttemptSignal; oom_killed: boolean; error: string | null; reason: AttemptEndReason; ran_s: uint64; started_at?: uint64 | null; ended_at?: uint64 | null; waited_s?: uint64 | null; }
+model AttemptEnd { attempt: uint32; exit_code: int64 | null; signal: AttemptSignal; oom_killed: boolean; error: string | null; reason: AttemptEndReason; ran_s: uint64; @format("date-time") started_at?: string | null; @format("date-time") ended_at?: string | null; waited_s?: uint64 | null; }
 union LentPlacement { "pending", "unknown", "lent", "tests" }
 model LentMove { at_ms: uint64; cpu_ids: uint32[]; }
 /** Non-secret selection from the saved declaration, independent of scoped display aliases. */
@@ -135,11 +135,11 @@ model ClientJob {
   privileged_services: string[]; job_file: string; args: string[]; tree: string; archive_sha256?: string; source_tree_sha256?: string; phase: string; outcome: RunOutcome | null; written_bytes?: int64 | null; log_bytes?: uint64;
   /** Present for a single-job listing; empty when the job has no sidecars. */
   main_service?: string;
-  submitted_ms: uint64; cpu_ids: uint32[]; attempt: ClientAttempt | null; fault: string | null; tla: ClientTlaInput | null;
+  @format("date-time") submitted_at: string; cpu_ids: uint32[]; attempt: ClientAttempt | null; fault: string | null; tla: ClientTlaInput | null;
   expectation: ClientExpectation | null; references: ClientReference[]; priority: int32 | null; held: string | null;
-  frozen: boolean; pause_requested: boolean; stopping_ms: uint64 | null; ended_ms: uint64 | null; size: string | null;
+  frozen: boolean; pause_requested: boolean; @format("date-time") stopping_at: string | null; @format("date-time") ended_at: string | null; size: string | null;
   ci: null; progress: ClientProgress | null; waiting?: ClientWaiting[]; waiting_truncated?: boolean; checkpoint_workers?: uint32; contact: ClientContact;
-  grace_left_secs: uint64 | null; host_state: string | null; lease_until: uint64;
+  grace_left_secs: uint64 | null; host_state: string | null; @format("date-time") lease_until: string;
 }
 model ClientStatus {
   recovery_checked?: uint64;
@@ -150,14 +150,14 @@ model ClientStatus {
 }
 
 // Listing retains the fields rendered by the CLI and the last-output time used by JSON clients.
-model ClientAttemptSummary { scratch_dir?: string | null; last_output_ms: uint64 | null; written_bytes?: uint64 | null; started_ms?: uint64; ended_ms?: uint64 | null; }
+model ClientAttemptSummary { scratch_dir?: string | null; @format("date-time") last_output_at: string | null; written_bytes?: uint64 | null; @format("date-time") started_at?: string; @format("date-time") ended_at?: string | null; }
 model ClientJobSummary {
   /** The attempt ended; cleanup or final settlement is pending. */
   cleaning_up?: boolean;
   original_selection?: OriginalJobSelection;
   id: string; name: string; source: Source; forgejo: ClientForgejoSource | null;
   archive_sha256?: string; source_tree_sha256?: string;
-  phase: string; outcome: RunOutcome | null; written_bytes?: int64 | null; log_bytes?: uint64; submitted_ms: uint64; ended_ms: uint64 | null;
+  phase: string; outcome: RunOutcome | null; written_bytes?: int64 | null; log_bytes?: uint64; @format("date-time") submitted_at: string; @format("date-time") ended_at: string | null;
   host: string | null; host_state: string | null; admitted: ClientAdmitted | null;
   privileged_services: string[]; attempt: ClientAttemptSummary | null; attempt_number?: uint64; attempts?: AttemptEnd[]; attempt_lines?: uint64; priority: int32 | null;
   /** Resolved model size for the paused job's resume command. */
@@ -215,9 +215,9 @@ model RunCounts { depth: uint64; generated: uint64; distinct: uint64; queue: uin
 model RunView {
   run: string; key: RunKey; job_id: string; engine: string; identity: string;
   spec_hash: string | null; config_hash: string | null; size: string | null;
-  host: string; source: Source; started_ms: uint64; ended_ms: uint64; outcome: RunOutcome;
-  complete: boolean; running_ms: uint64; counts: RunCounts; peak_memory: uint64;
-  peak_disk: uint64; paused_ms: uint64; comparable: boolean;
+  host: string; source: Source; @format("date-time") started_at: string; @format("date-time") ended_at: string; outcome: RunOutcome;
+  complete: boolean; running: string; counts: RunCounts; peak_memory: uint64;
+  peak_disk: uint64; paused: string; comparable: boolean;
 }
 model RunList { key: RunKey; reference: RunReference; runs: RunView[]; }
 model ClientRuns {

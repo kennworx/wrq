@@ -27,6 +27,7 @@ fn interrupted_model_admission(instance: &str) -> (Rig, crate::Submission) {
     (rig, submission)
 }
 
+// r[verify jobs.admission-record]
 #[test]
 fn predecessor_cannot_open_ledger_with_bound_model_admission() {
     let (rig, submission) = interrupted_model_admission("owner");
@@ -48,6 +49,7 @@ fn predecessor_cannot_open_ledger_with_bound_model_admission() {
     );
 }
 
+// r[verify cluster.host-cpu-hold]
 #[test]
 fn model_non_start_clears_hold_after_admission_save_and_restart() {
     let (mut rig, submission) = interrupted_model_admission("owner");

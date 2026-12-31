@@ -73,7 +73,7 @@ fn history_job(base: &crate::Job, n: u64, outcome: Option<&Outcome>) -> crate::J
         a.ended_ms = Some(n + 1500);
         a.host = "attempt-host".into();
         a.scratch_dir = Some("/scratch/path".into());
-        a.last_output_ms = Some(n + 520);
+        a.last_output_at = Some(wrq_core::UnixMillis::from_millis(n + 520));
         a.usage.written_bytes = Some(n + 40);
         a.usage.peak_cpu_millis = n + 23;
         a.usage.peak_memory = n + 50;
@@ -111,7 +111,7 @@ fn history_job(base: &crate::Job, n: u64, outcome: Option<&Outcome>) -> crate::J
         job.prior_running_ms = n + 14;
         job.attempts = ["Exited", "Cap", "Paused", "StoppedByWrq", "Cancelled", "Recovered"].iter().enumerate().map(|(i, reason)|
             serde_json::from_value(json!({"attempt":i,"exit_code":-1,"signal":match i { 0 => json!({"Named":"SIGTERM"}), 1 => json!("None"), _ => json!("Unknown") },
-                "oom_killed":false,"error":"attempt error","reason":reason,"ran_s":30,"started_at":n,"ended_at":n+30,"waited_s":25})).unwrap()).collect();
+                "oom_killed":false,"error":"attempt error","reason":reason,"ran_s":30,"started_at":wrq_core::UnixMillis::from_millis(n).to_utc_text().unwrap(),"ended_at":wrq_core::UnixMillis::from_millis(n+30).to_utc_text().unwrap(),"waited_s":25})).unwrap()).collect();
     }
     if n.is_multiple_of(7) {
         job.forgejo = Some(serde_json::from_value(json!({"forge":"forgejo","forge_name":"ci-forge","repo_id":3,
@@ -136,7 +136,7 @@ fn history_job(base: &crate::Job, n: u64, outcome: Option<&Outcome>) -> crate::J
 
 fn parent_values(job: &crate::Job) -> BTreeMap<String, serde_json::Value> {
     use serde_json::json;
-    let full = json!(job);
+    let full = crate::db_records::to_value(job).unwrap();
     let attempt = job.attempt.as_ref();
     let stats_end = job
         .ended_ms
@@ -325,8 +325,8 @@ fn assert_children(db: &Connection, job: &crate::Job) {
                 end.error,
                 reason,
                 end.ran_s,
-                end.started_at,
-                end.ended_at,
+                end.started_at.map(wrq_core::UnixMillis::as_millis),
+                end.ended_at.map(wrq_core::UnixMillis::as_millis),
                 end.waited_s
             ])
         })

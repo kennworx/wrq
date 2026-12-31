@@ -4,6 +4,7 @@ fn queue_hold(reason: Option<&str>) -> Request {
     request
 }
 
+// r[verify jobs.queue-hold]
 #[test]
 fn a_held_queue_admits_nothing_accepts_jobs_and_survives_a_restart() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -12,7 +13,7 @@ fn a_held_queue_admits_nothing_accepts_jobs_and_survives_a_restart() {
         .handle(&queue_hold(Some("deploying 3f2a9c1")), 1_000)
         .unwrap();
     let hold = wrq_core::QueueHold {
-        since_ms: 1_000,
+        since: wrq_core::UnixMillis::from_millis(1_000),
         reason: "deploying 3f2a9c1".into(),
     };
     assert_eq!(reply.queue_hold, Some(hold.clone()));
@@ -140,8 +141,14 @@ fn legacy_reader_never_inherits_the_deploy_hold() {
     use crate::Store;
 
     #[derive(serde::Deserialize)]
+    struct StoredHold {
+        since_ms: u64,
+        reason: String,
+    }
+
+    #[derive(serde::Deserialize)]
     struct LegacyLedger {
-        queue_hold: Option<wrq_core::QueueHold>,
+        queue_hold: Option<StoredHold>,
     }
     for pooled in [false, true] {
         let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -160,7 +167,8 @@ fn legacy_reader_never_inherits_the_deploy_hold() {
                 .queue_hold
         };
         coordinator.handle(&queue_hold(Some("manual")), 1).unwrap();
-        assert_eq!(read(&coordinator).unwrap().reason, "manual");
+        let stored = read(&coordinator).unwrap();
+        assert_eq!((stored.since_ms, stored.reason.as_str()), (1, "manual"));
         coordinator
             .handle(&Request::new("queue-release"), 2)
             .unwrap();

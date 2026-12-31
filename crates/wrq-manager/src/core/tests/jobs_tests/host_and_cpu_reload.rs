@@ -33,7 +33,9 @@ fn displayed_host_follows_pool_presence_without_dirtying_jobs() {
             )
             .unwrap();
             assert_eq!(
-                serde_json::json!(crate::jobs::list_dynamic(&after, compact, 0).2),
+                serde_json::json!(
+                    crate::jobs::list_dynamic(&after, compact, wrq_core::UnixMillis::default()).2
+                ),
                 old["host"],
                 "{id}"
             );
@@ -66,7 +68,9 @@ fn displayed_host_recovers_attempt_host_when_pool_is_removed() {
     )
     .unwrap();
     assert_eq!(
-        serde_json::json!(crate::jobs::list_dynamic(&after, compact, 0).2),
+        serde_json::json!(
+            crate::jobs::list_dynamic(&after, compact, wrq_core::UnixMillis::default()).2
+        ),
         old["host"]
     );
     assert_eq!(old["host"], "test");

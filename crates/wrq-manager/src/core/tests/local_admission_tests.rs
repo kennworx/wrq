@@ -5,7 +5,7 @@ use wrq_runner::{Phase, Runner, RunnerConfig};
 
 fn snapshot(root: &Path) -> Manager<SqliteStore> {
     let config = HostConfig::parse(
-        "lend_tla_as_pool=true\n[cpus]\ntla=[4,5,6,7,8,9,10,11,12,13,14,15]\ngeneral=[16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]\n[memory]\ntotal='64GiB'\nreserve='4GiB'\n[admit_by_load]\nenabled=true\nramp_max_secs=1",
+        "lend_tla_as_pool=true\n[cpus]\ntla=[4,5,6,7,8,9,10,11,12,13,14,15]\ngeneral=[16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]\n[memory]\ntotal='64GiB'\nreserve='4GiB'\n[admit_by_load]\nenabled=true\nramp_max='1s'",
     ).unwrap();
     let mut coordinator = Manager::open(
         SqliteStore::open(&root.join("state.sqlite")).unwrap(),
@@ -45,7 +45,7 @@ fn snapshot(root: &Path) -> Manager<SqliteStore> {
             let cpu_millis = if id == "tests-a" { 2300 } else { 2400 };
             job.attempt = Some(
                 serde_json::from_value(serde_json::json!({
-                    "host": "fixture", "started_ms": grant, "memory_limit": 0,
+                    "host": "fixture", "started_at":wrq_core::UnixMillis::from_millis(grant).to_utc_text().unwrap(), "memory_limit": 0,
                     "usage": {"cpu_millis": cpu_millis, "peak_cpu_millis": cpu_millis,
                               "memory": 0, "peak_memory": 0},
                     "steps": [], "diagnostics": []
@@ -91,7 +91,7 @@ fn fitting_snapshot_admits_while_due_maintenance_cannot_start() {
     let mut tasks = BTreeMap::from([("tests-a".into(), stalled)]);
     let due = service::maintenance_due(
         &mut None,
-        &mut 0,
+        &mut wrq_runner::clock::std_instant(),
         Duration::ZERO,
         &mut crate::docker_retry::DockerRetry::default(),
         &mut coordinator,
@@ -104,9 +104,9 @@ fn fitting_snapshot_admits_while_due_maintenance_cannot_start() {
         &mut coordinator,
         &runner,
         &mut tasks,
-        &mut 0,
+        &mut None,
         !due,
-        1000,
+        Duration::from_secs(1),
         || readings(34.0, 44.2),
     )
     .unwrap();
@@ -137,9 +137,15 @@ fn fitting_snapshot_admits_while_due_maintenance_cannot_start() {
     fixtures::submit(&mut coordinator, next, service::now()).unwrap();
     coordinator.state.jobs.get_mut("next").unwrap().job_file = "[".into();
     let pass = |coordinator: &mut _, tasks: &mut _| {
-        service::tick_with_load(coordinator, &runner, tasks, &mut 0, !due, 1000, || {
-            readings(34.0, 44.2)
-        })
+        service::tick_with_load(
+            coordinator,
+            &runner,
+            tasks,
+            &mut None,
+            !due,
+            Duration::from_secs(1),
+            || readings(34.0, 44.2),
+        )
         .unwrap();
     };
     // The actual cancel calls fail reading state but leave the state files present,
@@ -152,7 +158,7 @@ fn fitting_snapshot_admits_while_due_maintenance_cannot_start() {
         let _ = wrq_runner::SqliteAttemptDb::open(attempts).unwrap();
         let conn = rusqlite::Connection::open(attempts.join("attempts.sqlite")).unwrap();
         conn.execute(
-            "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES (?1, 'Running', 0, 0, 0, 1, '{')",
+            "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms) VALUES (?1, 'invalid', 0, 0, 0, 1)",
             [id],
         )
         .unwrap();
@@ -184,9 +190,9 @@ fn fitting_snapshot_admits_while_due_maintenance_cannot_start() {
         &mut coordinator,
         &runner,
         &mut tasks,
-        &mut service::now(),
+        &mut Some(wrq_runner::clock::std_instant()),
         true,
-        u64::MAX,
+        Duration::MAX,
         || readings(34.0, 44.2),
     )
     .unwrap();

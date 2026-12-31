@@ -1,5 +1,6 @@
 // Placement and recovery tests; included in the original test module.
 
+// r[verify sched.platforms]
 #[test]
 fn pool_platforms_match_mismatch_and_default() {
     let mut pool = Pool::new(
@@ -31,6 +32,8 @@ fn pool_platforms_match_mismatch_and_default() {
     single.submit(mismatch).unwrap_err();
 }
 
+// r[verify sched.placement]
+// r[verify sched.spread]
 #[test]
 fn pool_eligibility_load_capacity_and_host_pin() {
     let mut a = host("a", "linux/amd64");
@@ -93,6 +96,7 @@ fn pool_waiting_reasons_are_host_specific_and_explain_capacity() {
     );
 }
 
+// r[verify sched.placement]
 #[test]
 fn pool_waiting_reasons_name_unavailable_and_ineligible_hosts() {
     let id = JobId::new("queued");
@@ -162,6 +166,7 @@ fn pool_waiting_reasons_name_unavailable_and_ineligible_hosts() {
     );
 }
 
+// r[verify sched.volume-affinity]
 #[test]
 fn pool_volume_preference_respects_margin_and_unavailable_hosts() {
     let mut b = host("b", "linux/amd64");
@@ -240,6 +245,8 @@ fn pool_rejects_duplicate_ids_and_invalid_host_lists() {
     pool.submit(no_cpu).unwrap_err();
 }
 
+// r[verify sched.model-pin]
+// r[verify jobs.resume-order]
 #[test]
 fn pool_resume_is_first_on_its_host_without_interrupting_running_jobs() {
     let mut pool = Pool::new(

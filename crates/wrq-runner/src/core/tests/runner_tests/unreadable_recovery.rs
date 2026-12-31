@@ -36,7 +36,7 @@ fn listing_preserves_readable_and_unreadable_attempts() {
     let db_path = attempts.join("attempts.sqlite");
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms) VALUES ('broken', 'invalid', 0, 0, 0, 1)",
         [],
     )
     .unwrap();
@@ -68,7 +68,7 @@ fn listing_reports_unreadable_before_a_later_fatal_error() {
     let db_path = attempts.join("attempts.sqlite");
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms) VALUES ('broken', 'invalid', 0, 0, 0, 1)",
         [],
     )
     .unwrap();
@@ -100,7 +100,7 @@ fn maintenance_skips_an_unreadable_attempt() {
     let db_path = attempts.join("attempts.sqlite");
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms) VALUES ('broken', 'invalid', 0, 0, 0, 1)",
         [],
     )
     .unwrap();
@@ -230,6 +230,7 @@ fn startup_checks_thirteen_jobs_in_parallel_without_reordering_or_hiding_inspect
     }
 }
 
+// r[verify jobs.runner-recovery]
 #[test]
 fn startup_publishes_completed_attempts_in_legacy_serial_order() {
     use crate::retention::Startup;
@@ -326,6 +327,7 @@ fn startup_publishes_completed_attempts_in_legacy_serial_order() {
     assert_eq!(check("parallel", true), serial);
 }
 
+// r[verify jobs.unreadable-attempt]
 #[test]
 fn unreadable_attempt_stops_sweep_until_directory_is_removed() {
     let fake = crate::MockEngine::install();
@@ -414,7 +416,7 @@ fn unreadable_attempt_without_container_allows_orphan_sweep() {
     let path = attempts.join("attempts.sqlite");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms) VALUES ('broken', 'invalid', 0, 0, 0, 1)",
         [],
     )
     .unwrap();
@@ -445,6 +447,11 @@ fn unreadable_attempt_without_container_allows_orphan_sweep() {
         0
     );
     runner.maintain_with(|| {}).unwrap();
+    assert!(
+        !runner.has_attempt("broken").unwrap(),
+        "the unreadable row must be quarantined when Docker confirms no owner; calls: {:?}",
+        fake.calls()
+    );
     let swept = fake.docker(&["inspect", "old"]).code != 0;
     if !swept {
         fake.docker(&["rm", "-f", "old"]);
@@ -462,7 +469,7 @@ fn unreadable_attempt_without_container_allows_orphan_sweep() {
     assert!(evidence["error"]
         .as_str()
         .unwrap()
-        .contains("expected value"));
+        .contains("invalid attempt phase"));
     assert!(evidence["observed_at"].is_u64());
     runner.maintain_with(|| {}).unwrap();
     assert!(quarantine.is_dir());

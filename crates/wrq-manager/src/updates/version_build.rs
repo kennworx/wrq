@@ -1,7 +1,7 @@
 //! Durable coalescing and replay of runner version builds.
 use crate::{Job, SqliteStore, Trigger};
 use anyhow::{ensure, Result};
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io::ErrorKind, path::Path};
@@ -109,14 +109,42 @@ pub trait VersionBuilder {
     fn ensure_job(&mut self, id: &str, build: &VersionBuild) -> Result<Job>;
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default)]
 struct Slots {
     active: Option<VersionBuild>,
     pending: Option<VersionBuild>,
-    #[serde(default)]
     automatic: crate::autoupdate::Automatic,
-    #[serde(default)]
-    superseded: std::collections::VecDeque<String>,
+}
+
+pub(crate) fn create_schema(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE runner_version_queue (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             automatic_target TEXT,
+             policy_repository TEXT NOT NULL,
+             policy_branch TEXT NOT NULL,
+             policy_gate_context TEXT NOT NULL,
+             failures INTEGER NOT NULL,
+             failure_reason TEXT NOT NULL
+         ) STRICT;
+         CREATE TABLE runner_version_build_slots (
+             slot TEXT PRIMARY KEY CHECK (slot IN ('active', 'pending')),
+             repository TEXT NOT NULL,
+             branch TEXT NOT NULL,
+             commit_id TEXT NOT NULL,
+             version TEXT NOT NULL,
+             trigger TEXT NOT NULL CHECK (trigger IN ('autoupdate', 'person', 'api'))
+         ) STRICT;
+         CREATE TABLE runner_version_superseded (
+             position INTEGER PRIMARY KEY,
+             version TEXT NOT NULL UNIQUE
+         ) STRICT;
+         CREATE TABLE runner_version_conflicts (
+             job_id TEXT PRIMARY KEY,
+             reason TEXT NOT NULL
+         ) STRICT;",
+    )?;
+    Ok(())
 }
 
 /// Durable queue with serialized request and promotion writes.
@@ -151,7 +179,7 @@ impl<'a> VersionBuildQueue<'a> {
         let mut slots = self.slots()?;
         if let Some(config) = config {
             if slots.automatic.settle(self, self.store)? {
-                self.save(&slots)?;
+                Self::save(&tx, &slots)?;
             }
             if !self.can_request(&slots, &request.commit, config)? {
                 tx.commit()?;
@@ -167,7 +195,7 @@ impl<'a> VersionBuildQueue<'a> {
             return Ok(version);
         }
         let version = request.version().to_owned();
-        if slots.superseded.contains(&version)
+        if self.superseded(&version)?
             || self.store.runner_version(&version)?.is_some()
             || self.publication_conflict(&job_id(&version))?.is_some()
         {
@@ -180,15 +208,22 @@ impl<'a> VersionBuildQueue<'a> {
         }
         if slots.active.is_some() {
             if let Some(old) = slots.pending.replace(request) {
-                slots.superseded.push_back(old.version);
-                if slots.superseded.len() > 200 {
-                    slots.superseded.pop_front();
-                }
+                tx.execute(
+                    "INSERT INTO runner_version_superseded (version) VALUES (?1)",
+                    [&old.version],
+                )?;
+                tx.execute(
+                    "DELETE FROM runner_version_superseded WHERE position <= (
+                         SELECT position FROM runner_version_superseded
+                         ORDER BY position DESC LIMIT 1 OFFSET 200
+                     )",
+                    [],
+                )?;
             }
         } else {
             slots.active = Some(request);
         }
-        self.save(&slots)?;
+        Self::save(&tx, &slots)?;
         tx.commit()?;
         Ok(version)
     }
@@ -234,7 +269,7 @@ impl<'a> VersionBuildQueue<'a> {
         let tx = self.write_transaction()?;
         let mut slots = self.slots()?;
         if slots.automatic.settle(self, self.store)? {
-            self.save(&slots)?;
+            Self::save(&tx, &slots)?;
             tx.commit()?;
         }
         Ok(slots.automatic)
@@ -264,7 +299,7 @@ impl<'a> VersionBuildQueue<'a> {
         let tx = self.write_transaction()?;
         let mut slots = self.slots()?;
         change(&mut slots.automatic)?;
-        self.save(&slots)?;
+        Self::save(&tx, &slots)?;
         Ok(tx.commit()?)
     }
 
@@ -286,7 +321,11 @@ impl<'a> VersionBuildQueue<'a> {
     }
 
     pub(crate) fn superseded(&self, version: &str) -> Result<bool> {
-        Ok(self.slots()?.superseded.iter().any(|old| old == version))
+        Ok(self.store.version_build_db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM runner_version_superseded WHERE version = ?1)",
+            [version],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn builds(&self) -> Result<Vec<(String, String)>> {
@@ -294,7 +333,10 @@ impl<'a> VersionBuildQueue<'a> {
         Ok([slots.active, slots.pending]
             .into_iter()
             .flatten()
-            .map(|build| (build.version.clone(), job_id(build.version())))
+            .map(|build| {
+                let id = job_id(build.version());
+                (build.version, id)
+            })
             .collect())
     }
 
@@ -365,7 +407,7 @@ impl<'a> VersionBuildQueue<'a> {
         }
         let mut slots = self.slots()?;
         slots.active = slots.pending.take();
-        self.save(&slots)?;
+        Self::save(&tx, &slots)?;
         tx.commit()?;
         self.remove_orphans(
             slots
@@ -397,26 +439,90 @@ impl<'a> VersionBuildQueue<'a> {
     }
 
     fn slots(&self) -> Result<Slots> {
-        let json = self
-            .store
-            .version_build_db()
-            .query_row(
-                "SELECT json FROM runner_version_queue WHERE id = 1",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        Ok(json
-            .map(|json| serde_json::from_str(&json))
-            .transpose()?
-            .unwrap_or_default())
+        let mut query = self.store.version_build_db().prepare_cached(
+            "SELECT q.automatic_target, q.policy_repository, q.policy_branch, q.policy_gate_context,
+                    q.failures, q.failure_reason, b.slot, b.repository, b.branch, b.commit_id,
+                    b.version, b.trigger
+             FROM runner_version_queue q LEFT JOIN runner_version_build_slots b ON TRUE
+             WHERE q.id = 1",
+        )?;
+        let mut rows = query.query([])?;
+        let Some(mut row) = rows.next()? else {
+            return Ok(Slots::default());
+        };
+        let mut slots = Slots {
+            automatic: crate::autoupdate::Automatic {
+                target: row.get(0)?,
+                policy: [row.get(1)?, row.get(2)?, row.get(3)?],
+                failures: row.get(4)?,
+                reason: row.get(5)?,
+            },
+            ..Slots::default()
+        };
+        loop {
+            let slot = match row.get_ref(6)? {
+                rusqlite::types::ValueRef::Null => break,
+                kind => match kind.as_str()? {
+                    "active" => &mut slots.active,
+                    "pending" => &mut slots.pending,
+                    kind => anyhow::bail!("unknown runner version build slot {kind}"),
+                },
+            };
+            *slot = Some(VersionBuild {
+                repository: row.get(7)?,
+                branch: row.get(8)?,
+                commit: row.get(9)?,
+                version: row.get(10)?,
+                trigger: Trigger::from_db_name(row.get_ref(11)?.as_str()?)?,
+            });
+            let Some(next) = rows.next()? else {
+                break;
+            };
+            row = next;
+        }
+        Ok(slots)
     }
 
-    fn save(&self, slots: &Slots) -> Result<()> {
-        self.store.version_build_db().execute(
-            "INSERT INTO runner_version_queue VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
-            [serde_json::to_string(slots)?],
+    fn save(db: &Transaction<'_>, slots: &Slots) -> Result<()> {
+        let state = &slots.automatic;
+        db.execute(
+            "INSERT INTO runner_version_queue VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET automatic_target = excluded.automatic_target,
+                 policy_repository = excluded.policy_repository, policy_branch = excluded.policy_branch,
+                 policy_gate_context = excluded.policy_gate_context, failures = excluded.failures,
+                 failure_reason = excluded.failure_reason",
+            params![
+                state.target,
+                state.policy[0],
+                state.policy[1],
+                state.policy[2],
+                state.failures,
+                state.reason,
+            ],
         )?;
+        for (slot, build) in [("active", &slots.active), ("pending", &slots.pending)] {
+            if let Some(build) = build {
+                db.execute(
+                    "INSERT INTO runner_version_build_slots VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(slot) DO UPDATE SET repository = excluded.repository,
+                        branch = excluded.branch, commit_id = excluded.commit_id,
+                        version = excluded.version, trigger = excluded.trigger",
+                    params![
+                        slot,
+                        build.repository,
+                        build.branch,
+                        build.commit,
+                        build.version,
+                        build.trigger.db_name(),
+                    ],
+                )?;
+            } else {
+                db.execute(
+                    "DELETE FROM runner_version_build_slots WHERE slot = ?1",
+                    [slot],
+                )?;
+            }
+        }
         Ok(())
     }
 

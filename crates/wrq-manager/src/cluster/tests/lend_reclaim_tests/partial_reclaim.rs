@@ -242,7 +242,7 @@ fn partial_reclaim_records_each_success_before_another_borrower_fails() {
     );
     let now = crate::service::now();
     coordinator.state.ledger.cpu_loads = Some((
-        now,
+        wrq_core::UnixMillis::from_millis(now),
         [0, 1, 8, 9, 10, 11]
             .map(|id| (id, [if id < 2 { 95.0 } else { 5.0 }; 2]))
             .into(),

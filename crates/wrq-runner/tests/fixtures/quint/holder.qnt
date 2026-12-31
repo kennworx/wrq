@@ -1,7 +1,7 @@
 // The lease holder (`replication::lease::Holder`) on its own clock: the three rules it implements and nothing of the grantor,
 // the drift or the margin. `README.md` says which rules of `tla/replication/Lease.tla` it narrows.
 module holder {
-  // The lease in ticks; `crates/ruex-eventlog/tests/replication_lease_replay.rs` repeats it as its `LEASE`.
+  // Lease duration in ticks.
   pure val LEASE = 3
 
   pure def max(a: int, b: int): int = if (a > b) a else b
@@ -43,7 +43,8 @@ module holder {
     }
   }
 
-  action tick = all { now < 6, settle(now + 1, valid_until, released, false, false) }
+  // Leave one tick beyond the job's `now <= 6` constraint so dropping it changes the search.
+  action tick = all { now < 7, settle(now + 1, valid_until, released, false, false) }
 
   // The grantor answered a renewal sent at `sent_at`: never after the clock, and an older answer than the last is reachable.
   action renew = {
@@ -65,6 +66,11 @@ module holder {
   // Invariants: each must hold.
   val ReleasedNeverActs = released implies not(acting)
   val EndsWithinALeaseOfNow = valid_until <= now + LEASE
+  val WitnessHistoryConsistent = and {
+    revived implies lapsed,
+    stale_renewal implies (valid_until > LEASE),
+    renewed_after_release implies released,
+  }
 
   // Witnesses: each must be violated, so the model provably reaches the case.
   // The one clock reading where `now < valid_until` and `now <= valid_until` differ.

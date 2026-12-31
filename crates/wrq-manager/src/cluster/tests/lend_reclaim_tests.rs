@@ -6,14 +6,14 @@ use wrq_core::{Admission, JobId};
 // Reclaim fixtures can use synthetic grants and real receipt times.
 const CONFIG: &str = "lend_tla_as_pool=true\n[cpus]\ntla=[8,9,10,11]\ngeneral=[0,1]\n\
     [memory]\ntotal='64GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'\n[sizes.small]\ncpus=2\nmemory='1GiB'\n\
-    [admit_by_load]\nstart_confirm_secs=0\n";
+    [admit_by_load]\nstart_confirm='0s'\n";
 
 fn started(coordinator: &mut Manager<SqliteStore>, id: &str, admission: &Admission) {
     let job = coordinator.state.jobs.get_mut(id).unwrap();
     job.phase = wrq_runner::Phase::Running;
     job.record_admission(admission, None, None);
     job.attempt = Some(
-        serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap(),
+        serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap(),
     );
 }
 

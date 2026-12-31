@@ -18,7 +18,7 @@ use std::{
     },
     thread,
 };
-use wrq_core::{QueueHold, UpdateConfig, UpdateSource};
+use wrq_core::{QueueHold, UnixMillis, UpdateConfig, UpdateSource};
 
 #[cfg(test)]
 #[path = "tests/fleet_restart_tests.rs"]
@@ -104,7 +104,7 @@ pub(crate) fn handle_action<S: Store>(
             );
             let hold = QueueHold {
                 reason: reason.clone(),
-                since_ms: now,
+                since: wrq_core::UnixMillis::from_millis(now),
             };
             if let Some(pool) = &mut coordinator.state.pool {
                 pool.hold_for_deploy(hold);
@@ -231,12 +231,8 @@ pub(crate) fn stage_pool_release(
         config.source == UpdateSource::GithubRelease,
         "pool updates require `[update] source = \"github-release\"`"
     );
-    let started = crate::service::now();
-    let short = commit.get(..7).unwrap_or(commit);
-    let version = format!(
-        "{release}-{short}-{}",
-        wrq_core::format_utc_stamp(started / 1000)
-    );
+    let started = UnixMillis::from_millis(crate::service::now());
+    let version = super::update::release_version(release, commit, started);
     let local_arch = std::env::consts::ARCH;
     let extra_arches: BTreeSet<&'static str> = pool
         .hosts
@@ -245,7 +241,14 @@ pub(crate) fn stage_pool_release(
         .collect::<Result<BTreeSet<_>>>()?;
     let bundle =
         crate::github_release::fetch_verified_bundle_for_commit(config, commit, local_arch)?;
-    stage_pool_bundle_bytes(root, &version, commit, local_arch, &bundle, started)?;
+    stage_pool_bundle_bytes(
+        root,
+        &version,
+        commit,
+        local_arch,
+        &bundle,
+        started.as_millis(),
+    )?;
     let dir = root.join("versions").join(&version);
     for arch in extra_arches {
         if arch == local_arch {

@@ -6,6 +6,7 @@ import type { PeerQueueView } from "../src/api/api";
 
 afterEach(cleanup);
 
+// r[verify ui.peer-views]
 test("renders nothing when no peer queues are present", () => {
   const { container } = render(<PeerQueues peers={undefined} />);
   expect(container.firstChild).toBeNull();

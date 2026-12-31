@@ -3,8 +3,8 @@
 
 use super::{
     build_tla_summary, config, http_wait_allowed, http_wait_with_lease_inner, job_explanation,
-    main_service, replay, source, transport, wait_request, AtomicBool, Context, Duration, Instant,
-    Ordering, Request, Result, Write,
+    main_service, replay, source, transport, wait_request, AtomicBool, Context, Duration, Ordering,
+    Request, Result, Write,
 };
 
 pub(super) fn wait_command(
@@ -133,24 +133,21 @@ pub(super) fn wait_with_request_inner(
             .first()
             .context("coordinator did not return the waited job")?;
         if let Some(outcome) = &job.outcome {
-            crate::http_transport::record_job_timing(job.submitted_ms, job.ended_ms);
+            crate::http_transport::record_job_timing(job);
             if let Some(slot) = captured_job {
                 *slot = Some(job.clone());
             }
             writeln!(err, "wrq: job {id} {}", job_explanation(job, outcome))?;
             return Ok(u8::try_from(outcome.exit_code()).unwrap_or(70));
         }
-        let now = Instant::now();
+        let now = wrq_runner::clock::std_instant();
         if job.phase == wrq_runner::Phase::Queued
             && crate::follow::progress_due(progress, interval, now)
         {
             writeln!(err, "wrq: job {id} {}", reply.progress)?;
             progress = Some(now);
         }
-        std::thread::sleep(Duration::from_millis(transport::number(
-            "WRQ_POLL_MS",
-            500,
-        )?));
+        std::thread::sleep(transport::poll_interval()?);
     }
 }
 

@@ -1,3 +1,4 @@
+// r[verify jobs.container-controls]
 #[test]
 fn a_container_job_refuses_pause_freeze_and_hold() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -22,6 +23,7 @@ fn a_container_job_refuses_pause_freeze_and_hold() {
     coordinator.handle(&control("cancel", "job-1"), 3).unwrap();
 }
 
+// r[verify jobs.model-hold]
 #[test]
 fn a_held_model_job_stays_queued_and_status_says_why() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -88,6 +90,7 @@ fn cancelling_a_held_job_releases_its_hold() {
     assert_eq!(coordinator.state.ledger.waiting_ids(), []);
 }
 
+// r[verify jobs.manual-freeze]
 #[test]
 fn freezing_a_model_job_frees_its_cpus_and_unfreezing_waits_for_them() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -134,6 +137,7 @@ fn freezing_a_model_job_frees_its_cpus_and_unfreezing_waits_for_them() {
     assert_eq!(coordinator.state.ledger.running().len(), 1);
 }
 
+// r[verify jobs.pause-request]
 #[test]
 fn pause_marks_a_running_job_and_a_finished_attempt_clears_it() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -155,6 +159,7 @@ fn pause_marks_a_running_job_and_a_finished_attempt_clears_it() {
     assert!(!coordinator.state.ledger.is_frozen(&JobId::new(&id)));
 }
 
+// r[verify jobs.manager-override]
 #[test]
 fn manager_credential_can_pause_and_resume_a_foreign_model() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -223,7 +228,7 @@ fn every_control_carries_the_protocol_version() {
         .handle(&old, 1)
         .unwrap_err()
         .to_string()
-        .contains("update the client to protocol 5"));
+        .contains(&format!("update the client to protocol {}", wrq_core::PROTOCOL_VERSION)));
     old.version = wrq_core::PROTOCOL_VERSION + 1;
     assert!(coordinator
         .handle(&old, 1)

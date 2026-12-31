@@ -10,19 +10,19 @@ fn stub_router() -> Router {
         .route(
             "/api/v1/hosts",
             get(|| async {
-                r#"[{"host":"pve","state":"up","available":true,"cpus":[{"id":0,"borrowed":true,"job":"j1"}],"waiting":[{"id":"j2","waiting_for":"cpus"}]}]"#
+                r#"[{"host":"host1","state":"up","available":true,"cpus":[{"id":0,"borrowed":true,"job":"j1"}],"waiting":[{"id":"j2","waiting_for":"cpus"}]}]"#
             }),
         )
         .route(
             "/api/v1/jobs",
             get(|| async {
-                r#"[{"id":"j1","name":"check","kind":"tla","state":"running","live":true,"source":{"project":"ruex","branch":"main"},"elapsed_s":12},{"id":"j2","name":"test","kind":"container","state":"queued","live":true,"source":{"project":"ruex","branch":"main"},"queued_s_ago":5}]"#
+                r#"[{"id":"j1","name":"check","kind":"tla","state":"running","live":true,"source":{"project":"demo","branch":"main"},"elapsed_s":12},{"id":"j2","name":"test","kind":"container","state":"queued","live":true,"source":{"project":"demo","branch":"main"},"queued_s_ago":5}]"#
             }),
         )
         .route(
             "/api/v1/jobs/{id}",
             get(|| async {
-                r#"{"id":"j1","name":"check","kind":"tla","state":"running","last_output_s_ago":2,"source":{"project":"ruex","branch":"main"},"tla":{"running_s":10,"cap_s":300,"levels":[[1,1,10,5,2]]}}"#
+                r#"{"id":"j1","name":"check","kind":"tla","state":"running","last_output_s_ago":2,"source":{"project":"demo","branch":"main"},"tla":{"running_s":10,"cap_s":300,"levels":[[1,1,10,5,2]]}}"#
             }),
         )
         .route(
@@ -34,13 +34,13 @@ fn stub_router() -> Router {
         .route(
             "/api/v1/history",
             get(|| async {
-                r#"{"jobs":[{"id":"j0","name":"old","kind":"container","state":"ended","source":{"project":"ruex","branch":"main"},"elapsed_s":30}]}"#
+                r#"{"jobs":[{"id":"j0","name":"old","kind":"container","state":"ended","source":{"project":"demo","branch":"main"},"elapsed_s":30}]}"#
             }),
         )
         .route(
             "/api/v1/history/runs",
             get(|| async {
-                r#"{"key":{"project":"ruex"},"reference":"r1","runs":[{"run":"r1","outcome":"passed","complete":true}]}"#
+                r#"{"key":{"project":"demo"},"reference":"r1","runs":[{"run":"r1","outcome":"passed","complete":true}]}"#
             }),
         )
         .route("/api/v1/jobs/{id}/cancel", post(|| async { r#"{"ok":true}"# }))
@@ -68,6 +68,7 @@ async fn post_mcp(router: Router, body: Value) -> (StatusCode, Value) {
     (status, json)
 }
 
+// r[verify mcp.tools]
 #[test]
 fn mcp_initialize_list_notifications_and_all_tools() {
     wrq_runner::io_runtime().block_on(async {
@@ -138,7 +139,7 @@ fn mcp_initialize_list_notifications_and_all_tools() {
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": { "name": "wrq_status", "arguments": { "project": "ruex", "ended": 5 } }
+                "params": { "name": "wrq_status", "arguments": { "project": "demo", "ended": 5 } }
             }),
         )
         .await;
@@ -170,7 +171,7 @@ fn mcp_initialize_list_notifications_and_all_tools() {
         .await;
         assert_eq!(
             hosts_call["result"]["structuredContent"]["hosts"][0]["host"],
-            json!("pve")
+            json!("host1")
         );
 
         // wrq_job
@@ -215,7 +216,7 @@ fn mcp_initialize_list_notifications_and_all_tools() {
                 "params": {
                     "name": "wrq_history",
                     "arguments": {
-                        "project": "ruex",
+                        "project": "demo",
                         "job": "check",
                         "configuration": "cfg",
                         "complete": true,
@@ -256,6 +257,7 @@ fn mcp_initialize_list_notifications_and_all_tools() {
     });
 }
 
+// r[verify mcp.requests]
 #[test]
 fn mcp_rejects_non_post_bad_json_unknown_method_and_invalid_args() {
     wrq_runner::io_runtime().block_on(async {

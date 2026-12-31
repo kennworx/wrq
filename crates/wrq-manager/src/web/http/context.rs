@@ -10,6 +10,7 @@ use crate::{Request, Response as Reply, State};
 use anyhow::{Context, Result};
 use std::sync::{atomic::Ordering, mpsc, Arc};
 use std::time::Duration;
+use wrq_core::UnixMillis;
 
 #[derive(Debug, thiserror::Error)]
 #[error("coordinator status read exceeded its snapshot wait")]
@@ -179,10 +180,10 @@ impl ContextData {
     }
 
     pub(crate) fn queue(&self) -> Result<Reply> {
-        self.queue_at(crate::service::now())
+        self.queue_at(crate::service::now_unix())
     }
 
-    pub(super) fn queue_at(&self, now: u64) -> Result<Reply> {
+    pub(super) fn queue_at(&self, now: UnixMillis) -> Result<Reply> {
         let snapshot = self
             .host_snapshot
             .load_full()
@@ -202,7 +203,7 @@ impl ContextData {
             progress: crate::deploy_hold::note(
                 queue_hold.as_ref(),
                 snapshot.ledger.deploy_hold_limit_minutes,
-                now,
+                now.as_millis(),
             ),
             queue_hold,
             drain: Some(drain),
@@ -221,10 +222,9 @@ impl ContextData {
             .ok_or_else(|| fault(503, "host snapshot not yet available"))?;
         // A failed drain snapshot cannot supply reliable holder timing; retain the host view
         // and leave first-end timing unknown rather than guessing.
-        let timings =
-            snapshot.drain.as_ref().ok().map(|drain| {
-                drain.estimate_timings(crate::service::now(), &snapshot.duration_history)
-            });
+        let timings = snapshot.drain.as_ref().ok().map(|drain| {
+            drain.estimate_timings(crate::service::now_unix(), &snapshot.duration_history)
+        });
         let holders: Vec<_> = timings
             .iter()
             .flatten()

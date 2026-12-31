@@ -377,6 +377,8 @@ fn simple_pool_job(request: JobRequest) -> PoolJob {
     }
 }
 
+// r[verify sched.model-fit]
+// r[verify sched.spread]
 #[test]
 fn score_for_separates_sides_packs_tla_best_fit_and_rotates_ties() {
     let config = |tla: &str, general: &str| {
@@ -435,6 +437,7 @@ fn score_for_separates_sides_packs_tla_best_fit_and_rotates_ties() {
     assert_eq!(placed.host, "x");
 }
 
+// r[verify sched.memory-target]
 #[test]
 fn memory_reservation_activates_on_at_most_one_host() {
     let cfg = HostConfig::parse(

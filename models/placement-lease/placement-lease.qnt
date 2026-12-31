@@ -15,8 +15,7 @@
 // One tick = 5 s. Relative deadlines saturate only after all their guards have
 // expired. The attempt cap stands for the Job's finite hard timeout, not a new
 // default. Bound retries to one; after peer loss only the local runner may retry.
-// As in ruex's lease and view-change models,
-// durable attempt identity and deadlines survive restart; a delayed grant does
+// Durable attempt identity and deadlines survive restart; a delayed grant does
 // not start a new clock window. The origin journals a grant after observing
 // durable preparation. Delivery of launch authorization may be delayed or
 // omitted, but a renewal cannot launch. The preparation timer abstracts

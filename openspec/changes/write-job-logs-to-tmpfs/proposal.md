@@ -1,6 +1,6 @@
 ## Why
 
-The engine's log writer accounts for a measured 18% of system disk writes on pve (#750), even though wrq already caps its retained log.
+The engine's log writer accounts for a measured 18% of system disk writes on the job host (#750), even though wrq already caps its retained log.
 
 ## What Changes
 

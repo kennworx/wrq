@@ -273,7 +273,7 @@ pub struct ConfiguredPool {
     pub spill_order: Vec<SpillDestination>,
     /// Owner-pushed peer queue sync timing and per-peer failure limits.
     pub peer_sync: crate::peer_queue_sync::PeerQueueSyncConfig,
-    /// Whether this receiver is configured for restricted guest intake (`docs/guest-job-sandbox.md`).
+    /// Whether this receiver is configured for restricted guest intake (`mdbook/reference/guest-job-sandbox.md`).
     pub restricted_intake: bool,
     /// Opted-in local hosts verified to enforce the complete rootless sandbox.
     pub sandbox_hosts: BTreeSet<String>,
@@ -401,11 +401,17 @@ pub(crate) fn read_pool(path: &Path, initialize_mgr: bool) -> Result<ConfiguredP
         ensure!(lease.lease_secs > 30 && lease.renew_secs > 0
             && lease.renew_secs <= lease.lease_secs.saturating_sub(settlement)
             && lease.grace_secs >= 90.max(lease.lease_secs.saturating_add(30)),
-            "placement_lease requires lease_secs > 30, positive renew_secs <= lease_secs - {settlement}, and grace_secs >= max(90, lease_secs + 30)");
+            "placement_lease requires lease > 30s, positive renew <= lease - {settlement}s, and grace >= max(90s, lease + 30s)");
+        let duration = std::time::Duration::from_secs(lease.lease_secs);
+        ensure!(
+            crate::service::now_unix().saturating_add(duration)
+                <= crate::pool_placement_lease::MAX_GRANT_DEADLINE,
+            "placement_lease.lease would put the runner deadline beyond UTC year 9999"
+        );
         for host in pool.hosts.values() {
             ensure!(
-                lease.lease_secs < host.ledger.config().contact.lost_grace_secs,
-                "placement_lease.lease_secs must be shorter than host {}'s lost_grace",
+                duration < host.ledger.config().contact.lost_grace,
+                "placement_lease.lease must be shorter than host {}'s lost_grace",
                 host.name
             );
         }

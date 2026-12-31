@@ -1,5 +1,6 @@
 use super::{publish, Record, Stamp, Timing};
 use std::{sync::mpsc, time::Duration};
+use wrq_core::UnixMillis;
 
 #[test]
 fn upkeep_journal_drops_a_record_when_the_writer_cannot_drain() {
@@ -21,9 +22,9 @@ fn upkeep_journal_drops_a_record_when_the_writer_cannot_drain() {
 #[test]
 fn upkeep_journal_preserves_recorded_time_and_lock_hold() {
     let mut timing = Timing::steps("retention tail");
-    timing.start.ms = 10;
+    timing.start.time = UnixMillis::from_millis(10);
     let finish = Stamp {
-        ms: 100,
+        time: UnixMillis::from_millis(100),
         at: timing.start.at + Duration::from_millis(90),
     };
     let mut lines = Vec::new();

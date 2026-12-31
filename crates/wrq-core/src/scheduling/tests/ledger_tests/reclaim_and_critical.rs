@@ -20,7 +20,11 @@ fn next_reclaim_plans_for_the_first_model_the_lent_pool_blocks() {
     assert_eq!(plan.job, id("model"));
     assert_eq!(plan.borrowers, vec![id("borrower")]);
     assert_eq!(plan.lent_cpus, vec![10, 11]);
-    assert!(state.apply_reclaim(&plan));
+    assert!(state.apply_reclaim_at(&plan, u64::MAX));
+    assert_eq!(
+        serde_json::to_value(&state).unwrap()["tests_reclaimed_at"]["borrower"],
+        u64::MAX
+    );
     assert_eq!(state.reclaims(), 1);
     assert!(state.next_reclaim().is_none());
     assert_eq!(state.reclaims(), 1);
@@ -36,6 +40,7 @@ fn next_reclaim_is_none_without_a_blocked_model() {
     assert!(state.next_reclaim().is_none());
 }
 
+// r[verify sched.reclaim-failure]
 #[test]
 fn a_reclaim_failure_is_the_waiting_reason_until_the_job_starts() {
     let mut state = lent_with_waiting_model();
@@ -121,10 +126,11 @@ fn a_job_queued_unlent_waits_for_the_tests_pool_while_tla_ids_are_idle() {
     assert!(!freed.admit_next().unwrap().tests_pool.unwrap().lent);
 }
 
+// r[verify sched.critical-policy]
 #[test]
 fn critical_policy_default_denies_and_filters_by_project_owner_and_repository() {
     let empty = crate::CriticalPolicy::default();
-    assert!(!empty.allows("wrq", Some("sergey"), Some("sergey/wrq")));
+    assert!(!empty.allows("wrq", Some("alice"), Some("martynovs/wrq")));
 
     let config = HostConfig::parse(
         "
@@ -136,26 +142,27 @@ total = \"16GiB\"
 reserve = \"2GiB\"
 [critical]
 projects = [\"wrq\"]
-owners = [\"sergey\"]
-repositories = [\"git.pve.local/sergey/wrq\"]
+owners = [\"alice\"]
+repositories = [\"github.com/martynovs/wrq\"]
 ",
     )
     .unwrap();
     assert!(config
         .critical
-        .allows("wrq", Some("sergey"), Some("git.pve.local/sergey/wrq")));
+        .allows("wrq", Some("alice"), Some("github.com/martynovs/wrq")));
     assert!(!config
         .critical
-        .allows("other", Some("sergey"), Some("git.pve.local/sergey/wrq")));
+        .allows("other", Some("alice"), Some("github.com/martynovs/wrq")));
     assert!(!config
         .critical
-        .allows("wrq", Some("bob"), Some("git.pve.local/sergey/wrq")));
+        .allows("wrq", Some("bob"), Some("github.com/martynovs/wrq")));
     assert!(!config
         .critical
-        .allows("wrq", Some("sergey"), Some("other/repo")));
+        .allows("wrq", Some("alice"), Some("other/repo")));
     assert!(!config.critical.allows("wrq", None, None));
 }
 
+// r[verify sched.critical-order]
 #[test]
 fn critical_job_bypasses_priority_reservations_skip_ahead_and_lent_gate() {
     // 1. Critical ignores numeric priority and blocks smaller non-critical skip-ahead.
@@ -231,4 +238,19 @@ reserve_max = \"2h\"
     mem_ledger.submit(container("crit-mem", 1, 2)).unwrap();
     mem_ledger.mark_critical(&id("crit-mem"));
     assert_eq!(mem_ledger.admit_next().unwrap().id, id("crit-mem"));
+}
+#[test]
+fn reclaimed_freeze_order_compares_saved_and_recovered_numeric_times() {
+    let mut saved = serde_json::to_value(ledger()).unwrap();
+    saved["load_freeze_order"] = serde_json::json!({"early": 1, "late": 2});
+    saved["pool_starts"] = serde_json::json!({"early": [100, false], "late": [300, false]});
+    let mut restored: Ledger = serde_json::from_value(saved).unwrap();
+    let reclaimed = [(id("middle"), Some(200)), (id("late"), Some(300))].into();
+
+    assert!(restored.restore_reclaimed_load_freeze(&reclaimed));
+    assert!(!restored.restore_reclaimed_load_freeze(&reclaimed));
+    assert_eq!(
+        serde_json::to_value(&restored).unwrap()["load_freeze_order"],
+        serde_json::json!({"early": 1, "middle": 2, "late": 3})
+    );
 }

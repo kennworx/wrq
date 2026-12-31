@@ -8,19 +8,19 @@ import { Ended } from "../src/pages/Ended";
 import { api, type HistoryJob, type Job, type JobDetail } from "../src/api/api";
 
 const NOW = Date.UTC(2026, 10, 17, 12, 0, 0);
-const WORKTREE = "/home/sergey/orca/workspaces/wrq/w1193";
+const WORKTREE = "/home/dev/projects/wrq/w1193";
 const LONG_ID = "0123456789abcdef0123456789abcdef";
 
 const ended = (over: Partial<HistoryJob>): HistoryJob => ({
-  id: "j", name: "check", kind: "container", state: "ended", outcome: "passed", priority: 5, source: { project: "wrq", worktree: WORKTREE }, host: "pve",
+  id: "j", name: "check", kind: "container", state: "ended", outcome: "passed", priority: 5, source: { project: "wrq", worktree: WORKTREE }, host: "host",
   cpus: 2, cpu_ids: [], mem_gib: 1, queued_s_ago: 0, elapsed_s: 90, position: null, lines: 0, live: false, note: null, hold: null, pause_requested: false,
-  ended_ms: NOW - 2 * 3600_000, peak_mem_gib: 1, ...over,
+  ended_at: new Date(NOW - 2 * 3600_000).toISOString(), peak_mem_gib: 1, ...over,
 });
 
-const FAILED = ended({ id: "fail", name: "tests", outcome: "failed", exit_code: 12, note: "step unit failed", elapsed_s: 125, ended_ms: NOW - 2 * 3600_000 });
-const EXPECTED = ended({ id: LONG_ID, name: "model", kind: "tla", spec: "Demo", size: "small", outcome: "passed", expected: "Invariant X is violated", elapsed_s: 3725, host: "pve", cpu_ids: [0, 1, 2, 3], ended_ms: NOW - 60_000 });
-const ERRORED = ended({ id: "err", name: "build", outcome: "error", note: "host lost; resubmit", ended_ms: NOW - 3 * 86_400_000 });
-const PASSED = ended({ id: "pass", name: "lint", outcome: "passed", ended_ms: NOW - 30_000 });
+const FAILED = ended({ id: "fail", name: "tests", outcome: "failed", exit_code: 12, note: "step unit failed", elapsed_s: 125, ended_at: new Date(NOW - 2 * 3600_000 ).toISOString()});
+const EXPECTED = ended({ id: LONG_ID, name: "model", kind: "tla", spec: "Demo", size: "small", outcome: "passed", expected: "Invariant X is violated", elapsed_s: 3725, host: "host", cpu_ids: [0, 1, 2, 3], ended_at: new Date(NOW - 60_000 ).toISOString()});
+const ERRORED = ended({ id: "err", name: "build", outcome: "error", note: "host lost; resubmit", ended_at: new Date(NOW - 3 * 86_400_000 ).toISOString()});
+const PASSED = ended({ id: "pass", name: "lint", outcome: "passed", ended_at: new Date(NOW - 30_000 ).toISOString()});
 
 const DETAIL = {
   ...EXPECTED,
@@ -36,6 +36,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const page = (jobs: Job[] = []) => (
@@ -47,7 +48,7 @@ const card = () => screen.getByRole("region", { name: "Ended jobs" });
 const row = (id: string) => card().querySelector(`[data-job="${id}"]`) as HTMLElement;
 const ids = () => [...card().querySelectorAll("[data-job]")].map((r) => r.getAttribute("data-job"));
 /** `n` ended jobs, `job-0` the newest. */
-const many = (n: number) => Array.from({ length: n }, (_, i) => ended({ id: `job-${i}`, name: `n${i}`, ended_ms: NOW - i * 1000 }));
+const many = (n: number) => Array.from({ length: n }, (_, i) => ended({ id: `job-${i}`, name: `n${i}`, ended_at: new Date(NOW - i * 1000 ).toISOString()}));
 /** The API's page of `jobs` (newest first), as `limit` and `offset` of the query cut it, with `total` the whole list. */
 const served = (jobs: HistoryJob[], total = jobs.length) => async (query: string) => {
   const arg = (key: string) => Number(new URLSearchParams(query).get(key));
@@ -66,6 +67,7 @@ test("ended_rows_show_written_bytes_including_zero_and_unknown", async () => {
   expect(within(row("unknown")).getByText("written —")).toBeTruthy();
 });
 
+// r[verify ui.ended-jobs]
 test("ended_jobs_show_outcome_exit_code_and_explanation", async () => {
   vi.spyOn(api, "history").mockImplementation(served([PASSED, EXPECTED, FAILED, ERRORED]));
   render(page());
@@ -84,7 +86,7 @@ test("ended_jobs_show_outcome_exit_code_and_explanation", async () => {
   expect([...card().querySelectorAll("th")].map((th) => th.textContent)).toEqual(["Job", "Outcome", "Duration", "States", "Ended", ""]);
   const model = row(LONG_ID);
   expect(within(model).getByText("1h02m")).toBeTruthy();
-  expect(within(model).getByText("pve · 0–3")).toBeTruthy();
+  expect(within(model).getByText("host · 0–3")).toBeTruthy();
   expect(await within(model).findByText("12.4M")).toBeTruthy();
   expect(within(model).getByText("depth 14")).toBeTruthy();
   expect(within(model).getByText("1m ago")).toBeTruthy();
@@ -117,6 +119,7 @@ test("the_pager_shows_the_range_and_pages", async () => {
   expect(await pager.findByText("11-20 of 23")).toBeTruthy();
 });
 
+// r[verify ui.ended-jobs]
 test("a_page_past_the_end_after_the_list_shrinks_goes_back_to_the_last_page", async () => {
   const history = vi.spyOn(api, "history").mockImplementation(served(many(23)));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -146,7 +149,7 @@ test("an_empty_list_says_so_and_has_no_pager_range", async () => {
 });
 
 test("a_job_that_stops_running_appears_on_the_ended_page_without_a_reload", async () => {
-  const running = ended({ id: "was-running", name: "soon", state: "running", outcome: null, ended_ms: null });
+  const running = ended({ id: "was-running", name: "soon", state: "running", outcome: null, ended_at: null });
   const history = vi.spyOn(api, "history").mockResolvedValue({ total: 1, jobs: [PASSED] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = (jobs: Job[]) => (
@@ -161,7 +164,7 @@ test("a_job_that_stops_running_appears_on_the_ended_page_without_a_reload", asyn
   // An unchanged poll does not fetch again; the job leaving Running does.
   view1.rerender(view([running, PASSED]));
   expect(history).toHaveBeenCalledTimes(1);
-  history.mockResolvedValue({ total: 2, jobs: [{ ...running, state: "ended", outcome: "passed", ended_ms: NOW }, PASSED] });
+  history.mockResolvedValue({ total: 2, jobs: [{ ...running, state: "ended", outcome: "passed", ended_at: new Date(NOW ).toISOString()}, PASSED] });
   view1.rerender(view([{ ...running, state: "ended", outcome: "passed" }, PASSED]));
   await waitFor(() => expect(ids()).toEqual(["was-running", "pass"]));
   expect(history).toHaveBeenCalledTimes(2);
@@ -176,7 +179,7 @@ test("no_full_job_id_or_absolute_path_is_shown", async () => {
   expect(text).not.toContain(LONG_ID.slice(0, 12));
   expect(within(row(LONG_ID)).getByText("model").getAttribute("title")).toBe(`${LONG_ID} · Demo`);
   expect(text).not.toContain(WORKTREE);
-  expect(text).not.toContain("/home/sergey");
+  expect(text).not.toContain("/home/dev");
   expect(text).toContain("wrq/w1193"); // the last two parts of the worktree
 });
 
@@ -215,7 +218,7 @@ const mockApp = () => {
   vi.spyOn(api, "jobs").mockResolvedValue({ jobs: [] });
   vi.spyOn(api, "hosts").mockResolvedValue([]);
   vi.spyOn(api, "history").mockImplementation(served([PASSED]));
-  vi.spyOn(api, "config").mockResolvedValue({ host: "pve", loaded_ms: NOW, config: {} } as Awaited<ReturnType<typeof api.config>>);
+  vi.spyOn(api, "config").mockResolvedValue({ host: "host", loaded_ms: NOW, config: {} } as Awaited<ReturnType<typeof api.config>>);
 };
 
 test("the_jobs_poll_requests_the_bounded_first_page", async () => {
@@ -224,6 +227,7 @@ test("the_jobs_poll_requests_the_bounded_first_page", async () => {
   expect(fetcher).toHaveBeenCalledWith("/api/v1/jobs?limit=200", expect.anything());
 });
 
+// r[verify ui.queue-snapshot]
 test("the_bounded_poll_continues_when_the_first_page_cannot_fit_all_active_jobs", async () => {
   const active = Array.from({ length: 200 }, (_, n) => ({ ...PASSED, id: `active-${n}`, state: "queued" }));
   const older = many(100);
@@ -240,6 +244,7 @@ test("the_bounded_poll_continues_when_the_first_page_cannot_fit_all_active_jobs"
   expect(fetcher).toHaveBeenLastCalledWith("/api/v1/jobs?limit=200&before=active-199", expect.anything());
 });
 
+// r[verify ui.snapshot-age]
 test("the_queue_keeps_showing_the_cached_snapshot_age_after_a_failed_refresh", async () => {
   mockApp();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -256,6 +261,25 @@ test("the_queue_keeps_showing_the_cached_snapshot_age_after_a_failed_refresh", a
   expect(screen.getByText("cached running job")).toBeTruthy();
 });
 
+// r[verify ui.snapshot-age]
+test("the_phone_alert_explains_stale_data_and_reports_a_recent_snapshot_on_error", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  mockApp();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  vi.mocked(api.jobs).mockResolvedValue({ jobs: [], snapshotAgeMs: 27000 });
+  window.history.replaceState(null, "", "/");
+  render(app(client));
+  fireEvent.click(await screen.findByText("stale · 27s"));
+  expect(screen.getByText("Last snapshot: 27s ago")).toBeTruthy();
+  vi.mocked(api.jobs).mockResolvedValue({ jobs: [], snapshotAgeMs: 3000 });
+  await client.invalidateQueries({ queryKey: ["jobs"] });
+  await waitFor(() => expect(screen.queryByText("stale · 27s")).toBeNull());
+  vi.mocked(api.jobs).mockRejectedValue(new Error("refresh failed"));
+  await client.invalidateQueries({ queryKey: ["jobs"] });
+  fireEvent.click(await screen.findByText("Unreachable"));
+  expect(screen.getByText("Last snapshot: 3s ago")).toBeTruthy();
+});
+
 test("the_ended_page_refreshes_only_when_the_newest_ended_job_changes", async () => {
   const history = vi.spyOn(api, "history").mockResolvedValue({ total: 1, jobs: [PASSED] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -265,9 +289,9 @@ test("the_ended_page_refreshes_only_when_the_newest_ended_job_changes", async ()
   await screen.findByText("lint");
   rendered.rerender(view({ ...PASSED }));
   expect(history).toHaveBeenCalledTimes(1);
-  rendered.rerender(view({ ...PASSED, id: "newest", ended_ms: NOW }));
+  rendered.rerender(view({ ...PASSED, id: "newest", ended_at: new Date(NOW ).toISOString()}));
   await waitFor(() => expect(history).toHaveBeenCalledTimes(2));
-  rendered.rerender(view({ ...PASSED, id: "newest", ended_ms: NOW + 1 }));
+  rendered.rerender(view({ ...PASSED, id: "newest", ended_at: new Date(NOW + 1 ).toISOString()}));
   await waitFor(() => expect(history).toHaveBeenCalledTimes(3));
 });
 
@@ -309,13 +333,11 @@ test("host_config_is_an_icon_only_button_at_the_right_end_of_the_bar", async () 
   expect(button.getAttribute("title")).toBe("Host config");
   expect(button.querySelector("svg")).toBeTruthy();
   expect(button.getAttribute("aria-current")).toBeNull();
-  // The last element of the bar, after the connection indicator and queue hold button.
+  // The last element of the bar, after the queue hold button.
   const bar = header.firstElementChild as HTMLElement;
   expect(bar.lastElementChild).toBe(button);
-  // The queue's hold button is the one before it, and the live status dot comes before that.
-  expect(button.previousElementSibling?.previousElementSibling?.querySelector("[aria-label^='Live ·'], [aria-label^='Connecting']")).toBeTruthy();
   fireEvent.click(button);
-  expect(await screen.findByText(/^Host config · pve/)).toBeTruthy();
+  expect(await screen.findByText(/^Host config · host/)).toBeTruthy();
   expect(window.location.pathname).toBe("/config");
   const active = within(header).getByRole("link", { name: "Host config" });
   expect(active.getAttribute("aria-current")).toBe("page");
@@ -326,5 +348,5 @@ test("host_config_is_an_icon_only_button_at_the_right_end_of_the_bar", async () 
 test("an ended pool job shows its CPU quota next to the host", async () => {
   vi.spyOn(api, "history").mockImplementation(served([ended({ id: "pooled", name: "tests", cpus: 4, pool_size: 16 })]));
   render(page());
-  expect(await within(await screen.findByRole("region", { name: "Ended jobs" })).findByText("pve:general 4 CPUs")).toBeTruthy();
+  expect(await within(await screen.findByRole("region", { name: "Ended jobs" })).findByText("host:general 4 CPUs")).toBeTruthy();
 });

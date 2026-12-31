@@ -4,7 +4,7 @@ fn observed_samples_keep_the_attempt_host() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
     let mut attempt = crate::level_facts_tests::attempt_after("job-1", 0, &[]);
-    attempt.host = "pve".into();
+    attempt.host = "host1".into();
     attempt.usage.samples.push(wrq_runner::WireSample {
         container_id: "container".into(),
         ts_ms: 100,
@@ -23,7 +23,7 @@ fn observed_samples_keep_the_attempt_host() {
             200,
         )
         .unwrap();
-    assert_eq!(rows[0].host.as_deref(), Some("pve"));
+    assert_eq!(rows[0].host.as_deref(), Some("host1"));
     assert_eq!(rows[0].pool.as_deref(), Some("lent"));
 }
 

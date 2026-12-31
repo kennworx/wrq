@@ -1,20 +1,22 @@
 //! Reconcile overload decisions through the ordinary per-attempt runner controls.
-use crate::admission_cpu::{measured_cpu, recent_samples};
+use crate::admission_cpu::{measured_cpu, recent_samples_at, sample_interval};
 use crate::forge_adapter::{Forgejo, LegacyCi};
 use crate::jobs::Jobs;
 use crate::sample_store::{SampleStore, SqliteSampleStore};
 use crate::{Manager, Store};
 use std::collections::BTreeMap;
-use wrq_core::{Admission, JobId, Ledger, OverloadAction, OverloadJob};
+use std::time::Duration;
+use wrq_core::{Admission, JobId, Ledger, OverloadAction, OverloadJob, UnixMillis};
 use wrq_runner::Phase;
 
 struct FreezeCaps<'a> {
     legacy_ci: &'a LegacyCi,
     // Capture only the cap values so the placement ledgers can be updated independently.
-    forges: BTreeMap<String, u32>,
+    forges: BTreeMap<String, Duration>,
 }
 
-pub(crate) fn refresh<S: Store>(coordinator: &mut Manager<S>, now: u64) -> bool {
+pub(crate) fn refresh<S: Store>(coordinator: &mut Manager<S>, now_ms: u64) -> bool {
+    let now = UnixMillis::from_millis(now_ms);
     let state = &mut coordinator.state;
     let store = coordinator.samples.as_ref().and_then(|s| s.lock().ok());
     let caps = FreezeCaps {
@@ -22,7 +24,12 @@ pub(crate) fn refresh<S: Store>(coordinator: &mut Manager<S>, now: u64) -> bool 
         forges: Forgejo::host_config(state)
             .into_iter()
             .flat_map(|(config, _)| config.forgejo_forges())
-            .map(|(name, config)| (name.to_owned(), config.freeze_cap_secs.get()))
+            .map(|(name, config)| {
+                (
+                    name.to_owned(),
+                    Duration::from_secs(u64::from(config.freeze_cap_secs.get())),
+                )
+            })
             .collect(),
     };
     if let Some(pool) = &mut state.pool {
@@ -55,7 +62,7 @@ fn update(
     jobs: &mut Jobs,
     caps: &FreezeCaps<'_>,
     store: Option<&SqliteSampleStore>,
-    now: u64,
+    now: UnixMillis,
     remote: bool,
 ) -> bool {
     ledger.note_no_freeze_ready(false);
@@ -76,7 +83,7 @@ fn update(
         };
         changed = ledger.confirm_overload(&id, job.frozen);
         if changed {
-            ledger.record_overbooking(now);
+            ledger.record_overbooking(now.as_millis());
         }
     }
     if ledger.overload_frozen().next().is_none()
@@ -90,7 +97,7 @@ fn update(
     let (id, freeze) = match action {
         OverloadAction::Freeze(id) => {
             ledger.freeze_overload(&id);
-            ledger.record_overbooking(now);
+            ledger.record_overbooking(now.as_millis());
             (id, true)
         }
         OverloadAction::Unfreeze(id) => (id, false),
@@ -115,25 +122,27 @@ fn ci_freeze_expired(
     job: &crate::Job,
     ledger: &Ledger,
     caps: &FreezeCaps<'_>,
-    now: u64,
+    now: UnixMillis,
     remote: bool,
 ) -> bool {
     job.is_ci()
         && job.attempt.as_ref().is_some_and(|a| {
             a.overload_freeze.as_ref().is_some_and(|clock| {
-                let elapsed = if remote {
+                let elapsed = Duration::from_millis(if remote {
                     clock.observed_elapsed_ms.unwrap_or(clock.total_ms)
                 } else {
-                    clock.elapsed_ms(now)
-                };
+                    clock.elapsed_ms(now.as_millis())
+                });
                 let name = caps.legacy_ci.job_forge_name(job, ledger.config());
                 let cap = if Forgejo::uses_registration_secret(job) {
                     name.and_then(|name| caps.forges.get(name).copied())
                 } else {
                     None
                 }
-                .unwrap_or_else(|| ledger.config().ci_freeze_cap_secs_for(name));
-                elapsed >= u64::from(cap) * 1000
+                .unwrap_or_else(|| {
+                    Duration::from_secs(u64::from(ledger.config().ci_freeze_cap_secs_for(name)))
+                });
+                elapsed >= cap
             })
         })
 }
@@ -142,7 +151,7 @@ fn reconcile_load(
     ledger: &mut Ledger,
     jobs: &mut Jobs,
     caps: &FreezeCaps<'_>,
-    now: u64,
+    now: UnixMillis,
     remote: bool,
 ) -> bool {
     let ids: Vec<_> = ledger.overload_frozen().map(|a| a.id.clone()).collect();
@@ -176,7 +185,7 @@ fn reconcile_load(
         {
             pending = true;
         } else if ledger.confirm_overload(id, job.frozen) {
-            ledger.record_overbooking(now);
+            ledger.record_overbooking(now.as_millis());
             mark_confirmation(ledger, remote);
             changed = true;
         }
@@ -238,11 +247,11 @@ fn update_load(
     ledger: &mut Ledger,
     jobs: &mut Jobs,
     caps: &FreezeCaps<'_>,
-    now: u64,
+    now: UnixMillis,
     top: Option<JobId>,
     remote: bool,
 ) -> bool {
-    let Some(load) = ledger.load_freeze_sample(now) else {
+    let Some(load) = ledger.load_freeze_sample(now.as_millis()) else {
         return false;
     };
     let settings = &ledger.config().admit_by_load;
@@ -287,8 +296,8 @@ fn update_load(
         .get(&id.to_string())
         .and_then(observed_runner)
         .map(str::to_owned);
-    ledger.freeze_by_load(&id, load.avg10, runner, now);
-    ledger.record_overbooking(now);
+    ledger.freeze_by_load(&id, load.avg10, runner, now.as_millis());
+    ledger.record_overbooking(now.as_millis());
     if let Some(job) = jobs.get_mut(&id.to_string()) {
         job.frozen = true;
     }
@@ -308,7 +317,7 @@ fn decision(
     ledger: &Ledger,
     jobs: &Jobs,
     store: Option<&SqliteSampleStore>,
-    now: u64,
+    now: UnixMillis,
 ) -> Option<OverloadAction> {
     let config = ledger.config();
     if !config.freeze_on_overload {
@@ -347,10 +356,10 @@ fn decision(
         })
     };
     let running: Vec<_> = ledger.running().iter().filter_map(member).collect();
-    let secs = config.overload_freeze.window_secs;
+    let window = config.overload_freeze.window;
     let live = running
         .iter()
-        .map(|job| mean_millis(store, &job.id.to_string(), now, secs))
+        .map(|job| mean_millis(store, &job.id.to_string(), now, window))
         .sum();
     let frozen: Vec<_> = ledger.overload_frozen().filter_map(member).collect();
     wrq_core::overload_action(&config.overload_freeze, capacity, live, &running, &frozen)
@@ -362,16 +371,18 @@ fn decision(
     clippy::cast_sign_loss,
     reason = "intervals and CPU use are small and nonnegative"
 )]
-fn mean_millis(store: &SqliteSampleStore, id: &str, now: u64, secs: u32) -> u64 {
-    let Some((samples, from)) = recent_samples(store, id, now, secs) else {
+fn mean_millis(store: &SqliteSampleStore, id: &str, now: UnixMillis, window: Duration) -> u64 {
+    let Some((samples, from)) = recent_samples_at(store, id, now, window) else {
         return 0;
     };
     let integral: f64 = samples
         .iter()
         .map(|sample| {
-            let inside = u64::try_from(sample.ts_ms.saturating_sub(from)).unwrap_or(0);
-            sample.cpu_usage * inside.min(sample.interval_ms.unwrap_or(5000)) as f64
+            let inside = Duration::from_millis(
+                u64::try_from(sample.ts_ms.saturating_sub(from)).unwrap_or(0),
+            );
+            sample.cpu_usage * inside.min(sample_interval(sample)).as_millis() as f64
         })
         .sum();
-    (integral / f64::from(secs)).round() as u64
+    (integral / window.as_secs_f64()).round() as u64
 }

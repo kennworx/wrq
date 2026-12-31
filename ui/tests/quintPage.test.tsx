@@ -12,7 +12,7 @@ const KINDS = ["tla", "quint"] as const;
 const id = (kind: Job["kind"]) => `run-${kind}-0123456789abcdef`;
 
 const job = (kind: Job["kind"]): Job => ({
-  id: id(kind), name: "model", kind, state: "running", outcome: null, priority: 50, source: { project: "wrq", worktree: "/w/one" }, host: "pve", size: "small",
+  id: id(kind), name: "model", kind, state: "running", outcome: null, priority: 50, source: { project: "wrq", worktree: "/w/one" }, host: "host", size: "small",
   cpus: 4, cpu_ids: [16, 17, 18, 19], mem_gib: 8, queued_s_ago: 0, elapsed_s: 300, position: null, lines: 0, live: true, note: null, hold: null, pause_requested: false,
 });
 

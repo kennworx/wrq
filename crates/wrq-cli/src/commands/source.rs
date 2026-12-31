@@ -10,12 +10,15 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 use wrq_manager::Source;
 
 fn git(directory: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    const GIT_TIMEOUT: Duration = Duration::from_mins(10);
     let output = Command::new("timeout")
-        .args(["600", "git", "-C"])
+        .arg(GIT_TIMEOUT.as_secs().to_string())
+        .args(["git", "-C"])
         .arg(directory)
         .args(args)
         .output()?;

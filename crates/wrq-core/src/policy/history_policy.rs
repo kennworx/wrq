@@ -1,5 +1,5 @@
 //! How much run history a host keeps: the last runs of each key, and the disk all of it may use.
-//! See `DESIGN.md`, section 5, and the coordinator's `history` module for how it is applied.
+//! See the book's `using/jobs.md` and the coordinator's `history` module for how it is applied.
 
 use serde::{Deserialize, Serialize};
 

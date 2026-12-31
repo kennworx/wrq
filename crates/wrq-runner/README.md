@@ -3,7 +3,7 @@
 `Runner` executes an admitted `wrq_core::ContainerJob`; it does not admit jobs or own a queue.
 It requires Linux or macOS, local Docker (Docker Desktop on macOS), Compose 2.24.4 or newer,
 GNU `timeout` on PATH and POSIX `df`. On macOS, install Homebrew coreutils and expose its
-unprefixed commands as described in [the acceptance prerequisites](../../docs/acceptance.md).
+unprefixed commands as described in [the acceptance prerequisites](../../mdbook/development/acceptance.md).
 
 The service owns one runner and serializes its calls:
 
@@ -132,7 +132,7 @@ images are retained for a later sweep.
 latter require the local daemon and network access to pull `alpine:3.20` when it is absent.
 
 The named walking-skeleton checks 1 to 3 and their prerequisites are listed in
-[the acceptance notes](../../docs/acceptance.md).
+[the acceptance notes](../../mdbook/development/acceptance.md).
 
 A runner whose `RunnerConfig::supervisor` names a `wrq` binary copies it over the image's
 `/usr/local/bin/wrq` in every TLA and Quint job's container; `wrq runner` and `wrq serve` name

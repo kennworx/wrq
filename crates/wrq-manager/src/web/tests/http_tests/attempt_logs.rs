@@ -32,6 +32,7 @@ fn connect_http(fixture: &Fixture, path: &str, version: &str) -> std::io::BufRea
     reader
 }
 
+// r[verify api.log-raw]
 #[test]
 fn http_raw_streams_and_live_tail_preserve_output() {
     use std::io::BufRead;
@@ -81,6 +82,7 @@ fn http_raw_streams_and_live_tail_preserve_output() {
     assert_eq!(fixture.get("/api/v1/jobs").0, 200);
 }
 
+// r[verify api.log-tail]
 #[test]
 fn http_tail_starts_at_current_end_and_reports_expiration() {
     use std::io::BufRead;
@@ -130,6 +132,7 @@ impl Drop for Fixture {
     }
 }
 
+// r[verify api.attempt-log]
 #[test]
 fn two_earlier_attempts_and_current_have_distinct_logs() {
     let fixture = Fixture::with_three_attempts();
@@ -180,6 +183,7 @@ impl crate::http_attempt_log::HistoricalLogSource for ThreeHistories {
     }
 }
 
+// r[verify api.log-expiry]
 #[test]
 fn remote_http_reports_expiration_without_inventing_a_policy() {
     struct RemoteExpired;
@@ -266,20 +270,20 @@ fn local_http_reads_each_recorded_attempt_and_its_markers() {
             "memory_limit": 134_217_728,
             "phase": "Ended",
             "outcome": "Passed",
-            "started_ms": 1000,
-            "ended_ms": 2000,
-            "timeout_ms": 60_000,
+            "started_at": "1970-01-01T00:00:01.000Z",
+            "ended_at": "1970-01-01T00:00:02.000Z",
+            "timeout": "1m",
             "boot_id": "fixture",
             "outputs": [],
             "stop_reason": null,
             "cleaned": false,
             "usage": {"cpu_millis": 0, "peak_cpu_millis": 0, "memory": 0, "peak_memory": 0},
-            "last_output_ms": null,
+            "last_output_at": null,
             "steps": [],
             "diagnostics": [],
             "log": [
-                {"sequence":1,"stream":"Stderr","text":text,"newline":true,"timestamp_ms":1,"service":"job"},
-                {"sequence":2,"stream":"Marker","text":"omitted","newline":true,"timestamp_ms":2,"service":"wrq"}
+                {"sequence":1,"stream":"Stderr","text":text,"newline":true,"timestamp":"1970-01-01T00:00:00.001Z","service":"job"},
+                {"sequence":2,"stream":"Marker","text":"omitted","newline":true,"timestamp":"1970-01-01T00:00:00.002Z","service":"wrq"}
             ],
             "next_log_sequence": 2,
             "omitted": 0,
@@ -295,6 +299,7 @@ fn local_http_reads_each_recorded_attempt_and_its_markers() {
     }
 }
 
+// r[verify api.log-expiry]
 #[test]
 fn local_http_serves_kept_and_expired_attempt_logs() {
     let fixture = Fixture::with_source(

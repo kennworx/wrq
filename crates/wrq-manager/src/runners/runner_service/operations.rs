@@ -6,6 +6,7 @@ use super::{
     save_checkpoint_references, save_reference_set, start, start_reply, Arc, ArchiveLimits,
     AttemptLocks, Context, Path, PathBuf, Result, Runner, RunnerReply, RunnerRequest, RwLock, Weak,
 };
+use wrq_core::UnixMillis;
 
 pub(super) fn placement_report(
     runner: &Runner,
@@ -413,16 +414,16 @@ fn complete_attempt_reply(
     }
     if let Some(attempt) = &mut reply.attempt {
         reply.placement_prepared = Runner::placement_prepared(attempt);
-        report_frozen_duration(&mut attempt.overload_freeze, crate::service::now());
+        report_frozen_duration(&mut attempt.overload_freeze, crate::service::now_unix());
         attempt.usage.samples = runner.take_samples(&request.id);
         attempt.retain_facts_after(request.acknowledged);
     }
     Ok(reply)
 }
 
-pub(crate) fn report_frozen_duration(clock: &mut wrq_runner::FreezeTime, now: u64) {
+pub(crate) fn report_frozen_duration(clock: &mut wrq_runner::FreezeTime, now: UnixMillis) {
     if clock.since_ms.is_some() || clock.total_ms != 0 {
-        clock.observed_elapsed_ms = Some(clock.elapsed_ms(now));
+        clock.observed_elapsed_ms = Some(clock.elapsed_ms(now.as_millis()));
     }
 }
 

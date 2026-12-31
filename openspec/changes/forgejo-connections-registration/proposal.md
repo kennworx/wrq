@@ -8,7 +8,7 @@ The runner registration the owner holds from Forgejo is the runner's connections
 - The config of the connections format holds the runner token, so it stays a private file and is removed once the container has its copy.
 - A host config key `[forgejo] job_image`, the image those labels run a task in.
 - `wrq forgejo check` reads the two secrets as the poll does, says the registration's format, instance and uuid, and asks the admin waiting-jobs route with the API token: `ok` or Forgejo's error.
-- `docs/pve-operator.md`: the owner's steps shrink to two secrets and the check.
+- The operator guide: the owner's steps shrink to two secrets and the check.
 
 ## Capabilities
 

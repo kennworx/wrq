@@ -18,4 +18,4 @@ The host config is read only when the runner starts, so a change to a size, a CP
 
 ## Impact
 
-`wrq-coordinator` (`reload`, `Coordinator::config_path`, `serve`), `wrq-cli` (`Command::Reload`, SIGHUP in `serve`), `docs/pve-operator.md`, `crates/wrq-coordinator/API.md`. No protocol bump: `reload` is a new verb, and an older runner answers `unknown vm verb reload`.
+`wrq-coordinator` (`reload`, `Coordinator::config_path`, `serve`), `wrq-cli` (`Command::Reload`, SIGHUP in `serve`), the operator guide, `crates/wrq-coordinator/API.md`. No protocol bump: `reload` is a new verb, and an older runner answers `unknown vm verb reload`.

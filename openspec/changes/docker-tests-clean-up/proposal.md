@@ -1,7 +1,7 @@
 ## Why
 
-Issue #254 (the owner's order of 2026-11-17, after the disk-full of pve): the Docker-backed tests that the
-Workers' gates run left containers, networks and volumes on pve (`wrq-<hex of a tmp dir>-acceptance-job-1`,
+Issue #254 (the owner's order of 2026-11-17, after the job host ran out of disk space): the Docker-backed tests that the
+Workers' gates run left containers, networks and volumes on the job host (`wrq-<hex of a tmp dir>-acceptance-job-1`,
 `wrq-*-default`). A test removed its objects only by running its job to the end, so an assertion, a wait
 ceiling or a panic that came first left them, and the gate could not see it.
 

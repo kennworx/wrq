@@ -27,8 +27,13 @@ fn host_pressure_requires_psi_and_reports_load_per_host_cpu() {
 fn interval_pressure_rebaselines_when_cpu_pressure_is_missing_or_resets() {
     let mut clock = HostClock::default();
     let now = Instant::now();
-    let mut read =
-        |total, seconds| clock.observe(total, now + Duration::from_secs(seconds), seconds * 1000);
+    let mut read = |total, seconds| {
+        clock.observe(
+            total,
+            now + Duration::from_secs(seconds),
+            wrq_core::UnixMillis::from_millis(seconds * 1000),
+        )
+    };
     assert_eq!(read(Some(10), 0), None);
     assert_eq!(
         read(Some(500_010), 2).unwrap().segment().unwrap().share_ppm,

@@ -12,13 +12,13 @@
 - **GitHub Actions, GitLab CI, Forgejo & Gitea:** runs self-hosted `wrq-ci` workflows through the same queue so CI and interactive agent/developer runs never fight over the same cores.
 - **Built-in MCP & OIDC auth:** `/mcp` endpoint for AI agents and OIDC login (Google, GitHub, GitLab, or any OIDC provider) for the web UI, CLI, and MCP.
 
-See [`DESIGN.md`](./DESIGN.md) for the full system design and [`mdbook/reference/glossary.md`](./mdbook/reference/glossary.md) for the project vocabulary.
+See the [wrq book](mdbook/SUMMARY.md) for user and operator documentation, [system design](mdbook/reference/architecture.md#system-design), and the [project vocabulary](mdbook/reference/glossary.md).
 
 ## Quick Start
 
 ### 1. Define jobs in `.wrq.toml`
 
-Container jobs point at a Compose file (and optionally set `tools = true` to mount the host's cached toolchain volume populated from your project's `mise.toml` / `rust-toolchain.toml`, or use any project-specific image in Compose — see [`examples/ruex-shaped/.wrq.toml`](./examples/ruex-shaped/.wrq.toml)):
+Container jobs point at a Compose file (and optionally set `tools = true` to mount the host's cached toolchain volume populated from your project's `mise.toml` / `rust-toolchain.toml`, or use any project-specific image in Compose — see [`examples/compose-db/.wrq.toml`](./examples/compose-db/.wrq.toml)):
 
 ```toml
 [jobs.test]
@@ -83,14 +83,14 @@ wrq submit --from "$id" --size small
 
 ### 3. Run CI through `wrq` (GitHub Actions, GitLab CI, Forgejo, Gitea)
 
-This repository's own CI ([`.github/workflows/gate-main.yml`](./.github/workflows/gate-main.yml)) runs on `wrq` using runner labels (or `tags:` in `.gitlab-ci.yml`):
+This repository's [CI](./.github/workflows/gate-main.yml) uses runner labels to select `wrq` (or `tags:` in `.gitlab-ci.yml`). To use the published job image in your own workflow:
 
 ```yaml
 jobs:
   gate:
     runs-on: [wrq-ci, cpu-4, mem-8, priority-low]
     container:
-      image: wrq-job:current
+      image: ghcr.io/martynovs/wrq-job:current
 ```
 
 How CI labels and admission work:
@@ -113,8 +113,8 @@ See [`examples/mgr-host/host.toml`](./examples/mgr-host/host.toml) for host conf
   - [`host.toml`](./examples/job-host/host.toml) — execution host config
   - [`wrq-runner.container`](./examples/job-host/wrq-runner.container) — Podman Quadlet for a pool runner (`wrqd runner`)
   - [`wrq-watchdog.container`](./examples/job-host/wrq-watchdog.container) — optional job-host watchdog that kills orphaned job containers if `wrq-runner` crashes or loses contact with `mgr`
-- **Project jobs (`examples/ruex-shaped/`):**
-  - [`.wrq.toml`](./examples/ruex-shaped/.wrq.toml) — sample container + sidecar Compose job definitions
+- **Project jobs (`examples/compose-db/`):**
+  - [`.wrq.toml`](./examples/compose-db/.wrq.toml) — sample container + sidecar Compose job definitions
 
 All Quadlets and sample host configs are also bundled inside the container image under `/usr/local/share/wrq/quadlets/`, so an external host can extract them without cloning the repo:
 

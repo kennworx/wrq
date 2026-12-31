@@ -2,7 +2,8 @@
 fn startup_falls_back_to_image_when_all_volume_versions_are_too_old() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let db = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
-    db.execute_batch("PRAGMA user_version=2;").unwrap();
+    let schema = wrq_manager::LEDGER_SCHEMA;
+    db.pragma_update(None, "user_version", schema).unwrap();
     let original = fs::read(dir.path().join("state.sqlite")).unwrap();
     version(dir.path(), "1.0.0", wrq_core::PROTOCOL_VERSION, "exit 23");
     let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
@@ -12,16 +13,75 @@ fn startup_falls_back_to_image_when_all_volume_versions_are_too_old() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(70));
-    assert!(String::from_utf8_lossy(&output.stderr).contains(
-        "version 1.0.0 skipped: ledger_schema 1 is older than the ledger's 2; running image"
-    ));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&format!(
+        "version 1.0.0 skipped: ledger_schema 1 is older than the ledger's {schema}; running image"
+    )));
     assert!(!dir.path().join("versions/1.0.0/bad").exists());
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        2
+        schema
     );
     assert_eq!(fs::read(dir.path().join("state.sqlite")).unwrap(), original);
+}
+
+#[test]
+fn image_refuses_legacy_ledger_without_staging_or_checkpointing() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let root = dir.path();
+    let path = root.join("state.sqlite");
+    let wal = root.join("state.sqlite-wal");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE jobs(id); PRAGMA user_version=21;")
+        .unwrap();
+    drop(db);
+    let original = fs::read(&path).unwrap();
+    let frames = fs::read(&wal).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
+        .args(["serve", "--config", "not-read-by-launcher"])
+        .env("WRQ_ROOT", root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(70));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("ledger schema 21 is not supported"),
+        "{error}"
+    );
+    assert!(!root.join("backup-pre-schema-1").exists());
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert_eq!(fs::read(wal).unwrap(), frames);
+}
+
+#[test]
+fn incompatible_database_does_not_mark_the_volume_build_failed() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let root = dir.path();
+    let db = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE sqliteBackup(id)").unwrap();
+    version(root, "2.0.0", wrq_core::PROTOCOL_VERSION, "exit 23");
+    let build = root.join("versions/2.0.0");
+    fs::write(
+        build.join("manifest.toml"),
+        format!(
+            "version = '2.0.0'\nprotocol = {}\nledger_schema = {}\n",
+            wrq_core::PROTOCOL_VERSION,
+            wrq_manager::LEDGER_SCHEMA
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
+        .args(["serve", "--config", "not-read-by-launcher"])
+        .env("WRQ_ROOT", root)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ledger schema 0 is not supported"));
+    assert!(!build.join("failed").exists());
 }
 
 #[test]

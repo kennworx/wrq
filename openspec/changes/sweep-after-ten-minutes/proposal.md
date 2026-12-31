@@ -5,7 +5,7 @@ labelled `wrq.job=<id>` whose job is ended or unknown **10 minutes** after the j
 object of a running, paused or frozen job. On main the orphan grace was 60 s and counted from the object's
 creation only. So an object of a job that had just ended, made more than a minute earlier, was swept at the next
 maintenance. So was an unknown job's object one minute old. The owner found 34 wrq-labelled volumes, 2 exited
-containers and 3 networks left on pve, which the ending cleanup and this sweep together must not leave.
+containers and 3 networks left on the job host, which the ending cleanup and this sweep together must not leave.
 
 ## What Changes
 

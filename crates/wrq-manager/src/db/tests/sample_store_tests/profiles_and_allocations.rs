@@ -1,3 +1,4 @@
+// r[verify sched.profile-history]
 #[test]
 fn stored_profiles_select_recent_eligible_attempts_and_percentiles() {
     use crate::run_figures::FiguresKey;
@@ -7,13 +8,14 @@ fn stored_profiles_select_recent_eligible_attempts_and_percentiles() {
         project: "p".into(),
         job: "test".into(),
     };
-    let figures = crate::run_figures::figures(&[sample("c", None)]).unwrap();
-    for (job, end, outcome, profile) in [
-        ("a", 1, "passed", vec![Some(1.0), Some(8.0)]),
-        ("b", 2, "failed", vec![Some(3.0)]),
-        ("c", 3, "oom", vec![Some(2.0), Some(2.0)]),
-        ("d", 4, "cancelled", vec![Some(9.0)]),
+    let mut figures = crate::run_figures::figures(&[sample("c", None)]).unwrap();
+    for (job, end, outcome, profile, share) in [
+        ("a", 1, "passed", vec![Some(1.0), Some(8.0)], Some(0.1)),
+        ("b", 2, "failed", vec![Some(3.0)], Some(0.3)),
+        ("c", 3, "oom", vec![Some(2.0), Some(2.0)], None),
+        ("d", 4, "cancelled", vec![Some(9.0)], Some(0.1)),
     ] {
+        figures.contended_share = share;
         store
             .save_figures(job, 0, Some(&key), outcome, end, &figures)
             .unwrap();
@@ -38,8 +40,15 @@ fn stored_profiles_select_recent_eligible_attempts_and_percentiles() {
             .unwrap(),
         Some(vec![Some(3.0), Some(4.0)])
     );
+    assert_eq!(
+        store
+            .profile_below_contention(&key, 1, 1, CpuPercentile::Peak, 4.0, Some(0.3))
+            .unwrap(),
+        Some(vec![Some(1.0), Some(4.0)])
+    );
 }
 
+// r[verify sched.profile-history]
 #[test]
 fn stored_profiles_handle_missing_attempts_gaps_and_errors() {
     use crate::run_figures::FiguresKey;
@@ -76,13 +85,13 @@ fn stored_profiles_handle_missing_attempts_gaps_and_errors() {
             .unwrap(),
         None
     );
-    store
-        .0
-        .execute("UPDATE attempt_profiles SET buckets = 'bad'", [])
-        .unwrap();
-    assert!(store
-        .last_profile(&key, 2, 1, CpuPercentile::Median, 4.0)
-        .is_err());
+    store.store_profile("old", 0, &[]).unwrap();
+    assert_eq!(
+        store
+            .last_profile(&key, 2, 2, CpuPercentile::P90, 4.0)
+            .unwrap(),
+        Some(vec![None, Some(2.0)])
+    );
     assert!(store.store_profile("x", u64::MAX, &[]).is_err());
     store.0.execute("DROP TABLE attempt_profiles", []).unwrap();
     assert!(store
@@ -134,7 +143,21 @@ fn allocation_retention_uses_the_raw_window() {
     let mut snapshot = AllocationSnapshot {
         ts_ms: 59_999,
         host_name: "host".into(),
-        host: AllocationFigures::default(),
+        host: AllocationFigures {
+            pool_loads: Some(crate::allocation_snapshot::PoolLoads {
+                tests: None,
+                lent: None,
+                members: [(
+                    "job-1".into(),
+                    crate::allocation_snapshot::PoolMember {
+                        lent: true,
+                        since_ms: 10,
+                    },
+                )]
+                .into(),
+            }),
+            ..Default::default()
+        },
         pool: Some(AllocationFigures::default()),
         cpu_waiting: 2,
         memory_waiting: 1,
@@ -148,54 +171,18 @@ fn allocation_retention_uses_the_raw_window() {
     let records = store.read_allocations(0, 180_000).unwrap();
     assert_eq!(records.len(), 2);
     assert!(records.iter().all(|record| record.ts_ms >= 120_000));
+    assert_eq!(records[0].figures.pool_loads, snapshot.host.pool_loads);
+    let members: i64 = store
+        .0
+        .query_row("SELECT count(*) FROM allocation_pool_members", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(members, 1);
     assert_eq!(store.read_allocations(60_000, 60_000).unwrap().len(), 0);
     assert_eq!(store.read_allocations(60_001, 179_999).unwrap().len(), 0);
     store.retain(180_000, 60_000, 120_000).unwrap();
     assert_eq!(store.read_allocations(0, 180_000).unwrap(), records);
-}
-
-#[test]
-fn allocation_pool_load_migration_preserves_old_rows() {
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = dir.path().join("metrics.sqlite");
-    let store = SqliteSampleStore::open(&path).unwrap();
-    store
-        .0
-        .execute_batch(
-            "ALTER TABLE allocation_samples DROP COLUMN pool_loads;
-        INSERT INTO allocation_samples (ts_ms, host_name, scope, declared_cpus, declared_memory_mib,
-            used_cpu_millis, used_memory, frozen_usec, reclaims, freezes)
-        VALUES (42, 'host', 'host', 3, 0, 0, 0, 0, 0, 0);",
-        )
-        .unwrap();
-    drop(store);
-    let store = SqliteSampleStore::open(&path).unwrap();
-    let rows = store.read_allocations(0, 42).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].figures.declared_cpus, 3);
-    assert_eq!(rows[0].figures.pool_loads, None);
-}
-
-#[test]
-fn allocation_read_rejects_malformed_pool_load() {
-    let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
-    store.0.execute_batch("INSERT INTO allocation_samples (ts_ms, host_name, scope, declared_cpus,
-        declared_memory_mib, used_cpu_millis, used_memory, frozen_usec, reclaims, freezes, pool_loads)
-        VALUES (42, 'host', 'host', 3, 0, 0, 0, 0, 0, 0, 'not JSON');").unwrap();
-    let error = store.read_allocations(0, 42).unwrap_err();
-    let Some(rusqlite::Error::FromSqlConversionFailure(column, kind, cause)) =
-        error.downcast_ref::<rusqlite::Error>()
-    else {
-        panic!("expected a pool load conversion error, got {error:#}");
-    };
-    assert_eq!((*column, *kind), (18, rusqlite::types::Type::Text));
-    assert_eq!(
-        cause
-            .downcast_ref::<serde_json::Error>()
-            .unwrap()
-            .classify(),
-        serde_json::error::Category::Syntax
-    );
 }
 
 #[test]
@@ -221,7 +208,23 @@ fn allocation_records_round_trip_and_filter() {
         overbooked_ms: 2400,
         overbooked_admissions: 3,
         pool_loads: Some(crate::allocation_snapshot::PoolLoads {
-            members: Default::default(),
+            members: [
+                (
+                    "attempt-a".into(),
+                    crate::allocation_snapshot::PoolMember {
+                        lent: true,
+                        since_ms: 83,
+                    },
+                ),
+                (
+                    "attempt-b".into(),
+                    crate::allocation_snapshot::PoolMember {
+                        lent: false,
+                        since_ms: 79,
+                    },
+                ),
+            ]
+            .into(),
             tests: Some(wrq_core::PoolLoad {
                 avg10: 20.0,
                 avg60: 30.0,

@@ -1,3 +1,4 @@
+// r[verify storage.archive-expiry]
 #[test]
 fn docker_runner_drops_the_archives_of_ended_unexpired_attempts() {
     let _docker = wrq_runner::MockEngine::install();
@@ -23,6 +24,7 @@ fn docker_runner_drops_the_archives_of_ended_unexpired_attempts() {
     assert!(!orphan.with_extension("tar.gz").exists());
 }
 
+// r[verify storage.checkpoint-protection]
 #[test]
 fn docker_runner_pruning_keeps_a_checkpoint_the_coordinator_references_without_an_attempt() {
     let _docker = wrq_runner::MockEngine::install();
@@ -48,6 +50,8 @@ fn docker_runner_pruning_keeps_a_checkpoint_the_coordinator_references_without_a
     assert!(!unreferenced.exists());
 }
 
+// r[verify storage.checkpoint-protection]
+// r[verify storage.checkpoint-retirement]
 #[test]
 fn docker_runner_pruning_protects_active_and_expired_checkpoint_references() {
     let _docker = wrq_runner::MockEngine::install();
@@ -90,12 +94,12 @@ fn docker_runner_pruning_protects_active_and_expired_checkpoint_references() {
             fingerprint: None,
         },
     });
-    // Older runners could expire the attempt log before the paused job was observed.
+    // Expire the attempt log before the paused job is observed.
     let expired = root.join("attempts/expired");
     fs::create_dir_all(&expired).unwrap();
     fs::write(
         expired.join(&attempt.id),
-        serde_json::to_vec(&attempt).unwrap(),
+        wrq_runner::encode_attempt_record(&attempt).unwrap(),
     )
     .unwrap();
     wrq_runner::delete_attempt_from_db(&root.join("attempts"), &attempt.id).unwrap();

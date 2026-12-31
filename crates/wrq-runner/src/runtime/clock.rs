@@ -11,10 +11,11 @@ use std::{
     time::{Duration, Instant as StdInstant, SystemTime, UNIX_EPOCH},
 };
 use tokio::runtime::Handle;
+use wrq_core::UnixMillis;
 
 #[cfg(any(test, feature = "test-http", feature = "test-fixture"))]
 struct Anchor {
-    epoch_ms: u64,
+    epoch: UnixMillis,
     tokio: tokio::time::Instant,
     std: StdInstant,
 }
@@ -23,21 +24,20 @@ struct Anchor {
 static ANCHOR: OnceLock<Anchor> = OnceLock::new();
 static OFF_RUNTIME_OFFSET_MS: AtomicU64 = AtomicU64::new(0);
 
+fn system_unix_now() -> UnixMillis {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    UnixMillis::from_millis(u64::try_from(ms).unwrap_or(u64::MAX))
+}
+
 #[cfg(any(test, feature = "test-http", feature = "test-fixture"))]
 fn anchor() -> &'static Anchor {
-    ANCHOR.get_or_init(|| {
-        let epoch_ms = u64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis(),
-        )
-        .unwrap_or(u64::MAX);
-        Anchor {
-            epoch_ms,
-            tokio: tokio::time::Instant::now(),
-            std: StdInstant::now(),
-        }
+    ANCHOR.get_or_init(|| Anchor {
+        epoch: system_unix_now(),
+        tokio: tokio::time::Instant::now(),
+        std: StdInstant::now(),
     })
 }
 
@@ -65,21 +65,14 @@ pub fn std_instant() -> StdInstant {
 
 /// Returns the current wall-clock epoch time in milliseconds.
 ///
-/// Inside a Tokio runtime this is derived from `tokio::time::Instant::now()`
-/// relative to the process anchor, so `tokio::time::advance` advances it
-/// deterministically. Background threads outside a Tokio runtime also see
-/// any offset recorded via [`record_off_runtime_advance`].
+/// With test clock support, this is derived from the process anchor so
+/// `tokio::time::advance` advances it deterministically. Background threads
+/// also see any offset recorded via [`record_off_runtime_advance`].
 #[must_use]
-pub fn now_ms() -> u64 {
+pub fn now_unix() -> UnixMillis {
     #[cfg(not(any(test, feature = "test-http", feature = "test-fixture")))]
     {
-        u64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis(),
-        )
-        .unwrap_or(u64::MAX)
+        system_unix_now()
     }
     #[cfg(any(test, feature = "test-http", feature = "test-fixture"))]
     {
@@ -100,8 +93,14 @@ pub fn now_ms() -> u64 {
             .unwrap_or(u64::MAX);
             real.saturating_add(OFF_RUNTIME_OFFSET_MS.load(Ordering::Relaxed))
         };
-        base.epoch_ms.saturating_add(elapsed_ms)
+        base.epoch.saturating_add(Duration::from_millis(elapsed_ms))
     }
+}
+
+/// Returns the current Unix timestamp as raw milliseconds for numeric callers.
+#[must_use]
+pub fn now_ms() -> u64 {
+    now_unix().as_millis()
 }
 
 /// Records a virtual-time advance for background OS threads outside a Tokio runtime.

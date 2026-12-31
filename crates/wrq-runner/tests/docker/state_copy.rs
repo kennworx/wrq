@@ -3,7 +3,7 @@ fn model_state_copy_cap_counts_tar_hard_links() {
     use wrq_runner::ExecRequest;
     let fake = wrq_runner::MockEngine::install();
     let (dir, original, mut job) = fixture(
-        "mkdir -p state; printf '%s' '{\"generation\":1}' > state/snapshot.json; echo done",
+        "mkdir -p state; printf '%s' '{\"format\":2,\"generation\":1,\"elapsed_ms\":0}' > state/snapshot.json; echo done",
     );
     let mut config = original.config().clone();
     config.state_copy_max_bytes = 24;

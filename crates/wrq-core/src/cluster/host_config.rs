@@ -1,9 +1,8 @@
 //! The host config the ledger reads: which CPU ids are TLA-affined and which are general (every id
 //! left out of both is the reserve), the host's memory and its reserve, and the TLA sizes.
 //!
-//! wrq gives the lists no hardware meaning (`DESIGN.md`, section 4). For pve, the layout tlcq's
-//! measurements favour (the 16 efficiency cores TLA-affined, 12 performance threads general, ids
-//! 0 to 3 reserved by the owner and left out of both lists) reads:
+//! wrq gives the lists no hardware meaning (book: `operating/scheduling.md`). This example assigns
+//! 16 CPU ids to TLA and 12 to general use. It reserves ids 0 to 3 by leaving them out of both lists:
 //!
 //! ```toml
 //! [cpus]
@@ -72,19 +71,19 @@
 //! freeze_on_overload = false
 //!
 //! [overload_freeze]
-//! window_secs = 30
+//! window = "30s"
 //! live_percent = 95
 //! freeze_percent = 150
 //! unfreeze_percent = 120
 //! [admit_by_history]
 //! cpu = false
 //! cpu_profile = false # requires cpu = true
-//! cpu_profile_horizon_secs = 600
+//! cpu_profile_horizon = "10m"
 //! memory = false
 //! cpu_percentile = "p90" # also "median" or "peak"
 //! cpu_history_attempts = 10
 //! cpu_min_attempts = 3
-//! cpu_live_window_secs = 30
+//! cpu_live_window = "30s"
 //! ```
 //!
 //! The counts and horizon are positive, and `cpu_min_attempts` cannot exceed
@@ -112,7 +111,9 @@ use forges::{
 };
 pub use forges::{ForgeConfig, ForgejoConfig, ForgejoScope};
 use serde::{Deserialize, Serialize};
+pub use snapshot::stored_host_config;
 pub(crate) use snapshot::{read_ledger_config, write_ledger_config};
+use std::time::Duration;
 
 use crate::disk_guard::DiskPolicy;
 use crate::history_policy::HistoryPolicy;
@@ -180,6 +181,7 @@ pub struct SizeSpec {
     /// The job's hard memory limit, in MiB.
     pub memory_mib: u64,
     /// The job's time cap, in seconds of running time.
+    #[serde(rename = "time_cap", with = "crate::duration_text::seconds")]
     pub time_cap_secs: u64,
     /// Whether a job of this size may borrow idle general CPUs.
     pub may_borrow: bool,
@@ -254,7 +256,11 @@ pub struct HostConfig {
     #[serde(default = "default_keep_base_versions")]
     pub image_keep_base_versions: usize,
     /// Seconds between automatic image sweeps.
-    #[serde(default = "default_image_sweep_interval")]
+    #[serde(
+        default = "default_image_sweep_interval",
+        rename = "image_sweep_interval",
+        with = "crate::duration_text::seconds"
+    )]
     pub image_sweep_interval_secs: u64,
     /// Warn when the host has more images than this.
     #[serde(default = "default_image_count_warn")]
@@ -263,13 +269,25 @@ pub struct HostConfig {
     #[serde(default = "default_image_inspect_batch")]
     pub image_inspect_batch: std::num::NonZeroUsize,
     /// Minimum age in seconds for sweeping a tagged job image.
-    #[serde(default = "default_image_job_min_age")]
+    #[serde(
+        default = "default_image_job_min_age",
+        rename = "image_job_min_age",
+        with = "crate::duration_text::seconds"
+    )]
     pub image_job_min_age_secs: u64,
     /// Seconds before a runner-scoped prepared image is eligible for sweeping.
-    #[serde(default = "default_image_prepared_min_age")]
+    #[serde(
+        default = "default_image_prepared_min_age",
+        rename = "image_prepared_min_age",
+        with = "crate::duration_text::seconds"
+    )]
     pub image_prepared_min_age_secs: u64,
     /// Delay after job cleanup before trying to remove its prepared images.
-    #[serde(default = "default_image_teardown_grace")]
+    #[serde(
+        default = "default_image_teardown_grace",
+        rename = "image_teardown_grace",
+        with = "crate::duration_text::seconds"
+    )]
     pub image_teardown_grace_secs: u64,
     /// CPU quota and memory limit for image builds, separate from job admission.
     #[serde(default)]
@@ -329,61 +347,46 @@ pub struct HostConfig {
     pub auth: Option<crate::AuthConfig>,
 }
 
-/// Metric store retention, in days.
+/// How long the metric store keeps samples and rollups.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetricRetention {
-    /// Days of raw samples to keep.
-    pub raw_days: u32,
-    /// Days of minute rollups to keep.
-    pub rollup_days: u32,
+    /// Maximum age of raw samples.
+    #[serde(with = "crate::policy::duration_text")]
+    pub raw_retention: Duration,
+    /// Maximum age of minute rollups.
+    #[serde(with = "crate::policy::duration_text")]
+    pub rollup_retention: Duration,
 }
 
 impl Default for MetricRetention {
     fn default() -> Self {
         Self {
-            raw_days: 14,
-            rollup_days: 365,
+            raw_retention: Duration::from_hours(14 * 24),
+            rollup_retention: Duration::from_hours(365 * 24),
         }
     }
 }
 
-/// Minimum ages for pruning state, in seconds.
+/// Minimum ages for pruning state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct RetentionPolicy {
     /// Age of an ended job's attempt directory.
-    pub attempts: u64,
+    #[serde(with = "crate::policy::duration_text")]
+    pub attempts: Duration,
     /// Age of an unreferenced job archive.
-    pub archives: u64,
+    #[serde(with = "crate::policy::duration_text")]
+    pub archives: Duration,
 }
 
 impl Default for RetentionPolicy {
     fn default() -> Self {
-        let seconds = 3 * 24 * 60 * 60;
+        let age = Duration::from_hours(3 * 24);
         Self {
-            attempts: seconds,
-            archives: seconds,
+            attempts: age,
+            archives: age,
         }
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawRetention {
-    attempts: Option<String>,
-    archives: Option<String>,
-}
-
-impl RawRetention {
-    fn parse(self) -> Result<RetentionPolicy, ConfigError> {
-        let defaults = RetentionPolicy::default();
-        let age = |field, value: Option<String>, default| {
-            value.map_or(Ok(default), |text| unit(field, parse_duration_secs(&text)))
-        };
-        Ok(RetentionPolicy {
-            attempts: age("retention.attempts", self.attempts, defaults.attempts)?,
-            archives: age("retention.archives", self.archives, defaults.archives)?,
-        })
     }
 }
 
@@ -793,13 +796,19 @@ impl HostConfig {
     /// last complete run's running time times `tla.history_factor`; small without a run, big
     /// when no cap holds it.
     pub fn start_size(&self, last_running_ms: Option<u64>) -> Size {
+        // The size rule historically saturated both the scaled run and the cap in milliseconds.
+        const MAX_LEGACY_SPAN: Duration = Duration::from_millis(u64::MAX);
         let Some(running_ms) = last_running_ms else {
             return Size::Small;
         };
-        let required = running_ms.saturating_mul(u64::from(self.tla.history_factor));
+        let required = Duration::from_millis(running_ms)
+            .saturating_mul(self.tla.history_factor)
+            .min(MAX_LEGACY_SPAN);
         Size::ALL
             .into_iter()
-            .find(|size| self.size(*size).time_cap_secs.saturating_mul(1000) >= required)
+            .find(|size| {
+                Duration::from_secs(self.size(*size).time_cap_secs).min(MAX_LEGACY_SPAN) >= required
+            })
             .unwrap_or(Size::Big)
     }
 }

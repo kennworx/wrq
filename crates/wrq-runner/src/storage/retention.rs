@@ -17,7 +17,9 @@ use std::{
     fs,
     io::Write,
     process::Command,
+    time::Duration,
 };
+use wrq_core::UnixMillis;
 
 pub(crate) fn symlink_report_due(
     faults: &mut BTreeMap<std::path::PathBuf, std::time::Instant>,
@@ -245,7 +247,7 @@ impl Runner {
             return Ok(None);
         };
         let directory = self.directory(id);
-        let Some(mut facts) = self.prunable_attempt(id, now_ms)? else {
+        let Some(mut facts) = self.prunable_attempt(id, UnixMillis::from_millis(now_ms))? else {
             return Ok(None);
         };
         let bytes = crate::disk::storage_bytes(&directory)?;
@@ -258,13 +260,8 @@ impl Runner {
         let was_expired = path.try_exists().at("check expired attempt", &path)?;
         let temporary = path.with_extension("new");
         facts.remember_forgejo_task();
-        facts.log.clear();
-        facts.seen.clear();
-        facts.log_cursors.clear();
-        facts.log_generations.clear();
-        facts.omitted = 0;
         let file = fs::File::create(&temporary).at("create expired attempt", &temporary)?;
-        serde_json::to_writer(&file, &facts)?;
+        crate::model::AttemptRecord::serialize(&facts, &mut serde_json::Serializer::new(&file))?;
         file.sync_all().at("sync expired attempt", &temporary)?;
         fs::rename(&temporary, &path).at("publish expired attempt", &path)?;
         let index = fs::File::open(&expired).at("open expired directory", &expired)?;
@@ -283,14 +280,17 @@ impl Runner {
         Ok(Some(bytes))
     }
 
-    fn prunable_attempt(&self, id: &str, now_ms: u64) -> Result<Option<Attempt>> {
+    fn prunable_attempt(&self, id: &str, now: UnixMillis) -> Result<Option<Attempt>> {
         if !self.has_attempt(id).unwrap_or(false) {
             return Ok(None);
         }
         let facts = self.attempt(id)?;
-        if facts.id != id
-            || facts.host != self.config.host
-            || !evict(&facts, now_ms, millis(self.config.retention_age))
+        if facts.host != self.config.host
+            || !evict(
+                &facts,
+                now,
+                Duration::from_millis(millis(self.config.retention_age)),
+            )
             || self.has_cpu_quota_marker(id)?
             || self.lent_create_pending(id)?
             || facts
@@ -592,13 +592,13 @@ pub(crate) fn available_disk(text: &str, success: bool) -> Result<u64> {
     crate::disk::parse_df(text, success).map(|space| space.free_bytes)
 }
 
-pub(crate) fn evict(attempt: &Attempt, now: u64, age: u64) -> bool {
+pub(crate) fn evict(attempt: &Attempt, now: UnixMillis, age: Duration) -> bool {
     matches!(attempt.phase, Phase::Ended | Phase::Paused)
         && attempt.cleaned
         && attempt.built_images.is_empty()
         && attempt
-            .ended_ms
-            .is_some_and(|ended| now.checked_sub(ended).is_some_and(|elapsed| elapsed >= age))
+            .ended_at()
+            .is_some_and(|ended| now >= ended && now.saturating_duration_since(ended) >= age)
 }
 
 /// The labels name exactly this runner's instance id and host.
@@ -612,9 +612,9 @@ pub(crate) fn owned(labels: Option<&serde_json::Value>, instance: &str, host: &s
 pub(crate) fn orphan(
     labels: Option<&serde_json::Value>,
     active: &BTreeSet<&str>,
-    ended: &BTreeMap<&str, u64>,
-    now: u64,
-    grace: u64,
+    ended: &BTreeMap<&str, UnixMillis>,
+    now: UnixMillis,
+    grace: Duration,
 ) -> bool {
     let Some(labels) = labels else {
         return false;
@@ -627,7 +627,8 @@ pub(crate) fn orphan(
     };
     let created = labels["wrq.created"]
         .as_str()
-        .and_then(|s| s.parse::<u64>().ok());
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(UnixMillis::from_millis);
     let seen = created.map(|created| created.max(ended.get(job).copied().unwrap_or_default()));
-    !active.contains(job) && seen.is_some_and(|seen| now.saturating_sub(seen) >= grace)
+    !active.contains(job) && seen.is_some_and(|seen| now.saturating_duration_since(seen) >= grace)
 }

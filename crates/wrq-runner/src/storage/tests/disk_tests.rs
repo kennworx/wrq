@@ -153,7 +153,7 @@ fn attribution_rejects_unverifiable_symlinks_and_missing_paths() {
     );
 }
 
-const LINUX: &str = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mapper/pve-podman 1000 200 800 20% /var/lib/wrq\n";
+const LINUX: &str = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mapper/host1-podman 1000 200 800 20% /var/lib/wrq\n";
 const MACOS: &str = "Filesystem 1024-blocks Used Available Capacity iused ifree %iused Mounted on\n/dev/disk3s5 1000 200 800 20% 100 900 10% /System/Volumes/Data\n";
 
 #[test]
@@ -176,7 +176,7 @@ fn block_stat_reports_written_sectors_as_bytes() {
 
 #[test]
 fn df_gives_the_device_its_size_and_what_is_free_in_bytes() {
-    for (text, device) in [(LINUX, "/dev/mapper/pve-podman"), (MACOS, "/dev/disk3s5")] {
+    for (text, device) in [(LINUX, "/dev/mapper/host1-podman"), (MACOS, "/dev/disk3s5")] {
         let space = parse_df(text, true).unwrap();
         assert_eq!(space.filesystem, device);
         assert_eq!(

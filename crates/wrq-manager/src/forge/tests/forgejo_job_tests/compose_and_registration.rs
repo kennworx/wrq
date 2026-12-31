@@ -193,5 +193,5 @@ fn a_connection_without_labels_announces_wrqs_labels() {
     );
 }
 
-const REACH: &str = "network = \"forgejo\"\nextra_hosts = [\"git.pve.local:host-gateway\"]\n\
+const REACH: &str = "network = \"forgejo\"\nextra_hosts = [\"git.example.test:host-gateway\"]\n\
                      ca_file = \"/srv/ca.crt\"\n";

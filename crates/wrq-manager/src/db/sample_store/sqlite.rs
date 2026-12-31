@@ -1,9 +1,97 @@
-//! Opens and migrates the SQLite metric store and provides consistent read snapshots.
+//! Opens the SQLite metric store and provides consistent read snapshots.
 //! Container lookup uses indexed windows; related reads share one WAL snapshot.
 use super::{ContainerId, Rollup, Sample, SampleStore, SqliteSampleStore, StoreError};
-use std::path::Path;
+use rusqlite::{config::DbConfig, Connection, OpenFlags, Row, TransactionBehavior};
+use std::{io, path::Path};
+
+const SCHEMA_VERSION: i64 = 1;
+const SCHEMA: &str = concat!(
+    include_str!("schema.sql"),
+    "\n",
+    include_str!("../runner_usage.sql")
+);
+
+pub(super) fn read_integer<T: TryFrom<i64>>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+    let value = row.get(index)?;
+    checked_integer(index, value)
+}
+
+pub(super) fn read_optional_integer<T: TryFrom<i64>>(
+    row: &Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    row.get::<_, Option<i64>>(index)?
+        .map(|value| checked_integer(index, value))
+        .transpose()
+}
+
+fn checked_integer<T: TryFrom<i64>>(index: usize, value: i64) -> rusqlite::Result<T> {
+    T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
+fn needs_schema(connection: &Connection, allow_empty: bool) -> Result<bool, StoreError> {
+    let (version, empty): (i64, bool) = connection.query_row(
+        "SELECT user_version,
+                NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')
+         FROM pragma_user_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if version == SCHEMA_VERSION {
+        // Other stores also use version 1. Resolve the metric tables and their
+        // time and identity columns before enabling WAL or writing any data.
+        connection.prepare(
+            "SELECT samples.sample_id, samples.ts_ms, samples.interval_ms, samples.final_sample,
+                    sample_host_pressure.start_ms, sample_host_pressure.end_ms,
+                    run_figures.ended_ms, run_figures.key_kind, attempt_profiles.attempt,
+                    attempt_profile_buckets.ordinal, sample_rollups.minute_ms, pool_rollups.minute_ms,
+                    sample_retention.watermark_ms, allocation_samples.ts_ms, allocation_pool_members.since_ms,
+                    runner_usage_retention.watermark_ms, runner_usage.ts_ms, runner_thread_usage.ts_ms,
+                    runner_path_usage.ts_ms, runner_path_usage_rollups.hour_ms, runner_usage_rollups.hour_ms,
+                    runner_thread_usage_rollups.hour_ms
+             FROM samples, sample_host_pressure, run_figures, attempt_profiles, attempt_profile_buckets,
+                  sample_rollups, pool_rollups, sample_retention, allocation_samples, allocation_pool_members,
+                  runner_usage_retention, runner_usage, runner_thread_usage, runner_path_usage,
+                  runner_path_usage_rollups, runner_usage_rollups, runner_thread_usage_rollups
+             LIMIT 0",
+        ).map_err(|error| anyhow::anyhow!("invalid metric store schema: {error}; use a fresh samples.sqlite database"))?;
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        allow_empty && version == 0 && empty,
+        "unsupported metric store schema (version {version}); use a fresh samples.sqlite database"
+    );
+    Ok(true)
+}
+
+// A second opener can initialize the file between the read-only check and
+// acquiring the write lock. Recheck under the lock before creating tables.
+pub(super) fn initialize(connection: &mut Connection) -> Result<(), StoreError> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if needs_schema(&tx, true)? {
+        tx.execute_batch(SCHEMA)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
 
 impl SqliteSampleStore {
+    pub(crate) fn check_existing_schema(path: &Path) -> Result<(), StoreError> {
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        needs_schema(&db, true)?;
+        Ok(())
+    }
+
+    pub(crate) fn require_schema(db: &Connection) -> Result<(), StoreError> {
+        needs_schema(db, false)?;
+        Ok(())
+    }
+
     /// Keep related reads on the same WAL snapshot even if another connection writes.
     pub(crate) fn read_snapshot<T>(
         &self,
@@ -47,107 +135,17 @@ impl SqliteSampleStore {
 
     /// Open or create the sample database at `path`.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let connection = rusqlite::Connection::open(path)?;
+        let mut connection = Connection::open(path)?;
+        // Closing a rejected writable connection must not checkpoint a legacy WAL.
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
-            CREATE TABLE IF NOT EXISTS samples (
-                container_id TEXT NOT NULL, job_id TEXT NOT NULL, ts_ms INTEGER NOT NULL,
-                cpu_usage REAL NOT NULL, memory_usage INTEGER NOT NULL, final_cpu_usec INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS samples_container_time ON samples(job_id, container_id, ts_ms);
-            CREATE TABLE IF NOT EXISTS run_figures (
-                job_id TEXT NOT NULL, attempt INTEGER NOT NULL, grouping_key TEXT,
-                outcome TEXT NOT NULL, ended_ms INTEGER NOT NULL, figures TEXT NOT NULL,
-                PRIMARY KEY (job_id, attempt)
-            );
-            CREATE INDEX IF NOT EXISTS run_figures_key_end ON run_figures(grouping_key, ended_ms DESC);
-            CREATE TABLE IF NOT EXISTS attempt_profiles (
-                job_id TEXT NOT NULL, attempt INTEGER NOT NULL, buckets TEXT NOT NULL,
-                PRIMARY KEY (job_id, attempt)
-            );
-            CREATE TABLE IF NOT EXISTS sample_rollups (
-                job_id TEXT NOT NULL, container_id TEXT NOT NULL, minute_ms INTEGER NOT NULL,
-                host TEXT NOT NULL, host_known INTEGER NOT NULL,
-                cpu_mean REAL NOT NULL, cpu_max REAL NOT NULL, cpu_count INTEGER NOT NULL,
-                memory_mean REAL NOT NULL, memory_max INTEGER NOT NULL, memory_count INTEGER NOT NULL,
-                PRIMARY KEY(job_id, container_id, minute_ms, host, host_known)
-            );
-            CREATE INDEX IF NOT EXISTS sample_rollups_time ON sample_rollups(minute_ms);
-            CREATE TABLE IF NOT EXISTS pool_rollups (
-                minute_ms INTEGER NOT NULL, host TEXT NOT NULL, pool TEXT NOT NULL,
-                cpu REAL NOT NULL, memory REAL NOT NULL,
-                PRIMARY KEY(minute_ms, host, pool)
-            );
-            CREATE TABLE IF NOT EXISTS sample_retention (watermark_ms INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS allocation_samples (
-                ts_ms INTEGER NOT NULL, host_name TEXT NOT NULL, scope TEXT NOT NULL,
-                declared_cpus INTEGER NOT NULL, declared_memory_mib INTEGER NOT NULL,
-                used_cpu_millis INTEGER NOT NULL, used_memory INTEGER NOT NULL, ratio REAL,
-                frozen_usec INTEGER NOT NULL, reclaims INTEGER NOT NULL, freezes INTEGER NOT NULL,
-                cpu_waiting INTEGER, memory_waiting INTEGER,
-                PRIMARY KEY (host_name, scope, ts_ms)
-            );
-            CREATE INDEX IF NOT EXISTS allocation_samples_time ON allocation_samples(ts_ms);")?;
-        connection.execute_batch(include_str!("../runner_usage.sql"))?;
-        for (name, declaration) in [
-            ("job_name", "TEXT"),
-            ("source_project", "TEXT"),
-            ("kind", "TEXT"),
-            ("host", "TEXT"),
-            ("pool", "TEXT"),
-            ("service", "TEXT"),
-            ("cpu_throttled_usec", "INTEGER"),
-            ("cpu_pressure_usec", "INTEGER"),
-            ("host_cpu_pressure", "TEXT"),
-            ("memory_peak", "INTEGER"),
-            ("interval_ms", "INTEGER"),
-            ("reading_count", "INTEGER"),
-            ("cpu_max", "REAL"),
-            ("memory_max", "INTEGER"),
-            ("final_sample", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            let mut statement = connection
-                .prepare("SELECT name FROM pragma_table_info('samples') WHERE name = ?1")?;
-            let exists = statement.exists([name])?;
-            if !exists {
-                connection.execute_batch(&format!(
-                    "ALTER TABLE samples ADD COLUMN {name} {declaration}"
-                ))?;
-            }
-        }
-        let mut statement = connection.prepare(
-            "SELECT name FROM pragma_table_info('sample_rollups') WHERE name = 'duration_ms'",
-        )?;
-        if !statement.exists([])? {
-            connection
-                .execute_batch("ALTER TABLE sample_rollups ADD COLUMN duration_ms INTEGER")?;
-        }
-        drop(statement);
-        for (name, declaration) in [
-            ("failed_reclaims", "INTEGER NOT NULL DEFAULT 0"),
-            ("brake_held_ms", "INTEGER NOT NULL DEFAULT 0"),
-            ("brake_held_admissions", "INTEGER NOT NULL DEFAULT 0"),
-            ("overbooked_ms", "INTEGER NOT NULL DEFAULT 0"),
-            ("overbooked_admissions", "INTEGER NOT NULL DEFAULT 0"),
-            ("pool_loads", "TEXT"),
-        ] {
-            let exists = connection
-                .prepare(
-                    "SELECT name FROM pragma_table_info('allocation_samples') WHERE name = ?1",
-                )?
-                .exists([name])?;
-            if !exists {
-                connection.execute_batch(&format!(
-                    "ALTER TABLE allocation_samples ADD COLUMN {name} {declaration}"
-                ))?;
-            }
+        if needs_schema(&connection, true)? {
+            initialize(&mut connection)?;
         }
         connection.execute_batch(
-            "CREATE INDEX IF NOT EXISTS samples_time ON samples(ts_ms);
-             CREATE INDEX IF NOT EXISTS samples_job_time ON samples(job_id, ts_ms, container_id);
-             CREATE INDEX IF NOT EXISTS samples_attributed_time ON samples(ts_ms, job_id, container_id)
-                 WHERE host IS NOT NULL AND pool IS NOT NULL;",
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
         )?;
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
         Ok(Self(connection))
     }
 

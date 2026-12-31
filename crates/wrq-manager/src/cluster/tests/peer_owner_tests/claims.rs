@@ -1,3 +1,40 @@
+fn restore_owner(owner: &PeerOwnerState, expiry_ms: u64) -> PeerOwnerState {
+    let fields = crate::db_records::to_value(owner).unwrap();
+    let phase = &fields["jobs"]["j1"]["phase"];
+    assert_eq!(phase["offer"]["grant"]["expires_at_ms"], expiry_ms);
+    assert_eq!(phase["issued_grants"][0]["expires_at_ms"], expiry_ms);
+    let restored: PeerOwnerState = crate::db_records::from_value(fields).unwrap();
+    assert_eq!(&restored, owner);
+    restored
+}
+
+#[test]
+fn invalid_peer_records_cannot_restore_an_unusable_lease() {
+    use crate::db_records::{from_value, to_value};
+    use serde_json::json;
+    use wrq_api::peer::types::Grant;
+
+    let error = from_value::<PeerOwnerState>(json!({"jobs": false})).unwrap_err();
+    assert!(error.to_string().contains("a map of database records"));
+
+    let fields = json!({"sequence": 1, "expires_at_ms": u64::MAX});
+    let error = from_value::<Grant>(fields).unwrap_err();
+    assert!(error.to_string().contains("peer grant expiry outside UTC text range"));
+
+    let grant = Grant {
+        sequence: 1,
+        expires_at: "1970-01-01T00:01:10.0009Z".into(),
+    };
+    let error = to_value(&grant).unwrap_err();
+    assert!(error.to_string().contains("invalid peer grant expiry"));
+}
+
+// r[verify cluster.peer-steal]
+// r[verify cluster.peer-renewal]
+// r[verify cluster.peer-decision]
+// r[verify cluster.peer-take-back]
+// r[verify cluster.peer-failures]
+// r[verify cluster.peer-completion]
 #[test]
 fn double_claim_fencing_renewals_timeout_failure_cap_and_healthy_peer_resteal() {
     let dir = TempDir::new().unwrap();
@@ -46,8 +83,19 @@ fn double_claim_fencing_renewals_timeout_failure_cap_and_healthy_peer_resteal() 
         .unwrap();
     assert!(reply_a.granted);
     let offer_a = offer_a.unwrap();
-    assert_eq!(offer_a.grant.expires_at_ms, 70_000);
+    assert_eq!(
+        offer_a.grant.expires_at,
+        wrq_core::UnixMillis::from_millis(70_000)
+            .to_utc_text()
+            .unwrap()
+    );
     assert!(owner.is_peer_working("j1"));
+    let OwnerJobSyncPhase::Offered(active) = &owner.jobs["j1"].phase else {
+        panic!("expected a durable offered attempt");
+    };
+    assert_eq!(active.last_issued_deadline_ms.as_millis(), 70_000);
+    assert_eq!(active.next_renew_ms.as_millis(), 25_000);
+    owner = restore_owner(&owner, 70_000);
 
     let (reply_b, offer_b) = owner
         .handle_claim(
@@ -121,7 +169,12 @@ fn double_claim_fencing_renewals_timeout_failure_cap_and_healthy_peer_resteal() 
         )
         .unwrap();
     let offer_a2 = offer_a2.unwrap();
-    assert_eq!(offer_a2.grant.expires_at_ms, 80_000);
+    assert_eq!(
+        offer_a2.grant.expires_at,
+        wrq_core::UnixMillis::from_millis(80_000)
+            .to_utc_text()
+            .unwrap()
+    );
     assert!(owner.due_renewals(&blobs, 34_999).unwrap().is_empty());
     let renews = owner.due_renewals(&blobs, 35_000).unwrap();
     assert!(matches!(
@@ -193,12 +246,15 @@ fn double_claim_fencing_renewals_timeout_failure_cap_and_healthy_peer_resteal() 
     let OwnerRenewalAction::SendRenew { renew, .. } = &renews_b[0] else {
         panic!("expected SendRenew");
     };
+    owner = restore_owner(&owner, 250_000);
     assert!(owner.apply_renew_reply("j1", &Ok(renew.grant.clone())));
     assert!(!owner.apply_renew_reply(
         "j1",
         &Ok(wrq_api::peer::types::Grant {
             sequence: 999,
-            expires_at_ms: 999_999,
+            expires_at: wrq_core::UnixMillis::from_millis(999_999)
+                .to_utc_text()
+                .unwrap(),
         })
     ));
     assert!(!owner.apply_renew_reply(

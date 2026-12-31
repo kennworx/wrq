@@ -38,6 +38,7 @@ fn a_taken_prefix_grows_until_it_is_free() {
     );
 }
 
+// r[verify jobs.project-name]
 #[test]
 fn two_ids_sharing_eight_characters_get_different_names() {
     let first = format!("0ba85a57{}", "1".repeat(56));
@@ -225,6 +226,7 @@ fn runner_in(root: &tempfile::TempDir) -> crate::Runner {
     }
 }
 
+// r[verify jobs.project-name]
 #[test]
 fn a_saved_attempt_keeps_its_name_and_takes_no_other() {
     let root = tempfile::tempdir().unwrap();

@@ -29,6 +29,7 @@ fn the_instance_scope_polls_the_admin_route_once_and_takes_a_job_of_an_unlisted_
     assert_eq!(job.ci.as_ref().unwrap().repository, "repo-42");
 }
 
+// r[verify ci.routing-label]
 #[test]
 fn only_jobs_asking_for_the_job_label_are_taken_in_either_scope() {
     for (route, scope) in [
@@ -98,11 +99,11 @@ fn the_poller_places_new_handles_at_its_interval_and_survives_an_api_error() {
     let started = Instant::now();
     while coordinator.state.jobs.len() < 2 {
         assert!(started.elapsed() < Duration::from_secs(30));
-        poller.step(&mut coordinator, 500);
+        poll_at(&mut poller, &mut coordinator, 500);
         wrq_runner::clock::sleep_blocking(Duration::from_millis(20));
     }
     wrq_runner::clock::sleep_blocking(Duration::from_millis(200));
-    poller.step(&mut coordinator, 900);
+    poll_at(&mut poller, &mut coordinator, 900);
     wrq_runner::clock::sleep_blocking(Duration::from_millis(200));
     assert_eq!(fake.requests.load(Ordering::SeqCst), 1);
     let mut clock = 1500;
@@ -112,7 +113,7 @@ fn the_poller_places_new_handles_at_its_interval_and_survives_an_api_error() {
         while !done(coordinator) {
             assert!(started.elapsed() < Duration::from_secs(30));
             clock += 1000;
-            poller.step(coordinator, clock);
+            poll_at(&mut poller, coordinator, clock);
             wrq_runner::clock::sleep_blocking(Duration::from_millis(20));
         }
     };

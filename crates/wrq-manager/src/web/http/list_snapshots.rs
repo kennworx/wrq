@@ -48,7 +48,7 @@ impl ContextData {
             update_checks: Arc::default(),
             update_switch,
             fleet_action,
-            loaded_ms: crate::service::now(),
+            loaded_ms: crate::service::now_unix(),
             send,
             wake: wake_send,
             stop: AtomicBool::new(false),
@@ -172,14 +172,14 @@ impl ContextData {
                 "id": job.id, "name": reference.map_or(&job.name, |r| &r.name),
                 "source": source.as_ref().unwrap_or(&job.source),
                 "forgejo": snapshot.forge_names.source(job.forgejo.as_ref(), request.id.is_some()),
-                "phase": job.reported_phase(), "outcome": job.outcome, "submitted_ms": job.submitted_ms,
+                "phase": job.reported_phase(), "outcome": job.outcome, "submitted_at": wrq_core::UnixMillis::from_millis(job.submitted_ms).to_utc_text(),
                 "original_selection": (job.phase != wrq_runner::Phase::Ended).then(|| job.saved_selection()).flatten(),
                 "next_steps": job.paused_report(),
-                "ended_ms": job.ended_ms, "host": job.host, "host_state": host_state,
+                "ended_at": job.ended_at().and_then(wrq_core::UnixMillis::to_utc_text), "host": job.host, "host_state": host_state,
                 "admitted": job.admitted, "privileged_services": job.privileged_services,
                 "main_service": request.id.as_ref().map(|_| crate::manager::listing_main_service(job)),
                 "image_build_warning": job.image_build_warning,
-                "attempt": job.attempt.as_ref().map(|a| serde_json::json!({"last_output_ms": a.last_output_ms, "written_bytes": a.usage.written_bytes, "scratch_dir": a.scratch_dir})),
+                "attempt": job.attempt.as_ref().map(|a| serde_json::json!({"last_output_at": a.last_output_at.and_then(wrq_core::UnixMillis::to_utc_text), "written_bytes": a.usage.written_bytes, "scratch_dir": a.scratch_dir})),
                 "priority": job.priority, "held": job.held, "frozen": job.frozen,
                 "pause_requested": job.pause_requested, "progress": progress,
                 "waiting": (job.phase == wrq_runner::Phase::Queued).then(|| snapshot.waiting.get(&job.id)).flatten(),
@@ -198,8 +198,11 @@ impl ContextData {
             if paused || job.attempt_number > 0 {
                 value["attempts"] = serde_json::json!(job.attempts);
                 if let Some(attempt) = &job.attempt {
-                    value["attempt"]["started_ms"] = serde_json::json!(attempt.started_ms);
-                    value["attempt"]["ended_ms"] = serde_json::json!(attempt.ended_ms);
+                    value["attempt"]["started_at"] =
+                        serde_json::json!(attempt.started_at().to_utc_text());
+                    value["attempt"]["ended_at"] = serde_json::json!(attempt
+                        .ended_at()
+                        .and_then(wrq_core::UnixMillis::to_utc_text));
                 }
             }
             if job.attempt_number > 0 {

@@ -53,6 +53,8 @@ fn image_sweep_respects_configured_ids_digests_and_tags() {
     assert!(!super::protected_image(&image, &["custom:other".into()]));
 }
 
+// r[verify cluster.image-preview]
+// r[verify cluster.image-sweep]
 #[test]
 fn sweep_and_one_time_cleanup_keep_a_configured_job_image() {
     let f = Fixture::new();

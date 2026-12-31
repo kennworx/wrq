@@ -3,39 +3,32 @@ use crate::{
     docker::{Docker, ImageInfo, Local},
     runner::Result,
 };
-use std::{
-    collections::BTreeSet,
-    fmt::Write,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeSet, fmt::Write, time::Duration};
+use wrq_core::UnixMillis;
 
 fn matching(reference: &str) -> bool {
     let name = reference.strip_prefix("localhost/").unwrap_or(reference);
     let repository = name.rsplit_once(':').map_or(name, |(name, _)| name);
-    if repository.contains('/') {
-        return false;
-    }
-    if repository.starts_with("wrq-") {
-        return true;
-    }
-    let Some(rest) = repository.strip_prefix("ruex-ci-") else {
-        return false;
-    };
-    let mut parts = rest.splitn(3, '-');
-    let number = |part: Option<&str>| {
-        part.is_some_and(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-    };
-    number(parts.next())
-        && number(parts.next())
-        && parts.next().is_some_and(|part| part.starts_with("job"))
+    repository.starts_with("wrq-") && !repository.contains('/')
 }
 
-pub(crate) fn created(image: &ImageInfo) -> Option<u64> {
+pub(crate) fn created(image: &ImageInfo) -> Option<UnixMillis> {
     image
         .created
         .as_deref()
         .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
         .and_then(|date| u64::try_from(date.timestamp_millis()).ok())
+        .map(UnixMillis::from_millis)
+}
+
+fn age_at(image: &ImageInfo, at: UnixMillis) -> Option<Duration> {
+    let created = created(image)?;
+    (at >= created).then(|| at.saturating_duration_since(created))
+}
+
+fn minimum_age(seconds: u64) -> Duration {
+    // Keep the millisecond limit used by the public preview and rendering policy.
+    Duration::from_millis(seconds.saturating_mul(1_000))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,8 +48,8 @@ pub(crate) enum Reason {
 
 pub(crate) fn qualifies(
     image: &ImageInfo,
-    now: u64,
-    min_age: u64,
+    now: UnixMillis,
+    min_age: Duration,
     want_dangling: bool,
     used: &BTreeSet<String>,
     docker_dangling: &BTreeSet<String>,
@@ -77,10 +70,7 @@ pub(crate) fn qualifies(
     } else if !image.repo_tags.iter().all(|tag| matching(tag)) {
         return Verdict::Skip(Reason::NotMatching);
     }
-    if created(image)
-        .and_then(|time| now.checked_sub(time))
-        .is_none_or(|age| age < min_age)
-    {
+    if age_at(image, now).is_none_or(|age| age < min_age) {
         return Verdict::Skip(Reason::TooYoung);
     }
     Verdict::Remove
@@ -123,14 +113,22 @@ pub fn adopt_unlabelled(
     protected: &[String],
 ) -> Result<AdoptReport> {
     let names = crate::docker::configured_image_references(protected)?;
-    adopt_unlabelled_with(&Local, ids, now, min_age, dangling, lock, &names)
+    adopt_unlabelled_with(
+        &Local,
+        ids,
+        UnixMillis::from_millis(now),
+        Duration::from_millis(min_age),
+        dangling,
+        lock,
+        &names,
+    )
 }
 
 pub(crate) fn adopt_unlabelled_with(
     docker: &impl Docker,
     ids: &[String],
-    now: u64,
-    min_age: u64,
+    now: UnixMillis,
+    min_age: Duration,
     dangling: bool,
     lock: &std::sync::RwLock<()>,
     protected: &[String],
@@ -174,7 +172,7 @@ pub(crate) fn adopt_unlabelled_with(
             Verdict::Remove => match docker.remove_image_by_id(id) {
                 Ok(crate::docker::ImageRemoval::Removed) => {
                     let name = image.repo_tags.first().unwrap_or(&image.id);
-                    let age = now.saturating_sub(created(&image).unwrap_or(now)) / 1000;
+                    let age = age_at(&image, now).unwrap_or_default().as_secs();
                     eprintln!("wrq: removed image {name} (unlabelled, {age}s old, not used)");
                     report.removed.push(id.clone());
                 }
@@ -219,7 +217,7 @@ pub struct ImageInventory {
     images: Vec<ImageInfo>,
     used: BTreeSet<String>,
     dangling: BTreeSet<String>,
-    now: u64,
+    now: UnixMillis,
 }
 
 /// One inspected image in a runner inventory.
@@ -252,7 +250,7 @@ impl ImageInventory {
                     .chain(&image.repo_digests)
                     .cloned()
                     .collect(),
-                age_ms: created(image).and_then(|time| self.now.checked_sub(time)),
+                age_ms: age_at(image, self.now).map(crate::runner::millis),
                 labels: image.labels.clone(),
                 dangling: self.dangling.iter().any(|id| same_id(id, &image.id)),
                 used: image_used(image, &self.used),
@@ -269,7 +267,7 @@ impl ImageInventory {
                 qualifies(
                     image,
                     self.now,
-                    min_age_s.saturating_mul(1000),
+                    minimum_age(min_age_s),
                     dangling,
                     &self.used,
                     &self.dangling,
@@ -294,22 +292,19 @@ impl ImageInventory {
 
     /// Render the inventory and mark images eligible under the requested policy.
     pub fn render(&self, min_age_s: u64, want_dangling: bool) -> String {
-        render_inventory(self, min_age_s.saturating_mul(1000), want_dangling)
+        render_inventory(self, minimum_age(min_age_s), want_dangling)
     }
 }
 
 /// Read the local engine's structured image inventory.
 pub fn image_inventory() -> Result<ImageInventory> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX);
-    inventory_structured_with(&Local, now)
+    inventory_structured_with(&Local, crate::clock::now_unix())
 }
 
-fn inventory_structured_with(docker: &impl Docker, now: u64) -> Result<ImageInventory> {
+pub(crate) fn inventory_structured_with(
+    docker: &impl Docker,
+    now: UnixMillis,
+) -> Result<ImageInventory> {
     Ok(ImageInventory {
         images: docker.list_images()?,
         used: docker.images_in_use()?,
@@ -319,11 +314,11 @@ fn inventory_structured_with(docker: &impl Docker, now: u64) -> Result<ImageInve
 }
 
 #[cfg(test)]
-pub(crate) fn inventory_with(docker: &impl Docker, now: u64) -> Result<String> {
+pub(crate) fn inventory_with(docker: &impl Docker, now: UnixMillis) -> Result<String> {
     Ok(inventory_structured_with(docker, now)?.render(86_400, true))
 }
 
-fn render_inventory(inventory: &ImageInventory, min_age: u64, want_dangling: bool) -> String {
+fn render_inventory(inventory: &ImageInventory, min_age: Duration, want_dangling: bool) -> String {
     let mut output = String::new();
     let ImageInventory {
         images,
@@ -341,7 +336,7 @@ fn render_inventory(inventory: &ImageInventory, min_age: u64, want_dangling: boo
         };
         let age = created(image).map_or_else(
             || "unknown".to_owned(),
-            |created| format!("{}s", now.saturating_sub(created) / 1000),
+            |created| format!("{}s", now.saturating_duration_since(created).as_secs()),
         );
         if image.repo_tags.is_empty()
             && image.repo_digests.is_empty()

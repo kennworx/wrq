@@ -8,6 +8,8 @@ use crate::{store_archive, CiHandle, Job, Manager, Store};
 use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::HashSet;
+use std::time::Duration;
+use wrq_core::UnixMillis;
 use wrq_runner::Phase;
 
 /// The base64 gzip tar that holds only the compose file, as `store_archive` takes it.
@@ -45,7 +47,13 @@ impl<S: Store> Manager<S> {
         now: u64,
         forget_after_ms: u64,
     ) -> Result<Option<anyhow::Error>> {
-        self.apply_named_ci_poll::<Forgejo>(None, waiting, complete, now, forget_after_ms)
+        self.apply_named_ci_poll::<Forgejo>(
+            None,
+            waiting,
+            complete,
+            UnixMillis::from_millis(now),
+            Duration::from_millis(forget_after_ms),
+        )
     }
 
     /// Apply a poll using the provisioner of the adapter that produced it.
@@ -58,8 +66,8 @@ impl<S: Store> Manager<S> {
         name: Option<&str>,
         waiting: &[(String, WaitingJob)],
         complete: bool,
-        now: u64,
-        forget_after_ms: u64,
+        now: UnixMillis,
+        forget_after: Duration,
     ) -> Result<Option<anyhow::Error>> {
         self.state.assign_legacy_ci();
         let Some((config, pin)) = A::settings_for(&self.state, name) else {
@@ -150,7 +158,7 @@ impl<S: Store> Manager<S> {
                 match placed {
                     Ok(queued) => changed |= queued.is_some(),
                     Err(mut error) => {
-                        if self.defer_intake(&mut error, now, || {
+                        if self.defer_intake(&mut error, now.as_millis(), || {
                             let waiting = [(repository.clone(), job.clone())];
                             let settings = (config.clone(), pin.clone());
                             let forge_name = forge_name.clone();
@@ -166,8 +174,8 @@ impl<S: Store> Manager<S> {
                                     coordinator.commit_deferred_ci::<A>(
                                         forge_name.as_deref(),
                                         &waiting,
-                                        now,
-                                        forget_after_ms,
+                                        UnixMillis::from_millis(now),
+                                        forget_after,
                                     )
                                 }),
                                 Box::new(|result| {
@@ -194,7 +202,8 @@ impl<S: Store> Manager<S> {
             if !own_handle(key) {
                 return true;
             }
-            let stale = now.saturating_sub(known.last_seen_ms) >= forget_after_ms;
+            let stale = now.saturating_duration_since(UnixMillis::from_millis(known.last_seen_ms))
+                >= forget_after;
             if complete {
                 !stale
             } else {
@@ -216,8 +225,8 @@ impl<S: Store> Manager<S> {
         Ok(problem)
     }
 
-    fn withdraw_omitted_ci_job(&mut self, id: &str, now: u64) -> Result<()> {
-        self.cancel(id, now)?;
+    fn withdraw_omitted_ci_job(&mut self, id: &str, now: UnixMillis) -> Result<()> {
+        self.cancel(id, now.as_millis())?;
         self.state
             .jobs
             .get_mut(id)
@@ -226,12 +235,12 @@ impl<S: Store> Manager<S> {
         Ok(())
     }
 
-    fn forgejo_handle_needs_placement(&mut self, handle: &str, now: u64) -> bool {
+    fn forgejo_handle_needs_placement(&mut self, handle: &str, now: UnixMillis) -> bool {
         let Some(known) = self.state.ci_handles.get_mut(handle) else {
             return true;
         };
         // This refresh is intentionally in memory until a durable change requires a save.
-        known.last_seen_ms = now;
+        known.last_seen_ms = now.as_millis();
         known.poll_withdrawn || withdrawn(self.state.jobs.get(&known.job))
     }
 
@@ -239,13 +248,13 @@ impl<S: Store> Manager<S> {
         &mut self,
         forge_name: Option<&str>,
         waiting: &[(String, WaitingJob); 1],
-        now: u64,
-        forget_after_ms: u64,
+        now: UnixMillis,
+        forget_after: Duration,
     ) -> Result<crate::Response> {
         let before = self.state.clone();
         let flags = (self.unsaved, self.urgent_unsaved);
         let result = self
-            .apply_named_ci_poll::<A>(forge_name, waiting, false, now, forget_after_ms)
+            .apply_named_ci_poll::<A>(forge_name, waiting, false, now, forget_after)
             .and_then(|problem| problem.map_or(Ok(crate::Response::default()), Err));
         if result.is_err() {
             self.state = before;
@@ -262,7 +271,7 @@ impl<S: Store> Manager<S> {
         handle: &str,
         provisioned: Provisioned,
         pin: Option<&Pin>,
-        now: u64,
+        now: UnixMillis,
     ) -> Result<()> {
         let Provisioned {
             id,
@@ -274,7 +283,7 @@ impl<S: Store> Manager<S> {
             compose,
             job_file,
             demand,
-            launch,
+            mut launch,
             github_launch,
             gitlab_launch,
             gitea_launch,
@@ -285,6 +294,10 @@ impl<S: Store> Manager<S> {
                 crate::image_fence::intake(self, true)?;
             }
             let tree = store_archive(&self.root, &tree_archive(&compose)?, self.limits)?;
+            let snapshot = match &mut launch {
+                Some(launch) => launch.freeze_registration(&self.root)?,
+                None => None,
+            };
             let priority = demand.priority;
             let platforms = pin.map(|(_, platform)| vec![platform.clone()]);
             let requires_host = launch
@@ -364,7 +377,7 @@ impl<S: Store> Manager<S> {
                 outcome: None,
                 written_bytes: None,
                 log_bytes: None,
-                submitted_ms: now,
+                submitted_ms: now.as_millis(),
                 cpu_ids: vec![],
                 attempt: None,
                 fault: None,
@@ -410,12 +423,15 @@ impl<S: Store> Manager<S> {
                 lease_expired: false,
             };
             self.state.jobs.insert(id.clone(), job);
+            if let Some(mut snapshot) = snapshot {
+                snapshot.disable_cleanup(true);
+            }
         }
         self.state.ci_handles.insert(
             handle.to_owned(),
             CiHandle {
                 job: id,
-                last_seen_ms: now,
+                last_seen_ms: now.as_millis(),
                 poll_withdrawn: false,
             },
         );

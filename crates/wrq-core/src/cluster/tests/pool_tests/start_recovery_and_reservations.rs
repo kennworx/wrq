@@ -1,6 +1,51 @@
 // Start recovery and reservations tests; included in the original test module.
 
 #[test]
+fn start_confirmation_keeps_numeric_deadlines_and_saturates_at_commit() {
+    let mut host = host("a", "linux/amd64");
+    let mut config = host.ledger.config().clone();
+    config.admit_by_load.start_confirm_secs = 2;
+    host.ledger.reload(config);
+    let id = JobId::new("grant");
+    host.ledger.submit(job("grant", 1).request).unwrap();
+    assert_eq!(host.ledger.admit_next().unwrap().id, id);
+    assert_eq!(host.ledger.start_confirmation_deadline(&id), Some(2_000));
+
+    let commit = u64::MAX - 1_000;
+    host.ledger.commit_start_confirmation(&id, commit);
+    let saved = serde_json::to_value(&host.ledger).unwrap();
+    assert_eq!(saved["pool_granted_at"]["grant"], commit);
+    assert_eq!(
+        saved["start_confirm_deadlines"]["grant"]["deadline_ms"],
+        u64::MAX
+    );
+    assert_eq!(saved["start_confirm_deadlines"]["grant"]["secs"], 2);
+
+    let mut restored: crate::Ledger = serde_json::from_value(saved).unwrap();
+    assert_eq!(restored.start_confirmation_deadline(&id), Some(u64::MAX));
+    assert!(!restored.start_confirmation_expired(&id, u64::MAX - 1));
+    assert!(restored.start_confirmation_expired(&id, u64::MAX));
+    assert_eq!(restored.due_start_confirmations(u64::MAX - 1).next(), None);
+    assert_eq!(
+        restored.due_start_confirmations(u64::MAX).next(),
+        Some((&id, u64::MAX))
+    );
+    assert!(!restored.confirm_pool_start(&id, u64::MAX));
+
+    let mut confirmed = restored.clone();
+    assert!(confirmed.confirm_pool_start(&id, u64::MAX - 1));
+    assert_eq!(
+        serde_json::to_value(&confirmed).unwrap()["pool_starts"]["grant"][0],
+        u64::MAX - 1
+    );
+    assert_eq!(
+        restored.requeue_expired_starts(u64::MAX, |_| true),
+        [(id, 2)]
+    );
+}
+
+// r[verify sched.start-confirm]
+#[test]
 fn start_confirmation_deadline_returns_a_host_batch_behind_waiting_jobs() {
     let mut first = host("a", "linux/amd64");
     let mut config = first.ledger.config().clone();
@@ -88,8 +133,8 @@ fn aging_reservation_is_host_local_and_survives_pool_snapshot() {
     let other = held.clone();
     let mut config = held.ledger.config().clone();
     config.admission = Some(crate::MemoryAging {
-        after_ms: 1,
-        max_ms: 100,
+        reserve_after: std::time::Duration::from_millis(1),
+        reserve_max: std::time::Duration::from_millis(100),
     });
     held.ledger.reload(config);
     let mut pool = Pool::new(
@@ -133,6 +178,7 @@ fn aging_reservation_is_host_local_and_survives_pool_snapshot() {
     assert_eq!(placed.admission.id, JobId::new("newer"));
 }
 
+// r[verify sched.cpu-reservation]
 #[test]
 fn cpu_reservation_uses_host_eligible_ready_queue_ages() {
     let mut first = host("a", "linux/amd64");
@@ -168,6 +214,7 @@ fn cpu_reservation_uses_host_eligible_ready_queue_ages() {
     assert!(pool.waiting_reason("a", &JobId::new("next")).is_none());
 }
 
+// r[verify sched.privileged]
 #[test]
 fn pool_privileged_jobs_require_the_chosen_hosts_consent() {
     let mut allowed = host("allowed", "linux/amd64");

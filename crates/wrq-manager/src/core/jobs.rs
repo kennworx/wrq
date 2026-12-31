@@ -285,10 +285,12 @@ pub(crate) fn bound_waiting_reason(text: String) -> String {
 pub(crate) fn list_dynamic<'a>(
     snapshot: &'a ListSnapshot,
     compact: &'a crate::http_views::CommonListRecord,
-    now: u64,
+    now: wrq_core::UnixMillis,
 ) -> (u64, Option<usize>, Option<&'a str>) {
     let elapsed = compact.attempt_times.map_or(0, |(start, end)| {
-        end.unwrap_or(now).saturating_sub(start) / 1000
+        end.unwrap_or(now)
+            .saturating_duration_since(start)
+            .as_secs()
     });
     let host = (snapshot.pool.is_none() || compact.selected_host.is_some())
         .then(|| compact.display_host.as_deref().unwrap_or(&snapshot.host));
@@ -416,7 +418,8 @@ pub(crate) fn compact_list(
     job: &Job,
     host: &str,
 ) -> anyhow::Result<crate::http_views::CommonListRecord> {
-    let value = crate::http_views::job_fields_at(state, job, host, false, crate::service::now())?;
+    let value =
+        crate::http_views::job_fields_at(state, job, host, false, crate::service::now_unix())?;
     let mut compact: crate::http_views::CommonListRecord = serde_json::from_value(value)?;
     compact.recorded_forge_name = job
         .forgejo
@@ -427,7 +430,7 @@ pub(crate) fn compact_list(
         .as_ref()
         .and_then(|attempt| attempt.timeout_ms)
         .map(|ms| ms / 1000);
-    compact.attempt_times = job.active_times();
+    compact.attempt_times = job.active_timestamps();
     compact.unstarted_container_memory = unstarted_container_memory(state, job)?;
     compact.selected_host.clone_from(&job.host);
     compact.display_host = job
@@ -435,9 +438,10 @@ pub(crate) fn compact_list(
         .as_ref()
         .map_or_else(|| job.host.clone(), |attempt| Some(attempt.host.clone()));
     compact.model_config = model_config(job)?;
-    compact.stopping_ms = job
+    compact.stopping_at = job
         .stopping_ms
-        .filter(|_| job.phase == wrq_runner::Phase::Stopping);
+        .filter(|_| job.phase == wrq_runner::Phase::Stopping)
+        .map(wrq_core::UnixMillis::from_millis);
     if job.pause_kind() == Some(wrq_runner::PauseKind::Cap)
         || (compact.model.is_some()
             && matches!(
@@ -452,7 +456,10 @@ pub(crate) fn compact_list(
             .flat_map(|attempt| &attempt.level_series)
             .rfind(|record| record.kind == "level" && record.counts_known)
             .map_or(0, |record| record.running_ms);
-        compact.cap_running = Some((job.prior_running_ms, last));
+        compact.cap_running = Some((
+            std::time::Duration::from_millis(job.prior_running_ms),
+            std::time::Duration::from_millis(last),
+        ));
     }
     let counted = job
         .attempt
@@ -487,7 +494,7 @@ fn cached_list(
                         | "admitted_cpus"
                         | "attempt_number"
                         | "attempts"
-                        | "attempt_started_ms"
+                        | "attempt_started_at"
                         | "steps"
                         | "series"
                         | "last_output_s_ago"
@@ -502,10 +509,10 @@ fn cached_list(
         compact.detail = Some(Box::new(crate::http_views::DetailFields {
             figures: crate::http_figures::Input::new(job),
             value: detail,
-            last_output_ms: job
+            last_output_at: job
                 .attempt
                 .as_ref()
-                .and_then(|attempt| attempt.last_output_ms),
+                .and_then(|attempt| attempt.last_output_at),
             timeout_secs: job
                 .attempt
                 .as_ref()

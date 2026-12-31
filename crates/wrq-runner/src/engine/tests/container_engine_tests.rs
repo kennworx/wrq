@@ -538,7 +538,7 @@ fn socket_engine_streams_multi_chunk_upload_and_download() {
     let dst_dir = dir.path().join("downloaded");
     with_engine(Arc::clone(&engine), || {
         crate::docker::command_within(
-            5,
+            Duration::from_secs(5),
             &[
                 "cp".to_owned(),
                 "cid:/in/dir".to_owned(),

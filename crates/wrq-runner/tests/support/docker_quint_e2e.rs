@@ -26,18 +26,24 @@ fn check(
     let invariants = invariants.join("','");
     let file = JobFile::parse(&format!("[jobs.check]\nkind='quint'\nmodel='holder.qnt'\nmodule='holder'\ninit='init'\nstep='step'\ninvariants=['{invariants}']\nconstraint='now <= 6'\nengine='{engine}'{expectation}")).unwrap();
     let job = file.quint("check").unwrap().unwrap();
-    let tlx = include_str!("../../../../just/deps/tlx.rev").trim();
-    let checker = if engine == "tlc" {
-        format!("tlc 75266a897ba31ddd1a53a7213c2e62b518cb0f73bf609390e130282d48e9276a; tlx {tlx}")
-    } else {
-        format!("tlx {tlx}")
-    };
+    let pins = std::process::Command::new("bash")
+        .arg("../../just/scripts/engine-identity.sh")
+        .output()
+        .unwrap();
+    assert!(
+        pins.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pins.stderr)
+    );
+    let host = wrq_core::HostConfig::parse(&format!(
+        "[cpus]\ntla=[0]\ngeneral=[]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[tla]\n{}",
+        String::from_utf8(pins.stdout).unwrap()
+    ))
+    .unwrap();
     let input = TlaInput {
         configuration: "holder.qnt".into(),
         size: None,
-        identity: format!(
-            "{checker}; quint c61f2fe6b42eec930d917571e38c8efed1e55250; apalache 0.62.4"
-        ),
+        identity: host.tla.quint_identity(job.engine).unwrap(),
     };
     // The real Apalache JVM can exhaust the old 384 MiB fixture quota during compilation.
     let memory_mib = 1024;
@@ -123,14 +129,18 @@ fn docker_quint_holder_passes_with_a_constraint() {
     if !guard::allowed() {
         return;
     }
-    let counts = check(&["ReleasedNeverActs"], None, Outcome::Passed, "tlx")
+    // Checking the history keeps tlx from projecting away the four witness variables.
+    // The full model has 335 distinct states through tick 6, or 453 without the constraint.
+    let invariants = ["ReleasedNeverActs", "WitnessHistoryConsistent"];
+    let counts = check(&invariants, None, Outcome::Passed, "tlx")
         .counts
         .unwrap();
     assert_eq!(
         (counts.generated, counts.distinct, counts.depth),
-        (1623, 335, 11)
+        (1724, 335, 11)
     );
-    check(&["ReleasedNeverActs"], None, Outcome::Passed, "tlc");
+    let tlc = check(&invariants, None, Outcome::Passed, "tlc");
+    assert_eq!(tlc.counts.unwrap().distinct, counts.distinct);
 }
 
 #[test]

@@ -20,13 +20,14 @@ use crate::{
     stats,
 };
 use std::{fs, path::Path, time::Duration};
+use wrq_core::UnixMillis;
 
 // This is conditional timing arithmetic, not a scheduler or Docker latency guarantee:
 // a 1 s poll interval, 1 s facts copy, 5 s running capture, 1 s timeout rounding,
 // 1 s timeout kill allowance, and up to 5 s Docker latency fit below one minute with default 10 s stop
 // grace. A configured grace above 30 s voids that claim.
 pub(crate) const RUNNING_CAPTURE_BOUND: Duration = Duration::from_secs(5);
-pub(crate) const RUNNING_FACTS_COPY_BOUND_SECS: u64 = 1;
+pub(crate) const RUNNING_FACTS_COPY_BOUND: Duration = Duration::from_secs(1);
 pub(crate) const CAP_STOP_ALLOWANCE: Duration = Duration::from_secs(32);
 
 pub(crate) fn cap_stop_due(elapsed: Duration, cap: Duration, grace: Duration) -> bool {
@@ -40,13 +41,13 @@ pub(crate) fn uses_cap_deadline(attempt: &Attempt, outcome: &Outcome) -> bool {
         || matches!(outcome, Outcome::Paused(pause) if pause.kind == PauseKind::Cap)
 }
 
-pub(crate) fn exited_before_cap_stop(main: &Container, requested_ms: u64) -> bool {
+pub(crate) fn exited_before_cap_stop(main: &Container, requested: UnixMillis) -> bool {
     // At equal precision the order is unknowable; favour an exit over blaming the cap.
     !main.state.running
         && chrono::DateTime::parse_from_rfc3339(&main.state.finished_at)
             .ok()
             .and_then(|time| u64::try_from(time.timestamp_millis()).ok())
-            .is_some_and(|finished| finished <= requested_ms)
+            .is_some_and(|finished| UnixMillis::from_millis(finished) <= requested)
 }
 
 fn needs_stop(attempt: &Attempt, container: &Container) -> bool {
@@ -118,22 +119,23 @@ pub(crate) fn attempt_end(
         .filter(|(base, _)| base.len() == 64 && base.bytes().all(|c| c.is_ascii_hexdigit()))
         .and_then(|(_, n)| n.parse().ok())
         .unwrap_or(0);
-    let parse_ms = |s: &str| {
+    let parse_time = |s: &str| {
         chrono::DateTime::parse_from_rfc3339(s)
             .ok()
             .and_then(|t| u64::try_from(t.timestamp_millis()).ok())
+            .map(UnixMillis::from_millis)
     };
-    let active_ms = main
+    let active = main
         .and_then(|c| {
-            let finished = parse_ms(&c.state.finished_at)?;
+            let finished = parse_time(&c.state.finished_at)?;
             Some(
                 finished
-                    .saturating_sub(parse_ms(&c.state.started_at)?)
-                    .saturating_sub(attempt.overload_freeze.elapsed_ms(finished)),
+                    .saturating_duration_since(parse_time(&c.state.started_at)?)
+                    .saturating_sub(attempt.overload_freeze.elapsed_at(finished)),
             )
         })
-        .unwrap_or_else(|| attempt.active_ms(now()));
-    let ran_s = active_ms / 1000;
+        .unwrap_or_else(|| attempt.active_time(crate::clock::now_unix()));
+    let ran_s = active.as_secs();
     AttemptEnd {
         attempt: number,
         exit_code,
@@ -171,7 +173,7 @@ pub(crate) fn end_line(attempt: &Attempt, end: &AttemptEnd) -> String {
     let exit_code = end
         .exit_code
         .map_or_else(|| "none".to_owned(), |code| code.to_string());
-    let over = end.ran_s.saturating_sub(attempt.timeout_ms / 1000);
+    let over = end.ran_s.saturating_sub(attempt.timeout().as_secs());
     let suffix = if over > 0 {
         format!(" over_cap_s={over}")
     } else {
@@ -183,30 +185,44 @@ pub(crate) fn end_line(attempt: &Attempt, end: &AttemptEnd) -> String {
 pub(crate) struct ExitTrace<'a> {
     pub(crate) id: &'a str,
     pub(crate) service: &'a str,
-    pub(crate) poll_start: u64,
-    pub(crate) round_start: u64,
-    pub(crate) round_end: u64,
-    pub(crate) inspect_start: u64,
-    pub(crate) inspect_end: u64,
-    pub(crate) log_start: u64,
-    pub(crate) log_end: u64,
+    pub(crate) poll_start: UnixMillis,
+    pub(crate) round_start: UnixMillis,
+    pub(crate) round_end: Option<UnixMillis>,
+    pub(crate) inspect_start: UnixMillis,
+    pub(crate) inspect_end: UnixMillis,
+    pub(crate) log_start: UnixMillis,
+    pub(crate) log_end: UnixMillis,
 }
 
 impl ExitTrace<'_> {
-    pub(crate) fn emit(&self, main: &Container, clock: impl FnOnce() -> u64) {
+    pub(crate) fn emit(&self, main: &Container, clock: impl FnOnce() -> UnixMillis) {
         if let Some(line) = self.line(main, clock) {
             eprintln!("{line}");
         }
     }
 
-    pub(crate) fn line(&self, main: &Container, clock: impl FnOnce() -> u64) -> Option<String> {
+    pub(crate) fn line(
+        &self,
+        main: &Container,
+        clock: impl FnOnce() -> UnixMillis,
+    ) -> Option<String> {
         let exited = chrono::DateTime::parse_from_rfc3339(&main.state.finished_at).ok()?;
-        let exited = u64::try_from(exited.timestamp_millis()).ok()?;
+        let exited = UnixMillis::from_millis(u64::try_from(exited.timestamp_millis()).ok()?);
         let seen = clock();
-        if seen.saturating_sub(exited) <= 1_200 {
+        if seen.saturating_duration_since(exited) <= Duration::from_millis(1_200) {
             return None;
         }
-        Some(format!("phase job={} name=late_exit service={} poll_start_ms={} round_start_ms={} round_end_ms={} inspection_ms={} log_capture_ms={} lock_ms=unknown sleep_ms=unknown process_exited_ms={} exit_seen_ms={}", self.id, self.service, self.poll_start, self.round_start, self.round_end, self.inspect_end.saturating_sub(self.inspect_start), self.log_end.saturating_sub(self.log_start), exited, seen))
+        Some(format!("phase job={} name=late_exit service={} poll_start_ms={} round_start_ms={} round_end_ms={} inspection_ms={} log_capture_ms={} lock_ms=unknown sleep_ms=unknown process_exited_ms={} exit_seen_ms={}",
+            self.id,
+            self.service,
+            self.poll_start.as_millis(),
+            self.round_start.as_millis(),
+            self.round_end.map_or(0, UnixMillis::as_millis),
+            self.inspect_end.saturating_duration_since(self.inspect_start).as_millis(),
+            self.log_end.saturating_duration_since(self.log_start).as_millis(),
+            exited.as_millis(),
+            seen.as_millis(),
+        ))
     }
 }
 
@@ -308,7 +324,7 @@ pub(crate) fn is_main(attempt: &Attempt, container: &Container) -> bool {
 pub(crate) fn settle_tla_facts(
     facts: &crate::ExecFacts,
     expected: &wrq_core::Expectation,
-    timeout_ms: u64,
+    timeout: Duration,
 ) -> Outcome {
     if !facts.cap_exhausted {
         return crate::settle_tla(facts.exit_status, expected, &facts.tla);
@@ -323,16 +339,16 @@ pub(crate) fn settle_tla_facts(
         };
         return crate::settle_tla(synthetic_exit, expected, &facts.tla);
     }
-    Outcome::Paused(cap_stop(facts, timeout_ms))
+    Outcome::Paused(cap_stop(facts, timeout))
 }
 
 /// The pause of a supervisor that stopped the engine at a checkpoint. Facts from before the kind
 /// was recorded give it by their text.
-pub(crate) fn cap_stop(facts: &crate::ExecFacts, timeout_ms: u64) -> Pause {
+pub(crate) fn cap_stop(facts: &crate::ExecFacts, timeout: Duration) -> Pause {
     let text = facts
         .cap_reason
         .clone()
-        .unwrap_or_else(|| format!("at its {}s cap", timeout_ms / 1000));
+        .unwrap_or_else(|| format!("at its {}s cap", timeout.as_secs()));
     let mut pause = Pause::from(text);
     if let Some(kind) = facts.pause_kind {
         pause.kind = kind;
@@ -428,7 +444,9 @@ pub(crate) fn decide(
     }
     let finished = finished.and_then(|time| u64::try_from(time.timestamp_millis()).ok());
     if attempt.expectation.is_none()
-        && finished.is_some_and(|time| attempt.active_ms(time) > attempt.timeout_ms)
+        && finished.is_some_and(|time| {
+            attempt.active_time(UnixMillis::from_millis(time)) > attempt.timeout()
+        })
     {
         return Some(Outcome::Timeout);
     }

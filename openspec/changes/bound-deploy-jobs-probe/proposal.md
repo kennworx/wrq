@@ -1,6 +1,6 @@
 ## Why
 
-On pve, deploy's Forgejo one-job check times out transferring roughly 49 MB of ledger history and refuses even when no one-job is running (#1386).
+On the job host, deploy's Forgejo one-job check times out transferring roughly 49 MB of ledger history and refuses even when no one-job is running (#1386).
 
 ## What Changes
 

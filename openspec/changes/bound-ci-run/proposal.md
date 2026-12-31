@@ -22,4 +22,4 @@ holder blocks every run behind it.
 
 ## Non-goals
 
-Finding why the pve follower stalled; the poll covers every cause.
+Finding why the log follower stalled; the poll covers every cause.

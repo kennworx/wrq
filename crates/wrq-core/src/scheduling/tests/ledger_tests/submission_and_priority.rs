@@ -1,5 +1,6 @@
 // Submission and priority tests; included in the original test module.
 
+// r[verify jobs.tools-cap]
 #[test]
 fn tools_cap_is_held_at_admission_across_reload() {
     let mut ledger = ledger();
@@ -23,6 +24,7 @@ fn tools_cap_is_held_at_admission_across_reload() {
 
 // ---- submission ----------------------------------------------------------------------------
 
+// r[verify sched.resource-request]
 #[test]
 fn a_container_job_without_cpus_is_rejected_naming_the_field() {
     let mut request = container("c", 1, 1);
@@ -38,6 +40,7 @@ fn a_container_job_without_cpus_is_rejected_naming_the_field() {
     assert_eq!(error.to_string(), "job c: `cpus` is not declared");
 }
 
+// r[verify sched.resource-request]
 #[test]
 fn a_container_job_without_memory_is_rejected_naming_the_field() {
     let mut request = container("c", 1, 1);
@@ -51,6 +54,7 @@ fn a_container_job_without_memory_is_rejected_naming_the_field() {
     );
 }
 
+// r[verify sched.resource-request]
 #[test]
 fn a_tla_or_quint_job_without_a_size_is_rejected_naming_the_field() {
     for kind in [JobKind::Tla, JobKind::Quint] {
@@ -67,6 +71,7 @@ fn a_tla_or_quint_job_without_a_size_is_rejected_naming_the_field() {
     }
 }
 
+// r[verify sched.resource-request]
 #[test]
 fn zero_cpus_or_zero_memory_is_rejected() {
     let mut no_cpus = container("c", 1, 1);
@@ -102,11 +107,12 @@ fn an_id_already_queued_or_running_is_rejected() {
     }
 }
 
-/// The pve example: ids 0 to 3 belong to the owner, so no job gets one. The 16 general
+/// In the example host config, ids 0 to 3 are reserved, so no job gets one. The 16 general
 /// ids are the tests pool, which admits 16 declared CPUs and pins no test; the 12 TLA-affined ids
 /// may be lent exclusively to container jobs under the configured cap.
+// r[verify sched.cpu-sets]
 #[test]
-fn the_pve_example_gives_no_job_an_untouchable_id_and_refuses_more_than_it_lists() {
+fn the_host_example_gives_no_job_an_untouchable_id_and_refuses_more_than_it_lists() {
     let example = || {
         HostConfig::parse(include_str!(
             "../../../../../../examples/mgr-host/host.toml"
@@ -151,6 +157,7 @@ fn the_pve_example_gives_no_job_an_untouchable_id_and_refuses_more_than_it_lists
     );
 }
 
+// r[verify sched.capacity]
 #[test]
 fn a_job_that_could_never_fit_the_host_is_rejected() {
     let mut ledger = ledger();
@@ -208,6 +215,7 @@ fn full(ledger: &mut Ledger) -> Admission {
     start(ledger, container("filler", 8, 1))
 }
 
+// r[verify sched.priority]
 #[test]
 fn a_higher_priority_is_admitted_first() {
     let mut ledger = ledger();
@@ -227,6 +235,7 @@ fn a_higher_priority_is_admitted_first() {
     assert_eq!(order, ids(&["high", "mid", "low"]));
 }
 
+// r[verify sched.priority]
 #[test]
 fn equal_priorities_go_first_in_first_out() {
     let mut ledger = ledger();
@@ -239,6 +248,7 @@ fn equal_priorities_go_first_in_first_out() {
     assert_eq!(admitted_ids(&mut ledger), ids(&["first"]));
 }
 
+// r[verify sched.priority]
 #[test]
 fn a_kind_defaults_its_priority_so_tests_rank_above_tla() {
     let mut ledger = ledger();

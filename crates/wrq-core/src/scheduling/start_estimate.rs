@@ -1,5 +1,8 @@
 //! Pure estimate of when declared resources are released.
 
+use crate::waiting_numbers::{duration, typical_holder_span};
+use std::time::Duration;
+
 /// Timing and recent history supplied for one admitted job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EstimateTiming {
@@ -13,6 +16,16 @@ pub struct EstimateTiming {
     pub cap_secs: Option<u64>,
     /// Recent durations in seconds, oldest first.
     pub durations_secs: Vec<u64>,
+}
+
+impl EstimateTiming {
+    pub(crate) fn typical_duration(&self) -> Option<Duration> {
+        typical_holder_span(
+            self.durations_secs.iter().copied().map(Duration::from_secs),
+            self.cap_secs.map(Duration::from_secs),
+        )
+        .ok()
+    }
 }
 
 /// A holder's resource counts and typical end, expressed as running seconds.
@@ -32,6 +45,18 @@ pub struct EstimateHolder {
     pub typical_secs: Option<u64>,
     /// Number of history samples used; fewer than three identifies a cap.
     pub samples: usize,
+}
+
+/// A holder converted from seconds at the estimation boundary.
+#[derive(Clone, Copy)]
+pub(crate) struct TimedHolder<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) cpus: u32,
+    pub(crate) memory_mib: u64,
+    pub(crate) elapsed: Duration,
+    pub(crate) timing_available: bool,
+    pub(crate) typical: Option<Duration>,
+    pub(crate) samples: usize,
 }
 
 /// The resource ask, free resources, and the holders expected to release more.
@@ -91,20 +116,20 @@ pub fn render_start_estimate(estimate: &StartEstimate) -> String {
         } => {
             let mut text = format!(
                 "expected start in about {} (estimate from ",
-                crate::waiting_numbers::duration(*in_secs)
+                duration(Duration::from_secs(*in_secs))
             );
             if *samples >= 3 {
                 write!(
                     text,
                     "the last {samples} runs of {source}: median {}",
-                    crate::waiting_numbers::duration(*typical_secs)
+                    duration(Duration::from_secs(*typical_secs))
                 )
                 .expect("writing to a string");
             } else {
                 write!(
                     text,
                     "the cap: {}",
-                    crate::waiting_numbers::duration(*typical_secs)
+                    duration(Duration::from_secs(*typical_secs))
                 )
                 .expect("writing to a string");
                 if source.is_empty() {
@@ -116,7 +141,7 @@ pub fn render_start_estimate(estimate: &StartEstimate) -> String {
                 write!(
                     text,
                     "; the first is past its typical end by {}",
-                    crate::waiting_numbers::duration(*overdue_secs)
+                    duration(Duration::from_secs(*overdue_secs))
                 )
                 .expect("writing to a string");
             }
@@ -134,28 +159,49 @@ pub fn render_start_estimate(estimate: &StartEstimate) -> String {
 /// earlier than a holder with a known time.
 #[must_use]
 pub fn estimate_start(input: &EstimateInput<'_>) -> StartEstimate {
-    let mut free_cpus = input.free_cpus;
-    let mut free_memory_mib = input.free_memory_mib;
-    if free_cpus >= input.needs_cpus && free_memory_mib >= input.needs_memory_mib {
+    estimate_start_with_holders(
+        input.needs_cpus,
+        input.needs_memory_mib,
+        input.free_cpus,
+        input.free_memory_mib,
+        input.holders.iter().map(|holder| TimedHolder {
+            name: &holder.name,
+            cpus: holder.cpus,
+            memory_mib: holder.memory_mib,
+            elapsed: Duration::from_secs(holder.elapsed_secs),
+            timing_available: holder.timing_available,
+            typical: holder.typical_secs.map(Duration::from_secs),
+            samples: holder.samples,
+        }),
+    )
+}
+
+pub(crate) fn estimate_start_with_holders<'a>(
+    needs_cpus: u32,
+    needs_memory_mib: u64,
+    mut free_cpus: u32,
+    mut free_memory_mib: u64,
+    holders: impl ExactSizeIterator<Item = TimedHolder<'a>> + Clone,
+) -> StartEstimate {
+    if free_cpus >= needs_cpus && free_memory_mib >= needs_memory_mib {
         return StartEstimate::Now;
     }
     let (total_cpus, total_memory) =
-        input
-            .holders
-            .iter()
+        holders
+            .clone()
             .fold((free_cpus, free_memory_mib), |(cpus, memory), holder| {
                 (
                     cpus.saturating_add(holder.cpus),
                     memory.saturating_add(holder.memory_mib),
                 )
             });
-    if total_cpus < input.needs_cpus || total_memory < input.needs_memory_mib {
-        return StartEstimate::Unavailable { reason: format!("no holder will free enough: needs {} CPUs and {} GiB; at most {} CPUs and {} GiB available", input.needs_cpus, crate::waiting_numbers::gib(input.needs_memory_mib), total_cpus, crate::waiting_numbers::gib(total_memory)) };
+    if total_cpus < needs_cpus || total_memory < needs_memory_mib {
+        return StartEstimate::Unavailable { reason: format!("no holder will free enough: needs {needs_cpus} CPUs and {} GiB; at most {total_cpus} CPUs and {} GiB available", crate::waiting_numbers::gib(needs_memory_mib), crate::waiting_numbers::gib(total_memory)) };
     }
-    let mut events = Vec::with_capacity(input.holders.len());
-    for holder in input.holders {
-        let contributes = (free_cpus < input.needs_cpus && holder.cpus > 0)
-            || (free_memory_mib < input.needs_memory_mib && holder.memory_mib > 0);
+    let mut events = Vec::with_capacity(holders.len());
+    for holder in holders {
+        let contributes = (free_cpus < needs_cpus && holder.cpus > 0)
+            || (free_memory_mib < needs_memory_mib && holder.memory_mib > 0);
         if !contributes {
             continue;
         }
@@ -164,28 +210,28 @@ pub fn estimate_start(input: &EstimateInput<'_>) -> StartEstimate {
                 reason: "holder timing unavailable".into(),
             };
         }
-        let Some(typical) = holder.typical_secs else {
+        let Some(typical) = holder.typical else {
             return StartEstimate::Unavailable {
                 reason: "no cap and fewer than three durations".into(),
             };
         };
-        events.push((typical.saturating_sub(holder.elapsed_secs), typical, holder));
+        events.push((typical.saturating_sub(holder.elapsed), typical, holder));
     }
     events.sort_by_key(|event| event.0);
-    let mut overdue_secs = 0;
-    for (in_secs, typical_secs, holder) in events {
-        if overdue_secs == 0 {
-            overdue_secs = holder.elapsed_secs.saturating_sub(typical_secs);
+    let mut overdue = Duration::ZERO;
+    for (remaining, typical, holder) in events {
+        if overdue.is_zero() {
+            overdue = holder.elapsed.saturating_sub(typical);
         }
         free_cpus = free_cpus.saturating_add(holder.cpus);
         free_memory_mib = free_memory_mib.saturating_add(holder.memory_mib);
-        if free_cpus >= input.needs_cpus && free_memory_mib >= input.needs_memory_mib {
+        if free_cpus >= needs_cpus && free_memory_mib >= needs_memory_mib {
             return StartEstimate::Available {
-                in_secs,
-                source: holder.name.clone(),
-                typical_secs,
+                in_secs: remaining.as_secs(),
+                source: holder.name.to_owned(),
+                typical_secs: typical.as_secs(),
                 samples: holder.samples.min(20),
-                overdue_secs,
+                overdue_secs: overdue.as_secs(),
             };
         }
     }

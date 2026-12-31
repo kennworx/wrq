@@ -15,6 +15,7 @@ cd "$work/project"
 # A fresh install with a failed probe never publishes a record.
 touch broken-exec
 if bash "$work/installer" > "$work/fresh.log" 2>&1; then echo 'failed fresh probe accepted' >&2; exit 1; else test "$?" = 70; fi
+# r[verify jobs.tools-verification]
 grep -F 'mise exec -- cargo --version' "$work/fresh.log" >/dev/null
 for part in rustc cargo clippy rustfmt llvm-cov llvm-profdata; do test ! -f "$TEST_ROOT/.wrq-complete/rust-$part-1.99.1"; done
 rm broken-exec
@@ -39,6 +40,7 @@ done
 # A failed effective probe preserves the complete toolchain and its records.
 touch broken-exec
 if bash "$work/installer" > "$work/repair.log" 2>&1; then echo 'failed probe accepted' >&2; exit 1; fi
+# r[verify jobs.tools-verification]
 grep -F 'wrq-tools-install: refusing to repair' "$work/repair.log" >/dev/null
 grep -F 'mise exec -- cargo --version' "$work/repair.log" >/dev/null
 grep -F 'cargo execution diagnostic' "$work/repair.log" >/dev/null

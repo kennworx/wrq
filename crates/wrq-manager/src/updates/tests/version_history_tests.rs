@@ -1,9 +1,84 @@
-use crate::{finish_candidate, SqliteStore, Trigger, VersionRecord, LEDGER_SCHEMA};
+use crate::version_history::{create_schema, get, keep, keep_source_failure, PublicationConflict};
+use crate::{finish_candidate, AppliedOutcome, SqliteStore, Trigger, VersionRecord, LEDGER_SCHEMA};
 use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
-use wrq_runner::{Outcome, Phase, Runner, RunnerConfig};
+use wrq_runner::{Outcome, Pause, PauseKind, Phase, Runner, RunnerConfig};
 
 const COMMIT: &str = "abcdef0123456789abcdef0123456789abcdef01";
 const VERSION: &str = "0.1.0-abcdef0-20261202T133515Z";
+
+#[test]
+fn version_history_preserves_outcome_details_and_source_conflicts() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    create_schema(&db).unwrap();
+    let mut record = VersionRecord {
+        version: "2.0.0".into(),
+        commit: Some("commit".into()),
+        trigger: Some(Trigger::Api),
+        job_id: Some("job".into()),
+        build_started_ms: Some(11),
+        build_finished_ms: Some(12),
+        build_outcome: Some(Outcome::Paused(Pause::new(
+            PauseKind::ResumeFailed,
+            "retry",
+        ))),
+        build_failure: Some("build".into()),
+        binary_sha256: Some("hash".into()),
+        ledger_schema: Some(7),
+        schema_changing: Some(false),
+        applied_ms: Some(13),
+        replaces: Some("1.0.0".into()),
+        applied_outcome: AppliedOutcome::RolledBack("rollback".into()),
+        ended_ms: Some(14),
+        settled_ms: Some(u64::MAX),
+        apply_failure: Some("apply".into()),
+    };
+    keep(&db, &record).unwrap();
+    let before = serde_json::to_value(&record).unwrap();
+    let tx = db.unchecked_transaction().unwrap();
+    record.build_outcome = Some(Outcome::Failed(-12));
+    let error = keep_source_failure(&tx, &record).unwrap_err();
+    assert!(error.downcast_ref::<PublicationConflict>().is_some());
+    tx.commit().unwrap();
+    let stored = get(&db, &record.version).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(stored).unwrap(), before);
+
+    keep(&db, &record).unwrap();
+    let stored = get(&db, &record.version).unwrap().unwrap();
+    assert_eq!(stored.build_outcome, Some(Outcome::Failed(-12)));
+    record.build_outcome = Some(Outcome::Error("step failed".into()));
+    record.applied_outcome = AppliedOutcome::Applied;
+    keep(&db, &record).unwrap();
+    let stored = get(&db, &record.version).unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(stored).unwrap(),
+        serde_json::to_value(record).unwrap()
+    );
+}
+
+#[test]
+fn version_history_rejects_unrecognized_stored_tags() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    create_schema(&db).unwrap();
+    db.execute_batch(
+        "PRAGMA ignore_check_constraints = ON;
+         INSERT INTO runner_versions (version, trigger, applied_outcome)
+         VALUES ('bad-trigger', 'timer', 'applied'), ('bad-outcome', 'api', 'pending');
+         PRAGMA ignore_check_constraints = OFF;",
+    )
+    .unwrap();
+    for (version, expected) in [
+        ("bad-trigger", "unknown runner version trigger timer"),
+        (
+            "bad-outcome",
+            "unknown runner version applied outcome pending",
+        ),
+    ] {
+        let Err(error) = get(&db, version) else {
+            panic!("accepted invalid history for {version}");
+        };
+        assert_eq!(error.to_string(), expected);
+    }
+}
 
 #[test]
 fn version_history_keeps_latest_200_rows() {

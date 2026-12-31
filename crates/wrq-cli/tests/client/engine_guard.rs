@@ -9,8 +9,8 @@ fn real_docker_guard_refuses_without_disposable_context() {
     assert!(!e2e_guard::allowed());
     let _fake = wrq_runner::MockEngine::install();
     e2e_dogfood::docker_dogfood_clippy_job_reports_the_clippy_result();
-    e2e_ruex_shaped::docker_ruex_shaped_database_job_output_limits_and_cleanup();
-    e2e_ruex_shaped::docker_ruex_shaped_privileged_refusals_and_accepted_job();
+    e2e_compose_db::docker_compose_db_job_output_limits_and_cleanup();
+    e2e_compose_db::docker_compose_db_privileged_refusals_and_accepted_job();
 }
 
 #[test]
@@ -21,12 +21,12 @@ fn real_docker_cli_entry_points_require_the_e2e_guard() {
             "docker_dogfood_clippy_job_reports_the_clippy_result",
         ),
         (
-            include_str!("../support/ruex_shaped_e2e.rs"),
-            "docker_ruex_shaped_database_job_output_limits_and_cleanup",
+            include_str!("../support/e2e_compose_db.rs"),
+            "docker_compose_db_job_output_limits_and_cleanup",
         ),
         (
-            include_str!("../support/ruex_shaped_e2e.rs"),
-            "docker_ruex_shaped_privileged_refusals_and_accepted_job",
+            include_str!("../support/e2e_compose_db.rs"),
+            "docker_compose_db_privileged_refusals_and_accepted_job",
         ),
     ] {
         assert!(

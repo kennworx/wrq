@@ -2,7 +2,12 @@ use crate::{
     docker::Local,
     image_inventory::{inventory_with, qualifies, Verdict},
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
+use wrq_core::UnixMillis;
+
+fn utc(ms: u64) -> UnixMillis {
+    UnixMillis::from_millis(ms)
+}
 
 fn candidate() -> crate::docker::ImageInfo {
     crate::docker::ImageInfo {
@@ -34,8 +39,8 @@ fn an_image_that_became_used_between_the_list_and_the_removal_is_skipped() {
     let report = crate::image_inventory::adopt_unlabelled_with(
         &Local,
         &[id],
-        u64::MAX,
-        0,
+        utc(u64::MAX),
+        Duration::ZERO,
         false,
         &lock,
         &[],
@@ -71,8 +76,8 @@ fn one_failing_removal_does_not_stop_the_rest() {
     let report = crate::image_inventory::adopt_unlabelled_with(
         &Local,
         &ids,
-        u64::MAX,
-        0,
+        utc(u64::MAX),
+        Duration::ZERO,
         false,
         &std::sync::RwLock::new(()),
         &[],
@@ -108,8 +113,8 @@ fn the_removal_takes_the_admission_lock() {
         crate::image_inventory::adopt_unlabelled_with(
             &Local,
             &[id],
-            u64::MAX,
-            0,
+            utc(u64::MAX),
+            Duration::ZERO,
             false,
             &other,
             &[],
@@ -138,13 +143,27 @@ fn a_dangling_image_is_removed_only_with_the_flag_and_docker_dangling() {
     let parent_id = fake.untagged_image("parent:tag", &[]);
     let lock = std::sync::RwLock::new(());
     let ids = [parent_id.clone(), child_id.clone()];
-    let preview =
-        crate::image_inventory::adopt_unlabelled_with(&Local, &ids, u64::MAX, 0, false, &lock, &[])
-            .unwrap();
+    let preview = crate::image_inventory::adopt_unlabelled_with(
+        &Local,
+        &ids,
+        utc(u64::MAX),
+        Duration::ZERO,
+        false,
+        &lock,
+        &[],
+    )
+    .unwrap();
     assert_eq!(preview.skipped.len(), 2, "{preview:?}");
-    let report =
-        crate::image_inventory::adopt_unlabelled_with(&Local, &ids, u64::MAX, 0, true, &lock, &[])
-            .unwrap();
+    let report = crate::image_inventory::adopt_unlabelled_with(
+        &Local,
+        &ids,
+        utc(u64::MAX),
+        Duration::ZERO,
+        true,
+        &lock,
+        &[],
+    )
+    .unwrap();
     assert_eq!(report.skipped.len(), 1, "{report:?}");
     assert_eq!(report.removed, [child_id]);
     assert_eq!(fake.docker(&["image", "rm", &parent_id]).code, 0);
@@ -165,8 +184,8 @@ fn a_fresh_listing_failure_preserves_earlier_removals_and_reports_later_candidat
         let report = crate::image_inventory::adopt_unlabelled_with(
             &docker,
             &ids,
-            100_000,
-            0,
+            utc(100_000),
+            Duration::ZERO,
             false,
             &std::sync::RwLock::new(()),
             &[],
@@ -187,8 +206,8 @@ fn an_image_that_vanishes_during_removal_is_reported_as_skipped() {
     let report = crate::image_inventory::adopt_unlabelled_with(
         &docker,
         &["sha256:one".into()],
-        100_000,
-        0,
+        utc(100_000),
+        Duration::ZERO,
         false,
         &std::sync::RwLock::new(()),
         &[],
@@ -251,8 +270,8 @@ fn a_matching_unused_old_unlabelled_image_qualifies() {
     assert_eq!(
         qualifies(
             &candidate(),
-            100_000,
-            20_000,
+            utc(100_000),
+            Duration::from_secs(20),
             false,
             &BTreeSet::new(),
             &BTreeSet::new()
@@ -268,8 +287,8 @@ fn a_name_outside_the_patterns_never_qualifies() {
     assert_eq!(
         qualifies(
             &image,
-            100_000,
-            20_000,
+            utc(100_000),
+            Duration::from_secs(20),
             false,
             &BTreeSet::new(),
             &BTreeSet::new()
@@ -285,8 +304,8 @@ fn a_labelled_image_never_qualifies() {
     assert_eq!(
         qualifies(
             &image,
-            100_000,
-            20_000,
+            utc(100_000),
+            Duration::from_secs(20),
             false,
             &BTreeSet::new(),
             &BTreeSet::new()
@@ -300,7 +319,14 @@ fn a_used_image_never_qualifies() {
     let image = candidate();
     let used = [image.id.clone()].into();
     assert_eq!(
-        qualifies(&image, 100_000, 20_000, false, &used, &BTreeSet::new()),
+        qualifies(
+            &image,
+            utc(100_000),
+            Duration::from_secs(20),
+            false,
+            &used,
+            &BTreeSet::new()
+        ),
         Verdict::Skip(crate::image_inventory::Reason::InUse)
     );
 }
@@ -312,8 +338,8 @@ fn a_young_image_never_qualifies() {
         assert_eq!(
             qualifies(
                 &image,
-                now,
-                20_000,
+                utc(now),
+                Duration::from_secs(20),
                 false,
                 &BTreeSet::new(),
                 &BTreeSet::new()
@@ -326,8 +352,8 @@ fn a_young_image_never_qualifies() {
     assert_eq!(
         qualifies(
             &unknown,
-            100_000,
-            20_000,
+            utc(100_000),
+            Duration::from_secs(20),
             false,
             &BTreeSet::new(),
             &BTreeSet::new()
@@ -337,18 +363,63 @@ fn a_young_image_never_qualifies() {
 }
 
 #[test]
+fn inventory_snapshot_preserves_future_unknown_and_exact_age_edges() {
+    let docker = crate::retention_tests::Fake::empty();
+    for (id, created) in [
+        ("future", "1970-01-01T00:00:02.001Z"),
+        ("pre-epoch", "1969-12-31T23:59:59.999Z"),
+        ("old", "1970-01-01T00:00:01Z"),
+    ] {
+        let mut image = candidate();
+        image.id = id.into();
+        image.repo_tags = vec![format!("wrq-{id}:latest")];
+        image.created = Some(created.into());
+        docker.images.borrow_mut().push(image);
+    }
+    let inventory = crate::image_inventory::inventory_structured_with(&docker, utc(2_000)).unwrap();
+    let ages: std::collections::BTreeMap<_, _> = inventory
+        .images()
+        .into_iter()
+        .map(|image| (image.id, image.age_ms))
+        .collect();
+    assert_eq!(ages["future"], None);
+    assert_eq!(ages["pre-epoch"], None);
+    assert_eq!(ages["old"], Some(1_000));
+    let preview = inventory.preview(1, false);
+    assert_eq!(preview.images.len(), 1);
+    assert_eq!(preview.images[0].id, "old");
+    let rendered = inventory.render(1, false);
+    assert!(rendered.contains("wrq-future:latest age=0s"));
+    assert!(rendered.contains("wrq-pre-epoch:latest age=unknown"));
+}
+
+#[test]
 fn an_untagged_image_qualifies_only_with_the_flag_and_docker_dangling() {
     let mut image = candidate();
     image.repo_tags.clear();
     let dangling = [image.id.clone()].into();
     for (flag, ids) in [(false, &dangling), (true, &BTreeSet::new())] {
         assert_eq!(
-            qualifies(&image, 100_000, 20_000, flag, &BTreeSet::new(), ids),
+            qualifies(
+                &image,
+                utc(100_000),
+                Duration::from_secs(20),
+                flag,
+                &BTreeSet::new(),
+                ids
+            ),
             Verdict::Skip(crate::image_inventory::Reason::NotDangling)
         );
     }
     assert_eq!(
-        qualifies(&image, 100_000, 20_000, true, &BTreeSet::new(), &dangling),
+        qualifies(
+            &image,
+            utc(100_000),
+            Duration::from_secs(20),
+            true,
+            &BTreeSet::new(),
+            &dangling
+        ),
         Verdict::Remove
     );
 }
@@ -360,8 +431,8 @@ fn an_untagged_parent_is_not_removed_even_with_the_flag() {
     assert_eq!(
         qualifies(
             &image,
-            100_000,
-            20_000,
+            utc(100_000),
+            Duration::from_secs(20),
             true,
             &BTreeSet::new(),
             &BTreeSet::new()
@@ -371,7 +442,14 @@ fn an_untagged_parent_is_not_removed_even_with_the_flag() {
     image.repo_digests.push("example/image@sha256:abc".into());
     let dangling = [image.id.clone()].into();
     assert_eq!(
-        qualifies(&image, 100_000, 20_000, true, &BTreeSet::new(), &dangling),
+        qualifies(
+            &image,
+            utc(100_000),
+            Duration::from_secs(20),
+            true,
+            &BTreeSet::new(),
+            &dangling
+        ),
         Verdict::Skip(crate::image_inventory::Reason::NotDangling)
     );
 }
@@ -381,7 +459,6 @@ fn the_dry_run_lists_unlabelled_wrq_looking_images_with_their_age() {
     let fake = crate::MockEngine::install();
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
     fake.image("wrq-old:latest", dir.path());
-    fake.image("ruex-ci-123-456-job:latest", dir.path());
     fake.image("localhost/wrq-other:latest", dir.path());
     use crate::docker::Docker;
     let images = Local.list_images().unwrap();
@@ -399,13 +476,9 @@ fn the_dry_run_lists_unlabelled_wrq_looking_images_with_their_age() {
     )
     .unwrap()
         + 90_000;
-    let output = inventory_with(&Local, now).unwrap();
+    let output = inventory_with(&Local, utc(now)).unwrap();
     assert!(
         output.contains("unlabelled wrq-old:latest age=90s"),
-        "{output}"
-    );
-    assert!(
-        output.contains("unlabelled ruex-ci-123-456-job:latest"),
         "{output}"
     );
     assert!(
@@ -414,7 +487,7 @@ fn the_dry_run_lists_unlabelled_wrq_looking_images_with_their_age() {
     );
     assert!(output.contains("age="), "{output}");
     assert!(!output.contains("eligible"), "{output}");
-    let old_output = inventory_with(&Local, now + 86_400_000).unwrap();
+    let old_output = inventory_with(&Local, utc(now + 86_400_000)).unwrap();
     assert!(old_output.contains("age=86490s eligible"), "{old_output}");
     assert!(output.contains("removal needs --adopt-unlabelled --yes"));
 }
@@ -434,7 +507,7 @@ fn the_dry_run_lists_dangling_images() {
     assert_eq!(image.code, 0);
     let image_id = String::from_utf8(image.stdout).unwrap().trim().to_owned();
     assert_eq!(fake.docker(&["rm", &id]).code, 0);
-    let output = inventory_with(&Local, u64::MAX).unwrap();
+    let output = inventory_with(&Local, utc(u64::MAX)).unwrap();
     assert!(output.contains("dangling"), "{output}");
     assert!(output.contains("size="), "{output}");
     assert!(output.contains("age="), "{output}");
@@ -456,7 +529,7 @@ fn untagged_parent_and_digest_only_images_are_not_dangling() {
     assert_eq!(fake.docker(&["rm", &container_id]).code, 0);
     let parent_id = fake.untagged_image("parent:tag", &[]);
     let digest_id = fake.untagged_image("digest:tag", &["example/image@sha256:abcd"]);
-    let output = inventory_with(&Local, u64::MAX).unwrap();
+    let output = inventory_with(&Local, utc(u64::MAX)).unwrap();
     assert!(!output.contains(&parent_id), "{output}");
     assert!(!output.contains(&digest_id), "{output}");
     assert!(output.contains(&child_id), "{output}");
@@ -469,19 +542,19 @@ fn an_image_that_does_not_match_the_patterns_is_never_listed() {
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
     fake.image("tenant:latest", dir.path());
     fake.image("registry.example/tenant/wrq-old:latest", dir.path());
-    fake.image("ruex-ci-x-123-job:latest", dir.path());
+    fake.image("demo-ci-123-456-job:latest", dir.path());
     fake.image_with_labels(
         "wrq-labelled:latest",
         dir.path(),
         [("wrq.managed".into(), "false".into())].into(),
     );
-    let output = inventory_with(&Local, u64::MAX).unwrap();
+    let output = inventory_with(&Local, utc(u64::MAX)).unwrap();
     assert!(!output.contains("tenant:latest"), "{output}");
     assert!(
         !output.contains("registry.example/tenant/wrq-old:latest"),
         "{output}"
     );
-    assert!(!output.contains("ruex-ci-x-123-job:latest"), "{output}");
+    assert!(!output.contains("demo-ci-123-456-job:latest"), "{output}");
     assert!(!output.contains("wrq-labelled:latest"), "{output}");
 }
 
@@ -496,7 +569,7 @@ fn missing_creation_time_is_reported_as_unknown() {
         repo_digests: Vec::new(),
         labels: Default::default(),
     });
-    let output = inventory_with(&daemon, 100_000).unwrap();
+    let output = inventory_with(&daemon, utc(100_000)).unwrap();
     assert!(output.contains("age=unknown"), "{output}");
 }
 
@@ -505,7 +578,7 @@ fn the_inventory_never_removes_anything() {
     let fake = crate::MockEngine::install();
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
     fake.image("wrq-old:latest", dir.path());
-    inventory_with(&Local, u64::MAX).unwrap();
+    inventory_with(&Local, utc(u64::MAX)).unwrap();
     assert_eq!(fake.docker(&["image", "inspect", "wrq-old:latest"]).code, 0);
     assert!(!fake.calls().iter().any(|call| call.contains("image rm")));
 }

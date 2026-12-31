@@ -1,7 +1,7 @@
 //! Where a job stands: its place in the queue and what it waits for, or a TLA job's counters.
 use crate::{Job, Manager, Progress, Store};
 use anyhow::Result;
-use wrq_core::JobId;
+use wrq_core::{JobId, UnixMillis};
 use wrq_runner::Phase;
 
 impl<S: Store> Manager<S> {
@@ -120,9 +120,11 @@ impl Progress {
                 let mut line = format!(
                     "{}, elapsed {}s{}",
                     if job.frozen { "frozen" } else { "running" },
-                    job.attempt
-                        .as_ref()
-                        .map_or(0, |a| now.saturating_sub(a.started_ms) / 1000),
+                    job.attempt.as_ref().map_or(0, |a| {
+                        UnixMillis::from_millis(now)
+                            .saturating_duration_since(a.started_at())
+                            .as_secs()
+                    }),
                     job.attempt
                         .as_ref()
                         .and_then(|a| a.steps.last())

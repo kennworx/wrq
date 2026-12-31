@@ -1,25 +1,41 @@
 //! Load observations and brake accounting for host admission.
 //! Updates measured demand and profiles without changing admitted quotas.
 
-use super::{JobId, Ledger, LoadProfile, Side};
+use super::{load_accounting::accumulate_millis, JobId, Ledger, LoadProfile, Side};
+use crate::UnixMillis;
+use std::time::Duration;
 
 impl Ledger {
     /// Update per-CPU load and the hysteretic admission brake.
     pub fn observe_cpu_loads(&mut self, loads: crate::CpuLoads, now_ms: u64) {
-        self.observe_cpu_loads_at(loads, now_ms, now_ms);
+        let now = UnixMillis::from_millis(now_ms);
+        self.observe_cpu_loads_timed(loads, now, now);
     }
 
     /// Store when the window ended, but advance the brake at the time of observation.
     pub fn observe_cpu_loads_at(&mut self, loads: crate::CpuLoads, sampled_ms: u64, now_ms: u64) {
-        self.cpu_loads = Some((sampled_ms, loads));
-        self.update_load_brake(now_ms);
+        self.observe_cpu_loads_timed(
+            loads,
+            UnixMillis::from_millis(sampled_ms),
+            UnixMillis::from_millis(now_ms),
+        );
+    }
+
+    pub(super) fn observe_cpu_loads_timed(
+        &mut self,
+        loads: crate::CpuLoads,
+        sampled: UnixMillis,
+        now: UnixMillis,
+    ) {
+        self.cpu_loads = Some((sampled, loads));
+        self.update_load_brake_at(now);
     }
 
     pub(super) fn admission_load(&self, lent: bool) -> Option<crate::PoolLoad> {
         if lent {
-            self.pool_load(&self.lent_pool_ids(), self.load_at_ms)
+            self.pool_load_at(&self.lent_pool_ids(), self.load_at)
         } else {
-            self.pool_load(self.config.home(Side::General), self.load_at_ms)
+            self.pool_load_at(self.config.home(Side::General), self.load_at)
         }
     }
 
@@ -29,11 +45,18 @@ impl Ledger {
 
     /// Refresh the brake at `now_ms`, even without a new sample, so old readings expire.
     pub fn update_load_brake(&mut self, now_ms: u64) {
+        self.update_load_brake_at(UnixMillis::from_millis(now_ms));
+    }
+
+    pub(super) fn update_load_brake_at(&mut self, now: UnixMillis) {
         let settings = &self.config.admit_by_load;
         if self.any_brake() {
-            self.brake_held_ms += now_ms.saturating_sub(self.load_at_ms);
+            accumulate_millis(
+                &mut self.brake_held,
+                now.saturating_duration_since(self.load_at),
+            );
         }
-        self.load_at_ms = now_ms;
+        self.load_at = now;
         let holding = |lent, was_holding| {
             settings.enabled
                 && self.admission_load(lent).is_some_and(|p| {
@@ -92,18 +115,20 @@ impl Ledger {
         buckets: Option<Vec<Option<u64>>>,
         measured_millis: Option<u64>,
     ) {
+        let started_at = started_ms.map(UnixMillis::from_millis);
+        let cap = Duration::from_secs(self.config.admit_by_load.ramp_max_secs);
         let duration = buckets
             .as_deref()
-            .map(|b| crate::cpu_profile::ramp_secs(b, self.config.admit_by_load.ramp_max_secs));
+            .map(|b| crate::cpu_profile::ramp_duration(b, cap));
         let quiet_ramp_ended = self
             .load_profiles
             .get(&id)
-            .is_some_and(|previous| previous.started_ms == started_ms && previous.quiet_ramp_ended);
+            .is_some_and(|previous| previous.started_at == started_at && previous.quiet_ramp_ended);
         self.load_profiles.insert(
             id,
             LoadProfile {
                 name,
-                started_ms,
+                started_at,
                 buckets,
                 duration,
                 measured_millis,

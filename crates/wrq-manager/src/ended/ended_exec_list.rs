@@ -2,7 +2,7 @@
 
 use crate::{
     ended_client_list::{admission, attempts, forge, outcome, source},
-    ended_read::{text_items, unsigned},
+    ended_read::{text_items, unsigned, wire_time, wire_time_column},
     jobs::ListSnapshot,
     Job, JobReference, Request, Resume, Source,
 };
@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result};
 use rusqlite::{Connection, Row};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use wrq_core::UnixMillis;
 use wrq_runner::ContainerMemory;
 
 /// A candidate for parity checks, not an exact representation of the legacy job.
@@ -25,7 +26,7 @@ impl ProjectedJob {
     }
 }
 
-/// Return a candidate only for rows ready in every required projection. The caller keeps the
+/// Read a persisted projection. The caller keeps the
 /// parent and ordered child reads in the same SQLite read transaction.
 pub(crate) fn read(
     db: &Connection,
@@ -54,13 +55,7 @@ pub(crate) fn read(
           attempt_frozen,attempt_runner_instance,attempt_pause_requested,attempt_oom_reason,
           run_id,run_started_ms,run_paused_ms,run_spec_hash,run_config_hash,
           archive_sha256,source_tree_sha256
-         FROM ended_jobs WHERE id=?1 AND projection_sha256 IS NOT NULL
-         AND projection_v11_sha256 IS NOT NULL AND projection_v12_sha256 IS NOT NULL
-         AND projection_v13_sha256 IS NOT NULL AND projection_v14_sha256 IS NOT NULL
-         AND projection_v15_sha256 IS NOT NULL AND projection_v16_sha256 IS NOT NULL
-         AND projection_v17_sha256 IS NOT NULL AND projection_v18_sha256 IS NOT NULL
-         AND projection_v19_sha256 IS NOT NULL AND projection_v20_sha256 IS NOT NULL
-         AND projection_v21_sha256 IS NOT NULL",
+         FROM ended_jobs WHERE id=?1",
     )?;
     let mut rows = stmt.query([id])?;
     rows.next()?
@@ -91,10 +86,10 @@ fn build(
     }
     let submission = json!({
         "id":id, "name":name, "source":source, "references":references,
-        "phase":"Ended", "job_file":"", "lease_until":0, "attempt":null,
+        "phase":"Ended", "job_file":"", "lease_until":"1970-01-01T00:00:00.000Z", "attempt":null,
         "args":args(db, &id)?, "cpu_ids":cpu_ids(db, &id)?,
-        "tree":row.get::<_, String>("tree")?, "submitted_ms":submitted,
-        "ended_ms":unsigned(row,"actual_ended_ms")?, "host":host, "host_state":host_state,
+        "tree":row.get::<_, String>("tree")?, "submitted_at":wire_time(submitted)?,
+        "ended_at":wire_time_column(row,"actual_ended_ms")?, "host":host, "host_state":host_state,
         "forgejo":forgejo, "outcome":outcome(row)?, "admitted":admission(row)?,
     });
     let mut job: Job = serde_json::from_value(submission)?;
@@ -151,11 +146,8 @@ fn finish(
 }
 
 fn run(row: &Row<'_>) -> Result<crate::history::RunTrack> {
-    let Some(id) = row.get("run_id")? else {
-        return Ok(crate::history::RunTrack::default());
-    };
     Ok(crate::history::RunTrack {
-        id,
+        id: row.get("run_id")?,
         started_ms: unsigned(row, "run_started_ms")?,
         paused_ms: required(row, "run_paused_ms")?,
         spec_hash: row.get("run_spec_hash")?,
@@ -356,7 +348,7 @@ fn attempt(db: &Connection, row: &Row<'_>, id: &str) -> Result<Option<crate::Att
         timeout_ms: unsigned(row, "attempt_timeout_ms")?,
         ended_ms: unsigned(row, "attempt_ended_ms")?,
         memory_limit: required(row, "attempt_memory_limit")?,
-        last_output_ms: unsigned(row, "attempt_last_output_ms")?,
+        last_output_at: unsigned(row, "attempt_last_output_ms")?.map(UnixMillis::from_millis),
         log_lines: unsigned(row, "attempt_log_lines")?,
         diagnostics: text_items(db, id, "diagnostic")?,
         usage: wrq_runner::ResourceUse {

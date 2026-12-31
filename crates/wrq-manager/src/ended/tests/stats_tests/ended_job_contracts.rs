@@ -54,9 +54,9 @@ fn ended_job(
     job.meter.mem_mib_ms = peak_mib * 60_000;
     job.attempt = Some(
         serde_json::from_value(json!({
-            "host":"fixture", "started_ms":ended - 60_000, "ended_ms":ended, "memory_limit":134_217_728,
+            "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(ended - 60_000).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(ended).to_utc_text().unwrap(), "memory_limit":134_217_728,
             "usage":{"cpu_millis":0,"peak_cpu_millis":1500,"memory":0,"peak_memory":peak_mib << 20},
-            "last_output_ms":null,"steps":[],"diagnostics":[]
+            "last_output_at":null,"steps":[],"diagnostics":[]
         }))
         .unwrap(),
     );
@@ -89,7 +89,7 @@ fn history_contract_matches_ended_jobs_http_answers() {
         if query.is_empty() {
             let jobs = value["jobs"].as_array().unwrap();
             let ci = jobs.iter().find(|job| job["id"] == "job-1").unwrap();
-            assert_eq!(ci["forgejo"]["project"], "sergey/ruex");
+            assert_eq!(ci["forgejo"]["project"], "team/demo");
             assert_eq!(ci["forgejo"]["run"], 2739);
             let other = jobs.iter().find(|job| job["id"] == "job-2").unwrap();
             assert!(other["forgejo"].is_null());
@@ -165,6 +165,7 @@ fn saved_finished_job_with_oversized_sidecar_caps_keeps_stats_and_detail_readabl
     assert_eq!(body["id"], "job-4");
 }
 
+// r[verify api.stats-groups]
 #[test]
 fn stats_overview_groups_by_project_and_keeps_model_kinds_separate() {
     let fixture = ended_jobs_with(|state| {
@@ -259,13 +260,14 @@ fn stats_overview_groups_by_project_and_keeps_model_kinds_separate() {
     assert_eq!(serde_json::to_value(typed).unwrap(), body);
 }
 
+// r[verify api.stats-filter]
 #[test]
 fn stats_ci_project_names_apply_to_history_and_filters() {
     let fixture = ended_jobs_with(|state| {
         for (id, repo, project) in [
             ("job-1", 2, "repo-2"),
             ("job-3", 7, "repo-7"),
-            ("job-4", 2, "sergey/ruex"),
+            ("job-4", 2, "team/demo"),
         ] {
             let job = state.jobs.get_mut(id).unwrap();
             job.source.project = format!("repo-{repo}");
@@ -275,19 +277,19 @@ fn stats_ci_project_names_apply_to_history_and_filters() {
             ci.resolved_repository = id == "job-4";
             job.forgejo = Some(ci);
         }
-        state.jobs.get_mut("job-2").unwrap().source.project = "ruex".into();
+        state.jobs.get_mut("job-2").unwrap().source.project = "demo".into();
     });
     let (_, all) = fixture.get("/api/v1/stats");
     assert!(all.get("ci_by_forge").is_none());
     assert_eq!(
         all["choices"]["projects"],
-        json!(["repo-7 ci", "ruex", "ruex ci"])
+        json!(["demo", "demo ci", "repo-7 ci"])
     );
     for (query, project, runs) in [
-        ("project=ruex+ci", "ruex ci", 2),
-        ("project=ruex", "ruex", 1),
+        ("project=demo+ci", "demo ci", 2),
+        ("project=demo", "demo", 1),
         ("project=repo-7+ci", "repo-7 ci", 1),
-        ("project=ruex+ci&window=1h", "ruex ci", 1),
+        ("project=demo+ci&window=1h", "demo ci", 1),
     ] {
         let (status, stats) = fixture.get(&format!("/api/v1/stats?{query}"));
         assert_eq!(status, 200);
@@ -335,6 +337,7 @@ fn stats_keep_named_forge_repositories_with_the_same_id_separate() {
     assert_eq!(filtered["overview"][0]["runs"], 2);
 }
 
+// r[verify api.stats-groups]
 #[test]
 fn the_stats_answer_groups_ended_jobs_by_name_and_by_size() {
     let fixture = ended_jobs();
@@ -368,6 +371,7 @@ fn the_stats_answer_groups_ended_jobs_by_name_and_by_size() {
     assert_eq!(sizes[0]["runs"], 4);
 }
 
+// r[verify api.stats-filter]
 #[test]
 fn the_stats_answer_filters_by_project_kind_outcome_and_window() {
     let fixture = ended_jobs();
@@ -400,6 +404,7 @@ fn the_stats_answer_leaves_out_jobs_that_have_not_ended_or_never_ran() {
 }
 
 /// The stats answer for `query` when the only job is a model check paused as `pause`, resumed once.
+// r[verify api.stats-choices]
 #[test]
 fn stats_choices_include_older_jobs_and_are_bounded() {
     let fixture = crate::http_tests::Fixture::with_state(|coordinator| {
@@ -424,6 +429,7 @@ fn stats_choices_include_older_jobs_and_are_bounded() {
     assert_eq!(value["choices"]["truncated"], true);
 }
 
+// r[verify api.stats-choices]
 #[test]
 fn stats_choices_omit_oversized_projects_and_flag_the_omission() {
     let fixture = crate::http_tests::Fixture::with_state(|coordinator| {

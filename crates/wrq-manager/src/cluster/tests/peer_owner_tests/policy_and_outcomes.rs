@@ -46,7 +46,7 @@ fn edge_cases_policy_renewals_two_phase_complete_outcomes_and_config_validation(
         "j-fresh",
         &Ok(wrq_api::peer::types::Grant {
             sequence: 1,
-            expires_at_ms: 1000,
+            expires_at: wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(),
         })
     ));
     assert!(owner.cancel_attempt("j-fresh").is_none());
@@ -69,7 +69,7 @@ fn edge_cases_policy_renewals_two_phase_complete_outcomes_and_config_validation(
         )
         .unwrap();
     let offer_40 = offer_40.unwrap();
-    assert_eq!(offer_40.grant.expires_at_ms, 50_000);
+    assert_eq!(offer_40.grant.expires_at, wrq_core::UnixMillis::from_millis(50_000).to_utc_text().unwrap());
 
     // Unconfirmed Offer with timeout <= 60 s still resends Offer with last grant at 15 s cadence.
     let resent = owner.due_renewals(&blobs, 25_000).unwrap();
@@ -150,7 +150,7 @@ fn edge_cases_policy_renewals_two_phase_complete_outcomes_and_config_validation(
     )
     .unwrap();
     let host = PoolHost {
-        name: "pve".into(),
+        name: "host1".into(),
         context: "local".into(),
         container: "wrq-runner".into(),
         platform: "linux/amd64".into(),
@@ -227,12 +227,12 @@ fn edge_cases_policy_renewals_two_phase_complete_outcomes_and_config_validation(
             "tree": "/tmp/wt",
             "phase": Phase::Queued,
             "outcome": null,
-            "submitted_ms": 1_000,
+            "submitted_at":"1970-01-01T00:00:01.000Z",
             "cpu_ids": [],
             "attempt": null,
             "fault": null,
             "host": null,
-            "lease_until": 0
+            "lease_until":"1970-01-01T00:00:00.000Z"
         }))
         .unwrap();
         coord.state.jobs.insert(id.into(), job);
@@ -266,12 +266,12 @@ fn edge_cases_policy_renewals_two_phase_complete_outcomes_and_config_validation(
         "tree": "/tmp/wt",
         "phase": Phase::Queued,
         "outcome": null,
-        "submitted_ms": 1_000,
+        "submitted_at":"1970-01-01T00:00:01.000Z",
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap();
     coord.state.jobs.insert("j-atomic".into(), atomic_job);

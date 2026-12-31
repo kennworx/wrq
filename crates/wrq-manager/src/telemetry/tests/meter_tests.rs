@@ -1,4 +1,5 @@
-use crate::meter::{bound, Meter, MAX_STEP_MS};
+use crate::meter::{bound, Meter};
+use wrq_core::UnixMillis;
 
 #[test]
 fn usage_is_integrated_over_the_time_between_samples() {
@@ -11,23 +12,40 @@ fn usage_is_integrated_over_the_time_between_samples() {
     assert_eq!(meter.cpu_ms, 4000);
     assert_eq!(meter.mem_mib_ms, 4096 * 2000);
     // A long silence (a paused job, a restart) counts for at most one step.
-    meter.used(12_000 + 10 * MAX_STEP_MS, 1000, 1 << 30);
-    assert_eq!(meter.cpu_ms, 4000 + MAX_STEP_MS);
-    assert_eq!(meter.used_at_ms, 12_000 + 10 * MAX_STEP_MS);
+    meter.used(312_000, 1000, 1 << 30);
+    assert_eq!(meter.cpu_ms, 34_000);
+    assert_eq!(meter.used_at_ms, 312_000);
+}
+
+#[test]
+fn meter_keeps_integer_rounding_saturation_and_backward_clock_behavior() {
+    let mut meter = Meter::default();
+    meter.used(5, 0, 0);
+    meter.used(8, 999, (2 << 20) - 1);
+    assert_eq!((meter.cpu_ms, meter.mem_mib_ms), (2, 3));
+    meter.used(6, u64::MAX, u64::MAX);
+    assert_eq!(
+        (meter.cpu_ms, meter.mem_mib_ms, meter.used_at_ms),
+        (2, 3, 6)
+    );
+    meter.mem_mib_ms = u64::MAX - 1;
+    meter.used(8, u64::MAX, 1 << 20);
+    assert_eq!(meter.cpu_ms, 2 + u64::MAX / 1000);
+    assert_eq!(meter.mem_mib_ms, u64::MAX);
 }
 
 #[test]
 fn a_wait_extends_while_the_reason_holds_and_a_new_span_starts_when_it_changes_or_lapses() {
     let mut meter = Meter::default();
-    meter.waited(1000, true);
-    meter.waited(6000, true);
+    meter.waited(UnixMillis::from_millis(1000), true);
+    meter.waited(UnixMillis::from_millis(6000), true);
     assert_eq!(meter.waits.len(), 1);
     assert_eq!((meter.waits[0].from_ms, meter.waits[0].to_ms), (1000, 6000));
-    meter.waited(11_000, false);
+    meter.waited(UnixMillis::from_millis(11_000), false);
     assert_eq!(meter.waits.len(), 2);
     assert!(!meter.waits[1].memory);
     // Not seen for a long while: the job was not waiting in between.
-    meter.waited(500_000, false);
+    meter.waited(UnixMillis::from_millis(500_000), false);
     assert_eq!(meter.waits.len(), 3);
     assert_eq!(meter.noted_ms, 500_000);
 }
@@ -36,7 +54,7 @@ fn a_wait_extends_while_the_reason_holds_and_a_new_span_starts_when_it_changes_o
 fn the_spans_kept_are_bounded() {
     let mut meter = Meter::default();
     for at in 0..400 {
-        meter.waited(at * 1_000_000, true);
+        meter.waited(UnixMillis::from_millis(at * 1_000_000), true);
     }
     assert_eq!(meter.waits.len(), 200);
     assert_eq!(meter.waits[199].from_ms, 399_000_000);
@@ -46,7 +64,7 @@ fn the_spans_kept_are_bounded() {
 fn only_memory_and_cpu_reasons_count_as_the_host_being_bound() {
     assert_eq!(bound("memory (6 GiB needed, 2 GiB free)"), Some(true));
     assert_eq!(
-        bound("memory (6 GiB needed, 2 GiB free) on pve; CPUs on mac"),
+        bound("memory (6 GiB needed, 2 GiB free) on host1; CPUs on mac"),
         Some(true)
     );
     assert_eq!(bound("CPUs"), Some(false));
@@ -56,14 +74,17 @@ fn only_memory_and_cpu_reasons_count_as_the_host_being_bound() {
     );
     // A pool joins one reason per host in host-name order: the memory reason counts wherever it is.
     assert_eq!(
-        bound("CPUs on mac; memory (6 GiB needed, 2 GiB free) on pve"),
+        bound("CPUs on mac; memory (6 GiB needed, 2 GiB free) on host1"),
         Some(true)
     );
     assert_eq!(
-        bound("runner unavailable on mac; memory (6 GiB needed, 2 GiB free) on pve"),
+        bound("runner unavailable on mac; memory (6 GiB needed, 2 GiB free) on host1"),
         Some(true)
     );
-    assert_eq!(bound("runner unavailable on mac; CPUs on pve"), Some(false));
+    assert_eq!(
+        bound("runner unavailable on mac; CPUs on host1"),
+        Some(false)
+    );
     assert_eq!(bound("disk space"), None);
     assert_eq!(bound("runner unavailable on mac"), None);
     assert_eq!(bound("an earlier job in the queue"), None);
@@ -194,6 +215,7 @@ fn live_cpu_reading_advances_only_on_new_samples_and_cleanup_is_not_running() {
     assert_eq!(job.meter.used_at_ms, 20_000);
 }
 
+// r[verify storage.sample-separation]
 #[test]
 fn an_observed_attempts_samples_go_to_the_metric_store_not_the_state() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

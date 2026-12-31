@@ -4,11 +4,11 @@ fn quint_unexpected_result_explains_expected_and_observed_properties() {
     let job = serde_json::json!({
         "id":"abc", "name":"q", "job_file":"", "args":[], "tree":"/host",
         "source":{"project":"fixture","worktree":"/fixture","agent":null},
-        "phase":"Ended", "outcome":"Unexpected", "submitted_ms":0,
-        "cpu_ids":[], "lease_until":0, "size":"Small",
+        "phase":"Ended", "outcome":"Unexpected", "submitted_at":"1970-01-01T00:00:00.000Z",
+        "cpu_ids":[], "lease_until":"1970-01-01T00:00:00.000Z", "size":"Small",
         "tla":{"configuration":"holder.qnt","size":null,"identity":"quint"},
         "expectation":{"Fail":"q_inv_Safe"},
-        "attempt":{"host":"host","started_ms":1,"memory_limit":1024,"usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},"steps":[],"diagnostics":[],"facts":{"output_truncated":false,"exit_status":12,"signal":null,"elapsed_ms":1,"cap_exhausted":false,"tla":{"counts":null,"errors":["Error: Invariant q_inv_Other is violated."],"out_of_memory":false,"checkpoint":null}}}
+        "attempt":{"host":"host","started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(),"memory_limit":1024,"usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},"steps":[],"diagnostics":[],"facts":{"output_truncated":false,"exit_status":12,"signal":null,"elapsed_ms":1,"cap_exhausted":false,"tla":{"counts":null,"errors":["Error: Invariant q_inv_Other is violated."],"out_of_memory":false,"checkpoint":null}}}
     });
     fs::write(fixture.root().join("reply.json"), serde_json::to_vec(&serde_json::json!({"version":wrq_core::PROTOCOL_VERSION,"jobs":[job],"logs":[],"cursor":0,"progress":"ended","error":null,"code":0})).unwrap()).unwrap();
     let output = fixture.cmd(&["wait", "abc"]).output().unwrap();
@@ -70,8 +70,8 @@ fn tla_wait_reports_pause_probe_and_oom_with_resume_instructions() {
     let mut job = serde_json::json!({
         "id":"abc", "name":"model", "job_file":"", "args":[], "tree":"/host",
         "source":{"project":"fixture","worktree":"/fixture","agent":null},
-        "phase":"Paused", "outcome":{"Paused":"at its 300s cap"}, "submitted_ms":0,
-        "cpu_ids":[], "lease_until":0, "size":"Small",
+        "phase":"Paused", "outcome":{"Paused":"at its 300s cap"}, "submitted_at":"1970-01-01T00:00:00.000Z",
+        "cpu_ids":[], "lease_until":"1970-01-01T00:00:00.000Z", "size":"Small",
         "tla":{"configuration":"Spec.cfg","size":null,"identity":"tlx abc"},
         "checkpoint":{"attempt":"abc", "recovery":{"cpus":4,"fingerprint":null}}
     });
@@ -81,7 +81,7 @@ fn tla_wait_reports_pause_probe_and_oom_with_resume_instructions() {
         serde_json::json!({"queue_percent":12,"growth_percent":null,"expanding":false}),
     ] {
         job["attempt"] = serde_json::json!({
-            "host":"host", "started_ms":1, "ended_ms":300_001, "memory_limit":1024, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "steps":[], "diagnostics":[],
+            "host":"host", "started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(300_001).to_utc_text().unwrap(), "memory_limit":1024, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "steps":[], "diagnostics":[],
             "facts":{"output_truncated":false,"exit_status":null,"signal":9,"elapsed_ms":300_000,"cap_exhausted":true,"tla":{"probe":probe,"counts":null,"errors":[],"out_of_memory":false,"checkpoint":"scratch"}}
         });
         if probe.is_null() {
@@ -122,8 +122,8 @@ fn tla_big_hints_increase_time_or_memory() {
     let mut job = serde_json::json!({
         "id":"abc", "name":"model", "job_file":"", "args":[], "tree":"/host",
         "source":{"project":"fixture","worktree":"/fixture","agent":null},
-        "phase":"Paused", "outcome":{"Paused":"at its 10800s cap"}, "submitted_ms":0,
-        "cpu_ids":[], "lease_until":0, "size":"Big",
+        "phase":"Paused", "outcome":{"Paused":"at its 10800s cap"}, "submitted_at":"1970-01-01T00:00:00.000Z",
+        "cpu_ids":[], "lease_until":"1970-01-01T00:00:00.000Z", "size":"Big",
         "tla":{"configuration":"Spec.cfg","size":null,"identity":"tlx abc"},
         "checkpoint":{"attempt":"abc", "recovery":{"cpus":16,"fingerprint":null}}
     });

@@ -39,7 +39,7 @@ Output: `tmp/specular/<target>/modeling-brief.md`
    - Group historical and suspected issues into **Scenarios by mechanism** (not by file).
 4. **Deep Code Reading (Implementation is Ground Truth)**:
    - Read the target Rust files *completely*, plus callers, callees, SQLite/storage paths, and error/retry paths.
-   - Look for: non-atomic persistence with crash windows, split check-then-act paths, dropped/lost replies, stale cached views, missing guards on retry/reconnect, and divergence between what `DESIGN.md` / `models/` claims and what the code actually executes.
+   - Look for: non-atomic persistence with crash windows, split check-then-act paths, dropped/lost replies, stale cached views, missing guards on retry/reconnect, and divergence between the [system design](../../../mdbook/reference/architecture.md#system-design), `models/`, and what the code actually executes.
    - Re-verify every suspicion against compensating mechanisms before recording it.
 5. **Write `modeling-brief.md`**:
    - Target category, scope, and baseline contracts.

@@ -51,15 +51,15 @@ fn note_wake_schedules_only_an_eligible_poll() {
         poll_in_flight: true,
         ..view
     };
-    assert!(poll_due(150, 100, 1000, decision(&view)));
-    assert!(!poll_due(150, 100, 1000, decision(&sidecar)));
-    assert!(!poll_due(150, 100, 1000, decision(&in_flight)));
-    assert!(!poll_due(1100, 100, 1000, decision(&in_flight)));
-    assert!(poll_due(1100, 100, 1000, decision(&sidecar)));
+    assert!(poll_due(false, decision(&view)));
+    assert!(!poll_due(false, decision(&sidecar)));
+    assert!(!poll_due(false, decision(&in_flight)));
+    assert!(!poll_due(true, decision(&in_flight)));
+    assert!(poll_due(true, decision(&sidecar)));
 }
 
-#[test]
-fn expired_maintenance_does_not_hold_back_a_model_behind_a_stalled_lent_start() {
+#[tokio::test(start_paused = true)]
+async fn expired_maintenance_does_not_hold_back_a_model_behind_a_stalled_lent_start() {
     let _fake = wrq_runner::MockEngine::install();
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let (mut coordinator, model) = crate::lend_reclaim_tests::lent(dir.path(), false);
@@ -91,16 +91,29 @@ fn expired_maintenance_does_not_hold_back_a_model_behind_a_stalled_lent_start() 
         anyhow::bail!("fixture released the stalled start")
     });
     let mut tasks = std::collections::BTreeMap::from([("job-3".into(), stall)]);
-    let due = crate::service::maintenance_due(
-        &mut None,
-        &mut 0,
-        Duration::ZERO,
-        &mut crate::docker_retry::DockerRetry::default(),
+    let mut last_maintenance = wrq_runner::clock::std_instant();
+    let mut due = |coordinator: &mut _| {
+        crate::service::maintenance_due(
+            &mut None,
+            &mut last_maintenance,
+            Duration::from_secs(180),
+            &mut crate::docker_retry::DockerRetry::default(),
+            coordinator,
+        )
+        .unwrap()
+    };
+    assert!(!due(&mut coordinator));
+    tokio::time::advance(Duration::from_secs(180)).await;
+    assert!(due(&mut coordinator));
+    crate::service::tick(
         &mut coordinator,
+        &runner,
+        &mut tasks,
+        &mut None,
+        false,
+        Duration::from_secs(1),
     )
     .unwrap();
-    assert!(due);
-    crate::service::tick(&mut coordinator, &runner, &mut tasks, &mut 0, !due, 1000).unwrap();
     let started = tasks.remove(&model.to_string());
     drop(release);
     tasks.remove("job-3").unwrap().join().unwrap().unwrap_err();
@@ -192,7 +205,7 @@ fn exit_wake_runs_eligible_poll_before_the_ordinary_round() {
         })
         .unwrap();
     receive.recv_timeout(Duration::from_secs(2)).unwrap();
-    let mut polled = crate::service::now();
+    let mut polled = Some(wrq_runner::clock::std_instant());
     let mut tasks = BTreeMap::new();
     crate::service::tick(
         &mut coordinator,
@@ -200,7 +213,7 @@ fn exit_wake_runs_eligible_poll_before_the_ordinary_round() {
         &mut tasks,
         &mut polled,
         true,
-        60_000,
+        Duration::from_secs(60),
     )
     .unwrap();
     assert!(
@@ -211,8 +224,8 @@ fn exit_wake_runs_eligible_poll_before_the_ordinary_round() {
     assert_eq!(result.outcome, Some(wrq_runner::Outcome::Passed));
 }
 
-#[test]
-fn sidecar_exit_wake_waits_for_the_ordinary_round() {
+#[tokio::test(start_paused = true)]
+async fn sidecar_exit_wake_waits_for_the_ordinary_round() {
     use std::{collections::BTreeMap, sync::mpsc};
     let _fake = wrq_runner::MockEngine::install();
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -246,29 +259,30 @@ fn sidecar_exit_wake_waits_for_the_ordinary_round() {
         })
         .unwrap();
     receive.recv_timeout(Duration::from_secs(2)).unwrap();
-    let mut polled = crate::service::now();
+    let mut polled = Some(wrq_runner::clock::std_instant());
     let mut tasks = BTreeMap::new();
+    tokio::time::advance(Duration::from_millis(59_999)).await;
     crate::service::tick(
         &mut coordinator,
         &runner,
         &mut tasks,
         &mut polled,
         true,
-        60_000,
+        Duration::from_secs(60),
     )
     .unwrap();
     assert!(
         tasks.is_empty(),
         "sidecar exit must not start an early poll"
     );
-    polled = 0;
+    tokio::time::advance(Duration::from_millis(1)).await;
     crate::service::tick(
         &mut coordinator,
         &runner,
         &mut tasks,
         &mut polled,
         true,
-        60_000,
+        Duration::from_secs(60),
     )
     .unwrap();
     let result = tasks.remove("job-1").unwrap().join().unwrap().unwrap();
@@ -341,14 +355,14 @@ fn exit_wake_does_not_start_another_poll_while_round_is_in_flight() {
     );
     runner.exit_notes().note(&note.container_id, note.code);
     let mut tasks = BTreeMap::from([("job-1".into(), task)]);
-    let mut polled = crate::service::now();
+    let mut polled = Some(wrq_runner::clock::std_instant());
     crate::service::tick(
         &mut coordinator,
         &runner,
         &mut tasks,
         &mut polled,
         true,
-        60_000,
+        Duration::from_secs(60),
     )
     .unwrap();
     assert_eq!(tasks.len(), 1);

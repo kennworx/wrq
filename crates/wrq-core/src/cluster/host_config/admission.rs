@@ -1,9 +1,9 @@
 //! Host admission, history, and overload-freeze policies.
 //! Parses aging reservations and supplies validated policy defaults.
 
-use super::{unit, ConfigError};
-use crate::units::parse_duration_secs;
+use super::ConfigError;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// Arrival policy governing which projects, owners, or repositories may submit critical jobs.
 /// When all three lists are empty, critical submissions are denied by default.
@@ -54,19 +54,19 @@ pub struct AdmitByLoad {
     /// Use history only from attempts contended for less than this fraction of their time.
     pub contention_max_share: f64,
     /// Seconds to wait between overbooked admissions.
-    pub settle_secs: u32,
+    #[serde(rename = "settle", with = "crate::duration_text::seconds")]
+    pub settle_secs: u64,
     /// Maximum time a tests-pool job counts as ramping after start.
-    pub ramp_max_secs: u32,
+    #[serde(rename = "ramp_max", with = "crate::duration_text::seconds")]
+    pub ramp_max_secs: u64,
     /// Seconds from a shared CPU grant to runner confirmation; zero disables the deadline.
-    #[serde(skip_serializing)]
+    #[serde(rename = "start_confirm", with = "crate::duration_text::seconds_u32")]
     pub start_confirm_secs: u32,
     /// Seconds a ready queue head must wait before reserving shared CPU room; zero disables it.
-    // Operator input; the ledger writes it separately. The config response stays unchanged.
-    #[serde(skip_serializing)]
+    #[serde(rename = "reserve_after", with = "crate::duration_text::seconds_u32")]
     pub reserve_after_secs: u32,
     /// Seconds after a pool job starts during which it counts at declared CPUs instead of actual CPU use; zero disables it.
-    // Operator input; the ledger writes it separately. The config response stays unchanged.
-    #[serde(skip_serializing)]
+    #[serde(rename = "warmup", with = "crate::duration_text::seconds_u32")]
     pub warmup_secs: u32,
 }
 
@@ -112,59 +112,56 @@ impl Default for AdmitByLoad {
     }
 }
 
-/// Timing of an aging memory reservation, in milliseconds.
+/// Timing of an aging memory reservation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct MemoryAging {
     /// Minimum queue age (exclusive) before a memory-only blocker can reserve.
-    pub after_ms: u64,
+    #[serde(with = "crate::duration_text")]
+    pub reserve_after: Duration,
     /// Lifetime of the reservation, measured from activation.
-    pub max_ms: u64,
+    #[serde(with = "crate::duration_text")]
+    pub reserve_max: Duration,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-struct RawAdmission {
-    reserve_after: Option<String>,
-    reserve_max: Option<String>,
-}
-
-impl RawAdmission {
-    fn policy(self) -> Result<MemoryAging, ConfigError> {
-        Ok(MemoryAging {
-            after_ms: self.reserve_after.as_deref().map_or(Ok(1_800_000), |v| {
-                admission_ms("admission.reserve_after", v)
-            })?,
-            max_ms: self
-                .reserve_max
-                .as_deref()
-                .map_or(Ok(7_200_000), |v| admission_ms("admission.reserve_max", v))?,
-        })
+impl Default for MemoryAging {
+    fn default() -> Self {
+        Self {
+            reserve_after: Duration::from_mins(30),
+            reserve_max: Duration::from_hours(2),
+        }
     }
 }
 
 pub(super) fn read_admission<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> Result<Option<MemoryAging>, D::Error> {
-    Option::<RawAdmission>::deserialize(de)?
-        .map(RawAdmission::policy)
-        .transpose()
-        .map_err(serde::de::Error::custom)
-}
-
-fn admission_ms(field: &str, text: &str) -> Result<u64, ConfigError> {
-    let seconds = unit(field, parse_duration_secs(text))?;
-    seconds
-        .checked_mul(1000)
-        .filter(|&ms| ms > 0)
-        .ok_or_else(|| ConfigError::AdmissionDuration(field.into()))
+    let policy = Option::<MemoryAging>::deserialize(de)?;
+    if let Some(policy) = &policy {
+        for (field, duration) in [
+            ("admission.reserve_after", policy.reserve_after),
+            ("admission.reserve_max", policy.reserve_max),
+        ] {
+            if duration.is_zero()
+                || !duration.subsec_nanos().is_multiple_of(1_000_000)
+                || duration.as_millis() > u128::from(u64::MAX)
+            {
+                return Err(serde::de::Error::custom(ConfigError::AdmissionDuration(
+                    field.into(),
+                )));
+            }
+        }
+    }
+    Ok(policy)
 }
 
 /// Window and thresholds for the tests pool's overload freeze policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OverloadThresholds {
-    /// Width in seconds of the window used to compute mean live CPU use.
-    pub window_secs: u32,
+    /// Window used to compute mean live CPU use.
+    #[serde(with = "crate::duration_text")]
+    pub window: Duration,
     /// Minimum mean live CPU use for a freeze, as a percentage of pool size.
     pub live_percent: u32,
     /// Measured demand must exceed this percentage of pool size to freeze.
@@ -176,7 +173,7 @@ pub struct OverloadThresholds {
 impl Default for OverloadThresholds {
     fn default() -> Self {
         Self {
-            window_secs: 30,
+            window: Duration::from_secs(30),
             live_percent: 95,
             freeze_percent: 150,
             unfreeze_percent: 120,
@@ -186,7 +183,7 @@ impl Default for OverloadThresholds {
 
 impl OverloadThresholds {
     pub(super) fn validate(&self) -> Result<(), ConfigError> {
-        if self.window_secs == 0
+        if self.window.is_zero()
             || !(1..=100).contains(&self.live_percent)
             || self.unfreeze_percent == 0
             || self.unfreeze_percent >= self.freeze_percent
@@ -205,8 +202,9 @@ pub struct AdmitByHistory {
     pub cpu: bool,
     /// Use CPU usage profiles for pool admission; requires CPU admission by history.
     pub cpu_profile: bool,
-    /// Profile admission horizon in seconds.
-    pub cpu_profile_horizon_secs: u32,
+    /// Profile admission horizon.
+    #[serde(with = "crate::duration_text")]
+    pub cpu_profile_horizon: Duration,
     /// Count memory by measured demand.
     pub memory: bool,
     /// CPU figure used for measured demand.
@@ -215,8 +213,9 @@ pub struct AdmitByHistory {
     pub cpu_history_attempts: u32,
     /// Minimum number of eligible attempts before using history.
     pub cpu_min_attempts: u32,
-    /// Live CPU peak window in seconds.
-    pub cpu_live_window_secs: u32,
+    /// Live CPU peak window.
+    #[serde(with = "crate::duration_text")]
+    pub cpu_live_window: Duration,
     /// Accepted for compatibility with older host configs; ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contention_host_pct: Option<u32>,
@@ -231,12 +230,12 @@ impl Default for AdmitByHistory {
         Self {
             cpu: false,
             cpu_profile: false,
-            cpu_profile_horizon_secs: 600,
+            cpu_profile_horizon: Duration::from_mins(10),
             memory: false,
             cpu_percentile: CpuPercentile::default(),
             cpu_history_attempts: 10,
             cpu_min_attempts: 3,
-            cpu_live_window_secs: 30,
+            cpu_live_window: Duration::from_secs(30),
             contention_host_pct: None,
             contention_pool_load_pct: 90,
             contention_container_pct: 10,
@@ -252,13 +251,13 @@ impl AdmitByHistory {
                 "requires cpu = true",
             ));
         }
-        for (field, value) in [
-            ("cpu_profile_horizon_secs", self.cpu_profile_horizon_secs),
-            ("cpu_history_attempts", self.cpu_history_attempts),
-            ("cpu_min_attempts", self.cpu_min_attempts),
-            ("cpu_live_window_secs", self.cpu_live_window_secs),
+        for (field, zero) in [
+            ("cpu_profile_horizon", self.cpu_profile_horizon.is_zero()),
+            ("cpu_history_attempts", self.cpu_history_attempts == 0),
+            ("cpu_min_attempts", self.cpu_min_attempts == 0),
+            ("cpu_live_window", self.cpu_live_window.is_zero()),
         ] {
-            if value == 0 {
+            if zero {
                 return Err(ConfigError::BadAdmissionHistory(
                     field,
                     "must be above zero",

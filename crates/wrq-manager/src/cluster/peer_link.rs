@@ -34,7 +34,7 @@ use wrq_api::peer::types::{
 
 /// Dedicated ALPN for mgr-to-mgr peer links (distinct from runner ALPN `wrq/runner/1`).
 pub const PEER_ALPN: &[u8] = b"wrq/peer/1";
-/// Maximum peer RPC frame size in bytes (16 MiB per `docs/peer-contract.md`).
+/// Maximum peer RPC frame size in bytes (16 MiB per `mdbook/reference/peer-contract.md`).
 pub const PEER_MAX_RPC_BYTES: usize = 16 * 1024 * 1024;
 /// Exact sanitized transport failure message permitted across the peer boundary.
 pub const PEER_CALL_FAILED: &str = "peer call failed";

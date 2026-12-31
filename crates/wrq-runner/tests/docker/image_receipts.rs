@@ -63,8 +63,9 @@ fn compose_image_receipt_uses_the_refreshed_id_at_create_and_launch() {
         .join("compose-image-roster.json");
     let receipt: serde_json::Value =
         serde_json::from_slice(&fs::read(receipt_path).unwrap()).unwrap();
-    assert!(exact_use(dir.path(), &new) > receipt["used_ms"].as_i64());
-    assert!(exact_use(dir.path(), &sidecar) > receipt["used_ms"].as_i64());
+    let created = receipt["used_ms"].as_i64().unwrap();
+    assert!(exact_use(dir.path(), &new).unwrap() > created);
+    assert!(exact_use(dir.path(), &sidecar).unwrap() > created);
     assert_eq!(pending_image_uses(dir.path()), 0);
     assert!(fake
         .calls()
@@ -125,7 +126,7 @@ fn check_launch_image_receipt(case: &str) {
                 owner: None,
                 tests_pool: None,
             },
-            u64::MAX,
+            253_402_300_799_999,
         )
         .unwrap();
     drop(runner);

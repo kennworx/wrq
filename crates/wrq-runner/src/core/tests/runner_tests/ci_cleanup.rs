@@ -71,7 +71,7 @@ fn docker_forgejo_cleanup_removes_only_attributable_task_containers_and_keeps_vo
     let network = format!("{}-default", attempt.project_name);
     let task = |job: &str| {
         format!(
-            "--label wrq.managed=true --label wrq.component=ci-task --label wrq.job={job} --label wrq.runner={} --label wrq.source.project=sergey/ruex --label wrq.source.commit=3a4b5c6d --label wrq.source.run=2739 --label wrq.name=gate",
+            "--label wrq.managed=true --label wrq.component=ci-task --label wrq.job={job} --label wrq.runner={} --label wrq.source.project=sergey/demo --label wrq.source.commit=3a4b5c6d --label wrq.source.run=2739 --label wrq.name=gate",
             runner.instance()
         )
     };

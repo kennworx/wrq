@@ -31,7 +31,7 @@ sweep.
 - **THEN** its outcome and end time do not change, and interrupted cleanup can be repeated
 
 #### Scenario: Two runners share a host name
-- **WHEN** two runners on one Docker host share the host name `pve` and one sweeps
+- **WHEN** two runners on one Docker host share the host name `job-host` and one sweeps
 - **THEN** it removes its own orphans and none of the other runner's resources, even when the Docker
   listing returns them
 

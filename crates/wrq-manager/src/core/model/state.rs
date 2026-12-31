@@ -6,51 +6,59 @@ use super::{
     HostViewInput, Job, Ledger, Phase, Serialize,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct State {
-    /// Bounded recent container durations; missing in older state files.
-    #[serde(default)]
-    pub(crate) duration_history: crate::duration_history::DurationHistory,
-    #[serde(default)]
-    pub pool: Option<wrq_core::Pool>,
-    pub ledger: Ledger,
-    pub jobs: crate::jobs::Jobs,
-    /// Service-level admission obstacles from the last pass, not durable policy.
-    #[serde(skip)]
-    pub(crate) service_waits: BTreeMap<wrq_core::JobId, String>,
-    /// The Forgejo handles already placed, kept in the snapshot that holds their jobs.
-    #[serde(default)]
-    pub ci_handles: BTreeMap<String, CiHandle>,
-    /// Runtime-enrolled elastic hosts persisted across coordinator restarts.
-    #[serde(
-        default,
-        skip_serializing_if = "crate::enrollment::EnrolledHosts::is_empty"
-    )]
-    pub enrolled_hosts: crate::enrollment::EnrolledHosts,
-    #[serde(
-        default,
-        skip_serializing_if = "crate::forge_adapter::LegacyCi::unassigned"
-    )]
-    pub(crate) legacy_ci: crate::forge_adapter::LegacyCi,
-    /// The disk the run history uses, filled in the snapshot handed to the HTTP readers and
-    /// never stored.
-    #[serde(skip)]
-    pub history: Option<crate::HistoryDisk>,
-    /// Latest dry-run elastic group sizing targets, never stored.
-    #[serde(skip)]
-    pub elastic_targets: Vec<wrq_api::types::ElasticGroupTarget>,
-    /// Latest read-only cached peer queues from allowlisted peer sites, never stored.
-    #[serde(skip)]
-    pub peer_queues: Vec<wrq_api::types::PeerQueueView>,
-    /// Durable steal placeholders, accepted peer attempts, refusals, and retained completions.
-    #[serde(default)]
-    pub peer_executor: crate::peer_executor::PeerExecutorState,
-    /// Durable owner-side stolen-job hand-over and reconnect reconciliation state.
-    #[serde(default)]
-    pub peer_owner: crate::peer_owner::PeerOwnerState,
+stored_record! {
+    {
+        /// The coordinator's queue and placement state.
+        #[derive(Debug, Clone)]
+    }
+    pub struct State as StateRecord : "State" {
+        /// Bounded recent container durations; missing in older state files.
+        #[serde(default)]
+        pub(crate) duration_history: crate::duration_history::DurationHistory,
+        #[serde(default)]
+        pub pool: Option<wrq_core::Pool>,
+        pub ledger: Ledger,
+        ~[serde(skip)]
+        pub jobs: crate::jobs::Jobs,
+        /// Service-level admission obstacles from the last pass, not durable policy.
+        #[serde(skip)]
+        pub(crate) service_waits: BTreeMap<wrq_core::JobId, String>,
+        /// The Forgejo handles already placed, kept in the snapshot that holds their jobs.
+        #[serde(default)]
+        pub ci_handles: BTreeMap<String, CiHandle>,
+        /// Runtime-enrolled elastic hosts persisted across coordinator restarts.
+        #[serde(
+            default,
+            skip_serializing_if = "crate::enrollment::EnrolledHosts::is_empty"
+        )]
+        pub enrolled_hosts: crate::enrollment::EnrolledHosts,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::forge_adapter::LegacyCi::unassigned"
+        )]
+        pub(crate) legacy_ci: crate::forge_adapter::LegacyCi,
+        /// The disk the run history uses, filled in the snapshot handed to the HTTP readers and
+        /// never stored.
+        #[serde(skip)]
+        pub history: Option<crate::HistoryDisk>,
+        /// Latest dry-run elastic group sizing targets, never stored.
+        #[serde(skip)]
+        pub elastic_targets: Vec<wrq_api::types::ElasticGroupTarget>,
+        /// Latest read-only cached peer queues from allowlisted peer sites, never stored.
+        #[serde(skip)]
+        pub peer_queues: Vec<wrq_api::types::PeerQueueView>,
+        /// Durable steal placeholders, accepted peer attempts, refusals, and retained completions.
+        #[serde(default)]
+        ~[serde(with = "crate::db_records")]
+        pub peer_executor: crate::peer_executor::PeerExecutorState,
+        /// Durable owner-side stolen-job hand-over and reconnect reconciliation state.
+        #[serde(default)]
+        ~[serde(with = "crate::db_records")]
+        pub peer_owner: crate::peer_owner::PeerOwnerState,
+    }
 }
 
-/// A Forgejo handle that was placed: its job, and when a poll last saw it waiting (Unix ms).
+/// A placed Forgejo handle: its job and the UTC time a poll last saw it waiting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CiHandle {
     pub job: String,

@@ -1,3 +1,4 @@
+// r[verify jobs.orphan-identity]
 #[test]
 fn orphan_network_sweep_removes_only_the_full_ids_in_its_inventory() {
     let docker = crate::MockEngine::install();
@@ -10,7 +11,7 @@ fn orphan_network_sweep_removes_only_the_full_ids_in_its_inventory() {
             "--label",
             &format!("wrq.runner={ME}"),
             "--label",
-            "wrq.host=pve",
+            "wrq.host=host1",
             "--label",
             "wrq.job=old",
             "--label",
@@ -103,15 +104,15 @@ fn recovery_checks_the_saved_identity_before_polling() {
     fs::remove_file(&old_dir).unwrap();
     let conn = rusqlite::Connection::open(root.path().join("attempts.sqlite")).unwrap();
     conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('old', 'Ended', 1, 0, 0, 1, ?1)",
-        [serde_json::to_string(&saved).unwrap()],
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms) VALUES ('old', 'invalid', 1, 0, 0, 1)",
+        [],
     )
     .unwrap();
     let entries = runner
         .list_attempts_from(vec!["old".into()], None, |_| {}, |_, _, _| {})
         .unwrap();
     assert!(
-        matches!(&entries[..], [crate::retention::ListedAttempt::Unreadable { error, .. }] if error.contains("mismatched attempt id"))
+        matches!(&entries[..], [crate::retention::ListedAttempt::Unreadable { error, .. }] if error.contains("invalid attempt phase"))
     );
     assert!(docker.calls().is_empty());
 }
@@ -138,11 +139,12 @@ fn name_removal_needs_a_successful_current_volume_inspection() {
     assert!(daemon.removed().is_empty());
 }
 
+// r[verify jobs.orphan-identity]
 #[test]
 fn orphan_sweep_spares_a_volume_whose_owner_changed_after_inventory() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let old = labels(Some(ME), "pve", "old");
-    let new = labels(Some(ME), "pve", "new");
+    let old = labels(Some(ME), "host1", "old");
+    let new = labels(Some(ME), "host1", "new");
     let daemon = Fake::new(
         false,
         vec![Object {
@@ -181,7 +183,7 @@ fn orphan_sweep_spares_an_attempt_not_yet_in_the_snapshot() {
         vec![Object {
             kind: "container",
             id: "just-started",
-            labels: labels(Some(ME), "pve", &live.id),
+            labels: labels(Some(ME), "host1", &live.id),
         }],
     );
     runner.sweep_with(&daemon, &[]).unwrap();
@@ -191,6 +193,7 @@ fn orphan_sweep_spares_an_attempt_not_yet_in_the_snapshot() {
     assert!(!orphan.exists());
 }
 
+// r[verify jobs.unreadable-attempt]
 #[test]
 fn orphan_sweep_rejects_unsafe_attempt_state_found_after_inventory() {
     use std::{fs, os::unix::fs::symlink};
@@ -205,7 +208,7 @@ fn orphan_sweep_rejects_unsafe_attempt_state_found_after_inventory() {
         vec![Object {
             kind: "container",
             id: "orphan",
-            labels: labels(Some(ME), "pve", "old"),
+            labels: labels(Some(ME), "host1", "old"),
         }],
     );
     symlink(runner.directory(&saved.id), &path).unwrap();
@@ -219,12 +222,12 @@ fn orphan_sweep_rejects_unsafe_attempt_state_found_after_inventory() {
     fs::create_dir(&path).unwrap();
     let conn = rusqlite::Connection::open(root.path().join("attempts.sqlite")).unwrap();
     conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('old', 'Ended', 1, 0, 0, 1, ?1)",
-        [serde_json::to_string(&saved).unwrap()],
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms) VALUES ('old', 'invalid', 1, 0, 0, 1)",
+        [],
     )
     .unwrap();
     let error = runner.sweep_with(&daemon, &[]).unwrap_err();
-    assert!(error.to_string().contains("mismatched attempt id"));
+    assert!(error.to_string().contains("invalid attempt phase"));
     assert_eq!(daemon.removed(), Vec::<String>::new());
 }
 
@@ -245,7 +248,7 @@ fn orphan_sweep_updates_only_the_ended_attempts_proven_images() {
             .map(|id| Object {
                 kind: "image",
                 id,
-                labels: image_labels(Some(ME), "pve", &ended.id),
+                labels: image_labels(Some(ME), "host1", &ended.id),
             })
             .collect(),
     );
@@ -285,6 +288,7 @@ fn maintenance_sweeps_orphan_scratch_after_runner_restart() {
     assert!(!orphan.exists());
 }
 
+// r[verify jobs.scratch-cleanup]
 #[test]
 fn orphan_scratch_survives_a_deferred_volume_removal_after_restart() {
     let root = tempfile::tempdir().unwrap();
@@ -302,7 +306,7 @@ fn orphan_scratch_survives_a_deferred_volume_removal_after_restart() {
         vec![Object {
             kind: "volume",
             id: "backing",
-            labels: labels(Some(ME), "pve", "orphan"),
+            labels: labels(Some(ME), "host1", "orphan"),
         }],
     );
     daemon.volume_error = Some("docker volume rm backing: Error response from daemon: remove backing: volume is in use - [other-container]".into());
@@ -319,6 +323,7 @@ fn orphan_scratch_survives_a_deferred_volume_removal_after_restart() {
     assert!(!backing.exists());
 }
 
+// r[verify jobs.scratch-cleanup]
 #[test]
 fn maintenance_keeps_scratch_until_ended_attempt_is_cleaned() {
     let root = tempfile::tempdir().unwrap();
@@ -393,7 +398,7 @@ fn sweep_continues_when_a_ci_container_disappears_before_its_creation_inspect() 
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut task_labels = labels(Some(ME), "pve", "gone");
+    let mut task_labels = labels(Some(ME), "host1", "gone");
     task_labels["wrq.component"] = "ci-task".into();
     task_labels.as_object_mut().unwrap().remove("wrq.created");
     let daemon = Vanishing {
@@ -408,7 +413,7 @@ fn sweep_continues_when_a_ci_container_disappears_before_its_creation_inspect() 
                 Object {
                     kind: "network",
                     id: "network",
-                    labels: labels(Some(ME), "pve", "gone"),
+                    labels: labels(Some(ME), "host1", "gone"),
                 },
             ],
         ),

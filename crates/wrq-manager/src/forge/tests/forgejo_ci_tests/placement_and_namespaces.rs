@@ -15,6 +15,7 @@ fn workflow_job_name_is_used_for_the_placed_job() {
         .is_ok());
 }
 
+// r[verify ci.freeze-opt-in]
 #[test]
 fn workflow_label_marks_ci_freeze_ready_even_with_the_same_job_name() {
     let dir = root();
@@ -35,6 +36,7 @@ fn workflow_label_marks_ci_freeze_ready_even_with_the_same_job_name() {
     }
 }
 
+// r[verify ci.freeze-opt-in]
 #[test]
 fn host_freeze_ready_list_does_not_mark_a_ci_job() {
     let dir = root();
@@ -54,6 +56,8 @@ fn host_freeze_ready_list_does_not_mark_a_ci_job() {
     assert!(!job.freeze_ready());
 }
 
+// r[verify ci.shared-ledger]
+// r[verify ci.demand-key]
 #[test]
 fn a_new_handle_is_queued_as_a_ci_container_job_in_the_ledger() {
     let dir = root();
@@ -121,7 +125,7 @@ fn a_ci_job_is_never_lent_tla_ids_even_after_a_restart() {
          [memory]\ntotal = \"20GiB\"\nreserve = \"1GiB\"\n\
          [forges.forgejo]\nkind = 'forgejo'\napi_url = \"http://unused\"\nrepositories = [\"owner/repo\"]\n\
          token_file = \"/t\"\nconfig_dir = \"/cfg\"\nimage = \"runner:1\"\n\
-         registration_file = \"/t\"\npoll_interval_secs = 1\n",
+         registration_file = \"/t\"\npoll_interval = '1s'\n",
     )
     .unwrap();
     let mut coordinator = open(dir.path(), config.clone());
@@ -178,6 +182,7 @@ fn a_ci_job_is_never_lent_tla_ids_even_after_a_restart() {
     assert!(restarted.state.ledger.admit_next().is_none());
 }
 
+// r[verify ci.forge-claim]
 #[test]
 fn a_handle_polled_again_or_after_a_restart_starts_nothing_new() {
     let dir = root();
@@ -205,6 +210,7 @@ fn a_handle_polled_again_or_after_a_restart_starts_nothing_new() {
     assert_eq!(restarted.state.ledger.waiting_ids().len(), 3);
 }
 
+// r[verify ci.poll-withdrawal]
 #[test]
 fn incomplete_poll_preserves_queued_jobs() {
     let dir = root();
@@ -257,12 +263,13 @@ fn drive_named_polls(
     }
 }
 
-#[test]
+// r[verify ci.forge-identity]
+#[tokio::test(start_paused = true)]
 #[expect(
     clippy::too_many_lines,
     reason = "exercise collisions, withdrawal and recovery in a single two-forge fixture"
 )]
-fn two_named_forgejo_polls_keep_identical_handles_separate() {
+async fn two_named_forgejo_polls_keep_identical_handles_separate() {
     use crate::forge_adapter::{ForgeLifecycle, Forgejo};
 
     let dir = root();
@@ -276,7 +283,7 @@ fn two_named_forgejo_polls_keep_identical_handles_separate() {
     let table = |name, url: &str| {
         format!(
             "[forges.{name}]\nkind='forgejo'\napi_url={url:?}\nrepositories=['owner/repo']\n\
-         token_file={token:?}\nregistration_file={token:?}\npoll_interval_secs=1\n"
+         token_file={token:?}\nregistration_file={token:?}\npoll_interval='1s'\n"
         )
     };
     let a_table = table("alpha", &a.url);
@@ -311,6 +318,7 @@ fn two_named_forgejo_polls_keep_identical_handles_separate() {
             .config_file,
     );
 
+    tokio::time::advance(Duration::from_secs(1)).await;
     drive_named_polls(poller.as_mut(), &mut coordinator, 1001, |c| {
         c.state
             .jobs
@@ -339,6 +347,7 @@ fn two_named_forgejo_polls_keep_identical_handles_separate() {
     a.handles.lock().unwrap().clear();
     *b.fail.lock().unwrap() = Some(500);
     let later = FORGET_AFTER_MS + 2001;
+    tokio::time::advance(crate::forge_adapter::FORGET_AFTER + Duration::from_secs(1)).await;
     drive_named_polls(poller.as_mut(), &mut coordinator, later, |c| {
         c.state.jobs[&a_id].phase == Phase::Ended
     });
@@ -355,9 +364,11 @@ fn two_named_forgejo_polls_keep_identical_handles_separate() {
 
     *b.fail.lock().unwrap() = None;
     a.handles.lock().unwrap().push("same".into());
+    tokio::time::advance(Duration::from_secs(1)).await;
     drive_named_polls(poller.as_mut(), &mut coordinator, later + 1000, |c| {
         c.state.jobs[&a_id].phase == Phase::Queued
     });
+    tokio::time::advance(Duration::from_secs(1)).await;
     drive_named_polls(poller.as_mut(), &mut coordinator, later + 2000, |c| {
         c.state.jobs[&a_id].waiting_figures_key().as_ref() == Some(&a_key)
     });
@@ -480,11 +491,23 @@ fn old_single_forge_namespace_survives_restart_with_a_second_forge() {
         Forgejo::job_config(&coordinator.state, &coordinator.state.jobs[&legacy_id]).unwrap();
     assert_eq!(resolved.api_url, "http://alpha.invalid");
     coordinator
-        .apply_named_ci_poll::<Forgejo>(Some("beta"), &[], true, 2, 1)
+        .apply_named_ci_poll::<Forgejo>(
+            Some("beta"),
+            &[],
+            true,
+            UnixMillis::from_millis(2),
+            Duration::from_millis(1),
+        )
         .unwrap();
     assert_eq!(coordinator.state.jobs[&legacy_id].phase, Phase::Queued);
     coordinator
-        .apply_named_ci_poll::<Forgejo>(Some("beta"), &waiting(&["same"]), true, 3, FORGET_AFTER_MS)
+        .apply_named_ci_poll::<Forgejo>(
+            Some("beta"),
+            &waiting(&["same"]),
+            true,
+            UnixMillis::from_millis(3),
+            crate::forge_adapter::FORGET_AFTER,
+        )
         .unwrap();
     let beta_handle = coordinator
         .state
@@ -499,8 +522,8 @@ fn old_single_forge_namespace_survives_restart_with_a_second_forge() {
             Some("alpha"),
             &waiting(&[&beta_handle]),
             true,
-            4,
-            FORGET_AFTER_MS,
+            UnixMillis::from_millis(4),
+            crate::forge_adapter::FORGET_AFTER,
         )
         .unwrap();
     assert!(problem.is_some());

@@ -1,5 +1,5 @@
 //! Owner-side peer claim hand-over, stolen-job sync, lease renewals, timeout fallback, and
-//! reconnect completion reconciliation (P5) matching `models/peer-steal` and `docs/peer-contract.md`.
+//! reconnect completion reconciliation (P5) matching `models/peer-steal` and `mdbook/reference/peer-contract.md`.
 
 use crate::{
     peer_blob::{sha256_bytes, PeerBlobRegistry, DEFAULT_MAX_PEER_LOG_BYTES},
@@ -10,22 +10,22 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use iroh_base::EndpointId;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use wrq_api::peer::types::{
     Accepted, Attempt, ClaimRefusalReason, ClaimReply, ClaimRequest, CompleteReply,
     CompleteRequest, CompleteStatus, Grant, Kind as PeerKind, Offer, Outcome as PeerOutcome,
     RefusalDetail, Renew, SourceFacts,
 };
-use wrq_core::JobId;
+use wrq_core::{JobId, UnixMillis};
 use wrq_runner::{Outcome, Phase};
 
 mod claims;
 mod settlement;
 pub use settlement::{accept_peer_complete, settle_stolen_job_on_owner};
 
-/// Lease renewal cadence on the owner site (15 s per `docs/peer-contract.md`).
+/// Lease renewal cadence on the owner site (15 s per `mdbook/reference/peer-contract.md`).
 pub const PEER_RENEW_INTERVAL_MS: u64 = 15_000;
-/// Connectivity-loss take-back grace after last issued grant deadline (90 s per `docs/peer-contract.md`).
+/// Connectivity-loss take-back grace after last issued grant deadline (90 s per `mdbook/reference/peer-contract.md`).
 pub const PEER_TAKE_BACK_GRACE_MS: u64 = 90_000;
 
 /// Metadata required by the owner to build an `Offer` and authorize archive fetch on claim grant.
@@ -47,52 +47,119 @@ fn default_peer_kind() -> PeerKind {
     PeerKind::Container
 }
 
-/// Timed-out peer attempt retained for late pre-expiry `complete` reconciliation on reconnect.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TimedOutPeerAttempt {
-    /// Authenticated peer `EndpointId` string that held this attempt.
-    pub peer_id: String,
-    /// Attempt and lease identity.
-    pub attempt: Attempt,
-    /// All grants issued by the owner for this attempt.
-    pub issued_grants: Vec<Grant>,
-    /// Job kind of the timed-out attempt (used to preserve `tla`/`quint` checkpoint pins on late `Paused`).
-    #[serde(default = "default_peer_kind")]
-    pub kind: PeerKind,
-    /// Opaque executing host identity on the peer, if acceptance was confirmed before timeout.
-    #[serde(default)]
-    pub host_id: Option<String>,
+// The generated peer type carries wire UTC text. The durable grant keeps its original numeric key.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Grant")]
+struct GrantRecord {
+    sequence: u64,
+    #[serde(rename = "expires_at_ms", with = "grant_expiry")]
+    expires_at: String,
 }
 
-/// Active peer hand-over details while a job is `Offered` or `Stolen`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ActivePeerAttempt {
-    /// Authenticated peer `EndpointId` string.
-    pub peer_id: String,
-    /// Claim identity bound to this offer.
-    pub claim_id: String,
-    /// Attempt and lease identity.
-    pub attempt: Attempt,
-    /// Opaque executing host identity once accepted (`Stolen`).
-    pub host_id: Option<String>,
-    /// Original immutable `Offer` (resent with refreshed grant while `Offered`).
-    pub offer: Offer,
-    /// Local path of the archive (re-authorized on grant renewals).
-    pub archive_path: PathBuf,
-    /// Cumulative timeout deadline (`offered_at_ms + timeout_secs * 1000`).
-    pub max_expires_at_ms: u64,
-    /// Every grant journaled before sending for this attempt.
-    pub issued_grants: Vec<Grant>,
-    /// Highest grant deadline issued for this attempt (drives the 90 s take-back grace).
-    pub last_issued_deadline_ms: u64,
-    /// Highest grant deadline acknowledged by the peer via `Offer` acceptance or `Renew`.
-    #[serde(default)]
-    pub acked_deadline_ms: Option<u64>,
-    /// Whether owner-requested cancellation has stopped further 15 s lease renewals.
-    #[serde(default)]
-    pub cancelling: bool,
-    /// Next Unix ms when a 15 s renewal should be sent.
-    pub next_renew_ms: u64,
+impl crate::db_records::Stored for Grant {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        GrantRecord::serialize(self, serializer)
+    }
+
+    fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        GrantRecord::deserialize(deserializer)
+    }
+}
+
+mod grant_expiry {
+    use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serializer};
+    use wrq_core::UnixMillis;
+
+    pub(super) fn serialize<S: Serializer>(text: &str, serializer: S) -> Result<S::Ok, S::Error> {
+        let expiry = UnixMillis::from_utc_text(text)
+            .ok_or_else(|| S::Error::custom("invalid peer grant expiry"))?;
+        serializer.serialize_u64(expiry.as_millis())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<String, D::Error> {
+        UnixMillis::deserialize(deserializer)?
+            .to_utc_text()
+            .ok_or_else(|| D::Error::custom("peer grant expiry outside UTC text range"))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Offer")]
+struct OfferRecord {
+    attempt: Attempt,
+    #[serde(with = "crate::db_records")]
+    grant: Grant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claim_id: Option<String>,
+    kind: PeerKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<wrq_api::peer::types::Size>,
+    platform: String,
+    cpus: u32,
+    memory_mib: u64,
+    source: SourceFacts,
+    archive_hash: String,
+}
+
+stored_record! {
+    {
+        /// Timed-out peer attempt retained for late pre-expiry `complete` reconciliation on reconnect.
+        #[derive(Clone, Debug, PartialEq)]
+    }
+    pub struct TimedOutPeerAttempt as TimedOutPeerAttemptRecord : "TimedOutPeerAttempt" {
+        /// Authenticated peer `EndpointId` string that held this attempt.
+        pub peer_id: String,
+        /// Attempt and lease identity.
+        pub attempt: Attempt,
+        /// All grants issued by the owner for this attempt.
+        ~[serde(with = "crate::db_records::sequence")]
+        pub issued_grants: Vec<Grant>,
+        /// Job kind of the timed-out attempt (used to preserve `tla`/`quint` checkpoint pins on late `Paused`).
+        #[serde(default = "default_peer_kind")]
+        pub kind: PeerKind,
+        /// Opaque executing host identity on the peer, if acceptance was confirmed before timeout.
+        #[serde(default)]
+        pub host_id: Option<String>,
+    }
+}
+
+stored_record! {
+    {
+        /// Active peer hand-over details while a job is `Offered` or `Stolen`.
+        #[derive(Clone, Debug, PartialEq)]
+    }
+    pub struct ActivePeerAttempt as ActivePeerAttemptRecord : "ActivePeerAttempt" {
+        /// Authenticated peer `EndpointId` string.
+        pub peer_id: String,
+        /// Claim identity bound to this offer.
+        pub claim_id: String,
+        /// Attempt and lease identity.
+        pub attempt: Attempt,
+        /// Opaque executing host identity once accepted (`Stolen`).
+        pub host_id: Option<String>,
+        /// Original immutable `Offer` (resent with refreshed grant while `Offered`).
+        ~[serde(with = "OfferRecord")]
+        pub offer: Offer,
+        /// Local path of the archive (re-authorized on grant renewals).
+        pub archive_path: PathBuf,
+        /// Cumulative timeout deadline (`offered_at_ms + timeout_secs * 1000`).
+        pub max_expires_at_ms: UnixMillis,
+        /// Every grant journaled before sending for this attempt.
+        ~[serde(with = "crate::db_records::sequence")]
+        pub issued_grants: Vec<Grant>,
+        /// Highest grant deadline issued for this attempt (drives the 90 s take-back grace).
+        pub last_issued_deadline_ms: UnixMillis,
+        /// Highest grant deadline acknowledged by the peer via `Offer` acceptance or `Renew`.
+        #[serde(default)]
+        pub acked_deadline_ms: Option<UnixMillis>,
+        /// Whether owner-requested cancellation has stopped further 15 s lease renewals.
+        #[serde(default)]
+        pub cancelling: bool,
+        /// Time of the next scheduled renewal.
+        pub next_renew_ms: UnixMillis,
+    }
 }
 
 /// Owner-side sync phase for one job (matches `models/peer-steal` and `design.md`).
@@ -116,6 +183,29 @@ pub enum OwnerJobSyncPhase {
     },
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "OwnerJobSyncPhase", tag = "phase", rename_all = "snake_case")]
+enum OwnerJobSyncPhaseRecord {
+    Queued,
+    Offered(#[serde(with = "crate::db_records")] Box<ActivePeerAttempt>),
+    Stolen(#[serde(with = "crate::db_records")] Box<ActivePeerAttempt>),
+    RunningOwn,
+    Finished {
+        outcome: PeerOutcome,
+        exit_code: Option<i32>,
+    },
+}
+
+impl crate::db_records::Stored for Box<ActivePeerAttempt> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::db_records::serialize(self.as_ref(), serializer)
+    }
+
+    fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::db_records::deserialize(deserializer).map(Box::new)
+    }
+}
+
 /// Durable pin tying a paused `tla`/`quint` checkpoint to the stealing site and executing host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerCheckpointPin {
@@ -125,22 +215,28 @@ pub struct PeerCheckpointPin {
     pub host_id: String,
 }
 
-/// Durable owner-side record for one job participating in peer work stealing.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OwnerJobSyncRecord {
-    /// Local coordinator job ID.
-    pub job_id: String,
-    /// Current sync phase.
-    pub phase: OwnerJobSyncPhase,
-    /// Prior timed-out attempts retained for reconnect `complete` reconciliation.
-    #[serde(default)]
-    pub timed_out_attempts: Vec<TimedOutPeerAttempt>,
-    /// Monotonic attempt epoch for fresh attempt IDs on re-steal.
-    #[serde(default)]
-    pub next_epoch: u64,
-    /// Executing peer/host pin for a paused `tla`/`quint` checkpoint (refuses migration elsewhere).
-    #[serde(default)]
-    pub checkpoint_pin: Option<PeerCheckpointPin>,
+stored_record! {
+    {
+        /// Durable owner-side record for one job participating in peer work stealing.
+        #[derive(Clone, Debug, PartialEq)]
+    }
+    pub struct OwnerJobSyncRecord as StoredOwnerJobSyncRecord : "OwnerJobSyncRecord" {
+        /// Local coordinator job ID.
+        pub job_id: String,
+        /// Current sync phase.
+        ~[serde(with = "OwnerJobSyncPhaseRecord")]
+        pub phase: OwnerJobSyncPhase,
+        /// Prior timed-out attempts retained for reconnect `complete` reconciliation.
+        #[serde(default)]
+        ~[serde(with = "crate::db_records::sequence")]
+        pub timed_out_attempts: Vec<TimedOutPeerAttempt>,
+        /// Monotonic attempt epoch for fresh attempt IDs on re-steal.
+        #[serde(default)]
+        pub next_epoch: u64,
+        /// Executing peer/host pin for a paused `tla`/`quint` checkpoint (refuses migration elsewhere).
+        #[serde(default)]
+        pub checkpoint_pin: Option<PeerCheckpointPin>,
+    }
 }
 
 /// Outbound renewal action produced by [`PeerOwnerState::due_renewals`].
@@ -166,12 +262,17 @@ pub enum OwnerRenewalAction {
     },
 }
 
-/// Durable owner-side coordinator state for peer hand-over and stolen-job sync.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PeerOwnerState {
-    /// Sync records keyed by local job ID.
-    #[serde(default)]
-    pub jobs: BTreeMap<String, OwnerJobSyncRecord>,
+stored_record! {
+    {
+        /// Durable owner-side coordinator state for peer hand-over and stolen-job sync.
+        #[derive(Clone, Debug, Default, PartialEq)]
+    }
+    pub struct PeerOwnerState as PeerOwnerStateRecord : "PeerOwnerState" {
+        /// Sync records keyed by local job ID.
+        #[serde(default)]
+        ~[serde(with = "crate::db_records::map")]
+        pub jobs: BTreeMap<String, OwnerJobSyncRecord>,
+    }
 }
 
 impl PeerOwnerState {
@@ -387,7 +488,9 @@ impl PeerOwnerState {
     }
 }
 
-fn grant_issued_and_fresh(issued: &[Grant], reported: &Grant, now_ms: u64) -> bool {
+fn grant_issued_and_fresh(issued: &[Grant], reported: &Grant, now: UnixMillis) -> bool {
     issued.contains(reported)
-        && now_ms.saturating_add(PEER_CLOCK_STOP_BOUND_MS) < reported.expires_at_ms
+        && UnixMillis::from_utc_text(&reported.expires_at).is_some_and(|deadline| {
+            now.saturating_add(Duration::from_millis(PEER_CLOCK_STOP_BOUND_MS)) < deadline
+        })
 }

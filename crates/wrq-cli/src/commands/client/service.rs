@@ -6,6 +6,19 @@ use super::{
     transport, Arc, AtomicBool, BufReader, Command, Context, Duration, Path, Result, Write,
 };
 
+#[cfg(test)]
+#[path = "../tests/service_tests.rs"]
+mod tests;
+
+fn lease_grace_ms() -> Result<u64> {
+    const LEASE_GRACE: Duration = Duration::from_mins(11);
+    let grace = Duration::from_secs(transport::number(
+        "WRQ_RECONNECT_SECS",
+        LEASE_GRACE.as_secs(),
+    )?);
+    Ok(u64::try_from(grace.as_millis()).unwrap_or(u64::MAX))
+}
+
 pub(super) fn service_command(
     command: &Command,
     out: &mut impl Write,
@@ -50,8 +63,7 @@ pub(super) fn service_command(
             wrq_manager::serve_pool_with_options(
                 &root,
                 loaded_pool,
-                transport::number("WRQ_RECONNECT_SECS", transport::LEASE_SECONDS)?
-                    .saturating_mul(1000),
+                lease_grace_ms()?,
                 archive_limits(*archive_cap),
                 quic,
                 peer,
@@ -143,8 +155,8 @@ pub(crate) fn runner_config_for_host(
         job_image: parsed.only_forgejo().map(|forge| forge.job_image.clone()),
         image_keep_versions: parsed.image_keep_versions,
         image_keep_base_versions: parsed.image_keep_base_versions,
-        retention_age: Duration::from_secs(parsed.retention.attempts),
-        archive_retention_age: Duration::from_secs(parsed.retention.archives),
+        retention_age: parsed.retention.attempts,
+        archive_retention_age: parsed.retention.archives,
         image_sweep_interval_secs: parsed.image_sweep_interval_secs,
         image_count_warn: parsed.image_count_warn,
         image_inspect_batch: parsed.image_inspect_batch,
@@ -157,7 +169,7 @@ pub(crate) fn runner_config_for_host(
         shared_volumes: parsed.storage.shared_volumes.clone(),
         log_dir: parsed.logs.dir.clone(),
         supervisor: supervisor(),
-        engine_stall_after: Duration::from_secs(parsed.contact.silent_after_secs),
+        engine_stall_after: parsed.contact.silent_after,
         ..Default::default()
     };
     if let Some(cap) = timeout_cap {
@@ -183,7 +195,7 @@ fn serve(config: &Path, host: &str, archive_cap: u64, stop: &Arc<AtomicBool>) ->
         &transport::root(),
         parsed,
         runner,
-        transport::number("WRQ_RECONNECT_SECS", transport::LEASE_SECONDS)?.saturating_mul(1000),
+        lease_grace_ms()?,
         wrq_manager::ArchiveLimits {
             compressed: archive_cap,
             expanded: archive_cap.saturating_mul(8),

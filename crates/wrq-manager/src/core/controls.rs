@@ -130,7 +130,7 @@ impl<S: Store> Manager<S> {
             self.state.set_queue_hold(None);
         } else if self.state.queue_hold().is_none() {
             self.state.set_queue_hold(Some(wrq_core::QueueHold {
-                since_ms: now,
+                since: wrq_core::UnixMillis::from_millis(now),
                 reason: request.reason.clone().unwrap_or_default(),
             }));
         }

@@ -108,14 +108,14 @@ fn conformance(store: &mut impl Store) {
         wall_ms: 100,
         resources: LevelResources::default(),
     };
-    store.append_level("run", 1, &first, 2).unwrap();
-    store.append_level("run", 1, &first, 2).unwrap();
+    store.append_level("run", "run", 1, &first, 2).unwrap();
+    store.append_level("run", "run", 1, &first, 2).unwrap();
     first.from_depth = 2;
     first.to_depth = 2;
-    store.append_level("run", 2, &first, 2).unwrap();
+    store.append_level("run", "run", 2, &first, 2).unwrap();
     first.from_depth = 3;
     first.to_depth = 3;
-    store.append_level("run", 3, &first, 2).unwrap();
+    store.append_level("run", "run", 3, &first, 2).unwrap();
     let rows = store.levels("run").unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(
@@ -124,7 +124,7 @@ fn conformance(store: &mut impl Store) {
     );
     assert!(rows[0].1.merged);
     assert_eq!(store.acknowledged("run").unwrap(), 3, "merging keeps it");
-    store.append_level("run", 1, &first, 2).unwrap();
+    store.append_level("run", "run", 1, &first, 2).unwrap();
     assert_eq!(store.levels("run").unwrap(), rows);
     assert!(store.merge_levels("run", 1, 3).is_err());
     store.merge_levels("run", 2, 3).unwrap();
@@ -136,6 +136,7 @@ fn conformance(store: &mut impl Store) {
     assert_eq!(store.acknowledged("other").unwrap(), 0);
 }
 
+// r[verify storage.level-commit]
 #[test]
 fn failed_level_merge_rolls_back_append() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -157,17 +158,19 @@ fn failed_level_merge_rolls_back_append() {
         wall_ms: 1,
         resources: LevelResources::default(),
     };
-    store.append_level("run", 1, &record, 1).unwrap();
+    store.append_level("run", "run", 1, &record, 1).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER refuse_merge BEFORE DELETE ON levels BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
-    assert!(store.append_level("run", 2, &record, 1).is_err());
+    assert!(store.append_level("run", "run", 2, &record, 1).is_err());
     assert_eq!(store.levels("run").unwrap(), vec![(1, record.clone())]);
     db.execute_batch("DROP TRIGGER refuse_merge").unwrap();
-    store.append_level("run", 2, &record, 1).unwrap();
+    store.append_level("run", "run", 2, &record, 1).unwrap();
     assert_eq!(store.levels("run").unwrap()[0].1.size, 2);
-    assert!(store.append_level("run", 3, &record, 0).is_err());
+    assert!(store.append_level("run", "run", 3, &record, 0).is_err());
 }
 
+// r[verify storage.relational-ledger]
+// r[verify storage.fact-replay]
 #[test]
 fn sqlite_conformance_and_reopen() {
     conformance(&mut SqliteStore::open(Path::new(":memory:")).unwrap());
@@ -185,6 +188,7 @@ fn sqlite_conformance_and_reopen() {
     );
 }
 
+// r[verify storage.ledger-commit]
 #[test]
 fn ended_rows_are_atomic_incremental_and_reassembled() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -192,42 +196,64 @@ fn ended_rows_are_atomic_incremental_and_reassembled() {
     let mut value = crate::fixtures::basic(dir.path()).unwrap().state;
     let mut job = value.jobs.remove("job-1").unwrap();
     job.phase = wrq_runner::Phase::Ended;
-    for n in 0..1000 {
+    let ended_count = i64::try_from(crate::store::MAX_IN_MEMORY_ENDED + 2).unwrap();
+    for n in 0..ended_count {
         job.id = format!("ended-{n}");
         value.jobs.insert(job.id.clone(), job.clone());
     }
     let mut store = SqliteStore::open(&path).unwrap();
     store.save(&value).unwrap();
-    let first_bytes = store.last_save_json_bytes();
     let db = rusqlite::Connection::open(&path).unwrap();
     let count: i64 = db
         .query_row("SELECT COUNT(*) FROM ended_jobs", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(count, 1000);
+    assert_eq!(count, ended_count);
     let loaded = store.load().unwrap().unwrap();
-    assert_eq!(loaded.jobs.len(), crate::store::MAX_IN_MEMORY_ENDED);
+    assert_eq!(
+        loaded
+            .jobs
+            .values()
+            .filter(|job| job.phase == wrq_runner::Phase::Ended)
+            .count(),
+        crate::store::MAX_IN_MEMORY_ENDED
+    );
     assert_eq!(
         serde_json::to_value(store.job_by_id("ended-0", None).unwrap().as_deref()).unwrap(),
         serde_json::to_value(value.jobs.get("ended-0")).unwrap()
     );
-    db.execute_batch("CREATE TRIGGER no_update BEFORE UPDATE ON ended_jobs BEGIN SELECT RAISE(ABORT,'rewritten'); END;").unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_rewrite BEFORE DELETE ON ledger_job
+         WHEN OLD.record_id NOT IN ('ended-0', 'ended-1', 'ended-2')
+         BEGIN SELECT RAISE(ABORT,'rewritten'); END;",
+    )
+    .unwrap();
     store.save(&value).unwrap();
-    assert!(store.last_save_json_bytes() * 100 < first_bytes);
     value.jobs.remove("ended-0");
     value.jobs.get_mut("ended-1").unwrap().phase = wrq_runner::Phase::Running;
     store.save(&value).unwrap();
     let count: i64 = db
         .query_row("SELECT COUNT(*) FROM ended_jobs", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(count, 998);
+    assert_eq!(count, ended_count - 2);
     let mut newly_ended = value.jobs["ended-1"].clone();
     newly_ended.id = "newly-ended".into();
     newly_ended.phase = wrq_runner::Phase::Ended;
     value.jobs.insert(newly_ended.id.clone(), newly_ended);
     store.save(&value).unwrap();
     store.save(&value).unwrap();
-    db.execute_batch("DROP TRIGGER no_update").unwrap();
+    let original_name = value.jobs["ended-2"].name.clone();
     value.jobs.get_mut("ended-2").unwrap().name = "changed reference".into();
+    db.execute_batch(
+        "CREATE TRIGGER fail_changed_job BEFORE INSERT ON ledger_job
+         WHEN NEW.record_id = 'ended-2' BEGIN SELECT RAISE(ABORT,'test fault'); END;",
+    )
+    .unwrap();
+    assert!(store.save(&value).is_err());
+    assert_eq!(
+        store.job_by_id("ended-2", None).unwrap().unwrap().name,
+        original_name
+    );
+    db.execute_batch("DROP TRIGGER fail_changed_job").unwrap();
     store.save(&value).unwrap();
     drop(store);
     let reopened = SqliteStore::open(&path).unwrap();

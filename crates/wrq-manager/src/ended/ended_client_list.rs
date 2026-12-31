@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use wrq_api::types::ClientJobSummary;
 
 use crate::{
-    ended_read::{text_items, unsigned},
+    ended_read::{text_items, unsigned, wire_time, wire_time_column},
     jobs::ListSnapshot,
     ForgeSource, Source,
 };
@@ -72,7 +72,7 @@ fn encode(
     let mut value = json!({
         "id":id, "name":name, "source":source, "phase":"Ended", "outcome":outcome,
         "forgejo":snapshot.forge_names.source(forge.as_ref(),request.id.is_some()),
-        "submitted_ms":submitted, "ended_ms":unsigned(row,"actual_ended_ms")?, "host":selected_host, "host_state":host_state,
+        "submitted_at":wire_time(submitted)?, "ended_at":wire_time_column(row,"actual_ended_ms")?, "host":selected_host, "host_state":host_state,
         "admitted":admitted, "privileged_services":services, "attempt":attempt,
         "main_service":request.id.as_ref().map(|_| row.get::<_, String>("main_service")).transpose()?,
         "image_build_warning":text("image_build_warning")?, "priority":row.get::<_, Option<i32>>("priority")?,
@@ -213,12 +213,12 @@ fn attempt(row: &Row<'_>, number: u64) -> Result<Option<Value>> {
         return Ok(None);
     };
     let mut value = json!({
-        "last_output_ms":unsigned(row,"attempt_last_output_ms")?,"written_bytes":unsigned(row,"attempt_written_bytes")?,
+        "last_output_at":wire_time_column(row,"attempt_last_output_ms")?,"written_bytes":unsigned(row,"attempt_written_bytes")?,
         "scratch_dir":row.get::<_, Option<String>>("attempt_scratch_dir")?,
     });
     if number > 0 {
-        value["started_ms"] = json!(start);
-        value["ended_ms"] = json!(unsigned(row, "attempt_ended_ms")?);
+        value["started_at"] = json!(wire_time(start)?);
+        value["ended_at"] = json!(wire_time_column(row, "attempt_ended_ms")?);
     }
     Ok(Some(value))
 }
@@ -248,7 +248,7 @@ pub(super) fn attempts(db: &Connection, id: &str) -> Result<Vec<Value>> {
             "attempt":row.get::<_,u32>("attempt")?,"exit_code":row.get::<_,Option<i64>>("exit_code")?,
             "signal":signal,"oom_killed":row.get::<_,bool>("oom_killed")?,"error":row.get::<_,Option<String>>("error")?,
             "reason":reason,"ran_s":unsigned(row,"ran_s")?,
-            "started_at":unsigned(row,"started_ms")?,"ended_at":unsigned(row,"ended_ms")?,"waited_s":unsigned(row,"waited_s")?,
+            "started_at":wire_time_column(row,"started_ms")?,"ended_at":wire_time_column(row,"ended_ms")?,"waited_s":unsigned(row,"waited_s")?,
         }));
     }
     Ok(attempts)

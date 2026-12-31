@@ -138,8 +138,8 @@ impl Fixture {
             if jobs
                 .iter()
                 .find(|job| job["id"] == id)
-                .and_then(|job| job.pointer("/attempt/last_output_ms"))
-                .is_some_and(serde_json::Value::is_number)
+                .and_then(|job| job.pointer("/attempt/last_output_at"))
+                .is_some_and(serde_json::Value::is_string)
             {
                 return;
             }

@@ -162,7 +162,7 @@ fn reloaded_tests_pool_does_not_supply_load_for_its_old_cpuset() {
         [0, 1]
     );
     c.state.ledger.cpu_loads = Some((
-        5_000,
+        wrq_core::UnixMillis::from_millis(5_000),
         [0, 1, 2, 3]
             .map(|id| (id, [if id < 2 { 95.0 } else { 5.0 }; 2]))
             .into(),
@@ -189,7 +189,7 @@ fn contention_attribution_follows_lent_borrowers() {
     .unwrap();
     c.state.ledger.admit_all();
     c.state.ledger.cpu_loads = Some((
-        5_000,
+        wrq_core::UnixMillis::from_millis(5_000),
         [(0, [35.0; 2]), (8, [95.0; 2]), (9, [95.0; 2])].into(),
     ));
     let loads = |state: &crate::State| {
@@ -306,7 +306,7 @@ fn snapshot_sums_use_and_declared_figures_for_the_host_and_pool() {
             memory: 12345,
             ..Default::default()
         },
-        last_output_ms: None,
+        last_output_at: None,
         steps: vec![],
         diagnostics: vec![],
         series: vec![],

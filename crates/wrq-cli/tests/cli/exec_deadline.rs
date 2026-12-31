@@ -1,3 +1,5 @@
+use crate::*;
+
 #[test]
 fn exec_deadline_kills_a_local_docker_that_ignores_term() {
     use std::os::unix::fs::PermissionsExt;
@@ -92,6 +94,7 @@ fn docker_exit_124_without_a_timer_is_a_connection_failure() {
     assert!(!stderr.contains("did not answer within"), "{stderr}");
 }
 
+// r[verify client.exec-deadline]
 #[test]
 fn exec_deadline_retries_a_read_once_over_http() {
     let out = exec_deadline_with_http_reply(200);
@@ -100,6 +103,7 @@ fn exec_deadline_retries_a_read_once_over_http() {
     assert_eq!(text(&out.stderr).lines().count(), 1);
 }
 
+// r[verify client.exec-deadline]
 #[test]
 fn exec_deadline_does_not_reconnect_if_http_fallback_fails() {
     let out = exec_deadline_with_http_reply(502);

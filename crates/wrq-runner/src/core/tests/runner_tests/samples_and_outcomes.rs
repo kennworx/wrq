@@ -39,6 +39,7 @@ fn a_new_attempt_records_its_main_container_id_and_name() {
     runner.cancel("identity").unwrap();
 }
 
+// r[verify jobs.runner-recovery]
 #[test]
 fn a_tests_pool_attempt_keeps_container_identities_and_attribution_across_restart() {
     use crate::{RunRequest, Runner, RunnerConfig};

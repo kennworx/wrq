@@ -34,12 +34,12 @@ fn running_pool(path: &std::path::Path) -> crate::Manager<crate::store::SqliteSt
     c
 }
 
-fn pve_toml() -> &'static str {
+fn example_toml() -> &'static str {
     include_str!("../../../../../../examples/mgr-host/host.toml")
 }
 
 pub(crate) fn forgejo_config() -> wrq_core::ForgejoConfig {
-    HostConfig::parse(pve_toml())
+    HostConfig::parse(example_toml())
         .unwrap()
         .only_forgejo()
         .unwrap()
@@ -53,7 +53,7 @@ fn make_pool(
 ) -> crate::Manager<crate::store::SqliteStore> {
     let mut c = fixtures::basic(path).unwrap();
     let ids: Vec<_> = (0..size).collect();
-    let config = HostConfig::parse(&format!("[cpus]\ntla=[]\ngeneral={ids:?}\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_load]\nenabled=true\nsettle_secs=0\nramp_max_secs=1\nwarmup_secs=0\n")).unwrap();
+    let config = HostConfig::parse(&format!("[cpus]\ntla=[]\ngeneral={ids:?}\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_load]\nenabled=true\nsettle='0s'\nramp_max='1s'\nwarmup='0s'\n")).unwrap();
     // Seed the incident's existing declarations, without fabricating measured CPU
     // outside the fixture's zero-busy admission samples.
     let mut intake = config.clone();
@@ -133,7 +133,11 @@ fn check_thresholds(mut c: crate::Manager<crate::store::SqliteStore>, config: Ho
     let mut renew = crate::Request::new("wait");
     renew.id = Some("newest".into());
     renew.lease = Some("secret".into());
-    c.handle(&renew, deadline - 1).unwrap();
+    c.handle_at(
+        &renew,
+        deadline.saturating_sub(std::time::Duration::from_millis(1)),
+    )
+    .unwrap();
     assert!(c.lease_deadlines.deadline("newest", "secret").unwrap() > deadline);
     assert!(c.state.jobs["newest"].frozen);
     set_load(&mut c.state.ledger, 76.0, 7000);

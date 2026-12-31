@@ -1,15 +1,16 @@
 //! The deploy's bounded wait is enforced by the coordinator, even if the client disappears.
 use crate::{Manager, Request, Response, Store};
 use anyhow::{ensure, Context, Result};
-use std::time::Instant;
-use wrq_core::QueueHold;
+use std::time::{Duration, Instant};
+use wrq_core::{QueueHold, UnixMillis};
 use wrq_runner::Phase;
 
 /// A `failed` marker that excludes a candidate until its guarded switch execs.
 pub(crate) const PENDING: &str = "deploy pending: ";
 
-fn remaining(hold: &QueueHold, minutes: u64, now: u64) -> u64 {
-    (minutes * 60_000).saturating_sub(now.saturating_sub(hold.since_ms))
+fn remaining(hold: &QueueHold, minutes: u64, now: UnixMillis) -> Duration {
+    let limit = Duration::from_millis(minutes * 60_000);
+    limit.saturating_sub(now.saturating_duration_since(hold.since))
 }
 
 pub(crate) fn note(hold: Option<&QueueHold>, minutes: Option<u64>, now: u64) -> String {
@@ -19,7 +20,9 @@ pub(crate) fn note(hold: Option<&QueueHold>, minutes: Option<u64>, now: u64) -> 
         (Some(_), Some(0)) => "deploy hold limit: unlimited".into(),
         (Some(hold), Some(minutes)) => format!(
             "deploy hold limit: {minutes}m; {}s left",
-            remaining(hold, minutes, now).div_ceil(1000)
+            remaining(hold, minutes, UnixMillis::from_millis(now))
+                .as_millis()
+                .div_ceil(1000)
         ),
     }
 }
@@ -62,7 +65,7 @@ impl<S: Store> Manager<S> {
             "queue already held; release it before deploying"
         );
         let hold = QueueHold {
-            since_ms: now,
+            since: wrq_core::UnixMillis::from_millis(now),
             reason: reason.clone(),
         };
         if let Some(pool) = &mut self.state.pool {
@@ -94,7 +97,7 @@ impl<S: Store> Manager<S> {
         );
         if let (Some(hold), Some(minutes @ 1..)) = (hold, limit) {
             ensure!(
-                remaining(hold, minutes, now) > 0,
+                !remaining(hold, minutes, UnixMillis::from_millis(now)).is_zero(),
                 "{}",
                 note(None, limit, now)
             );
@@ -121,19 +124,19 @@ impl<S: Store> Manager<S> {
         started: Option<Instant>,
     ) -> Option<(u64, u64)> {
         // Anchor elapsed time to the caller's clock, including a controlled test clock.
-        let elapsed = u64::try_from(started?.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let at = now.saturating_add(elapsed);
-        self.expired_deploy_limit(at).map(|minutes| (at, minutes))
+        let at = UnixMillis::from_millis(now).saturating_add(started?.elapsed());
+        self.expired_deploy_limit(at)
+            .map(|minutes| (at.as_millis(), minutes))
     }
 
-    fn expired_deploy_limit(&self, now: u64) -> Option<u64> {
+    fn expired_deploy_limit(&self, now: UnixMillis) -> Option<u64> {
         let hold = self.state.queue_hold()?;
         let minutes = self.state.ledger.deploy_hold_limit_minutes?;
-        (minutes > 0 && remaining(hold, minutes, now) == 0).then_some(minutes)
+        (minutes > 0 && remaining(hold, minutes, now).is_zero()).then_some(minutes)
     }
 
     pub(crate) fn expire_deploy_hold(&mut self, now: u64) -> Result<()> {
-        if let Some(minutes) = self.expired_deploy_limit(now) {
+        if let Some(minutes) = self.expired_deploy_limit(UnixMillis::from_millis(now)) {
             if self.switching_to.is_none() && self.job_image_apply.strong_count() == 0 {
                 self.state.set_queue_hold(None);
                 self.state.ledger.deploy_hold_limit_minutes = Some(minutes);

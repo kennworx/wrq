@@ -55,7 +55,7 @@ fn dynamic_list_values_match_old_order_and_attempt_times() {
     coordinator.state.jobs.insert(paused.id.clone(), paused);
     coordinator.state.jobs.insert(ended.id.clone(), ended);
     coordinator.state.ledger.hold_queue(wrq_core::QueueHold {
-        since_ms: now,
+        since: wrq_core::UnixMillis::from_millis(now),
         reason: "test".into(),
     });
     let mut cache = crate::jobs::ListViewCache::default();
@@ -78,13 +78,17 @@ fn dynamic_list_values_match_old_order_and_attempt_times() {
             false,
         )
         .unwrap();
-        let (elapsed, actual_position, _) = crate::jobs::list_dynamic(&snapshot, compact, now);
+        let (elapsed, actual_position, _) =
+            crate::jobs::list_dynamic(&snapshot, compact, wrq_core::UnixMillis::from_millis(now));
         assert_eq!(actual_position, position, "{id}");
         assert_eq!(serde_json::json!(actual_position), old["position"], "{id}");
         let old_elapsed = old["elapsed_s"].as_u64().unwrap();
         assert!(old_elapsed >= elapsed && old_elapsed <= elapsed + 1, "{id}");
-        let (later, later_position, _) =
-            crate::jobs::list_dynamic(&snapshot, compact, now + 10_000);
+        let (later, later_position, _) = crate::jobs::list_dynamic(
+            &snapshot,
+            compact,
+            wrq_core::UnixMillis::from_millis(now + 10_000),
+        );
         assert_eq!(later_position, position);
         assert_eq!(
             later,
@@ -99,7 +103,12 @@ fn dynamic_list_values_match_old_order_and_attempt_times() {
     }
     let compact = snapshot.jobs["job-1"].as_ref().as_ref().unwrap();
     assert_eq!(
-        crate::jobs::list_dynamic(&snapshot, compact, now - 10_000).0,
+        crate::jobs::list_dynamic(
+            &snapshot,
+            compact,
+            wrq_core::UnixMillis::from_millis(now - 10_000)
+        )
+        .0,
         0
     );
 }
@@ -158,7 +167,7 @@ fn dynamic_list_positions_follow_pool_order() {
     let pool_snapshot = cache.publish(&mut coordinator.state, "fixture");
     let compact = pool_snapshot.jobs["high"].as_ref().as_ref().unwrap();
     assert_eq!(
-        crate::jobs::list_dynamic(&pool_snapshot, compact, 0).1,
+        crate::jobs::list_dynamic(&pool_snapshot, compact, wrq_core::UnixMillis::default()).1,
         Some(1)
     );
 }

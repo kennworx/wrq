@@ -292,7 +292,8 @@ fn runner_usage_minute_is_atomic_and_does_not_replace_a_duplicate() {
     let db = Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER reject BEFORE INSERT ON runner_thread_usage BEGIN SELECT RAISE(ABORT, 'no'); END;").unwrap();
     let rows = BTreeMap::from([("exited".into(), (10, 0))]);
-    let minute = test_minute(0, "first", 10, &rows);
+    let at = 1_700_000_060_123;
+    let minute = test_minute(at, "first", 10, &rows);
     store.write_runner_usage(&minute).unwrap_err();
     assert!(!db
         .prepare("SELECT 1 FROM runner_usage")
@@ -302,14 +303,42 @@ fn runner_usage_minute_is_atomic_and_does_not_replace_a_duplicate() {
     db.execute_batch("DROP TRIGGER reject").unwrap();
     store.write_runner_usage(&minute).unwrap();
     store
-        .write_runner_usage(&test_minute(0, "second", 20, &Rows::new()))
+        .write_runner_usage(&test_minute(at, "second", 20, &Rows::new()))
         .unwrap();
-    let total: i64 = db
-        .query_row("SELECT process_cpu_ms FROM runner_usage", [], |row| {
-            row.get(0)
-        })
+    let stored: (i64, i64) = db
+        .query_row(
+            "SELECT ts_ms, process_cpu_ms FROM runner_usage",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .unwrap();
-    assert_eq!(total, 10);
+    assert_eq!(stored, (at, 10));
+    let latest = crate::runner_usage_read::latest(dir.path())
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.sampled_at, "2023-11-14T22:14:20.123Z");
+    assert_eq!(latest.build, "first");
+}
+
+#[test]
+fn latest_runner_usage_refuses_legacy_samples_even_if_usage_tables_match() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join(crate::sample_store::FILE);
+    let at = 1_700_000_060_123;
+    SqliteSampleStore::open(&path)
+        .unwrap()
+        .write_runner_usage(&test_minute(at, "old", 10, &Rows::new()))
+        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 0).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+
+    let error = crate::runner_usage_read::latest(dir.path()).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("use a fresh samples.sqlite database"));
+    assert_eq!(fs::read(path).unwrap(), before);
 }
 
 #[cfg(target_os = "linux")]

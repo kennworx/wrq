@@ -30,12 +30,16 @@ pub(crate) fn history(
     let mut records = matching(records, query);
     // Newest first, the id breaking a tie, so that a page is the same page on every read.
     records.sort_by(|a, b| {
-        let key = |record: &Value| {
+        fn key(record: &Value) -> (&str, Option<&str>) {
             (
-                record["ended_ms"].as_u64().unwrap_or(0),
-                record["id"].as_str().map(str::to_owned),
+                record
+                    .get("ended_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or("1970-01-01T00:00:00.000Z"),
+                record.get("id").and_then(Value::as_str),
             )
-        };
+        }
+        // Fixed-width UTC text orders exactly like the underlying timestamps.
         key(b).cmp(&key(a))
     });
     let total = records.len();

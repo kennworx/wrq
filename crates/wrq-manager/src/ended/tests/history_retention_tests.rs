@@ -58,6 +58,7 @@ fn names(runs: &[RunEntry]) -> Vec<&str> {
     runs.iter().map(|entry| entry.run.as_str()).collect()
 }
 
+// r[verify storage.history-count]
 #[test]
 fn retention_keeps_the_last_n_runs_per_key() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -81,6 +82,7 @@ fn retention_keeps_the_last_n_runs_per_key() {
     assert_eq!(names(&other), ["g", "f"], "another key is counted apart");
 }
 
+// r[verify storage.history-count]
 #[test]
 fn the_latest_complete_and_the_longest_run_are_always_kept() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -106,6 +108,67 @@ fn the_latest_complete_and_the_longest_run_are_always_kept() {
     assert!(coordinator.store.run_series("longest").unwrap().is_some());
 }
 
+#[test]
+fn failed_trim_preserves_the_committed_ledger_and_retries_on_next_save() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut manager = open(dir.path(), "keep_runs = 1");
+    let old = timed("old", "Spec.cfg", 100, 10, true);
+    let new = timed("new", "Spec.cfg", 200, 20, true);
+    for entry in [&old, &new] {
+        manager.store.record_run(entry, &[level(1)]).unwrap();
+    }
+    let db = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_trim BEFORE DELETE ON run_history
+         BEGIN SELECT RAISE(ABORT, 'trim refused'); END;",
+    )
+    .unwrap();
+    manager.pending_history.push(old.key.clone());
+    manager.save_now(200, "settlement").unwrap();
+    assert!(manager.store.load().unwrap().is_some());
+    assert_eq!(
+        names(&manager.store.runs(&old.key).unwrap()),
+        ["new", "old"]
+    );
+    db.execute_batch("DROP TRIGGER refuse_trim").unwrap();
+    manager.save_now(300, "timer").unwrap();
+    assert_eq!(names(&manager.store.runs(&old.key).unwrap()), ["new"]);
+    assert_eq!(manager.store.run_series("old").unwrap(), None);
+}
+
+#[test]
+fn a_resumed_attempt_keeps_acknowledged_samples_during_retention() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut manager = crate::fixtures::basic(dir.path()).unwrap();
+    let job = manager.state.jobs.get_mut("job-1").unwrap();
+    job.run.id = "job-1".into();
+    job.attempt_number = 1;
+    job.phase = wrq_runner::Phase::Running;
+    let paused = timed("job-1", "Spec.cfg", 100, 10, false);
+    let latest = timed("other", "Spec.cfg", 200, 20, true);
+    manager.store.record_run(&paused, &[level(1)]).unwrap();
+    manager.store.record_run(&latest, &[]).unwrap();
+    manager
+        .store
+        .append_level("job-1", "job-1-1", 1, &level(2), 10)
+        .unwrap();
+    let ack = manager.store.acknowledged("job-1-1").unwrap();
+    manager.retain_history_within(&paused.key, 1, 0).unwrap();
+    assert_eq!(manager.store.run_series("job-1").unwrap(), None);
+    manager
+        .store
+        .append_level("job-1", "job-1-1", ack + 1, &level(3), 10)
+        .unwrap();
+    assert_eq!(
+        manager.store.levels("job-1-1").unwrap(),
+        [(1, level(2)), (2, level(3))]
+    );
+    manager.state.jobs.get_mut("job-1").unwrap().phase = wrq_runner::Phase::Ended;
+    manager.retain_history_within(&paused.key, 1, 0).unwrap();
+    assert_eq!(manager.store.acknowledged("job-1-1").unwrap(), 0);
+}
+
+// r[verify storage.history-space]
 #[test]
 fn series_are_evicted_before_entries() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();

@@ -95,22 +95,19 @@ impl PreparedApply {
         ensure!(crate::handover::supervised() && std::env::var_os(crate::HANDOVER_ROLLBACK).as_deref() == Some("1".as_ref()),
             "manual rollback requires launcher support; restart the unit under the updated launcher");
         let current = switch::running_version();
-        let store = SqliteStore::open_version_build(&root.join("state.sqlite"))?;
+        let store = rollback_store(root)?;
         let target = store
             .runner_version(&current)?
             .and_then(|record| record.replaces)
             .context("the running version has no recorded predecessor")?;
         ensure!(target != current, "cannot roll back to the running version");
-        let mut running = crate::Facts::of_this_build();
-        running.ledger_schema =
-            store
-                .version_build_db()
-                .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let facts = switch_check::check_against(root, &target, &running, switch_check::ANSWER)
+        let facts = switch_check::checked_facts(root, &target)
             .map_err(|error| anyhow::anyhow!("rollback refused: {error:#}"))?;
         ensure!(
-            facts.ledger_schema == running.ledger_schema,
-            "rollback cannot change the ledger schema"
+            facts.ledger_schema == crate::LEDGER_SCHEMA,
+            "rollback refused: version {target} requires ledger schema {}, the ledger is at {}",
+            facts.ledger_schema,
+            crate::LEDGER_SCHEMA
         );
         switch_check::require_live_switch(root, &target, &facts)?;
         check_destination(root, &target, true)?;
@@ -118,7 +115,11 @@ impl PreparedApply {
     }
 
     fn backed_up(root: &Path, current: String, target: String, rollback: bool) -> Result<Self> {
-        let backup = backup(root, &current, crate::service::now())?;
+        let backup = backup(
+            root,
+            &current,
+            wrq_core::UnixMillis::from_millis(crate::service::now()),
+        )?;
         Ok(Self {
             root: root.into(),
             current,
@@ -246,6 +247,11 @@ impl PreparedApply {
         c.switching_to = Some(self.target);
         Ok(())
     }
+}
+
+fn rollback_store(root: &Path) -> Result<SqliteStore> {
+    SqliteStore::open_version_build(&root.join("state.sqlite"))
+        .map_err(|error| anyhow::anyhow!("rollback refused: {error:#}"))
 }
 
 const ROLLBACK_INTENT: &str = "update-rollback.json";
@@ -397,7 +403,7 @@ fn settle_failed_apply_with_disposition(
         reason.push_str(snapshot_disposition);
     }
     persist_failure(root, target, &reason)?;
-    let store = SqliteStore::open_version_build(&root.join("state.sqlite"))?;
+    let store = rollback_store(root)?;
     let mut record = store
         .runner_version(target)?
         .unwrap_or_else(|| VersionRecord {
@@ -405,14 +411,11 @@ fn settle_failed_apply_with_disposition(
             ..VersionRecord::default()
         });
     record.replaces = Some(previous.into());
-    let schema: u32 = store
-        .version_build_db()
-        .pragma_query_value(None, "user_version", |row| row.get(0))?;
     record.settled_ms = Some(crate::service::now());
-    if schema > open.schema {
+    if crate::LEDGER_SCHEMA != open.schema {
         let refusal = format!(
-            "rollback refused: ledger schema {schema} is newer than {}; health check: {reason}",
-            open.schema
+            "rollback refused: ledger schema {} does not match predecessor schema {}; health check: {reason}",
+            crate::LEDGER_SCHEMA, open.schema
         );
         record.apply_failure = Some(refusal.clone());
         store.record_runner_version(&record)?;
@@ -609,7 +612,7 @@ fn backup_lock(dir: &Path) -> Result<File> {
         .open(dir.join("rotation.lock"))?)
 }
 
-fn backup(root: &Path, current: &str, now: u64) -> Result<PathBuf> {
+fn backup(root: &Path, current: &str, now: wrq_core::UnixMillis) -> Result<PathBuf> {
     let dir = root.join("ledger-backups");
     fs::create_dir_all(&dir)?;
     let guard = backup_lock(&dir)?;
@@ -631,9 +634,11 @@ fn backup(root: &Path, current: &str, now: u64) -> Result<PathBuf> {
         }
     }
     backups.sort_unstable();
+    // The directory prefix is a sequence seeded from the clock, not a timestamp.
+    let seed = now.as_millis();
     let sequence = backups
         .last()
-        .map_or(now, |(previous, _)| now.max(previous.saturating_add(1)));
+        .map_or(seed, |(previous, _)| seed.max(previous.saturating_add(1)));
     let published = dir.join(format!("{sequence:020}-{current}"));
     fs::rename(temp.path(), &published)?;
     for (_, old) in backups.iter().rev().skip(2) {

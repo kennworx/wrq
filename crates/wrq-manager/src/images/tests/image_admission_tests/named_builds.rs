@@ -208,6 +208,10 @@ fn base_image_prune_cancelled_build(fail: bool) {
     }
 }
 
+// r[verify jobs.image-build]
+// r[verify jobs.image-log]
+// r[verify jobs.image-failure]
+// r[verify jobs.image-quota]
 #[test]
 fn named_image_shares_build_failure_then_retries_and_runs_without_tools() {
     let fake = wrq_runner::MockEngine::install();

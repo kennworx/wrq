@@ -308,6 +308,7 @@ pub struct EnrolledHost {
     /// Allowed job kinds from the group config.
     pub kinds: Vec<JobKind>,
     /// Capacity template from the group config.
+    #[serde(with = "wrq_core::stored_host_config")]
     pub host_config: HostConfig,
     /// Unix timestamp (seconds) when the host enrolled.
     pub enrolled_at_secs: u64,

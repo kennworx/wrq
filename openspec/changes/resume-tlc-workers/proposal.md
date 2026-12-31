@@ -1,6 +1,6 @@
 ## Why
 
-#341: a Quint job paused at small (4 CPUs) and resumed at big ran TLC with 4 workers on 12 held CPUs for hours. On pve's pinned TLC a checkpoint recovers only with the threads that wrote it: more are refused at start, fewer finish with exit 0 and a wrong distinct-state count (facts in the issue). tlx takes any count. So the runner's `-workers` from the checkpoint was right, and the waste was the reservation, the notes that advised a bigger size, and nothing showing the workers.
+#341: a Quint job paused at small (4 CPUs) and resumed at big ran TLC with 4 workers on 12 held CPUs for hours. On the job host's pinned TLC a checkpoint recovers only with the threads that wrote it: more are refused at start, fewer finish with exit 0 and a wrong distinct-state count (facts in the issue). tlx takes any count. So the runner's `-workers` from the checkpoint was right, and the waste was the reservation, the notes that advised a bigger size, and nothing showing the workers.
 
 ## What Changes
 

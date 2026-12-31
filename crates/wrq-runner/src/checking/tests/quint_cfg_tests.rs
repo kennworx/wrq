@@ -1,5 +1,6 @@
 use crate::quint_cfg::named_invariants_only;
 
+// r[verify jobs.quint-invariants]
 #[test]
 fn the_combined_invariant_is_dropped_when_named_ones_exist() {
     let cfg = "INIT q_init\nNEXT q_step\nINVARIANT q_inv\nINVARIANT q_inv_A\nINVARIANT q_inv_B\nCONSTRAINT q_constraint\n";
@@ -14,6 +15,7 @@ fn the_combined_invariant_is_dropped_when_named_ones_exist() {
     );
 }
 
+// r[verify jobs.quint-invariants]
 #[test]
 fn a_cfg_without_named_invariants_is_unchanged() {
     for cfg in [

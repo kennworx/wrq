@@ -27,7 +27,7 @@ case "$*" in *' build '*' -f docker/runner.Dockerfile -') cat > "$RUNNER_TEST_LO
 # Deploy probes the local coordinator, PID 1's executable, and the active host config.
 case "$*" in *'exec -i '*'wrq vm deploy-hold')
     read -r request
-    jq -ec '{since_ms:1,reason:.reason} | {code:0,queue_hold:.}' <<< "$request" | tee "$RUNNER_TEST_LOG.hold"
+    jq -ec '{since:"1970-01-01T00:00:00.001Z",reason:.reason} | {code:0,queue_hold:.}' <<< "$request" | tee "$RUNNER_TEST_LOG.hold"
     jq -e --argjson limit "${FAKE_HOLD_LIMIT:-30}" '.hold_limit_minutes == $limit' <<< "$request" >/dev/null; exit $?;;
     *'exec -i '*'wrq vm deploy-release')
     rm -f "$RUNNER_TEST_LOG.hold"; echo '{"code":0}'; exit 0;;
@@ -104,7 +104,7 @@ case "$*" in *'exec -i '*'wrq vm deploy-hold')
             unreachable|lost) exit 1;;
             ok|cut|retry_reply|progressing)
                 current=$(<"$RUNNER_TEST_LOG.version")
-                if [ "$FAKE_MODE" = progressing ]; then recovering=3; checked=1; else progress='service up, since 1 Unix ms'; fi;;
+                if [ "$FAKE_MODE" = progressing ]; then recovering=3; checked=1; else progress='service up, since 1970-01-01T00:00:00.001Z'; fi;;
             reported) if [ -e "$RUNNER_TEST_LOG.switch-refused" ]; then current=$(<"$RUNNER_TEST_LOG.version"); fi;;
         esac
     fi
@@ -152,7 +152,7 @@ case "$*" in *'exec '*' /proc/1/exe version --check')
             *) step=; count=null;;
         esac
         if [ -n "$step" ]; then
-            printf '{"version":"%s","step":"%s","count":%s,"since_ms":1,"pid":42,"token":"live"}\n' "$version" "$step" "$count" > "$root/startup.json"
+            printf '{"version":"%s","step":"%s","count":%s,"since":"1970-01-01T00:00:00.001Z","pid":42,"token":"live"}\n' "$version" "$step" "$count" > "$root/startup.json"
         fi
         script=${@: -4:1}
         script=${script//\/var\/lib\/wrq/$root}
@@ -308,11 +308,11 @@ done
 : > "$RUNNER_TEST_LOG"
 just runner-up
 run=$(cat "$RUNNER_TEST_LOG.unit")
-for want in 'Label="wrq.host=pve"' 'Label="org.opencontainers.image.title=wrq runner"' \
-    'Label="org.opencontainers.image.description=wrq coordinator and runner for pve"' \
+for want in 'Label="wrq.host=job-host"' 'Label="org.opencontainers.image.title=wrq runner"' \
+    'Label="org.opencontainers.image.description=wrq coordinator and runner for job-host"' \
     'Label="org.opencontainers.image.source=https://github.com/martynovs/wrq"' \
     'Label="org.opencontainers.image.revision=abc123"' 'Label="org.opencontainers.image.version=7"' \
-    'Label="org.opencontainers.image.created=2026-11-18T10:00:00Z"' 'Exec=serve --config /etc/wrq/host.toml --host pve'; do
+    'Label="org.opencontainers.image.created=2026-11-18T10:00:00Z"' 'Exec=serve --config /etc/wrq/host.toml --host job-host'; do
     grep -Fqx -- "$want" <<< "$run" || { printf 'unit lacks: %s\n%s\n' "$want" "$run" >&2; exit 1; }
 done
 case $run in *rust-lang*) printf 'run carries a rust-lang label\n' >&2; exit 1;; esac
@@ -325,7 +325,7 @@ rm -f "$RUNNER_TEST_LOG.built"
 : > "$RUNNER_TEST_LOG"
 just runner-image 7
 build=$(grep -F -- ' build ' "$RUNNER_TEST_LOG")
-for want in '--label wrq.host=pve' '--label org.opencontainers.image.description=wrq coordinator and runner for pve' \
+for want in '--label wrq.host=job-host' '--label org.opencontainers.image.description=wrq coordinator and runner for job-host' \
     "--label org.opencontainers.image.revision=$FIXTURE_COMMIT" "--build-arg WRQ_BUILD_COMMIT=$FIXTURE_COMMIT" '--label org.opencontainers.image.version=7' \
     '--label wrq.pin=7' '--build-arg RUST_IMAGE=rust:committed' '--build-arg DOCKER_IMAGE=docker:committed'; do
     case $build in *"$want"*) ;; *) printf 'build lacks: %s\n%s\n' "$want" "$build" >&2; exit 1;; esac
@@ -426,7 +426,7 @@ grep -Ex "0\.1\.0-${FIXTURE_COMMIT:0:7}-[0-9]{8}T[0-9]{6}Z" "$RUNNER_TEST_LOG.ve
 placed=$(<"$RUNNER_TEST_LOG.version")
 grep -Fx "version = \"$placed\"" "$RUNNER_TEST_LOG.volume/versions/$placed/manifest.toml"
 # A deploy ends by saying how the hosts that carry a client get the new one.
-grep -F 'runner: on each Linux x86-64 host that carries a wrq client (the Orca host), run: wrq self-update' "$testdir/deploy.out"
+grep -F 'runner: on each Linux x86-64 host with a wrq client, run: wrq self-update' "$testdir/deploy.out"
 grep -F -- '-v wrq-state:/var/lib/wrq' "$RUNNER_TEST_LOG" >/dev/null
 grep -F 'cp -r /usr/local/share/wrq/ui' "$RUNNER_TEST_LOG.copy"
 grep -F 'mv -T "$incoming" "$volume/versions/$version"' "$RUNNER_TEST_LOG.copy"

@@ -1,12 +1,13 @@
 //! Resolves repository and run metadata independently of CI intake.
 //! Owns lookup caches and the lifecycle of pollers for every configured forge.
-use crate::forge_adapter::{self, ForgeAdapter, ForgePolling, Forgejo, Pin};
+use crate::forge_adapter::{self, ForgeAdapter, ForgePolling, Forgejo, Pin, PollCadence};
 use crate::{Job, Manager, Store};
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::thread::JoinHandle;
-use wrq_core::ForgejoConfig;
+use tokio::time::Instant;
+use wrq_core::{ForgejoConfig, UnixMillis};
 use wrq_runner::Phase;
 
 /// Inspect early one-job output; the repository API remains authoritative.
@@ -206,7 +207,7 @@ pub(crate) struct ForgejoPoller {
     runs: HashMap<(u64, u64), crate::ForgejoSource>,
     resolve_after: String,
     resolve_config: Option<ForgeSettings>,
-    next_resolve_ms: u64,
+    resolve_cadence: PollCadence,
     repository_refusal_logged: bool,
 }
 
@@ -214,16 +215,27 @@ pub(crate) struct ForgejoPoller {
 pub(crate) use ForgejoPoller as CiPoller;
 
 impl ForgejoPoller {
-    pub(crate) fn step<S: Store>(&mut self, coordinator: &mut Manager<S>, now: u64) {
-        self.resolve_step(coordinator, now);
-        self.intake.step_for(coordinator, self.name.as_deref(), now);
+    pub(crate) fn step<S: Store>(
+        &mut self,
+        coordinator: &mut Manager<S>,
+        now: UnixMillis,
+        instant: Instant,
+    ) {
+        self.resolve_step(coordinator, now, instant);
+        self.intake
+            .step_for(coordinator, self.name.as_deref(), now, instant);
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "finish one lookup and start the next from the same forge cache"
     )]
-    pub(crate) fn resolve_step<S: Store>(&mut self, coordinator: &mut Manager<S>, now: u64) {
+    pub(crate) fn resolve_step<S: Store>(
+        &mut self,
+        coordinator: &mut Manager<S>,
+        now: UnixMillis,
+        instant: Instant,
+    ) {
         let Some(settings) = Forgejo::settings_for(&coordinator.state, self.name.as_deref()) else {
             return;
         };
@@ -233,7 +245,7 @@ impl ForgejoPoller {
             .resolving
             .as_ref()
             .is_some_and(|task| !task.is_finished())
-            || (self.resolving.is_none() && now < self.next_resolve_ms)
+            || (self.resolving.is_none() && !self.resolve_cadence.due(instant))
         {
             return;
         }
@@ -285,10 +297,11 @@ impl ForgejoPoller {
                 }
             }
         }
-        if self.resolving.is_some() || now < self.next_resolve_ms {
+        if self.resolving.is_some() || !self.resolve_cadence.due(instant) {
             return;
         }
-        self.next_resolve_ms = now.saturating_add(config.poll_interval_secs.saturating_mul(1000));
+        self.resolve_cadence
+            .schedule(instant, Forgejo::poll_interval(config));
         let Some((host_config, _)) = Forgejo::host_config(&coordinator.state) else {
             return;
         };
@@ -468,6 +481,8 @@ fn configured_gitea_names(state: &crate::State) -> Vec<String> {
 
 impl ForgePolling for NamedPollers {
     fn step(&mut self, coordinator: &mut Manager<crate::SqliteStore>, now: u64) {
+        let now = UnixMillis::from_millis(now);
+        let instant = wrq_runner::clock::instant();
         let names: Vec<_> = Forgejo::host_config(&coordinator.state)
             .into_iter()
             .flat_map(|(config, _)| config.forgejo_forges().map(|(name, _)| name.to_owned()))
@@ -494,7 +509,7 @@ impl ForgePolling for NamedPollers {
                     name: Some(name.clone()),
                     ..Default::default()
                 })
-                .step(coordinator, now);
+                .step(coordinator, now, instant);
         }
 
         let github_names = configured_github_names(&coordinator.state);
@@ -509,7 +524,7 @@ impl ForgePolling for NamedPollers {
             self.github_active
                 .entry(name.clone())
                 .or_default()
-                .step_for(coordinator, Some(&name), now);
+                .step_for(coordinator, Some(&name), now, instant);
         }
 
         let gitlab_names = configured_gitlab_names(&coordinator.state);
@@ -524,7 +539,7 @@ impl ForgePolling for NamedPollers {
             self.gitlab_active
                 .entry(name.clone())
                 .or_default()
-                .step_for(coordinator, Some(&name), now);
+                .step_for(coordinator, Some(&name), now, instant);
         }
 
         let gitea_names = configured_gitea_names(&coordinator.state);
@@ -540,6 +555,7 @@ impl ForgePolling for NamedPollers {
                 coordinator,
                 Some(&name),
                 now,
+                instant,
             );
         }
     }

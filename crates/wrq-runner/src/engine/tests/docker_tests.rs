@@ -171,8 +171,8 @@ fn a_container_with_an_unresolvable_image_name_protects_images_with_that_name() 
     assert_eq!(
         crate::image_inventory::qualifies(
             &image,
-            100_000,
-            0,
+            wrq_core::UnixMillis::from_millis(100_000),
+            std::time::Duration::ZERO,
             false,
             &used,
             &std::collections::BTreeSet::default()
@@ -183,8 +183,8 @@ fn a_container_with_an_unresolvable_image_name_protects_images_with_that_name() 
     assert_eq!(
         crate::image_inventory::qualifies(
             &image,
-            100_000,
-            0,
+            wrq_core::UnixMillis::from_millis(100_000),
+            std::time::Duration::ZERO,
             false,
             &used,
             &std::collections::BTreeSet::default()
@@ -481,21 +481,36 @@ fn engine_docker_helpers_cover_missing_and_edge_paths() {
         );
     });
 
-    // tar_for_cp_to_container: dir/., dir -> /dst/, dir -> /dst, file -> /dst/, file -> /dst
-    let sub_dot = format!("{}/.", sub.display());
-    assert!(crate::docker::tar_for_cp_to_container(&sub_dot, "c:/dst", "/dst").is_ok());
-    assert!(
-        crate::docker::tar_for_cp_to_container(&sub.to_string_lossy(), "c:/dst/", "/dst/").is_ok()
-    );
-    assert!(
-        crate::docker::tar_for_cp_to_container(&sub.to_string_lossy(), "c:/dst", "/dst").is_ok()
-    );
-    assert!(
-        crate::docker::tar_for_cp_to_container(&f.to_string_lossy(), "c:/dst/", "/dst/").is_ok()
-    );
-    assert!(
-        crate::docker::tar_for_cp_to_container(&f.to_string_lossy(), "c:/dst/f", "/dst/f").is_ok()
-    );
+    // Docker extracts into an existing directory. The archive must supply a new destination name.
+    for (source, dest, target, extracted, expected) in [
+        (&sub.join("."), "/job", "/job", "a.txt", "a"),
+        (&sub, "/job/", "/job/", "sub/a.txt", "a"),
+        (
+            &sub,
+            "/job/state/recover",
+            "/job/state",
+            "recover/a.txt",
+            "a",
+        ),
+        (&f, "/job/", "/job/", "hello.txt", "hi"),
+        (&f, "/job/input", "/job", "input", "hi"),
+    ] {
+        let (bytes, upload) = crate::docker::tar_for_cp_to_container(
+            &source.to_string_lossy(),
+            &format!("c:{dest}"),
+            dest,
+        )
+        .unwrap();
+        assert_eq!(upload, target);
+        let root = tempfile::tempdir_in("../../tmp").unwrap();
+        tar::Archive::new(bytes.as_slice())
+            .unpack(root.path())
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(extracted)).unwrap(),
+            expected
+        );
+    }
 }
 
 #[test]

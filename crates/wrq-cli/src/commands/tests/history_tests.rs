@@ -25,10 +25,10 @@ fn run(
         "run": id, "key": {"project": "p", "job": "model", "configuration": "Spec.cfg"},
         "job_id": "j", "engine": engine, "identity": "x", "spec_hash": "s", "config_hash": "c",
         "size": "Small", "host": "h", "source": {"project": "p", "worktree": "/w", "agent": null},
-        "started_ms": 1, "ended_ms": 2, "outcome": outcome, "complete": complete,
-        "running_ms": running_ms,
+        "started_at": "1970-01-01T00:00:00.001Z", "ended_at": "1970-01-01T00:00:00.002Z",
+        "outcome": outcome, "complete": complete, "running": format!("{running_ms}ms"),
         "counts": {"depth": 0, "generated": 0, "distinct": 0, "queue": 0},
-        "peak_memory": 1, "peak_disk": 2, "paused_ms": 0, "comparable": comparable
+        "peak_memory": 1, "peak_disk": 2, "paused": "0s", "comparable": comparable
     })
 }
 
@@ -46,6 +46,8 @@ fn runs_print_one_line_each_or_the_whole_list_as_json() {
     assert_eq!(json["reference"]["spec_hash"], "s2");
     assert_eq!(json["runs"][0]["comparable"], false);
     assert_eq!(json["runs"][1]["run"], "a");
+    assert_eq!(json["runs"][0]["running"], "4s");
+    assert!(json["runs"][0].get("running_ms").is_none());
 }
 
 #[test]

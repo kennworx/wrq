@@ -439,6 +439,7 @@ fn automatic_update_records_an_apply_preparation_failure() {
     staged(crate::LEDGER_SCHEMA, true, false);
 }
 
+// r[verify storage.schema-confirmation]
 #[test]
 fn automatic_update_schema_change_waits_for_a_human() {
     staged(crate::LEDGER_SCHEMA + 1, false, false);

@@ -148,6 +148,7 @@ fn failed_configured_inspect_prevents_sweep_and_cleanup_deletion() {
     }
 }
 
+// r[verify cluster.image-preview]
 #[test]
 fn job_image_cleanup_matches_large_preview_in_bounded_batches() {
     let mut f = Fixture::new();
@@ -239,6 +240,7 @@ fn job_image_cleanup_matches_large_preview_in_bounded_batches() {
     f.docker(&["rm", "uses-job"]);
 }
 
+// r[verify cluster.image-cleanup]
 #[test]
 fn job_image_cleanup_holds_both_locks_and_rechecks_changed_tags() {
     let f = Fixture::new();
@@ -306,6 +308,8 @@ fn job_image_cleanup_holds_both_locks_and_rechecks_changed_tags() {
         .contains("cannot fence prepared"));
 }
 
+// r[verify cluster.image-cleanup]
+// r[verify cluster.image-reservation]
 #[test]
 fn job_image_cleanup_reports_earlier_batches_and_reserves_the_failed_batch() {
     let f = Fixture::new();

@@ -155,9 +155,10 @@ fn image_task_drains_due_teardown_without_waiting_for_the_sweep_interval() {
         .into(),
     );
     delay_call(&fake, root, "image rm");
-    let now = u64::MAX;
+    let now = UnixMillis::from_millis(u64::MAX);
+    let last = UnixMillis::from_millis(u64::MAX - 1);
     let mut sweep = ImageSweep::default();
-    sweep.last_ms = Some(now - 1);
+    sweep.last_sweep = Some(last);
     sweep.tick_with_root(&runner, root, now, None, None);
     wait_for(|| root.join("inventory").exists());
     let unrelated = runner
@@ -197,7 +198,7 @@ fn image_task_drains_due_teardown_without_waiting_for_the_sweep_interval() {
             .as_ref()
             .is_some_and(thread::JoinHandle::is_finished)
     });
-    assert_eq!(sweep.last_ms, Some(now - 1));
+    assert_eq!(sweep.last_sweep, Some(last));
     assert_ne!(fake.docker(&["image", "inspect", &tag]).code, 0);
     assert_eq!(fake.docker(&["image", "rm", &other_tag]).code, 0);
 }
@@ -220,7 +221,13 @@ fn late_build_key(resolve: bool) {
     delay_call(&fake, &root, "container ls");
     let mut sweep = ImageSweep::default();
     let now = crate::service::now();
-    sweep.tick_with_root(&runner, &root, now, None, Some(&coordinator.image_checks));
+    sweep.tick_with_root(
+        &runner,
+        &root,
+        UnixMillis::from_millis(now),
+        None,
+        Some(&coordinator.image_checks),
+    );
     wait_for(|| root.join("inventory").exists());
     coordinator.image_checks.track(&job, || {
         thread::spawn(|| {
@@ -257,10 +264,11 @@ fn image_sweep_does_not_overlap() {
     delay_call(&fake, &root, "image ls");
     let runner = Arc::new(Runner::open(root.join("attempts"), RunnerConfig::default()).unwrap());
     let mut sweep = ImageSweep::default();
-    sweep.tick_with_root(&runner, &root, 100, None, None);
+    let at = UnixMillis::from_millis;
+    sweep.tick_with_root(&runner, &root, at(100), None, None);
     wait_for(|| root.join("inventory").exists());
-    sweep.tick_with_root(&runner, &root, 600_100, None, None);
-    assert_eq!(sweep.last_ms, Some(100));
+    sweep.tick_with_root(&runner, &root, at(600_100), None, None);
+    assert_eq!(sweep.last_sweep, Some(at(100)));
     fs::write(root.join("release"), "").unwrap();
     wait_for(|| {
         sweep
@@ -268,10 +276,10 @@ fn image_sweep_does_not_overlap() {
             .as_ref()
             .is_some_and(thread::JoinHandle::is_finished)
     });
-    sweep.tick_with_root(&runner, &root, 600_099, None, None);
+    sweep.tick_with_root(&runner, &root, at(600_099), None, None);
     assert!(sweep.task.is_none());
-    sweep.tick_with_root(&runner, &root, 600_100, None, None);
-    assert_eq!(sweep.last_ms, Some(600_100));
+    sweep.tick_with_root(&runner, &root, at(600_100), None, None);
+    assert_eq!(sweep.last_sweep, Some(at(600_100)));
     assert!(sweep.task.is_some());
     wait_for(|| {
         sweep

@@ -9,7 +9,7 @@ use std::{
     collections::VecDeque,
     io::Read,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
 
@@ -35,7 +35,7 @@ pub(crate) fn encode_path(path: &str) -> String {
 pub(super) struct Api {
     token: String,
     pages: VecDeque<(Url, Page)>,
-    backoff: Option<(Instant, Duration)>,
+    backoff: Option<(tokio::time::Instant, Duration)>,
 }
 
 #[derive(Clone)]
@@ -145,7 +145,7 @@ impl Poll<'_> {
         }
         if status == 429 {
             let delay = retry_delay(&response);
-            self.api.backoff = Some((Instant::now(), delay));
+            self.api.backoff = Some((wrq_runner::clock::instant(), delay));
             anyhow::bail!("GitLab API rate limited (HTTP {status})");
         }
         anyhow::ensure!(status == 200, "GitLab API returned HTTP {status}");
@@ -185,10 +185,13 @@ fn retry_delay(response: &ureq::Response) -> Duration {
         .header("RateLimit-Reset")
         .and_then(|value| value.trim().parse::<u64>().ok())
     {
+        // This forge compares whole epoch seconds. Keep the header's full numeric range.
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        return Duration::from_secs(reset.saturating_sub(now).max(1));
+        return Duration::from_secs(reset)
+            .saturating_sub(Duration::from_secs(now))
+            .max(Duration::from_secs(1));
     }
     LIMIT_FALLBACK
 }
@@ -284,7 +287,7 @@ pub(crate) fn create_runner(
     project_id: u64,
     description: &str,
     tag_list: &[String],
-    maximum_timeout: u64,
+    maximum_timeout: Duration,
 ) -> Result<GitlabRunnerToken> {
     #[derive(serde::Deserialize)]
     struct Reply {
@@ -300,7 +303,7 @@ pub(crate) fn create_runner(
         "tag_list": tag_list,
         "run_untagged": false,
         "locked": true,
-        "maximum_timeout": maximum_timeout.max(600),
+        "maximum_timeout": maximum_timeout.max(Duration::from_secs(600)).as_secs(),
     });
     let payload = serde_json::to_vec(&body).context("encode GitLab create runner body")?;
     let response = match api_agent()

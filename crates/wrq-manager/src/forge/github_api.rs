@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     io::Read,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
 
@@ -16,7 +16,7 @@ const LIMIT_FALLBACK: Duration = Duration::from_secs(60);
 pub(super) struct Api {
     token: String,
     pages: VecDeque<(Url, Page)>,
-    backoff: Option<(Instant, Duration)>,
+    backoff: Option<(tokio::time::Instant, Duration)>,
 }
 
 #[derive(Clone)]
@@ -126,10 +126,10 @@ impl Poll<'_> {
         };
         let status = response.status();
         let delay = retry_delay(&response);
-        self.api.backoff = delay.map(|delay| (Instant::now(), delay));
+        self.api.backoff = delay.map(|delay| (wrq_runner::clock::instant(), delay));
         if status == 403 && delay.is_none() {
             if secondary_limit(response) {
-                self.api.backoff = Some((Instant::now(), LIMIT_FALLBACK));
+                self.api.backoff = Some((wrq_runner::clock::instant(), LIMIT_FALLBACK));
             }
             anyhow::bail!("GitHub API HTTP {status}");
         }
@@ -187,6 +187,7 @@ fn retry_delay(response: &ureq::Response) -> Option<Duration> {
             .and_then(|text| text.parse::<u64>().ok())
     };
     let primary = (number("X-RateLimit-Remaining") == Some(0)).then(|| {
+        // Interpret the wire epoch in seconds without rounding the local clock to milliseconds.
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();

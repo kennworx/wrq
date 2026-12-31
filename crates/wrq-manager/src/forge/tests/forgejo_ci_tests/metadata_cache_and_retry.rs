@@ -6,10 +6,10 @@ fn poller_retries_and_reuses_resolved_metadata() {
     let server = std::thread::spawn(move || {
         for (status, body) in [
             ("404 Not Found", "{}"),
-            ("200 OK", r#"{"id":42,"full_name":"sergey/ruex"}"#),
+            ("200 OK", r#"{"id":42,"full_name":"team/demo"}"#),
             (
                 "200 OK",
-                r#"{"id":99,"repository":{"id":42},"trigger_user":{"id":3,"login":"pusher"},"event":"push","event_payload":"{\"ref\":\"refs/heads/main\"}","commit_sha":"3a4b5c6d01234567","index_in_repo":2739,"prettyref":"main","title":"change","html_url":"https://git.pve.local/sergey/ruex/actions/runs/2739"}"#,
+                r#"{"id":99,"repository":{"id":42},"trigger_user":{"id":3,"login":"pusher"},"event":"push","event_payload":"{\"ref\":\"refs/heads/main\"}","commit_sha":"3a4b5c6d01234567","index_in_repo":2739,"prettyref":"main","title":"change","html_url":"https://git.example.test/team/demo/actions/runs/2739"}"#,
             ),
         ] {
             let (mut stream, _) = listener.accept().unwrap();
@@ -27,7 +27,7 @@ fn poller_retries_and_reuses_resolved_metadata() {
     let pool = crate::pool_config_tests::pool(&["linux/amd64"]);
     let mut value = serde_json::to_value(pool).unwrap();
     value["hosts"]["0"]["accept"] = serde_json::json!({
-        "repositories": ["sergey/ruex"], "actors": ["pusher"], "branches": ["main"],
+        "repositories": ["team/demo"], "actors": ["pusher"], "branches": ["main"],
         "jobs": ["gate"], "events": ["push"]
     });
     let mut pool: wrq_core::Pool = serde_json::from_value(value).unwrap();
@@ -61,9 +61,9 @@ fn poller_retries_and_reuses_resolved_metadata() {
             std::thread::yield_now();
         }
     };
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     wait(&poller);
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     assert_eq!(
         coordinator.state.jobs[&ci_job_id("h")]
             .forgejo
@@ -72,7 +72,7 @@ fn poller_retries_and_reuses_resolved_metadata() {
             .project,
         "repo-42"
     );
-    poller.resolve_step(&mut coordinator, 1001);
+    resolve_at(&mut poller, &mut coordinator, 1001);
     wait(&poller);
     coordinator
         .state
@@ -81,7 +81,7 @@ fn poller_retries_and_reuses_resolved_metadata() {
         .unwrap()
         .fault = Some("pending".into());
     coordinator.unsaved = true;
-    poller.resolve_step(&mut coordinator, 1001);
+    resolve_at(&mut poller, &mut coordinator, 1001);
     assert!(!coordinator.unsaved);
     assert_eq!(saved_fault(&coordinator).as_deref(), Some("pending"));
     assert_eq!(
@@ -101,7 +101,7 @@ fn poller_retries_and_reuses_resolved_metadata() {
     let saved = crate::Store::load(&coordinator.store).unwrap().unwrap();
     let pool = serde_json::to_value(saved.pool.unwrap()).unwrap();
     let forge = &pool["waiting"][0]["source"]["forge"];
-    assert_eq!(forge["repository"], "sergey/ruex");
+    assert_eq!(forge["repository"], "team/demo");
     assert_eq!(forge["actor"], "pusher");
     assert_eq!(forge["event"], "push");
     assert_eq!(forge["ref"], "main");
@@ -122,9 +122,9 @@ fn poller_retries_and_reuses_resolved_metadata() {
         .get_mut(&ci_job_id("h2"))
         .unwrap()
         .phase = Phase::Ended;
-    poller.resolve_step(&mut coordinator, 2001);
+    resolve_at(&mut poller, &mut coordinator, 2001);
     wait(&poller);
-    poller.resolve_step(&mut coordinator, 2001);
+    resolve_at(&mut poller, &mut coordinator, 2001);
     assert_eq!(
         coordinator.state.jobs[&ci_job_id("h2")]
             .forgejo
@@ -151,7 +151,7 @@ fn poller_retries_and_reuses_resolved_metadata() {
             .map(|source| (source, job.name.as_str())),
     )
     .unwrap();
-    assert!(config.contains("wrq.source.project=sergey/ruex"));
+    assert!(config.contains("wrq.source.project=team/demo"));
     assert!(config.contains("wrq.source.commit=3a4b5c6d"));
     assert!(config.contains("wrq.source.run=2739"));
     assert!(config.contains("wrq.name=gate"));
@@ -203,7 +203,7 @@ fn pending_lookup_does_not_delay_one_job_config() {
         .place_ci_jobs(&jobs, 1, FORGET_AFTER_MS)
         .unwrap();
     let mut poller = CiPoller::default();
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let job = &coordinator.state.jobs[&ci_job_id("pending")];
     let request = job.ci.as_ref().unwrap();
@@ -265,7 +265,7 @@ fn resolver_skips_ended_jobs_with_missing_metadata() {
         .unwrap()
         .phase = Phase::Ended;
     let mut poller = CiPoller::default();
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     poller.finish();
     listener.set_nonblocking(true).unwrap();
     assert_eq!(
@@ -312,13 +312,13 @@ fn an_uncached_ended_run_gets_one_final_metadata_attempt() {
     assert!(saved.jobs[&id].forgejo_trigger_pending);
     coordinator.state.jobs.get_mut(&id).unwrap().phase = Phase::Ended;
     let mut poller = CiPoller::default();
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     let deadline = Instant::now() + Duration::from_secs(4);
     while !poller.resolution_finished() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
-    poller.resolve_step(&mut coordinator, 1);
+    resolve_at(&mut poller, &mut coordinator, 1);
     server.join().unwrap();
     let saved = crate::Store::load(&coordinator.store).unwrap().unwrap();
     let job = &saved.jobs[&id];

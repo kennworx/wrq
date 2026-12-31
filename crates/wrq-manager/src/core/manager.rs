@@ -5,9 +5,9 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
-use wrq_core::{HostConfig, JobId, Ledger};
+use wrq_core::{HostConfig, JobId, Ledger, UnixMillis};
 use wrq_runner::{Attempt, Outcome, Pause, PauseKind, Phase};
 
 mod listing;
@@ -57,17 +57,14 @@ pub(crate) fn check_protocol(version: u32) -> Result<()> {
 pub(crate) struct PriorityConflict;
 
 #[derive(Default)]
-pub(crate) struct LeaseDeadlines(HashMap<(String, String), u64>);
+pub(crate) struct LeaseDeadlines(HashMap<(String, String), UnixMillis>);
 
 impl LeaseDeadlines {
-    pub(crate) fn renew(&mut self, id: &str, lease: &str, now: u64, window: u64) {
-        self.0.insert(
-            (id.to_owned(), lease.to_owned()),
-            now.saturating_add(window),
-        );
+    pub(crate) fn renew_until(&mut self, id: &str, lease: &str, deadline: UnixMillis) {
+        self.0.insert((id.to_owned(), lease.to_owned()), deadline);
     }
 
-    pub(crate) fn deadline(&self, id: &str, lease: &str) -> Option<u64> {
+    pub(crate) fn deadline(&self, id: &str, lease: &str) -> Option<UnixMillis> {
         self.0.get(&(id.to_owned(), lease.to_owned())).copied()
     }
 
@@ -82,7 +79,7 @@ pub struct Manager<S> {
     pub state: State,
     pub(crate) store: crate::store_metrics::SaveMetrics<S>,
     pub(crate) root: PathBuf,
-    pub(crate) grace_ms: u64,
+    pub(crate) lease_grace: Duration,
     pub(crate) lease_deadlines: LeaseDeadlines,
     pub(crate) lease_revision: u64,
     pub(crate) base_preview: std::sync::Weak<()>,
@@ -109,7 +106,7 @@ pub struct Manager<S> {
     pub(crate) dispatched_starts: std::sync::Arc<()>,
     pub(crate) switch_backup_guard: Option<std::fs::File>,
     pub(crate) image_checks: crate::image_admission::Checks,
-    pub(crate) last_sample_refresh_ms: Option<u64>,
+    pub(crate) last_sample_refresh_ms: Option<UnixMillis>,
     pub(crate) queued_image_epoch: std::sync::Arc<std::sync::Mutex<u64>>,
     /// Host served by the combined service, when configured.
     pub(crate) local_host: Option<String>,
@@ -153,13 +150,15 @@ pub struct Manager<S> {
     pub(crate) forgejo_ends: crate::forgejo_conclusion::Pending,
     /// The newer version a `reload` found in the volume: the service stops and switches to it.
     pub(crate) switching_to: Option<String>,
+    /// History keys awaiting the ledger commit that makes receipt eviction safe.
+    pub(crate) pending_history: Vec<crate::RunKey>,
     /// Poll observations that changed the state and are not saved yet: [`Manager::save_when_due`]
-    /// saves them within [`SAVE_POLLS_EVERY_MS`], and any save clears it.
+    /// saves them within [`SAVE_POLLS_EVERY`], and any save clears it.
     pub(crate) unsaved: bool,
     /// A non-progress change, or a failed save, needs a retry on the next loop pass.
     pub(crate) urgent_unsaved: bool,
     /// When the state was last saved by the loop, in Unix milliseconds.
-    pub(crate) saved_ms: u64,
+    pub(crate) saved_ms: UnixMillis,
     /// Counts the saves and the requests that may change the queue, so a copy of the state taken
     /// at an earlier count is known to be old.
     pub(crate) revision: u64,
@@ -170,7 +169,7 @@ pub struct Manager<S> {
 /// How long a poll observation that moved no phase, fault or level may wait to be saved. The state
 /// is one JSON document, so a save costs in proportion to every job the ledger holds; a
 /// crash within this time can lose progress; transitions are saved immediately.
-pub(crate) const SAVE_POLLS_EVERY_MS: u64 = 60_000;
+pub(crate) const SAVE_POLLS_EVERY: Duration = Duration::from_secs(60);
 
 impl<S: Store> Manager<S> {
     /// Last verified policy for a reachable host, or unknown for older or unreachable runners.
@@ -299,11 +298,12 @@ impl<S: Store> Manager<S> {
         }
         crate::store_metrics::report_breakdown(&state);
         let mut lease_deadlines = LeaseDeadlines::default();
-        let now = crate::service::now();
+        let now = crate::service::now_unix();
+        let lease_grace = Duration::from_millis(grace_ms);
         // Refreshes from unchanged polls may not have reached disk. Give every handle a full
         // grace after restart, accepting that a gone handle can be kept ten minutes longer.
         for handle in state.ci_handles.values_mut() {
-            handle.last_seen_ms = now;
+            handle.last_seen_ms = now.as_millis();
         }
         for job in state
             .jobs
@@ -311,11 +311,11 @@ impl<S: Store> Manager<S> {
             .filter(|job| !matches!(job.phase, Phase::Ended | Phase::Paused | Phase::Stopping))
         {
             if let Some(lease) = &job.lease {
-                lease_deadlines.renew(
+                let window = Duration::from_millis(job.lease_window_ms.unwrap_or_default());
+                lease_deadlines.renew_until(
                     &job.id,
                     lease,
-                    now,
-                    grace_ms.max(job.lease_window_ms.unwrap_or(0)),
+                    now.saturating_add(lease_grace.max(window)),
                 );
             }
         }
@@ -325,7 +325,7 @@ impl<S: Store> Manager<S> {
             store: crate::store_metrics::SaveMetrics::new(store),
             samples,
             root,
-            grace_ms,
+            lease_grace,
             lease_deadlines,
             lease_revision: 0,
             base_preview: Default::default(),
@@ -370,9 +370,10 @@ impl<S: Store> Manager<S> {
             forge,
             forgejo_ends: Default::default(),
             switching_to: None,
+            pending_history: Vec::new(),
             unsaved: forgot || config_changed || changed_sizes,
             urgent_unsaved: forgot || config_changed || changed_sizes,
-            saved_ms: 0,
+            saved_ms: UnixMillis::default(),
             revision: 0,
         })
     }
@@ -395,17 +396,28 @@ impl<S: Store> Manager<S> {
         self.revision += 1;
         self.unsaved = false;
         self.urgent_unsaved = false;
-        self.saved_ms = now;
+        self.saved_ms = UnixMillis::from_millis(now);
+        // A failed save leaves these keys for the next successful save, including a timer retry.
+        while let Some(key) = self.pending_history.pop() {
+            if let Err(error) = self.retain_history(&key) {
+                // Maintenance cannot roll back a committed settlement.
+                self.pending_history.push(key);
+                eprintln!("wrq: could not trim run history: {error:#}");
+                break;
+            }
+        }
         Ok(())
     }
 
     /// Save when the loop changed something that cannot wait (`urgent`), or when poll observations
-    /// have waited [`SAVE_POLLS_EVERY_MS`]; otherwise leave the store alone.
+    /// have waited [`SAVE_POLLS_EVERY`]; otherwise leave the store alone.
     pub(crate) fn save_when_due(&mut self, urgent: bool, now: u64) -> Result<()> {
         self.store.report(now);
         if urgent
             || self.urgent_unsaved
-            || (self.unsaved && now.saturating_sub(self.saved_ms) >= SAVE_POLLS_EVERY_MS)
+            || (self.unsaved
+                && UnixMillis::from_millis(now).saturating_duration_since(self.saved_ms)
+                    >= SAVE_POLLS_EVERY)
         {
             self.save_now(now, if urgent { "admission" } else { "timer" })?;
             self.evict_old_ended_jobs(crate::store::MAX_IN_MEMORY_ENDED);

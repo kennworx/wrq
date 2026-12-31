@@ -15,7 +15,7 @@ the resolved names. Output copying continues to use the inspected container's wo
 
 ## Verification
 
-Reproduce the failure with ruex's refreshed files in `docker.compose/`, a local `.env`, the
+Reproduce the failure with the refreshed fixture files in `docker.compose/`, a local `.env`, the
 generated override, and the runner's actual command builder. Assert the build context, database,
 limits, command, anonymous volume labels and external volume name in `compose config`.
 Run a small nested-file container job to verify volume creation under its interpolated name,

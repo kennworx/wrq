@@ -147,6 +147,12 @@ fn copy_snapshot(source: &Path, coordinator: &Path, runner: &Path) -> Result<()>
         }
     }
     copy_if_present(source, coordinator, "archives", true)?;
+    copy_if_present(
+        source,
+        coordinator,
+        crate::forgejo_job::REGISTRATION_SNAPSHOTS,
+        true,
+    )?;
     for name in ["attempts", "archives", "versions"] {
         copy_if_present(source, runner, name, true)?;
     }

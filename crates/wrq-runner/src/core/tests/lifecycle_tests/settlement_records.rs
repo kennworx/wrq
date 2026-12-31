@@ -135,6 +135,7 @@ fn checkpointless_settlement_keeps_the_original_decision() {
 
 #[test]
 fn late_exit_summary_uses_fake_clock_and_names_waits() {
+    let ms = wrq_core::UnixMillis::from_millis;
     let mut main: Container = serde_json::from_str(
         r#"{"Id":"probe","State":{"Running":false,"Status":"exited","FinishedAt":"1970-01-01T00:00:01Z","OOMKilled":false,"ExitCode":0,"Error":""},"Config":{"Labels":{},"WorkingDir":""}}"#,
     )
@@ -142,17 +143,17 @@ fn late_exit_summary_uses_fake_clock_and_names_waits() {
     let trace = crate::lifecycle::ExitTrace {
         id: "job-1",
         service: "runner",
-        poll_start: 1_100,
-        round_start: 1_200,
-        round_end: 1_400,
-        inspect_start: 1_200,
-        inspect_end: 1_400,
-        log_start: 1_500,
-        log_end: 1_600,
+        poll_start: ms(1_100),
+        round_start: ms(1_200),
+        round_end: Some(ms(1_400)),
+        inspect_start: ms(1_200),
+        inspect_end: ms(1_400),
+        log_start: ms(1_500),
+        log_end: ms(1_600),
     };
-    trace.emit(&main, || 3_000);
-    trace.emit(&main, || 1_500);
-    let line = trace.line(&main, || 3_000).unwrap();
+    trace.emit(&main, || ms(3_000));
+    trace.emit(&main, || ms(1_500));
+    let line = trace.line(&main, || ms(3_000)).unwrap();
     for field in [
         "phase job=job-1 name=late_exit",
         "service=runner",
@@ -169,14 +170,43 @@ fn late_exit_summary_uses_fake_clock_and_names_waits() {
         assert!(line.contains(field), "{line}");
     }
     assert_eq!(line.lines().count(), 1);
-    assert!(trace.line(&main, || 1_500).is_none());
-    assert!(trace.line(&main, || 2_200).is_none());
+    assert!(trace.line(&main, || ms(1_500)).is_none());
+    assert!(trace.line(&main, || ms(2_200)).is_none());
+    let trace = crate::lifecycle::ExitTrace {
+        round_end: None,
+        log_end: ms(1_499),
+        ..trace
+    };
+    let line = trace.line(&main, || ms(3_000)).unwrap();
+    assert!(line.contains("round_end_ms=0"));
+    assert!(line.contains("log_capture_ms=0"));
     main.state.finished_at = "not-a-date".into();
-    assert!(trace.line(&main, || 3_000).is_none());
+    assert!(trace.line(&main, || ms(3_000)).is_none());
     main.state.finished_at = "1969-12-31T23:59:59Z".into();
-    assert!(trace.line(&main, || 3_000).is_none());
+    assert!(trace.line(&main, || ms(3_000)).is_none());
 }
 
+#[tokio::test(start_paused = true)]
+async fn cloned_poll_rounds_share_the_first_completion_stamp() {
+    use std::time::Duration;
+    let _mock = crate::MockEngine::install();
+    let round = crate::Round::new("instance", "host");
+    let clone = round.clone();
+    let (started, done) = round.times();
+    assert_eq!(done, None);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(clone.containers_of("no-containers", false).is_empty());
+    let expected = (
+        started,
+        Some(started.saturating_add(Duration::from_secs(2))),
+    );
+    assert_eq!(round.times(), expected);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(round.containers_of("no-containers", false).is_empty());
+    assert_eq!(clone.times(), expected);
+}
+
+// r[verify jobs.supervisor-exit]
 #[test]
 fn missing_supervisor_facts_use_status_and_log() {
     use crate::logs::{LogLine, Stream};
@@ -227,8 +257,8 @@ fn attempt_carries_observed_level_series() {
             generated: 3,
             queue: 1,
         },
-        100,
-        10_000,
+        std::time::Duration::from_millis(100),
+        std::time::Duration::from_secs(10),
     )
     .unwrap();
     a.level_series = crate::series::read_facts(&root.path().join("series.facts.jsonl"))
@@ -255,8 +285,8 @@ fn settled_spool_is_read_without_a_live_checker() {
             generated: 9,
             queue: 2,
         },
-        200,
-        60_000,
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_secs(60),
     )
     .unwrap();
     drop(db);

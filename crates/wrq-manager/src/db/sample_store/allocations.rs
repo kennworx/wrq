@@ -1,7 +1,57 @@
 //! Persists runner minutes and host/pool allocation observations.
 //! Aggregates attributed sample use and contention over requested time windows.
+use super::sqlite::{read_integer, read_optional_integer};
 use super::{AllocationRecord, SqliteSampleStore, StoreError, WindowTotal};
+use crate::allocation_snapshot::{AllocationFigures, PoolLoads, PoolMember};
 use crate::runner_usage::UsageMinute;
+use rusqlite::{params, Row};
+use wrq_core::PoolLoad;
+
+fn pool_load(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<PoolLoad>> {
+    row.get::<_, Option<f64>>(index)?
+        .map(|avg10| {
+            Ok(PoolLoad {
+                avg10,
+                avg60: row.get(index + 1)?,
+                max_cpu_avg10: row.get(index + 2)?,
+            })
+        })
+        .transpose()
+}
+
+fn allocation_record(row: &Row<'_>) -> rusqlite::Result<AllocationRecord> {
+    Ok(AllocationRecord {
+        ts_ms: read_integer(row, 0)?,
+        host_name: row.get(1)?,
+        scope: row.get(2)?,
+        figures: AllocationFigures {
+            declared_cpus: read_integer(row, 3)?,
+            declared_memory_mib: read_integer(row, 4)?,
+            used_cpu_millis: read_integer(row, 5)?,
+            used_memory: read_integer(row, 6)?,
+            ratio: row.get(7)?,
+            frozen_usec: read_integer(row, 8)?,
+            reclaims: read_integer(row, 9)?,
+            freezes: read_integer(row, 10)?,
+            failed_reclaims: read_integer(row, 13)?,
+            brake_held_ms: read_integer(row, 14)?,
+            brake_held_admissions: read_integer(row, 15)?,
+            overbooked_ms: read_integer(row, 16)?,
+            overbooked_admissions: read_integer(row, 17)?,
+            pool_loads: if row.get(18)? {
+                Some(PoolLoads {
+                    tests: pool_load(row, 19)?,
+                    lent: pool_load(row, 22)?,
+                    members: Default::default(),
+                })
+            } else {
+                None
+            },
+        },
+        cpu_waiting: read_optional_integer(row, 11)?,
+        memory_waiting: read_optional_integer(row, 12)?,
+    })
+}
 
 impl SqliteSampleStore {
     pub(super) fn write_runner_usage_rows(
@@ -65,7 +115,23 @@ impl SqliteSampleStore {
     ) -> Result<(), StoreError> {
         let transaction = self.0.unchecked_transaction()?;
         {
-            let mut insert = transaction.prepare("INSERT INTO allocation_samples (ts_ms, host_name, scope, declared_cpus, declared_memory_mib, used_cpu_millis, used_memory, ratio, frozen_usec, reclaims, freezes, cpu_waiting, memory_waiting, failed_reclaims, brake_held_ms, brake_held_admissions, overbooked_ms, overbooked_admissions, pool_loads) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)")?;
+            let mut insert = transaction.prepare_cached(
+                "INSERT INTO allocation_samples (
+                    ts_ms, host_name, scope, declared_cpus, declared_memory_mib,
+                    used_cpu_millis, used_memory, ratio, frozen_usec, reclaims, freezes,
+                    cpu_waiting, memory_waiting, failed_reclaims, brake_held_ms,
+                    brake_held_admissions, overbooked_ms, overbooked_admissions, has_pool_loads,
+                    tests_avg10, tests_avg60, tests_max_cpu_avg10,
+                    lent_avg10, lent_avg60, lent_max_cpu_avg10
+                 ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                    ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
+                 )",
+            )?;
+            let mut insert_member = transaction.prepare_cached(
+                "INSERT INTO allocation_pool_members VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            let timestamp = i64::try_from(snapshot.ts_ms)?;
             for (scope, figures, waiting) in std::iter::once((
                 "host",
                 &snapshot.host,
@@ -73,8 +139,11 @@ impl SqliteSampleStore {
             ))
             .chain(snapshot.pool.iter().map(|pool| ("pool", pool, None)))
             {
-                insert.execute(rusqlite::params![
-                    i64::try_from(snapshot.ts_ms)?,
+                let loads = figures.pool_loads.as_ref();
+                let tests = loads.and_then(|loads| loads.tests);
+                let lent = loads.and_then(|loads| loads.lent);
+                insert.execute(params![
+                    timestamp,
                     snapshot.host_name,
                     scope,
                     i64::try_from(figures.declared_cpus)?,
@@ -92,12 +161,26 @@ impl SqliteSampleStore {
                     i64::try_from(figures.brake_held_admissions)?,
                     i64::try_from(figures.overbooked_ms)?,
                     i64::try_from(figures.overbooked_admissions)?,
-                    figures
-                        .pool_loads
-                        .as_ref()
-                        .map(serde_json::to_string)
-                        .transpose()?,
+                    loads.is_some(),
+                    tests.map(|load| load.avg10),
+                    tests.map(|load| load.avg60),
+                    tests.map(|load| load.max_cpu_avg10),
+                    lent.map(|load| load.avg10),
+                    lent.map(|load| load.avg60),
+                    lent.map(|load| load.max_cpu_avg10),
                 ])?;
+                if let Some(loads) = loads {
+                    for (id, member) in &loads.members {
+                        insert_member.execute(params![
+                            snapshot.host_name,
+                            scope,
+                            timestamp,
+                            id,
+                            member.lent,
+                            member.since_ms.cast_signed(),
+                        ])?;
+                    }
+                }
             }
         }
         transaction.commit()?;
@@ -116,29 +199,27 @@ impl SqliteSampleStore {
             return Ok(Vec::new());
         }
         let host = job.host.as_deref().unwrap_or(&attempt.host);
-        let mut statement = self.0.prepare(
-            "SELECT ts_ms, pool_loads FROM allocation_samples
-            WHERE ts_ms > ?1 AND ts_ms <= ?2 AND host_name = ?3 AND scope = 'host'
-                AND pool_loads IS NOT NULL ORDER BY ts_ms",
+        let mut statement = self.0.prepare_cached(
+            "SELECT a.ts_ms, m.since_ms, CASE WHEN m.lent THEN a.lent_avg10 ELSE a.tests_avg10 END
+             FROM allocation_samples a LEFT JOIN allocation_pool_members m
+               ON a.ts_ms = m.ts_ms AND a.host_name = m.host_name AND a.scope = m.scope AND m.attempt_id = ?4
+             WHERE a.ts_ms > ?1 AND a.ts_ms <= ?2 AND a.host_name = ?3 AND a.scope = 'host'
+                AND a.has_pool_loads ORDER BY a.ts_ms",
         )?;
-        let mut rows = statement.query(rusqlite::params![from, to, host])?;
-        let id = job.attempt_id();
+        let mut rows = statement.query(params![from, to, host, job.attempt_id()])?;
         let mut intervals = Vec::new();
         let mut previous = from;
         while let Some(row) = rows.next()? {
             let end: i64 = row.get(0)?;
-            let loads: crate::allocation_snapshot::PoolLoads =
-                serde_json::from_str(&row.get::<_, String>(1)?)?;
-            if let Some(member) = loads.members.get(&id) {
-                let load = if member.lent { loads.lent } else { loads.tests };
-                if let Some(load) = load {
-                    // Do not extrapolate across gaps in the allocation recorder.
-                    let start = end
-                        .saturating_sub(crate::allocation_recorder::INTERVAL_MS)
-                        .max(previous)
-                        .max(i64::try_from(member.since_ms)?);
-                    intervals.push((start, end, load.avg10 >= f64::from(pct)));
-                }
+            if let (Some(since), Some(avg10)) =
+                (row.get::<_, Option<i64>>(1)?, row.get::<_, Option<f64>>(2)?)
+            {
+                // Do not extrapolate across gaps in the allocation recorder.
+                let start = end
+                    .saturating_sub(crate::allocation_recorder::INTERVAL_MS)
+                    .max(previous)
+                    .max(i64::try_from(since.cast_unsigned())?);
+                intervals.push((start, end, avg10 >= f64::from(pct)));
             }
             previous = end;
         }
@@ -150,61 +231,45 @@ impl SqliteSampleStore {
         from: i64,
         to: i64,
     ) -> Result<Vec<AllocationRecord>, StoreError> {
-        let mut statement = self.0.prepare("SELECT ts_ms, host_name, scope, declared_cpus, declared_memory_mib, used_cpu_millis, used_memory, ratio, frozen_usec, reclaims, freezes, cpu_waiting, memory_waiting, failed_reclaims, brake_held_ms, brake_held_admissions, overbooked_ms, overbooked_admissions, pool_loads FROM allocation_samples WHERE ts_ms >= ?1 AND ts_ms <= ?2 ORDER BY ts_ms, host_name, scope")?;
-        let rows = statement.query_map([from, to], |row| {
-            let unsigned = |index| -> rusqlite::Result<u64> {
-                let value: i64 = row.get(index)?;
-                u64::try_from(value)
-                    .map_err(|_error| rusqlite::Error::IntegralValueOutOfRange(index, value))
-            };
-            let count = |index| -> rusqlite::Result<usize> {
-                let value: i64 = row.get(index)?;
-                usize::try_from(value)
-                    .map_err(|_error| rusqlite::Error::IntegralValueOutOfRange(index, value))
-            };
-            let optional_count = |index| -> rusqlite::Result<Option<usize>> {
-                if row.get::<_, Option<i64>>(index)?.is_some() {
-                    Ok(Some(count(index)?))
-                } else {
-                    Ok(None)
-                }
-            };
-            Ok(AllocationRecord {
-                ts_ms: unsigned(0)?,
-                host_name: row.get(1)?,
-                scope: row.get(2)?,
-                figures: crate::allocation_snapshot::AllocationFigures {
-                    declared_cpus: count(3)?,
-                    declared_memory_mib: unsigned(4)?,
-                    used_cpu_millis: unsigned(5)?,
-                    used_memory: unsigned(6)?,
-                    ratio: row.get(7)?,
-                    frozen_usec: unsigned(8)?,
-                    reclaims: unsigned(9)?,
-                    failed_reclaims: unsigned(13)?,
-                    brake_held_ms: unsigned(14)?,
-                    brake_held_admissions: unsigned(15)?,
-                    overbooked_ms: unsigned(16)?,
-                    overbooked_admissions: unsigned(17)?,
-                    freezes: unsigned(10)?,
-                    pool_loads: row
-                        .get::<_, Option<String>>(18)?
-                        .map(|text| {
-                            serde_json::from_str(&text).map_err(|error| {
-                                rusqlite::Error::FromSqlConversionFailure(
-                                    18,
-                                    rusqlite::types::Type::Text,
-                                    Box::new(error),
-                                )
-                            })
-                        })
-                        .transpose()?,
-                },
-                cpu_waiting: optional_count(11)?,
-                memory_waiting: optional_count(12)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut statement = self.0.prepare_cached(
+            "SELECT a.ts_ms, a.host_name, a.scope, a.declared_cpus, a.declared_memory_mib,
+                    a.used_cpu_millis, a.used_memory, a.ratio, a.frozen_usec, a.reclaims, a.freezes,
+                    a.cpu_waiting, a.memory_waiting, a.failed_reclaims, a.brake_held_ms,
+                    a.brake_held_admissions, a.overbooked_ms, a.overbooked_admissions, a.has_pool_loads,
+                    a.tests_avg10, a.tests_avg60, a.tests_max_cpu_avg10,
+                    a.lent_avg10, a.lent_avg60, a.lent_max_cpu_avg10,
+                    a.rowid, m.attempt_id, m.lent, m.since_ms
+             FROM allocation_samples a LEFT JOIN allocation_pool_members m USING (host_name, scope, ts_ms)
+             WHERE a.ts_ms >= ?1 AND a.ts_ms <= ?2 ORDER BY a.ts_ms, a.host_name, a.scope",
+        )?;
+        let mut rows = statement.query([from, to])?;
+        let mut records = Vec::new();
+        let mut last_id = None;
+        while let Some(row) = rows.next()? {
+            let rowid: i64 = row.get(25)?;
+            if last_id != Some(rowid) {
+                last_id = Some(rowid);
+                records.push(allocation_record(row)?);
+            }
+            if let Some(id) = row.get::<_, Option<String>>(26)? {
+                records
+                    .last_mut()
+                    .expect("current allocation")
+                    .figures
+                    .pool_loads
+                    .as_mut()
+                    .expect("pool members belong to a load observation")
+                    .members
+                    .insert(
+                        id,
+                        PoolMember {
+                            lent: row.get(27)?,
+                            since_ms: row.get::<_, i64>(28)?.cast_unsigned(),
+                        },
+                    );
+            }
+        }
+        Ok(records)
     }
 
     pub(super) fn grouped_window_totals_rows(
@@ -226,10 +291,10 @@ impl SqliteSampleStore {
                 WHERE ?3 AND host IS NOT NULL AND pool IS NOT NULL AND ts_ms BETWEEN ?1 AND ?2
                 GROUP BY job_id, container_id
             ), tagged AS (
-                SELECT *, NULL AS scope, rowid AS sample_id
+                SELECT *, NULL AS scope
                 FROM samples WHERE NOT ?3 AND ts_ms BETWEEN ?1 AND ?2
                 UNION ALL
-                SELECT s.*, s.pool AS scope, s.rowid AS sample_id
+                SELECT s.*, s.pool AS scope
                 FROM pool_spans p CROSS JOIN samples s
                 WHERE s.job_id = p.job_id AND s.container_id = p.container_id
                   AND s.ts_ms BETWEEN p.first_ms AND p.last_ms
@@ -255,12 +320,12 @@ impl SqliteSampleStore {
                 SELECT c.*,
                     (SELECT s.cpu_throttled_usec FROM samples s
                      WHERE s.job_id = c.job_id AND s.container_id = c.container_id
-                       AND (s.ts_ms < c.start_ms OR (s.ts_ms = c.start_ms AND s.rowid < c.start_id))
+                       AND (s.ts_ms < c.start_ms OR (s.ts_ms = c.start_ms AND s.sample_id < c.start_id))
                        AND (?3 OR s.cpu_throttled_usec IS NOT NULL)
-                     ORDER BY s.ts_ms DESC, s.rowid DESC LIMIT 1) AS baseline,
+                     ORDER BY s.ts_ms DESC, s.sample_id DESC LIMIT 1) AS baseline,
                     (EXISTS(SELECT 1 FROM samples s WHERE s.job_id = c.job_id
                             AND s.container_id = c.container_id
-                            AND (s.ts_ms < c.start_ms OR (s.ts_ms = c.start_ms AND s.rowid < c.start_id)))
+                            AND (s.ts_ms < c.start_ms OR (s.ts_ms = c.start_ms AND s.sample_id < c.start_id)))
                      OR EXISTS(SELECT 1 FROM sample_rollups r WHERE r.job_id = c.job_id
                                AND r.container_id = c.container_id
                                AND r.minute_ms < CASE WHEN ?3 THEN c.start_ms ELSE ?1 END)) AS earlier_trace

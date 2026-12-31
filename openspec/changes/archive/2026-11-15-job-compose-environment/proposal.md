@@ -1,6 +1,6 @@
 ## Why
 
-Issue #72: projects such as ruex interpolate variables in Compose, but a job cannot declare
+Issue #72: projects interpolate variables in Compose, but a job cannot declare
 them. Setting them on the runner ties it to one project and image tag.
 
 ## What Changes

@@ -11,8 +11,8 @@ When the host config's `[forgejo]` table names a `network`, `wrq forgejo check` 
 
 #### Scenario: The registration's host differs from the API host
 
-- **WHEN** the registration's address names `git.pve.local`, `api_url` names another host, and only the other host is an alias on the network
-- **THEN** the `reach:` line names `git.pve.local` and says `no such host`
+- **WHEN** the registration's address names `git.example.test`, `api_url` names another host, and only the other host is an alias on the network
+- **THEN** the `reach:` line names `git.example.test` and says `no such host`
 
 #### Scenario: Nobody answers to the host
 

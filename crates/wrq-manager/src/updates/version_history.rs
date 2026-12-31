@@ -5,11 +5,11 @@
 )]
 
 use anyhow::{ensure, Result};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{params, types::ValueRef, Connection, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
-use wrq_runner::{Outcome, Phase};
+use wrq_runner::{Outcome, Pause, PauseKind, Phase};
 
 const KEEP: u32 = 200;
 
@@ -23,6 +23,25 @@ pub enum Trigger {
     Person,
     /// An API request.
     Api,
+}
+
+impl Trigger {
+    pub(crate) const fn db_name(self) -> &'static str {
+        match self {
+            Self::Autoupdate => "autoupdate",
+            Self::Person => "person",
+            Self::Api => "api",
+        }
+    }
+
+    pub(crate) fn from_db_name(name: &str) -> Result<Self> {
+        match name {
+            "autoupdate" => Ok(Self::Autoupdate),
+            "person" => Ok(Self::Person),
+            "api" => Ok(Self::Api),
+            _ => anyhow::bail!("unknown runner version trigger {name}"),
+        }
+    }
 }
 
 /// How a runner version's application ended.
@@ -66,28 +85,158 @@ pub struct VersionRecord {
 
 /// Read one record without looking at the filesystem.
 pub(crate) fn get(db: &Connection, version: &str) -> Result<Option<VersionRecord>> {
-    db.query_row(
-        "SELECT json FROM runner_versions WHERE version = ?1",
-        [version],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()?
-    .map(|json| serde_json::from_str(&json).map_err(Into::into))
-    .transpose()
+    let mut stmt = db.prepare_cached("SELECT * FROM runner_versions WHERE version = ?1")?;
+    let mut rows = stmt.query([version])?;
+    rows.next()?.map(read_record).transpose()
 }
 
-fn insert(db: &Connection, record: &VersionRecord) -> Result<()> {
-    db.execute(
-        "INSERT INTO runner_versions(version, json) VALUES (?1, ?2)
-         ON CONFLICT(version) DO UPDATE SET json = excluded.json",
-        (&record.version, serde_json::to_string(record)?),
+fn optional_text<'a>(row: &'a Row<'_>, name: &str) -> Result<Option<&'a str>> {
+    match row.get_ref(name)? {
+        ValueRef::Null => Ok(None),
+        value => Ok(Some(value.as_str()?)),
+    }
+}
+
+fn read_build_outcome(row: &Row<'_>) -> Result<Option<Outcome>> {
+    Ok(match optional_text(row, "build_outcome")? {
+        None => None,
+        Some("passed") => Some(Outcome::Passed),
+        Some("unexpected") => Some(Outcome::Unexpected),
+        Some("failed") => Some(Outcome::Failed(row.get("build_exit_code")?)),
+        Some("oom") => Some(Outcome::Oom),
+        Some("timeout") => Some(Outcome::Timeout),
+        Some("cancelled") => Some(Outcome::Cancelled),
+        Some("paused") => {
+            let kind = match row.get_ref("build_pause_kind")?.as_str()? {
+                "requested" => PauseKind::Requested,
+                "cap" => PauseKind::Cap,
+                "interrupted" => PauseKind::Interrupted,
+                "resume_failed" => PauseKind::ResumeFailed,
+                kind => anyhow::bail!("unknown runner version build pause kind {kind}"),
+            };
+            Some(Outcome::Paused(Pause::new(
+                kind,
+                row.get::<_, String>("build_outcome_detail")?,
+            )))
+        }
+        Some("error") => Some(Outcome::Error(row.get("build_outcome_detail")?)),
+        Some(kind) => anyhow::bail!("unknown runner version build outcome {kind}"),
+    })
+}
+
+fn read_applied_outcome(row: &Row<'_>) -> Result<AppliedOutcome> {
+    Ok(match row.get_ref("applied_outcome")?.as_str()? {
+        "unknown" => AppliedOutcome::Unknown,
+        "never_applied" => AppliedOutcome::NeverApplied,
+        "applied" => AppliedOutcome::Applied,
+        "rolled_back" => AppliedOutcome::RolledBack(row.get("rollback_reason")?),
+        kind => anyhow::bail!("unknown runner version applied outcome {kind}"),
+    })
+}
+
+pub(crate) fn read_record(row: &Row<'_>) -> Result<VersionRecord> {
+    let trigger = optional_text(row, "trigger")?
+        .map(Trigger::from_db_name)
+        .transpose()?;
+    let time = |name| -> rusqlite::Result<_> {
+        Ok(row.get::<_, Option<i64>>(name)?.map(|value| value as u64))
+    };
+    Ok(VersionRecord {
+        version: row.get("version")?,
+        commit: row.get("commit_id")?,
+        trigger,
+        job_id: row.get("job_id")?,
+        build_started_ms: time("build_started_ms")?,
+        build_finished_ms: time("build_finished_ms")?,
+        build_outcome: read_build_outcome(row)?,
+        build_failure: row.get("build_failure")?,
+        binary_sha256: row.get("binary_sha256")?,
+        ledger_schema: row.get("ledger_schema")?,
+        schema_changing: row.get("schema_changing")?,
+        applied_ms: time("applied_ms")?,
+        replaces: row.get("replaces")?,
+        applied_outcome: read_applied_outcome(row)?,
+        ended_ms: time("ended_ms")?,
+        settled_ms: time("settled_ms")?,
+        apply_failure: row.get("apply_failure")?,
+    })
+}
+
+fn insert(db: &Connection, record: &VersionRecord, replace: bool) -> Result<usize> {
+    let trigger = record.trigger.map(Trigger::db_name);
+    let (build_outcome, exit_code, pause_kind, detail) = match &record.build_outcome {
+        None => (None, None, None, None),
+        Some(Outcome::Passed) => (Some("passed"), None, None, None),
+        Some(Outcome::Unexpected) => (Some("unexpected"), None, None, None),
+        Some(Outcome::Failed(code)) => (Some("failed"), Some(*code), None, None),
+        Some(Outcome::Oom) => (Some("oom"), None, None, None),
+        Some(Outcome::Timeout) => (Some("timeout"), None, None, None),
+        Some(Outcome::Cancelled) => (Some("cancelled"), None, None, None),
+        Some(Outcome::Paused(pause)) => (
+            Some("paused"),
+            None,
+            Some(pause.kind.name()),
+            Some(pause.text.as_str()),
+        ),
+        Some(Outcome::Error(error)) => (Some("error"), None, None, Some(error.as_str())),
+    };
+    let (applied_outcome, rollback_reason) = match &record.applied_outcome {
+        AppliedOutcome::Unknown => ("unknown", None),
+        AppliedOutcome::NeverApplied => ("never_applied", None),
+        AppliedOutcome::Applied => ("applied", None),
+        AppliedOutcome::RolledBack(reason) => ("rolled_back", Some(reason.as_str())),
+    };
+    // INTEGER is signed; preserve all bits of the unsigned millisecond values.
+    let time = |value: u64| value as i64;
+    let mut stmt = db.prepare_cached(
+        "INSERT INTO runner_versions (
+            version, commit_id, trigger, job_id, build_started_ms, build_finished_ms,
+            build_outcome, build_exit_code, build_pause_kind, build_outcome_detail, build_failure,
+            binary_sha256, ledger_schema, schema_changing, applied_ms, replaces, applied_outcome,
+            rollback_reason, ended_ms, settled_ms, apply_failure
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
+         ) ON CONFLICT(version) DO UPDATE SET
+            commit_id = excluded.commit_id, trigger = excluded.trigger, job_id = excluded.job_id,
+            build_started_ms = excluded.build_started_ms, build_finished_ms = excluded.build_finished_ms,
+            build_outcome = excluded.build_outcome, build_exit_code = excluded.build_exit_code,
+            build_pause_kind = excluded.build_pause_kind, build_outcome_detail = excluded.build_outcome_detail,
+            build_failure = excluded.build_failure, binary_sha256 = excluded.binary_sha256,
+            ledger_schema = excluded.ledger_schema, schema_changing = excluded.schema_changing,
+            applied_ms = excluded.applied_ms, replaces = excluded.replaces,
+            applied_outcome = excluded.applied_outcome, rollback_reason = excluded.rollback_reason,
+            ended_ms = excluded.ended_ms, settled_ms = excluded.settled_ms, apply_failure = excluded.apply_failure
+         WHERE ?22",
     )?;
-    Ok(())
+    Ok(stmt.execute(params![
+        record.version,
+        record.commit,
+        trigger,
+        record.job_id,
+        record.build_started_ms.map(time),
+        record.build_finished_ms.map(time),
+        build_outcome,
+        exit_code,
+        pause_kind,
+        detail,
+        record.build_failure,
+        record.binary_sha256,
+        record.ledger_schema,
+        record.schema_changing,
+        record.applied_ms.map(time),
+        record.replaces,
+        applied_outcome,
+        rollback_reason,
+        record.ended_ms.map(time),
+        record.settled_ms.map(time),
+        record.apply_failure,
+        replace,
+    ])?)
 }
 
 pub(crate) fn keep(db: &Connection, record: &VersionRecord) -> Result<()> {
     let tx = db.unchecked_transaction()?;
-    insert(&tx, record)?;
+    insert(&tx, record, true)?;
     trim(&tx)?;
     tx.commit()?;
     Ok(())
@@ -97,10 +246,10 @@ pub(crate) fn keep_source_failure(
     tx: &rusqlite::Transaction<'_>,
     record: &VersionRecord,
 ) -> Result<()> {
-    anyhow::ensure!(tx.execute(
-        "INSERT INTO runner_versions(version, json) VALUES (?1, ?2) ON CONFLICT(version) DO NOTHING",
-        (&record.version, serde_json::to_string(record)?),
-    )? == 1, PublicationConflict(record.build_failure.clone().unwrap_or_default()));
+    ensure!(
+        insert(tx, record, false)? == 1,
+        PublicationConflict(record.build_failure.clone().unwrap_or_default())
+    );
     trim(tx)
 }
 
@@ -293,18 +442,36 @@ fn binary_checksum(binary: impl AsRef<Path>) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-pub(crate) fn migrate(db: &Connection) -> Result<()> {
-    let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version < 4 {
-        let tx = db.unchecked_transaction()?;
-        tx.execute_batch(
-            "CREATE TABLE runner_versions (version TEXT PRIMARY KEY, json TEXT NOT NULL);
-             CREATE TABLE runner_version_inventory (id INTEGER PRIMARY KEY CHECK (id = 1));
-             PRAGMA user_version = 4;",
-        )?;
-        tx.commit()?;
-    }
-    Ok(())
+pub(crate) fn create_schema(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE runner_versions (
+            version TEXT PRIMARY KEY,
+            commit_id TEXT,
+            trigger TEXT CHECK (trigger IN ('autoupdate', 'person', 'api')),
+            job_id TEXT,
+            build_started_ms INTEGER,
+            build_finished_ms INTEGER,
+            build_outcome TEXT CHECK (build_outcome IN (
+                'passed', 'unexpected', 'failed', 'oom', 'timeout', 'cancelled', 'paused', 'error'
+            )),
+            build_exit_code INTEGER,
+            build_pause_kind TEXT CHECK (build_pause_kind IN ('requested', 'cap', 'interrupted', 'resume_failed')),
+            build_outcome_detail TEXT,
+            build_failure TEXT,
+            binary_sha256 TEXT,
+            ledger_schema INTEGER,
+            schema_changing INTEGER CHECK (schema_changing IN (0, 1)),
+            applied_ms INTEGER,
+            replaces TEXT,
+            applied_outcome TEXT NOT NULL CHECK (applied_outcome IN ('unknown', 'never_applied', 'applied', 'rolled_back')),
+            rollback_reason TEXT,
+            ended_ms INTEGER,
+            settled_ms INTEGER,
+            apply_failure TEXT
+         ) STRICT;
+         CREATE TABLE runner_version_inventory (id INTEGER PRIMARY KEY CHECK (id = 1)) STRICT;",
+    )?;
+    crate::version_build::create_schema(db)
 }
 
 /// Import the volume inventory once. Neither the trigger nor the build or apply history of
@@ -334,7 +501,7 @@ pub(crate) fn import(db: &Connection, root: &Path, running: &str) -> Result<()> 
                 .map(|schema| schema != crate::LEDGER_SCHEMA),
             ..VersionRecord::default()
         };
-        insert(&tx, &record)?;
+        insert(&tx, &record, true)?;
     }
     tx.commit()?;
     Ok(())

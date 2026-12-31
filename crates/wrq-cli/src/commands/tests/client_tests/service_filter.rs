@@ -153,6 +153,7 @@ fn http_wait_reads_job_details_for_default_service_filter() {
     thread.join().unwrap();
 }
 
+// r[verify client.exit-status]
 #[test]
 fn wait_http_and_exec_return_same_output_and_exit_code() {
     for outcome in [
@@ -262,6 +263,7 @@ fn compare_http_and_exec(outcome: &wrq_runner::Outcome) {
     thread.join().unwrap();
 }
 
+// r[verify client.run-interrupt]
 #[test]
 fn an_interrupted_run_cancels_its_own_job_over_exec() {
     let fake = super::vm_stub::VmExecStub::on_path();

@@ -1,4 +1,74 @@
 #[test]
+fn attempt_wait_is_unknown_before_previous_end_and_truncates_to_whole_seconds() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
+    let job = coordinator.state.jobs.get_mut("job-1").unwrap();
+    job.attempt_number = 1;
+    job.attempts.push(
+        serde_json::from_value(serde_json::json!({
+            "attempt": 0, "exit_code": 0, "signal": "None", "oom_killed": false,
+            "error": null, "reason": "Exited", "ran_s": 1, "ended_at":wrq_core::UnixMillis::from_millis(2000).to_utc_text().unwrap()
+        }))
+        .unwrap(),
+    );
+    let mut attempt = crate::level_facts_tests::attempt_after("job-1-1", 0, &[]);
+    attempt.started_ms = 1_999;
+    job.record_observed_attempt(&Ok(attempt.clone()));
+    assert_eq!(job.attempts[0].waited_s, None);
+    attempt.started_ms = 3_999;
+    job.record_observed_attempt(&Ok(attempt));
+    assert_eq!(job.attempts[0].waited_s, Some(1));
+}
+
+#[test]
+fn cpu_reading_age_preserves_the_freshness_boundary_and_clamps_rollback() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
+    let job = coordinator.state.jobs.get_mut("job-1").unwrap();
+    job.phase = Phase::Running;
+    assert_eq!(job.cpu_reading_age_ms(1_000), None);
+    assert_eq!(job.cpu_reading_reason(1_000), Some("not sampled yet"));
+    let mut attempt = crate::level_facts_tests::attempt_after("job-1", 0, &[]);
+    attempt.usage.cpu_reading_partial = true;
+    job.attempt = Some((&attempt).into());
+    job.meter.used_at_ms = 1_000;
+    assert_eq!(job.cpu_reading_age_ms(999), Some(0));
+    assert!(job.cpu_reading_partial(41_000));
+    assert!(!job.cpu_reading_partial(41_001));
+    assert_eq!(job.cpu_reading_reason(41_000), None);
+    assert_eq!(
+        job.cpu_reading_reason(41_001),
+        Some("sampler has not reported a recent reading")
+    );
+}
+
+#[test]
+fn attempt_usage_keeps_explicit_bucket_width_when_merging_buckets() {
+    use wrq_core::UnixMillis;
+    let attempt = crate::level_facts_tests::attempt_after("job-1", 0, &[]);
+    let mut status = crate::AttemptStatus::from(&attempt);
+    for (timestamp, cpu_millis) in [(1_000, 1), (1_999, 2), (2_000, 3), (999, 4), (60_000, 5)] {
+        status.usage.cpu_millis = cpu_millis;
+        status.record_usage(None, Some(UnixMillis::from_millis(timestamp)), true);
+    }
+    let saved = serde_json::to_value(&status).unwrap();
+    assert_eq!(
+        saved["cpu_history"],
+        serde_json::json!({ "width": "2s", "points": [[1000, 1], [60000, 5]] })
+    );
+    assert_eq!(
+        status
+            .series
+            .iter()
+            .map(|sample| sample.timestamp_ms)
+            .collect::<Vec<_>>(),
+        [1_000, 2_000, 60_000]
+    );
+    let restored: crate::AttemptStatus = serde_json::from_value(saved).unwrap();
+    assert_eq!(restored.cpu_history.points, status.cpu_history.points);
+}
+
+#[test]
 fn settled_attempt_figures_survive_restart_and_duplicate_observation() {
     use crate::sample_store::SampleStore;
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -55,7 +125,7 @@ fn settled_attempt_figures_survive_restart_and_duplicate_observation() {
 #[test]
 fn pool_load_settles_contention_without_container_pressure() {
     use crate::sample_store::SampleStore;
-    for (tests_load, expected, malformed) in [
+    for (tests_load, expected, unavailable_pool_loads) in [
         ([35.0, 35.0], 0.0, false),
         ([35.0, 95.0], 0.5, false),
         ([35.0, 35.0], 0.5, true),
@@ -90,7 +160,10 @@ fn pool_load_settles_contention_without_container_pressure() {
             ..Default::default()
         });
         for (ts, avg10) in [6_000, 11_000].into_iter().zip(tests_load) {
-            c.state.ledger.cpu_loads = Some((ts, [(0, [avg10, 35.0]), (1, [avg10, 35.0])].into()));
+            c.state.ledger.cpu_loads = Some((
+                wrq_core::UnixMillis::from_millis(ts),
+                [(0, [avg10, 35.0]), (1, [avg10, 35.0])].into(),
+            ));
             let snapshot = crate::allocation_snapshot::capture(&c.state, &attempt.host, ts);
             c.samples
                 .as_ref()
@@ -100,13 +173,10 @@ fn pool_load_settles_contention_without_container_pressure() {
                 .record_allocation(&snapshot[0])
                 .unwrap();
         }
-        if malformed {
+        if unavailable_pool_loads {
             rusqlite::Connection::open(dir.path().join("samples.sqlite"))
                 .unwrap()
-                .execute(
-                    "UPDATE allocation_samples SET pool_loads = 'invalid' WHERE scope = 'host'",
-                    [],
-                )
+                .execute("DROP TABLE allocation_pool_members", [])
                 .unwrap();
             attempt.usage.samples[0].cpu_pressure_usec = Some(1_000_000);
             attempt.usage.samples.push(wrq_runner::WireSample {
@@ -208,8 +278,8 @@ fn observation_counts_only_the_current_attempt_log() {
     let mut value = serde_json::to_value(attempt).unwrap();
     value["phase"] = serde_json::json!("Running");
     value["log"] = serde_json::json!([
-        {"sequence":1,"newline":true,"timestamp_ms":0,"service":"job","stream":"Stdout","text":"one"},
-        {"sequence":3,"newline":true,"timestamp_ms":0,"service":"job","stream":"Stdout","text":"three"}
+        {"sequence":1,"newline":true,"timestamp":"1970-01-01T00:00:00.000Z","service":"job","stream":"Stdout","text":"one"},
+        {"sequence":3,"newline":true,"timestamp":"1970-01-01T00:00:00.000Z","service":"job","stream":"Stdout","text":"three"}
     ]);
     value["next_log_sequence"] = serde_json::json!(3);
     value["truncated_lines"] = serde_json::json!(0);

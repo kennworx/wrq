@@ -7,16 +7,11 @@ use super::{
     RunRequest, Runner, StartFence, Store,
 };
 
-pub(crate) fn poll_due(
-    at: u64,
-    last: u64,
-    interval: u64,
-    decision: wrq_runner::FastSettle,
-) -> bool {
+pub(crate) fn poll_due(round_due: bool, decision: wrq_runner::FastSettle) -> bool {
     if decision == wrq_runner::FastSettle::UseRound(wrq_runner::Reason::PollInFlight) {
         return false;
     }
-    decision == wrq_runner::FastSettle::FromNote || at.saturating_sub(last) >= interval
+    decision == wrq_runner::FastSettle::FromNote || round_due
 }
 
 pub(crate) fn admitted_container_job(
@@ -80,14 +75,15 @@ pub(super) fn start_local_job(
     size: Option<&wrq_core::SizeSpec>,
     mut images: Option<wrq_runner::PreparedImages>,
     lock: &std::sync::RwLock<()>,
-    deadline: Option<u64>,
+    deadline: Option<wrq_core::UnixMillis>,
 ) -> Result<Attempt> {
     observe_start_images(runner, job, admission, size, images.as_ref());
     let _guard = admission_guard(lock)?;
     if let Some(deadline) = deadline {
-        let budget = deadline.saturating_sub(now()) / 1_000;
-        anyhow::ensure!(budget > 0, "start confirmation budget exhausted");
-        runner.stage_start_confirmation(&job.attempt_id(), Instant::now(), budget)?;
+        let remaining = deadline.saturating_duration_since(super::now_unix());
+        let seconds = remaining.as_secs();
+        anyhow::ensure!(seconds > 0, "start confirmation window elapsed");
+        runner.stage_start_confirmation(&job.attempt_id(), Instant::now(), seconds)?;
     }
     // Resolve a tokenless local preparation before the runner saves any attempt state.
     // The runner checks the exact claim again at the point it persists that state.
@@ -212,7 +208,7 @@ impl ForgeLifecycle for Forgejo {
             return crate::gitea::launch::start(runner, job, request, admission, fence);
         }
         let mut ci = job.ci.clone().context("missing CI launch request")?;
-        let registration = crate::forgejo_ci::resolve_registration(&mut ci)?;
+        let registration = crate::forgejo_ci::resolve_registration(&mut ci, &job.tree)?;
         let _inline_runner_cleanup = TempFileGuard(
             (ci.registration_bytes.is_some()
                 && registration.format != crate::forgejo_registration::Format::Connections)

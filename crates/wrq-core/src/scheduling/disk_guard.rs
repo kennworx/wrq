@@ -1,5 +1,5 @@
 //! The free-space guard of a host: the floor under which the ledger admits no new job, and the
-//! free space a runner measured on one filesystem. See `DESIGN.md`, section 4.
+//! free space a runner measured on one filesystem (book: `operating/scheduling.md`).
 
 use serde::{Deserialize, Serialize};
 
@@ -70,18 +70,24 @@ impl DiskPolicy {
 
 /// A runner's latest configured device-write readings, before applying the host warning threshold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DiskWriteReading {
     /// Block device name.
     pub device: String,
-    /// Time of the latest successful device sample, in Unix milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sampled_at_ms: Option<u64>,
+    /// UTC timestamp of the latest successful device sample.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::policy::unix_millis::optional_utc_text"
+    )]
+    pub sampled_at: Option<crate::UnixMillis>,
     /// Known bytes attributed to the current UTC day.
     pub written_today_bytes: Option<u64>,
     /// Known bytes in the approximate sample-aligned 24-hour window.
     pub written_24h_bytes: Option<u64>,
-    /// Actual duration of that window in seconds.
-    pub window_secs: Option<u64>,
+    /// Actual duration of the sample-aligned window.
+    #[serde(default, with = "crate::duration_text::optional")]
+    pub window: Option<std::time::Duration>,
     /// Whether that window is approximate.
     pub approximate: Option<bool>,
 }

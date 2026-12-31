@@ -2,6 +2,7 @@
 //! Keeps unavailable hosts out of placement while retaining pinned jobs.
 
 use super::{HostChange, HostContact, HostEvent, HostState, JobId, Outlook, Pool};
+use crate::UnixMillis;
 
 impl Pool {
     /// Where `host` stands; a host not yet observed counts as up. `None` for an unknown host.
@@ -18,6 +19,10 @@ impl Pool {
     /// `available` in line: an answer makes the host available, leaving up makes it unavailable.
     /// A host observed for the first time starts its clock at `now_ms`.
     pub fn contact(&mut self, host: &str, event: HostEvent, now_ms: u64) -> Vec<HostChange> {
+        self.contact_at(host, event, UnixMillis::from_millis(now_ms))
+    }
+
+    fn contact_at(&mut self, host: &str, event: HostEvent, now: UnixMillis) -> Vec<HostChange> {
         let Some(entry) = self.hosts.get_mut(host) else {
             return Vec::new();
         };
@@ -25,11 +30,11 @@ impl Pool {
         let tracker = self
             .contacts
             .entry(host.to_owned())
-            .or_insert_with(|| HostContact::up(now_ms));
-        let changes = tracker.step(event, now_ms, &policy);
+            .or_insert_with(|| HostContact::up_at(now));
+        let changes = tracker.step_at(event, now, &policy);
         if event == HostEvent::Answered {
             entry.available = true;
-        } else if !tracker.state().is_up() {
+        } else if !tracker.is_up() {
             entry.available = false;
         }
         changes
@@ -37,11 +42,12 @@ impl Pool {
 
     /// Tick every host's clock at `now_ms`; the changes, with the host they happened on.
     pub fn tick(&mut self, now_ms: u64) -> Vec<(String, HostChange)> {
+        let now = UnixMillis::from_millis(now_ms);
         let names: Vec<String> = self.hosts.keys().cloned().collect();
         names
             .into_iter()
             .flat_map(|name| {
-                self.contact(&name, HostEvent::Tick, now_ms)
+                self.contact_at(&name, HostEvent::Tick, now)
                     .into_iter()
                     .map(move |change| (name.clone(), change))
             })

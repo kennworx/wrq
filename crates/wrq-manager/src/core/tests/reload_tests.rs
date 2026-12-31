@@ -80,6 +80,7 @@ fn a_reload_is_committed_with_the_ledger() {
     );
 }
 
+// r[verify jobs.reload]
 #[test]
 fn a_file_that_is_not_toml_is_refused_with_its_line_and_the_old_config_stays() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -98,6 +99,7 @@ fn a_file_that_is_not_toml_is_refused_with_its_line_and_the_old_config_stays() {
     assert_eq!(general_cpus(&coordinator), [0]);
 }
 
+// r[verify jobs.reload]
 #[test]
 fn a_config_that_breaks_a_rule_is_refused_by_name_and_the_old_config_stays() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -129,6 +131,7 @@ fn an_invalid_cpu_policy_names_the_file_and_job_key() {
     assert_eq!(general_cpus(&coordinator), [0]);
 }
 
+// r[verify jobs.reload]
 #[test]
 fn a_missing_file_is_refused_and_the_old_config_stays() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -161,7 +164,7 @@ fn unchanged_hangup_does_not_save() {
     coordinator.reload_on_signal();
     assert_eq!(
         coordinator.store.line(None),
-        "saves=0 bytes=na state_json_bytes=0 by=none"
+        "saves=0 bytes=na state_row_bytes=0 by=none"
     );
 }
 

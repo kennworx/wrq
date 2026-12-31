@@ -1,6 +1,6 @@
 # wrq models
 
-Following ruex's model conventions, keep one model per protocol under
+Keep one model per protocol under
 `models/<name>/<name>.qnt`. Match the directory and file stem; replace any
 hyphens with underscores in the Quint main module. Put imported modules in a subdirectory so the
 recipes don't treat them as separate protocol models. Use `init` and `step`

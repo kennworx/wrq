@@ -3,9 +3,10 @@
 
 use super::{
     apply_images, boot_id, check_outputs, compose_override, docker, fs, io, load_compose, lock,
-    millis, now, persistent, phase_mark, relative, stamp, valid_id, write_compose_files, Attempt,
-    BTreeMap, BTreeSet, Compose, Error, ModelStart, OverrideRequest, Path, PathBuf, Phase,
-    PlacementPreparation, ResourceUse, Result, RunRequest, Runner, StartMode, VolumeIdentity,
+    millis, persistent, phase_mark, relative, stamp, valid_id, write_compose_files, Attempt,
+    BTreeMap, BTreeSet, Compose, Duration, Error, ModelStart, OverrideRequest, Path, PathBuf,
+    Phase, PlacementPreparation, ResourceUse, Result, RunRequest, Runner, StartMode, UnixMillis,
+    VolumeIdentity,
 };
 
 impl Runner {
@@ -197,7 +198,7 @@ impl Runner {
         mode: StartMode,
         mark: impl FnOnce() -> io::Result<()>,
     ) -> Result<Attempt> {
-        let leased = self.placement_deadline(request.id)?.is_some();
+        let leased = self.live_placement_deadline(request.id)?.is_some();
         let prepare_until = match mode {
             StartMode::Launch => None,
             StartMode::PreparePlacement(until) => Some(until),
@@ -208,7 +209,7 @@ impl Runner {
                 "cannot prepare after installing a placement grant".into(),
             ));
         }
-        phase_mark(request.id, "runner_start", now());
+        phase_mark(request.id, "runner_start", crate::clock::now_unix());
         if self.expired_path(request.id).try_exists()? {
             return Err(Error::Invalid(
                 "job id was already used by an expired attempt".into(),
@@ -216,18 +217,22 @@ impl Runner {
         }
         check_outputs(&request.job.outputs)?;
         relative(&request.job.compose)?;
-        phase_mark(request.id, "compose_prepare_begin", now());
+        phase_mark(
+            request.id,
+            "compose_prepare_begin",
+            crate::clock::now_unix(),
+        );
         let tree = fs::canonicalize(request.tree)?;
         let dir = self.directory(request.id);
         let (compose_path, compose) = load_compose(&request, &tree, &dir, tla)?;
         self.validate_scratch_names(&request, &compose)?;
-        phase_mark(request.id, "project_claim_begin", now());
+        phase_mark(request.id, "project_claim_begin", crate::clock::now_unix());
         let prepared = images.filter(|images| !images.keys.is_empty());
         let project_name = prepared.map_or_else(
             || self.project_name(request.id),
             |images| Ok(images.project.clone()),
         )?;
-        phase_mark(request.id, "project_claim_end", now());
+        phase_mark(request.id, "project_claim_end", crate::clock::now_unix());
         let (mut doc, logging, started) =
             self.start_override(&request, &compose, &project_name, tla, prepared)?;
         let scratch_volumes = self.scratch_volume_override(&request, &project_name, &mut doc);
@@ -235,7 +240,7 @@ impl Runner {
             .first()
             .and_then(|path| path.parent())
             .map(Path::to_path_buf);
-        phase_mark(request.id, "override_write_begin", now());
+        phase_mark(request.id, "override_write_begin", crate::clock::now_unix());
         let prepared_claim = images.and_then(|images| images.claim.clone());
         let mut attempt = Attempt {
             forgejo_cleanup: forgejo.then(crate::model::CiTaskCleanup::default),
@@ -268,14 +273,14 @@ impl Runner {
             placement_prepare_until_ms: prepare_until,
             outcome: None,
             end: None,
-            started_ms: if prepare_only { 0 } else { started },
+            started_ms: if prepare_only { 0 } else { started.as_millis() },
             ended_ms: None,
-            timeout_ms: attempt_timeout(
+            timeout_ms: millis(attempt_timeout(
                 &request,
                 self.config.timeout_cap,
                 tla.is_some() || forgejo,
                 untimed,
-            ),
+            )),
             boot_id: boot_id()?,
             outputs: request.job.outputs.clone(),
             stop_reason: None,
@@ -320,8 +325,8 @@ impl Runner {
         if let Some(share) = request.tests_pool {
             self.keep_sample_pool(request.id, share.lent);
         }
-        phase_mark(request.id, "override_write_end", now());
-        phase_mark(request.id, "compose_prepare_end", now());
+        phase_mark(request.id, "override_write_end", crate::clock::now_unix());
+        phase_mark(request.id, "compose_prepare_end", crate::clock::now_unix());
         let result: Result<()> = (|| {
             let declared_tools = request.job.tools && request.job.image.is_some();
             let mut image_use_scope = None;
@@ -346,14 +351,18 @@ impl Runner {
             }
             self.prepare_scratch_volumes(&attempt, &scratch_volumes, &mut doc, &dir)?;
             let started = compose.started_by(&attempt.service)?;
-            phase_mark(&attempt.id, "resolved_config_begin", now());
+            phase_mark(
+                &attempt.id,
+                "resolved_config_begin",
+                crate::clock::now_unix(),
+            );
             let config = self.resolved_start_config(
                 &attempt,
                 &started,
                 leased || prepare_only,
                 foreign_tools,
             )?;
-            phase_mark(&attempt.id, "resolved_config_end", now());
+            phase_mark(&attempt.id, "resolved_config_end", crate::clock::now_unix());
             if !declared_tools {
                 image_use_scope = self.begin_compose_image_use()?;
             }
@@ -364,13 +373,21 @@ impl Runner {
                 .iter()
                 .map(|(name, identity)| self.volume_locks.read(name, identity))
                 .collect::<io::Result<Vec<_>>>()?;
-            phase_mark(&attempt.id, "create_volumes_begin", now());
+            phase_mark(
+                &attempt.id,
+                "create_volumes_begin",
+                crate::clock::now_unix(),
+            );
             self.create_volumes(&request, &attempt, &config, tools)?;
-            phase_mark(&attempt.id, "create_volumes_end", now());
+            phase_mark(&attempt.id, "create_volumes_end", crate::clock::now_unix());
             if let Some(mark) = mark {
                 mark()?;
             }
-            phase_mark(&attempt.id, "compose_create_begin", now());
+            phase_mark(
+                &attempt.id,
+                "compose_create_begin",
+                crate::clock::now_unix(),
+            );
             self.guard_tokenless_create(&mut attempt, images)?;
             let receipt_scope = image_use_scope.filter(|_| {
                 !forgejo
@@ -386,11 +403,15 @@ impl Runner {
                 logging,
             )?;
             drop(volumes);
-            let created_ms = now();
-            phase_mark(&attempt.id, "compose_create_end", created_ms);
-            phase_mark(&attempt.id, "create_inspect_begin", now());
+            let created = crate::clock::now_unix();
+            phase_mark(&attempt.id, "compose_create_end", created);
+            phase_mark(
+                &attempt.id,
+                "create_inspect_begin",
+                crate::clock::now_unix(),
+            );
             let containers = self.inspect_with_context(&attempt.id, Some(&attempt.id))?;
-            phase_mark(&attempt.id, "create_inspect_end", now());
+            phase_mark(&attempt.id, "create_inspect_end", crate::clock::now_unix());
             self.save_create_result(
                 &mut attempt,
                 &containers,
@@ -398,7 +419,7 @@ impl Runner {
             )?;
             // A retry's roster cannot account for image use during the failed first call.
             if let Some(scope) = receipt_scope.filter(|_| single_create) {
-                self.capture_create_image_use(scope, &attempt, &started, &containers, created_ms);
+                self.capture_create_image_use(scope, &attempt, &started, &containers, created);
             }
             if prepare_only {
                 return Ok(());
@@ -473,7 +494,7 @@ impl Runner {
         project_name: &str,
         tla: Option<&ModelStart<'_>>,
         prepared: Option<&crate::PreparedImages>,
-    ) -> Result<(serde_norway::Value, crate::job_logs::Logging, u64)> {
+    ) -> Result<(serde_norway::Value, crate::job_logs::Logging, UnixMillis)> {
         let override_doc = compose_override(&OverrideRequest {
             job: request.job,
             compose,
@@ -485,7 +506,7 @@ impl Runner {
             args: request.args,
         })?;
         let mut doc: serde_norway::Value = serde_norway::from_str(&override_doc.to_yaml()?)?;
-        let started = now();
+        let started = crate::clock::now_unix();
         let kind = match tla {
             None => "container",
             Some(model) if model.exec.quint.is_some() => "quint",
@@ -547,18 +568,18 @@ impl Runner {
     }
 }
 
-pub(super) fn attempt_timeout(
+fn attempt_timeout(
     request: &RunRequest<'_>,
-    cap: std::time::Duration,
+    cap: Duration,
     use_declared: bool,
     untimed: bool,
-) -> u64 {
+) -> Duration {
     if untimed {
-        u64::MAX
+        crate::model::MAX_ATTEMPT_DURATION
     } else if use_declared {
-        millis(request.job.timeout)
+        request.job.timeout
     } else {
-        millis(request.job.timeout_under(cap))
+        request.job.timeout_under(cap)
     }
 }
 

@@ -20,6 +20,7 @@ pub(crate) fn legacy_pool(config: HostConfig, mode: Option<&str>) -> HostConfig 
     saved.try_into().unwrap()
 }
 
+// r[verify sched.pool-capacity]
 #[test]
 fn a_test_in_the_pool_holds_its_cpus_in_the_pool_and_no_ids() {
     let mut state = pooled("shares");
@@ -63,6 +64,7 @@ fn a_legacy_snapshot_without_a_tests_pool_admits_new_jobs_to_the_pool() {
     assert_eq!(saved["running"][0]["tests_pool"]["mode"], "limit");
 }
 
+// r[verify sched.pool-capacity]
 #[test]
 fn the_declared_cpus_of_the_tests_in_the_pool_stay_within_its_size() {
     for mode in ["shares", "limit"] {
@@ -108,6 +110,7 @@ fn waiting_declared_memory_distinguishes_sized_and_unknown_jobs() {
     assert_eq!(state.waiting_declared_memory_mib(&id("missing")), None);
 }
 
+// r[verify sched.overbooking]
 #[test]
 fn high_tests_pool_load_blocks_overbooking_even_when_host_pressure_is_low() {
     let mut state = pooled("limit");
@@ -146,7 +149,7 @@ fn load_freeze_saved_order_preserves_fallback_eligibility() {
         "[0,1,2,3,4,5,6,7]",
         "[]",
         100,
-        "[admit_by_load]\nenabled=true\nwarmup_secs=0\n",
+        "[admit_by_load]\nenabled=true\nwarmup='0s'\n",
     ));
     start(&mut ledger, container("first", 8, 1));
     ledger.observe_cpu_loads(loads(1.0, 1.0), 40_000);
@@ -180,7 +183,7 @@ fn load_overbooking_settling_does_not_hide_a_smaller_memory_wait() {
         "[0,1,2,3,4,5,6,7]",
         "[]",
         10,
-        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup_secs=0\n",
+        "[admit_by_load]\nenabled=true\nhold_pressure_pct=10\nresume_pressure_pct=5\nwarmup='0s'\n",
     ));
     start(&mut ledger, container("first", 8, 4));
     flat_load_profile(&mut ledger, "first", 1000);

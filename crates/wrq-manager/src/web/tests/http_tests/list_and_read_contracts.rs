@@ -14,7 +14,7 @@ fn client_ls_large_pages_cover_jobs_in_order() {
             ended_ms: Some(100),
             memory_limit: 1 << 29,
             usage: wrq_runner::ResourceUse::default(),
-            last_output_ms: None,
+            last_output_at: None,
             steps: vec![wrq_runner::Step {
                 timestamp_ms: 10,
                 depth: 1,
@@ -352,7 +352,7 @@ fn jobs_list_contract_matches_mixed_http_answers() {
             let jobs = value.as_array().unwrap();
             assert_eq!(jobs.len(), 5);
             let ci = jobs.iter().find(|job| job["id"] == "job-1").unwrap();
-            assert_eq!(ci["forgejo"]["project"], "sergey/ruex");
+            assert_eq!(ci["forgejo"]["project"], "team/demo");
             assert_eq!(ci["forgejo"]["run"], 2739);
             let cap = jobs.iter().find(|job| job["id"] == "cap-1").unwrap();
             assert!(cap["forgejo"].is_null());
@@ -378,7 +378,7 @@ pub(crate) fn forgejo_source() -> crate::ForgejoSource {
         forge: "forgejo".into(),
         repo_id: 2,
         run_id: 99,
-        project: "sergey/ruex".into(),
+        project: "team/demo".into(),
         commit: Some("3a4b5c6d".into()),
         run: Some(2739),
         r#ref: Some("main".into()),
@@ -397,7 +397,7 @@ fn contract_fixture() -> Fixture {
     Fixture::with_state(|coordinator| {
         let mut pool = crate::pool_config_tests::pool(&["linux/amd64", "linux/arm64"]);
         pool.hosts.get_mut("0").unwrap().ledger.reload(
-            wrq_core::HostConfig::parse("[cpus]\ntla=[0]\ngeneral=[1]\ntopology=[{id=0,kind='performance',core_id=0,siblings=[0]},{id=1,kind='efficiency',core_id=1,siblings=[1]}]\npolicy='prefer-performance'\nmix=false\n[cpus.jobs]\ngate='require-efficiency'\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[sizes.small]\ncpus=1\nmemory='1GiB'\n[container]\nmemory_cap='512MiB'\n[tools]\nmax_size='10GiB'\n[forges.forgejo]\nkind = 'forgejo'\napi_url='http://forgejo/api/v1'\nrepositories=['owner/repo']\ntoken_file='/token'\nfreeze_cap_secs=30").unwrap(),
+            wrq_core::HostConfig::parse("[cpus]\ntla=[0]\ngeneral=[1]\ntopology=[{id=0,kind='performance',core_id=0,siblings=[0]},{id=1,kind='efficiency',core_id=1,siblings=[1]}]\npolicy='prefer-performance'\nmix=false\n[cpus.jobs]\ngate='require-efficiency'\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[sizes.small]\ncpus=1\nmemory='1GiB'\n[container]\nmemory_cap='512MiB'\n[tools]\nmax_size='10GiB'\n[forges.forgejo]\nkind = 'forgejo'\napi_url='http://forgejo/api/v1'\nrepositories=['owner/repo']\ntoken_file='/token'\nfreeze_cap='30s'").unwrap(),
         );
         for (host, id) in [("0", "occupying-0"), ("1", "occupying-1")] {
             let ledger = &mut pool.hosts.get_mut(host).unwrap().ledger;

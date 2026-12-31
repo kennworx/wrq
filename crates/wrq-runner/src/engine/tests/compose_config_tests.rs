@@ -50,6 +50,7 @@ fn image_use_references_respect_resolved_build_args_and_stages() {
     );
 }
 
+// r[verify jobs.bind-sources]
 #[test]
 fn resolved_mount_validation_checks_paths_and_only_started_services() {
     let started = BTreeSet::from(["job".into()]);

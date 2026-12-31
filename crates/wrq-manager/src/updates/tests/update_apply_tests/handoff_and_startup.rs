@@ -144,6 +144,7 @@ fn competing_start_cannot_settle_the_owners_apply() {
     ));
 }
 
+// r[verify storage.schema-rollback]
 #[test]
 fn ledger_deadline_exits_without_exec_and_rechecks_committed_schema() {
     use std::{process::Command, sync::atomic::AtomicBool, time::Duration};
@@ -208,25 +209,20 @@ fn ledger_deadline_exits_without_exec_and_rechecks_committed_schema() {
         .unwrap();
         fs::set_permissions(&previous, fs::Permissions::from_mode(0o755)).unwrap();
         let journal = root.join("update-switch.json");
+        // The recovering build understands the committed ledger, not necessarily its predecessor.
+        let schema = crate::LEDGER_SCHEMA - u32::from(migrated);
         serde_json::to_writer(
             File::create(&journal).unwrap(),
             &OpenApply {
                 previous: PREVIOUS.into(),
                 target: TARGET.into(),
-                schema: crate::LEDGER_SCHEMA,
+                schema,
                 interrupted: false,
                 admitted: vec![],
             },
         )
         .unwrap();
         OpenApply::activate(root, PREVIOUS, TARGET).unwrap();
-        db.version_build_db()
-            .pragma_update(
-                None,
-                "user_version",
-                crate::LEDGER_SCHEMA + u32::from(migrated),
-            )
-            .unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "updates::update_apply::tests::ledger_deadline_exits_without_exec_and_rechecks_committed_schema"])
             .env(ROOT, root).env("WRQ_VERSION", TARGET).env("WRQ_HTTP_ADDR", "127.0.0.1:0");
@@ -262,7 +258,7 @@ fn ledger_deadline_exits_without_exec_and_rechecks_committed_schema() {
         assert!(!journal.exists() && marker.exists());
         if migrated {
             assert!(!exec.exists());
-            fs::write(&journal, serde_json::json!({"previous":PREVIOUS, "target":TARGET, "schema": crate::LEDGER_SCHEMA, "admitted": []}).to_string()).unwrap();
+            fs::write(&journal, serde_json::json!({"previous":PREVIOUS, "target":TARGET, "schema": schema, "admitted": []}).to_string()).unwrap();
             let exited = child
                 .env_remove("WRQ_TEST_RESTART_AFTER_DEADLINE")
                 .env("WRQ_TEST_POST_OPEN_DEADLINE", "1")

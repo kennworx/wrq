@@ -1,4 +1,37 @@
 #[test]
+fn placement_grants_stop_at_the_last_encodable_utc_millisecond() {
+    use crate::pool_placement_lease::{authorization, Preparation};
+
+    let (mut rig, _) = rig(Some("runner"), true);
+    rig.step(0);
+    let job = rig.coordinator.state.jobs.get_mut("job").unwrap();
+    let mut attempt = job.attempt.take().unwrap();
+    job.placement_lease = None;
+    let instance = String::from("runner");
+    let policy = wrq_core::PlacementLeasePolicy::default();
+    let last = wrq_core::UnixMillis::from_utc_text("9999-12-31T23:59:59.999Z")
+        .unwrap()
+        .as_millis();
+    let now = last - policy.lease_secs * 1_000;
+    job.placement_preparation = Some(Preparation {
+        instance: instance.clone(),
+        until_ms: last,
+        ready: true,
+    });
+    let launch = |at| authorization(job, Some(&instance), policy, at);
+    assert_eq!(launch(now).unwrap().1.grant.deadline_ms, last);
+    assert!(launch(now + 1).is_none());
+    let (_, mut issued) = launch(now - policy.renew_secs * 1_000).unwrap();
+    issued.acknowledged = issued.grant.deadline_ms;
+    attempt.timeout_ms = Some(u64::MAX);
+    job.attempt = Some(attempt);
+    let renew = |at| issued.renewal_deadline(job, Some(&instance), policy, at);
+    assert_eq!(renew(now), Some(last));
+    assert_eq!(renew(now + 1), None);
+}
+
+// r[verify cluster.placement-prepare]
+#[test]
 fn placement_cold_preparation_does_not_spend_the_execution_lease() {
     let (mut rig, peer) = rig(Some("runner"), true);
     peer.0.lock().unwrap().cold = true;
@@ -29,6 +62,7 @@ fn placement_cold_preparation_does_not_spend_the_execution_lease() {
     assert_eq!(rig.job("job").outcome, Some(Outcome::Passed));
 }
 
+// r[verify cluster.placement-eligibility]
 #[test]
 fn placement_dispatch_requires_settlement_even_on_a_lease_ready_runner() {
     for (instance, ready) in [
@@ -48,6 +82,7 @@ fn placement_dispatch_requires_settlement_even_on_a_lease_ready_runner() {
     }
 }
 
+// r[verify cluster.placement-eligibility]
 #[test]
 fn placement_dispatch_requires_the_prepare_and_launch_capability() {
     let (mut rig, peer) = rig(Some("runner"), true);
@@ -58,6 +93,7 @@ fn placement_dispatch_requires_the_prepare_and_launch_capability() {
     assert!(peer.calls.iter().all(|call| call.verb != PLACEMENT_PREPARE));
 }
 
+// r[verify cluster.placement-eligibility]
 #[test]
 fn placement_with_declared_outputs_uses_legacy_start() {
     for copied_at in [70_000, 600_000] {
@@ -74,6 +110,7 @@ fn placement_with_declared_outputs_uses_legacy_start() {
     }
 }
 
+// r[verify cluster.placement-renewal]
 #[test]
 fn renews_a_placement_lease_every_fifteen_seconds() {
     let (mut rig, peer) = rig(Some("runner"), true);
@@ -100,6 +137,7 @@ fn renews_a_placement_lease_every_fifteen_seconds() {
     );
 }
 
+// r[verify cluster.placement-renewal]
 #[test]
 fn renewal_cannot_extend_past_timeout_even_if_runner_still_reports_running() {
     let (mut rig, peer) = rig(Some("runner"), true);
@@ -167,6 +205,7 @@ fn freeze_ready_placement_thaws_past_its_wall_clock_timeout() {
     assert!(peer.calls.iter().all(|call| call.placement_grant.is_none()));
 }
 
+// r[verify cluster.host-load-hold]
 #[test]
 fn take_back_releases_a_load_freeze_only_on_owning_runner_cleanup() {
     let (mut rig, peer) = rig(Some("runner"), true);

@@ -6,16 +6,16 @@ fn runner_config_for_host_preserves_host_and_tla_cpus() {
     .unwrap();
     let topology = wrq_manager::cpu_discovery::runner_topology(&parsed);
     let runner_cfg = crate::client::runner_config_for_host(
-        "pve2".into(),
+        "host2".into(),
         &parsed,
         topology.clone(),
         Some(std::time::Duration::from_secs(90)),
     );
-    assert_eq!(runner_cfg.host, "pve2");
+    assert_eq!(runner_cfg.host, "host2");
     assert_eq!(runner_cfg.tla_cpus, vec![4, 5, 6]);
     assert_eq!(runner_cfg.timeout_cap, std::time::Duration::from_secs(90));
-    let serve_cfg = crate::client::runner_config_for_host("pve1".into(), &parsed, topology, None);
-    assert_eq!(serve_cfg.host, "pve1");
+    let serve_cfg = crate::client::runner_config_for_host("host1".into(), &parsed, topology, None);
+    assert_eq!(serve_cfg.host, "host1");
     assert_eq!(serve_cfg.tla_cpus, vec![4, 5, 6]);
 }
 
@@ -96,14 +96,6 @@ fn dispatch_rejects_missing_service_configs() {
             auth_token: None,
         },
         Command::Coordinate {
-            pool: None,
-            archive_cap: 1,
-            listen_runners: None,
-            auth_token_file: None,
-            auth_token_openbao: None,
-            auth_token: None,
-        },
-        Command::Coordinate {
             pool: Some(missing.clone()),
             archive_cap: 1,
             listen_runners: Some("127.0.0.1:0".parse().unwrap()),
@@ -125,21 +117,6 @@ fn dispatch_rejects_missing_service_configs() {
             timeout_cap: 1,
             archive_cap: 1,
             manager: None,
-            manager_iroh: None,
-            iroh_key_file: None,
-            iroh_relay: None,
-            enrollment_credential_file: None,
-            auth_token_file: None,
-            auth_token_openbao: None,
-            auth_token: None,
-            manager_cert_sha256: None,
-        },
-        Command::Runner {
-            config: sample_cfg.clone(),
-            host: Some("test".into()),
-            timeout_cap: 1,
-            archive_cap: 1,
-            manager: Some("127.0.0.1:1".parse().unwrap()),
             manager_iroh: None,
             iroh_key_file: None,
             iroh_relay: None,
@@ -187,47 +164,8 @@ fn dispatch_rejects_missing_service_configs() {
     ] {
         assert!(crate::client::execute_with_stop(&command, &mut Vec::new(), &stop).is_err());
     }
-    // Valid QUIC runner dispatch builds QuicRunnerOptions (may succeed if default root is writable).
-    let _ = crate::client::execute_with_stop(
-        &Command::Runner {
-            config: sample_cfg.clone(),
-            host: Some("test".into()),
-            timeout_cap: 1,
-            archive_cap: 1,
-            manager: Some("127.0.0.1:1".parse().unwrap()),
-            manager_iroh: None,
-            iroh_key_file: None,
-            iroh_relay: None,
-            enrollment_credential_file: None,
-            auth_token_file: None,
-            auth_token_openbao: None,
-            auth_token: Some("tok".into()),
-            manager_cert_sha256: None,
-        },
-        &mut Vec::new(),
-        &stop,
-    );
-    let mgr_id = wrq_manager::IrohSecretKey::generate().public().to_string();
-    let _ = crate::client::execute_with_stop(
-        &Command::Runner {
-            config: sample_cfg.clone(),
-            host: Some("test".into()),
-            timeout_cap: 1,
-            archive_cap: 1,
-            manager: None,
-            manager_iroh: Some(mgr_id.clone()),
-            iroh_key_file: Some(root.path().join("runner-iroh.key")),
-            iroh_relay: Some("disabled".into()),
-            enrollment_credential_file: None,
-            auth_token_file: None,
-            auth_token_openbao: None,
-            auth_token: Some("tok".into()),
-            manager_cert_sha256: None,
-        },
-        &mut Vec::new(),
-        &stop,
-    );
     // Mutual exclusion, unconfigured None, and default iroh key/relay fallbacks.
+    let mgr_id = wrq_manager::IrohSecretKey::generate().public().to_string();
     let parsed_cfg =
         wrq_core::HostConfig::parse(&std::fs::read_to_string(&sample_cfg).unwrap()).unwrap();
     assert!(crate::client::resolve_runner_link_options(
@@ -371,6 +309,8 @@ fn dispatch_rejects_missing_service_configs() {
         "[mgr]\nkey_file = \"mgr.key\"\n\n[[elastic]]\nname = \"e1\"\nprovider = \"fake\"\nproject = \"p\"\nzone = \"z\"\ninstance_group = \"m\"\nplatform = \"linux/amd64\"\nhost_template = \"host.toml\"\nmin_hosts = 0\nmax_hosts = 2\n",
     )
     .unwrap();
+    let db_path = root.path().join("state.sqlite");
+    std::fs::write(&db_path, []).unwrap();
     let (_epool, e_opts) = crate::client::resolve_coordinate_pool(
         root.path(),
         Some(&elastic_pool),
@@ -382,8 +322,9 @@ fn dispatch_rejects_missing_service_configs() {
     .unwrap();
     assert!(e_opts.unwrap().iroh.unwrap().enrollment.is_some());
 
+    assert_eq!(std::fs::metadata(&db_path).unwrap().len(), 0);
+
     // Persisted enrolled_hosts in state.sqlite are loaded into EnrollmentAuthority on restart.
-    let db_path = root.path().join("state.sqlite");
     let store = wrq_manager::SqliteStore::open(&db_path).unwrap();
     let mut coord = wrq_manager::Manager::open_pool(
         store,

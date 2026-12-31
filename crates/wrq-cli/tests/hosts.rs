@@ -5,7 +5,7 @@ use std::process::Command;
 
 #[test]
 fn hosts_command_reads_http_and_prints_text_and_json() {
-    let body = r#"[{"host":"pve","topology_source":"sysfs","topology":[{"id":0,"kind":"efficiency","core_id":0,"siblings":[0]}],"tla_cpus":[],"general_cpus":[0],"cpus":[],"free_cpus":[0],"disk":[],"tests_pool":null,"free_memory_mib":1,"usable_memory_mib":1,"state":"up","running":[],"frozen":[],"waiting":[]}]"#;
+    let body = r#"[{"host":"host","topology_source":"sysfs","topology":[{"id":0,"kind":"efficiency","core_id":0,"siblings":[0]}],"tla_cpus":[],"general_cpus":[0],"cpus":[],"free_cpus":[0],"disk":[],"tests_pool":null,"free_memory_mib":1,"usable_memory_mib":1,"state":"up","running":[],"frozen":[],"waiting":[]}]"#;
     let status_body = r#"{"recovering":null,"queue_hold":null,"version":"0.1.0","usage":null,"peer_queues":[{"peer_id":"peer-1","peer_name":"friend-lab","stale":false,"last_fresh_ms":1000,"entries":[{"entry_id":"e1","project":"https://github.com/martynovs/wrq","job_name":"gate","branch":"main","kind":"container","platform":"linux/amd64","cpus":4,"memory_mib":4096,"timeout_secs":1800,"wait_secs":25}]}]}"#;
     for json in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -52,7 +52,7 @@ fn hosts_command_reads_http_and_prints_text_and_json() {
         } else {
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
-                "pve (sysfs)\n  efficiency 0\n  general 0 (efficiency)\n  tla none\n  disk: not configured\n  state volume: unknown\npeer friend-lab (fresh, 1 queued)\n  https://github.com/martynovs/wrq gate (main) container linux/amd64 4c 4096MiB cap=1800s wait=25s\n"
+                "host (sysfs)\n  efficiency 0\n  general 0 (efficiency)\n  tla none\n  disk: not configured\n  state volume: unknown\npeer friend-lab (fresh, 1 queued)\n  https://github.com/martynovs/wrq gate (main) container linux/amd64 4c 4096MiB cap=1800s wait=25s\n"
             );
         }
     }

@@ -1,5 +1,8 @@
+//! Aging memory reservations and the queue ages shared with CPU reservations.
+//! Uses a caller-supplied clock and keeps expired entries from renewing.
+
 use super::{gib, AdmissionLimit, Ledger, Resolved, Waiting};
-use crate::JobId;
+use crate::{JobId, UnixMillis};
 
 impl Ledger {
     /// Refresh CPU queue ages and activate memory reservations with the same queue ages.
@@ -20,6 +23,19 @@ impl Ledger {
         cpu_since: impl Fn(&JobId) -> Option<u64>,
         memory_since: impl Fn(&JobId) -> Option<u64>,
     ) -> bool {
+        self.refresh_reservation_ages_at(
+            UnixMillis::from_millis(now),
+            |id| cpu_since(id).map(UnixMillis::from_millis),
+            |id| memory_since(id).map(UnixMillis::from_millis),
+        )
+    }
+
+    pub(crate) fn refresh_reservation_ages_at(
+        &mut self,
+        now: UnixMillis,
+        cpu_since: impl Fn(&JobId) -> Option<UnixMillis>,
+        memory_since: impl Fn(&JobId) -> Option<UnixMillis>,
+    ) -> bool {
         self.reservation_now = now;
         self.cpu_queue_since.clear();
         if self.cpu_reservations_enabled() {
@@ -36,13 +52,14 @@ impl Ledger {
             return false;
         }
         let order = self.order();
-        let until = now.saturating_add(policy.max_ms);
+        let until = now.saturating_add(policy.reserve_max);
         let activated: Vec<_> = order
             .iter()
             .filter(|job| !job.held && !self.memory_holds.contains_key(&job.id))
             .filter(|job| {
-                memory_since(&job.id)
-                    .is_some_and(|since| now.saturating_sub(since) > policy.after_ms)
+                memory_since(&job.id).is_some_and(|since| {
+                    now.saturating_duration_since(since) > policy.reserve_after
+                })
             })
             .filter(|job| self.blocked_only_by_memory(job, &order))
             .map(|job| (job.id.clone(), until))

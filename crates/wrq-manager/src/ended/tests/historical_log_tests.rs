@@ -123,7 +123,8 @@ fn non_info_failure_and_silence_forget_the_policy() {
         .ledger
         .config()
         .contact
-        .silent_after_secs
+        .silent_after
+        .as_secs()
         * 1000;
     coordinator.contact_tick(4 + silent_ms).unwrap();
     assert_eq!(coordinator.retention_policy("0"), None);

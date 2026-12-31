@@ -68,6 +68,20 @@ fn page_progress_renews_the_stall_deadline_but_cannot_revive_it() {
     assert!(error.to_string().contains("64 completed"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn startup_watch_uses_tokio_time_and_preserves_deadline_text() {
+    std::env::set_var("WRQ_READY_STALL_SECS", "0");
+    std::env::set_var("WRQ_READY_MAX_SECS", "2");
+    let watch = Watch::new(super::now());
+    tokio::time::advance(Duration::from_millis(1999)).await;
+    assert!(watch.expired().is_none());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!(
+        watch.expired().as_deref(),
+        Some("overall startup cap of 2s reached; last step: no startup step")
+    );
+}
+
 #[test]
 fn stop_at_publication_checkpoint_is_a_terminal_exit() {
     use super::{super::schema_backup::isolated, supervise, End, Signals};
@@ -115,7 +129,7 @@ fn stop_at_publication_checkpoint_is_a_terminal_exit() {
         .process_group(0)
         .spawn()
         .unwrap();
-    let started = serde_json::json!({"pid":child.id(), "version":"2.0.0", "token":"fixture", "step":"ledger ready for publication", "since_ms":0});
+    let started = serde_json::json!({"pid":child.id(), "version":"2.0.0", "token":"fixture", "step":"ledger ready for publication", "since":"1970-01-01T00:00:00.000Z"});
     fs::write(root.join("startup.json"), started.to_string()).unwrap();
     let (end, switched) = supervise(
         root,

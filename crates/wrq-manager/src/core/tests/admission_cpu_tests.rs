@@ -1,7 +1,8 @@
 use crate::admission_cpu::{measured_cpu, refresh_running};
 use crate::run_figures::{FiguresKey, RunFigures};
 use crate::sample_store::{ContainerId, Sample, SampleStore};
-use wrq_core::{CpuPercentile, HostConfig, JobId};
+use std::time::Duration;
+use wrq_core::{CpuPercentile, HostConfig, JobId, UnixMillis};
 
 fn figures(median: f64, p90: f64, peak: f64) -> RunFigures {
     RunFigures {
@@ -17,6 +18,7 @@ fn figures(median: f64, p90: f64, peak: f64) -> RunFigures {
     }
 }
 
+// r[verify sched.cpu-estimate]
 #[test]
 fn measured_cpu_needs_three_runs_and_caps_at_the_declaration() {
     let history = [
@@ -100,7 +102,7 @@ fn quiet_load_reads_ignore_old_and_unrelated_container_samples() {
                     Some(&store),
                     "job-1",
                     Some(&["main".into()]),
-                    100_000 + tick,
+                    UnixMillis::from_millis(100_000 + tick),
                     profile
                 ),
                 (Some(200), expected)
@@ -114,6 +116,20 @@ fn quiet_load_reads_ignore_old_and_unrelated_container_samples() {
     }
 }
 
+#[test]
+fn recent_samples_preserve_signed_bounds_and_clamp_large_epochs() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let store =
+        crate::sample_store::SqliteSampleStore::open(&dir.path().join("samples.sqlite")).unwrap();
+    let recent = crate::admission_cpu::recent_samples_at;
+    let window = Duration::from_secs(30);
+    let (_, from) = recent(&store, "job-1", UnixMillis::from_millis(1), window).unwrap();
+    assert_eq!(from, -29_999);
+    let (_, from) = recent(&store, "job-1", UnixMillis::from_millis(u64::MAX), window).unwrap();
+    assert_eq!(from, i64::MAX - 30_000);
+}
+
+// r[verify sched.load-entry]
 #[test]
 fn load_usage_window_distinguishes_complete_gapped_and_stale_samples() {
     let mut samples: Vec<_> = (1..=6)
@@ -196,7 +212,7 @@ fn profile_pool_refresh_without_a_pool_is_safe() {
 fn profile_feed_uses_stored_history_and_running_elapsed_time() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
-    let config = HostConfig::parse("[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_history]\ncpu=true\ncpu_profile=true\ncpu_history_attempts=1\ncpu_min_attempts=1\ncpu_profile_horizon_secs=10\n").unwrap();
+    let config = HostConfig::parse("[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_history]\ncpu=true\ncpu_profile=true\ncpu_history_attempts=1\ncpu_min_attempts=1\ncpu_profile_horizon='10s'\n").unwrap();
     coordinator.state.ledger.reload(config);
     coordinator.state.ledger.admit_next().unwrap();
     crate::fixtures::submit(
@@ -205,7 +221,7 @@ fn profile_feed_uses_stored_history_and_running_elapsed_time() {
         2000,
     )
     .unwrap();
-    coordinator.state.jobs.get_mut("job-1").unwrap().attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+    coordinator.state.jobs.get_mut("job-1").unwrap().attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
     let key = FiguresKey::Container {
         project: "test".into(),
         job: "gate".into(),
@@ -295,6 +311,7 @@ fn waiting_history_is_counted_and_switch_off_uses_declarations() {
     );
 }
 
+// r[verify sched.history-key]
 #[test]
 fn waiting_history_is_isolated_by_project_and_name_and_excludes_ci() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -468,6 +485,7 @@ fn waiting_ci_history_uses_frozen_workflow_and_respects_switch() {
     assert!(ledger.admit_next().is_none(), "off counts declared CPUs");
 }
 
+// r[verify sched.history-key]
 #[test]
 fn ci_history_counts_by_workflow_and_missing_identity_counts_declared() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -656,11 +674,12 @@ fn live_cpu_peak_over_declaration_leaves_room_for_another_eight_cpu_job() {
     assert_eq!(ledger.admit_next().unwrap().id, waiting);
 }
 
+// r[verify sched.counted-cpu]
 #[test]
 fn local_running_history_and_recent_burst_control_admission() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
-    let config = HostConfig::parse("[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_history]\ncpu=true\ncpu_history_attempts=2\ncpu_min_attempts=2\ncpu_live_window_secs=10\n").unwrap();
+    let config = HostConfig::parse("[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_history]\ncpu=true\ncpu_history_attempts=2\ncpu_min_attempts=2\ncpu_live_window='10s'\n").unwrap();
     coordinator.state.ledger.reload(config.clone());
     coordinator.state.ledger.admit_next().unwrap();
     crate::fixtures::submit(

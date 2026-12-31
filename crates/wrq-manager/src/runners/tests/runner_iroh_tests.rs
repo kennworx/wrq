@@ -40,6 +40,7 @@ fn sample_hello(host: &str, token: &str) -> Hello {
     }
 }
 
+// r[verify cluster.runner-iroh]
 #[tokio::test]
 async fn iroh_runner_handshake_exec_telemetry_and_rejections() {
     let mgr_key = SecretKey::generate();
@@ -94,20 +95,22 @@ async fn iroh_runner_handshake_exec_telemetry_and_rejections() {
     assert!(err.is_err(), "mismatched host name must be rejected");
     assert!(!hub.is_connected("other-host"));
 
-    // 4. Unsupported protocol version is rejected cleanly.
-    let mut bad_proto = sample_hello("cloud-a", "shared-secret");
-    bad_proto.protocol_version = PROTOCOL_VERSION + 1;
-    let err = IrohRunnerClient::connect(
-        runner_key.clone(),
-        IrohRelayConfig::Disabled,
-        hub_addr.clone(),
-        bad_proto,
-    )
-    .await;
-    assert!(
-        err.is_err(),
-        "unsupported protocol_version must be rejected"
-    );
+    // 4. Old numeric-time and newer unknown protocols are both rejected.
+    for protocol_version in [1, PROTOCOL_VERSION + 1] {
+        let mut bad_proto = sample_hello("cloud-a", "shared-secret");
+        bad_proto.protocol_version = protocol_version;
+        let err = IrohRunnerClient::connect(
+            runner_key.clone(),
+            IrohRelayConfig::Disabled,
+            hub_addr.clone(),
+            bad_proto,
+        )
+        .await;
+        assert!(
+            err.is_err(),
+            "unsupported protocol version {protocol_version} was accepted"
+        );
+    }
 
     // 5. Valid endpoint identity + matching host + valid token connects, pings, execs, and replays telemetry.
     let (client, welcome) = IrohRunnerClient::connect(
@@ -261,6 +264,7 @@ async fn iroh_and_noq_quic_coexist_concurrently_on_one_hub() {
     hub.shutdown();
 }
 
+// r[verify cluster.runner-relay]
 #[test]
 fn iroh_bridge_and_pool_config_round_trip() {
     let dir = TempDir::new().unwrap();
@@ -346,8 +350,10 @@ fn iroh_bridge_and_pool_config_round_trip() {
     };
     let stop_bridge = Arc::clone(&stop);
     let sock_clone = sock_path.clone();
+    let event_path = sock_path.with_file_name("runner-events.sqlite");
+    let event_log = RunnerEventLog::open(&event_path).unwrap();
     let bridge_thread = std::thread::spawn(move || {
-        run_quic_bridge(&sock_clone, "cloud-c", &opts, &stop_bridge);
+        run_quic_bridge(&sock_clone, "cloud-c", &opts, &stop_bridge, event_log);
     });
 
     for _ in 0..100 {
@@ -412,8 +418,15 @@ fn iroh_bridge_and_pool_config_round_trip() {
         platform: "linux/amd64".into(),
         kinds: vec![wrq_core::JobKind::Container],
     };
+    let event_log = RunnerEventLog::open(&event_path).unwrap();
     let err_thread = std::thread::spawn(move || {
-        run_quic_bridge(&sock_err, "cloud-err", &bad_iroh_opts, &stop_err_bg);
+        run_quic_bridge(
+            &sock_err,
+            "cloud-err",
+            &bad_iroh_opts,
+            &stop_err_bg,
+            event_log,
+        );
     });
     wrq_runner::clock::sleep_blocking(Duration::from_millis(80));
     stop_err.store(true, Ordering::Relaxed);
@@ -431,8 +444,15 @@ fn iroh_bridge_and_pool_config_round_trip() {
         platform: "linux/amd64".into(),
         kinds: vec![wrq_core::JobKind::Container],
     };
+    let event_log = RunnerEventLog::open(&event_path).unwrap();
     let none_thread = std::thread::spawn(move || {
-        run_quic_bridge(&sock_none, "cloud-none", &empty_opts, &stop_none_bg);
+        run_quic_bridge(
+            &sock_none,
+            "cloud-none",
+            &empty_opts,
+            &stop_none_bg,
+            event_log,
+        );
     });
     wrq_runner::clock::sleep_blocking(Duration::from_millis(80));
     stop_none.store(true, Ordering::Relaxed);

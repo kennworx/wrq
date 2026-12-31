@@ -13,7 +13,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{mpsc, Arc},
     thread,
+    time::Duration,
 };
+use wrq_core::UnixMillis;
+
+mod sizing;
+use sizing::plan_sizing_action;
 
 /// Default interval between live cloud provider reconciliation passes in the coordinator loop.
 pub const DEFAULT_RECONCILE_INTERVAL_MS: u64 = 10_000;
@@ -197,8 +202,8 @@ impl BackgroundIo {
 /// Drives live elastic scaling and startup reconciliation across registered [`CloudProvider`]s.
 pub struct ElasticReconciler {
     providers: BTreeMap<String, Arc<dyn CloudProvider>>,
-    interval_ms: u64,
-    last_reconcile_ms: Option<u64>,
+    interval: Duration,
+    last_reconcile: Option<UnixMillis>,
     startup_reconciled: BTreeSet<String>,
     in_flight: BTreeSet<String>,
     io: Option<BackgroundIo>,
@@ -216,8 +221,8 @@ impl ElasticReconciler {
     pub fn new() -> Self {
         Self {
             providers: BTreeMap::new(),
-            interval_ms: DEFAULT_RECONCILE_INTERVAL_MS,
-            last_reconcile_ms: None,
+            interval: Duration::from_millis(DEFAULT_RECONCILE_INTERVAL_MS),
+            last_reconcile: None,
             startup_reconciled: BTreeSet::new(),
             in_flight: BTreeSet::new(),
             io: None,
@@ -266,11 +271,10 @@ impl ElasticReconciler {
             .collect()
     }
 
-    fn is_due(&self, now_ms: u64) -> bool {
-        match self.last_reconcile_ms {
-            None => true,
-            Some(prev) => now_ms < prev || now_ms.saturating_sub(prev) >= self.interval_ms,
-        }
+    fn is_due(&self, now: UnixMillis) -> bool {
+        // Use the caller's clock, including rollback, rather than a local monotonic deadline.
+        self.last_reconcile
+            .is_none_or(|prev| now < prev || now.saturating_duration_since(prev) >= self.interval)
     }
 
     /// Non-blocking coordinator-loop entrypoint: applies completed background cloud provider
@@ -285,6 +289,7 @@ impl ElasticReconciler {
         if !self.has_providers() {
             return Vec::new();
         }
+        let now = UnixMillis::from_millis(now_ms);
         let mut events = Vec::new();
         let mut replies = Vec::new();
         let mut disconnected = false;
@@ -305,10 +310,10 @@ impl ElasticReconciler {
             self.in_flight.clear();
         }
         for reply in replies {
-            self.handle_async_reply(coordinator, hub, reply, now_ms, &mut events);
+            self.handle_async_reply(coordinator, hub, reply, now, &mut events);
         }
-        if self.is_due(now_ms) {
-            self.last_reconcile_ms = Some(now_ms);
+        if self.is_due(now) {
+            self.last_reconcile = Some(now);
             let groups = coordinator.elastic_dry_run.groups().to_vec();
             for group in groups {
                 if self.in_flight.contains(&group.name) {
@@ -347,7 +352,7 @@ impl ElasticReconciler {
         coordinator: &mut Manager<S>,
         hub: Option<&Arc<QuicRunnerHub>>,
         reply: IoReply,
-        now_ms: u64,
+        now: UnixMillis,
         events: &mut Vec<ElasticReconcileEvent>,
     ) {
         match reply {
@@ -368,7 +373,7 @@ impl ElasticReconciler {
                     self.startup_reconciled.insert(group.name.clone());
                     plan_group_startup(coordinator, hub, &group, &instances, events)
                 } else {
-                    plan_group_periodic(coordinator, hub, &group, &instances, now_ms, events)
+                    plan_group_periodic(coordinator, hub, &group, &instances, now, events)
                 };
                 if let (Some(action), Some(provider)) = (action, self.provider_for(&group)) {
                     let io = self.io.get_or_insert_with(BackgroundIo::spawn);
@@ -433,10 +438,11 @@ impl ElasticReconciler {
         hub: Option<&Arc<QuicRunnerHub>>,
         now_ms: u64,
     ) -> Vec<ElasticReconcileEvent> {
-        if !self.has_providers() || !self.is_due(now_ms) {
+        let now = UnixMillis::from_millis(now_ms);
+        if !self.has_providers() || !self.is_due(now) {
             return Vec::new();
         }
-        self.last_reconcile_ms = Some(now_ms);
+        self.last_reconcile = Some(now);
         coordinator.tick_elastic_dry_run(now_ms);
         let groups = coordinator.elastic_dry_run.groups().to_vec();
         let mut events = Vec::new();
@@ -454,7 +460,7 @@ impl ElasticReconciler {
             let action = if self.startup_reconciled.insert(group.name.clone()) {
                 plan_group_startup(coordinator, hub, group, &instances, &mut events)
             } else {
-                plan_group_periodic(coordinator, hub, group, &instances, now_ms, &mut events)
+                plan_group_periodic(coordinator, hub, group, &instances, now, &mut events)
             };
             if let Some(action) = action {
                 execute_action_sync(
@@ -516,6 +522,7 @@ impl ElasticReconciler {
         hub: Option<&Arc<QuicRunnerHub>>,
         now_ms: u64,
     ) -> Vec<ElasticReconcileEvent> {
+        let now = UnixMillis::from_millis(now_ms);
         coordinator.tick_elastic_dry_run(now_ms);
         let groups = coordinator.elastic_dry_run.groups().to_vec();
         let mut events = Vec::new();
@@ -531,7 +538,7 @@ impl ElasticReconciler {
                 }
             };
             if let Some(action) =
-                plan_group_periodic(coordinator, hub, group, &instances, now_ms, &mut events)
+                plan_group_periodic(coordinator, hub, group, &instances, now, &mut events)
             {
                 execute_action_sync(
                     coordinator,
@@ -746,13 +753,13 @@ fn plan_group_periodic<S: Store>(
     hub: Option<&Arc<QuicRunnerHub>>,
     group: &ElasticGroupConfig,
     instances: &[CloudInstance],
-    now_ms: u64,
+    now: UnixMillis,
     events: &mut Vec<ElasticReconcileEvent>,
 ) -> Option<GroupCloudAction> {
     let cloud = cloud_map(instances);
     mark_missing_or_terminated_lost(coordinator, hub, &group.name, &cloud, events);
     let undrained_any =
-        cancel_drains_for_returned_demand(coordinator, hub, &group.name, now_ms, events);
+        cancel_drains_for_returned_demand(coordinator, hub, &group.name, now, events);
     advance_draining_hosts(coordinator, hub, &group.name, events);
 
     // Never issue resize in the same pass as deleteInstances (avoids racing GCE zone ops).
@@ -767,18 +774,18 @@ fn plan_group_periodic<S: Store>(
         return None;
     }
 
-    plan_sizing_action(coordinator, hub, group, instances, now_ms, events)
+    plan_sizing_action(coordinator, hub, group, instances, now, events)
 }
 
 fn cancel_drains_for_returned_demand<S: Store>(
     coordinator: &mut Manager<S>,
     hub: Option<&Arc<QuicRunnerHub>>,
     group: &str,
-    now_ms: u64,
+    now: UnixMillis,
     events: &mut Vec<ElasticReconcileEvent>,
 ) -> bool {
     let Some(target) = coordinator
-        .evaluate_elastic_dry_run(now_ms)
+        .evaluate_elastic_dry_run(now.as_millis())
         .into_iter()
         .find(|t| t.group == group)
     else {
@@ -832,61 +839,6 @@ fn advance_draining_hosts<S: Store>(
             });
         }
     }
-}
-
-fn plan_sizing_action<S: Store>(
-    coordinator: &mut Manager<S>,
-    hub: Option<&Arc<QuicRunnerHub>>,
-    group: &ElasticGroupConfig,
-    instances: &[CloudInstance],
-    now_ms: u64,
-    events: &mut Vec<ElasticReconcileEvent>,
-) -> Option<GroupCloudAction> {
-    let target = coordinator
-        .evaluate_elastic_dry_run(now_ms)
-        .into_iter()
-        .find(|t| t.group == group.name)?;
-    // Count all managed instances occupying MIG slots so resize never shrinks a MIG blindly.
-    let mig_total = u32::try_from(instances.len()).unwrap_or(u32::MAX);
-    let enrolled_live = u32::try_from(
-        enrolled_in_group(coordinator, &group.name)
-            .into_iter()
-            .filter(|(_, p)| matches!(p, ElasticHostPhase::Serving | ElasticHostPhase::Draining))
-            .count(),
-    )
-    .unwrap_or(u32::MAX);
-    let booting_unenrolled = mig_total.saturating_sub(enrolled_live);
-
-    if target.desired_hosts > target.serving_hosts {
-        let additional_needed = target.desired_hosts.saturating_sub(target.serving_hosts);
-        if additional_needed > booting_unenrolled {
-            let desired_capped = target.desired_hosts.min(group.max_hosts);
-            if desired_capped > mig_total.max(target.serving_hosts) {
-                return Some(GroupCloudAction::Create {
-                    desired_size: desired_capped,
-                });
-            }
-        }
-    } else if target.desired_hosts < target.serving_hosts {
-        let excess = (target.serving_hosts - target.desired_hosts) as usize;
-        let force_cap_shrink = target.reason == "max_hosts";
-        let candidates = coordinator.elastic_dry_run.drain_candidates(
-            &group.name,
-            &coordinator.state.enrolled_hosts,
-            group.idle_secs,
-            force_cap_shrink,
-            now_ms,
-        );
-        for host in candidates.into_iter().take(excess) {
-            if coordinator.start_drain_host(hub, &host).is_ok() {
-                events.push(ElasticReconcileEvent::DrainedHost {
-                    group: group.name.clone(),
-                    host,
-                });
-            }
-        }
-    }
-    None
 }
 
 fn try_depart_if_idle<S: Store>(

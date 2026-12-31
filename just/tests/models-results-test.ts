@@ -99,7 +99,7 @@ test("freshness checks sources, declarations, and rows", () => {
     assert.ok(recorded.startsWith(PROSE));
     assert.ok(
       recorded.includes(
-        `| \`demo\` | witness \`go\` reached in 1 step ([raw trace](https://fake.invalid/api/v1/jobs/${"a".repeat(64)}/log/raw)) | 1200 | 3456 | 9 | 2 s | \`aaaaaaaaaaaa\` |`,
+        `| \`demo\` | witness \`go\` reached in 1 step ([raw trace](https://wrq.example.test/api/v1/jobs/${"a".repeat(64)}/log/raw)) | 1200 | 3456 | 9 | 2 s | \`aaaaaaaaaaaa\` |`,
       ),
       recorded,
     );

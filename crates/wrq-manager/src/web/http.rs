@@ -14,6 +14,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 
@@ -90,31 +91,31 @@ pub(crate) struct Answer {
 /// or a save that matters) since it was taken.
 #[derive(Default)]
 pub(crate) struct Snapshot {
-    at: u64,
+    at: Option<Instant>,
     revision: u64,
     state: Option<Arc<State>>,
 }
 
 /// How long a read may be served from the shared copy.
-const SNAPSHOT_MS: u64 = 1000;
+const SNAPSHOT_TTL: Duration = Duration::from_secs(1);
 
 impl Snapshot {
-    /// The shared copy if it is younger than [`SNAPSHOT_MS`] and was taken at this `revision`; else
+    /// The shared copy if it is younger than [`SNAPSHOT_TTL`] and was taken at this `revision`; else
     /// `take` makes a new one, which is kept.
     pub(crate) fn get(
         &mut self,
-        now: u64,
+        now: Instant,
         revision: u64,
         take: impl FnOnce() -> Result<State>,
     ) -> Result<Arc<State>> {
-        if let Some(state) = &self.state {
-            if revision == self.revision && now.saturating_sub(self.at) < SNAPSHOT_MS {
+        if let (Some(at), Some(state)) = (self.at, &self.state) {
+            if revision == self.revision && now.saturating_duration_since(at) < SNAPSHOT_TTL {
                 return Ok(Arc::clone(state));
             }
         }
         let state = Arc::new(take()?);
         self.state = Some(Arc::clone(&state));
-        self.at = now;
+        self.at = Some(now);
         self.revision = revision;
         Ok(state)
     }
@@ -164,7 +165,7 @@ pub(crate) struct ContextData {
     pub(crate) update_checks: Arc<crate::update::Checks>,
     pub(crate) update_switch: mpsc::SyncSender<crate::update_status::SwitchRequest>,
     pub(crate) fleet_action: mpsc::SyncSender<crate::fleet_restart::FleetActionRequest>,
-    loaded_ms: u64,
+    loaded_ms: wrq_core::UnixMillis,
     send: mpsc::Sender<Operation>,
     pub(crate) wake: mpsc::Sender<()>,
     stop: AtomicBool,

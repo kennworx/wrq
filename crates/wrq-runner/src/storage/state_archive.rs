@@ -15,6 +15,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[cfg(test)]
 pub(crate) fn pointer_is_legacy(pointer: &[u8]) -> io::Result<bool> {
     let pointer: serde_json::Value = serde_json::from_slice(pointer)?;
     match pointer.get("format") {

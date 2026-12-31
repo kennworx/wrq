@@ -9,7 +9,7 @@ state=${WRQ_RUNNER_STATE_VOLUME:-wrq-state}
 config=${WRQ_RUNNER_CONFIG_VOLUME:-wrq-config}
 socket=${WRQ_CI_SOCKET:-/run/user/1000/podman/podman.sock}
 # The host name the runner serves under (`serve --host`) and puts on its container and image.
-wrq_host=${WRQ_RUNNER_HOST:-pve}
+wrq_host=${WRQ_RUNNER_HOST:-job-host}
 oci=org.opencontainers.image
 unit=$name.service
 # Where Podman's Quadlet reads this account's units: the home of the account that owns the Docker
@@ -176,10 +176,8 @@ case ${1:?operation required} in
         # The image says which commit and tag it was built from, and when; the container repeats it.
         read -r revision built version <<< "$("${docker[@]}" image inspect --format \
             "{{index .Config.Labels \"$oci.revision\"}} {{index .Config.Labels \"$oci.created\"}} {{index .Config.Labels \"$oci.version\"}}" "$image")"
-        # The runner is a Quadlet unit, like traefik and forgejo on pve: systemd starts it at boot and
-        # restarts it (like traefik's, it needs the account's podman.socket), and stops it with SIGTERM and a grace period.
-        # The shared network is a Quadlet network on pve (`exposed.network`), made at boot by
-        # `<name>-network.service`: order the unit after it, or a cold boot can start the container first.
+        # Order the Quadlet after the account's Podman socket and any shared network
+        # so a cold boot cannot start the container before its dependencies.
         net=
         [ -z "${WRQ_RUNNER_HOST_NAME:-}" ] || net=${WRQ_RUNNER_NETWORK:-exposed}
         lines=("[Unit]" "Description=wrq runner for $wrq_host" "Requires=podman.socket" "After=podman.socket")

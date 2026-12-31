@@ -26,7 +26,7 @@ and archive handling are unchanged.
 
 [`contracts/peer`](../../contracts/peer/main.tsp) separately defines the draft mgr-to-mgr
 messages. `just api` generates its types, client and irpc protocol, not a server. See the
-[draft peer rules](../../docs/peer-contract.md) for ALPN, archive transfer and placement leases.
+[draft peer rules](../../mdbook/reference/peer-contract.md) for ALPN, archive transfer and placement leases.
 
 ## Client verbs
 

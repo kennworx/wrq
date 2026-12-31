@@ -133,7 +133,7 @@ fn build_feed_waits_until_the_mirrored_attempt_is_visible() {
         ));
         fixture.configure(|coordinator| {
             let job = coordinator.state.jobs.get_mut("job-1").unwrap();
-            job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":0, "ended_ms":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_ms":null, "steps":[], "diagnostics":[]})).unwrap());
+            job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(0).to_utc_text().unwrap(), "ended_at":null, "memory_limit":0, "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0}, "last_output_at":null, "steps":[], "diagnostics":[]})).unwrap());
         });
         let (status, _, body) = receive.recv_timeout(Duration::from_millis(500)).unwrap();
         assert_eq!(status, 200);
@@ -267,6 +267,7 @@ fn replay_eof_does_not_hold_an_http_thread() {
     );
 }
 
+// r[verify api.replay-completion]
 #[test]
 fn replay_empty_and_published_replies_preserve_legacy_bytes() {
     const LEGACY: &str = "/api/v1/client/replay?id=job-1&seq=2&offset=0";
@@ -339,6 +340,7 @@ fn replay_deadline_reads_a_cancellation_even_without_a_log_event() {
     });
 }
 
+// r[verify api.replay-pressure]
 #[test]
 fn replay_eof_burst_leaves_room_for_ordinary_calls() {
     let fixture = replay_fixture();

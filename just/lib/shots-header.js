@@ -14,7 +14,7 @@ module.exports = async function shotsHeader(browser) {
       ['reported', host.disk, 3],
       ['long', [{ ...host.disk[0], total_bytes: 24000 * gib, floor_bytes: 2400 * gib, short: true }], 86400],
     ]) {
-      const fixture = 'http://wrq.pve.local/**';
+      const fixture = 'http://wrq.example.test/**';
       await page.route(fixture, async route => {
         const url = new URL(route.request().url());
         switch (url.pathname) {
@@ -24,10 +24,17 @@ module.exports = async function shotsHeader(browser) {
           default: return route.fulfill({ response: await route.fetch({ url: `http://127.0.0.1:8080${url.pathname}${url.search}` }) });
         }
       });
-      await page.goto('http://wrq.pve.local/');
+      await page.goto('http://wrq.example.test/');
       const header = page.getByRole('banner');
-      await header.getByText(`queue snapshot: ${age}s old`).waitFor();
-      await header.getByText(/disk 389\.0 GiB free/).waitFor();
+      await header.getByText(/job runner .*0\.1\.0/).waitFor();
+      if (name === 'reported') {
+        assert.doesNotMatch(await header.innerText(), /stale|disk|snapshot|hosts up/i);
+      } else {
+        await header.getByText(`stale · ${age}s`).waitFor();
+        const alert = header.getByRole('link', { name: 'fixture disk short' });
+        await alert.waitFor();
+        assert.match(await alert.getAttribute('title'), /389\.0 GiB free/);
+      }
       const row = async width => {
         await page.setViewportSize({ width, height: 900 });
         const [brand, hold, config] = await Promise.all([

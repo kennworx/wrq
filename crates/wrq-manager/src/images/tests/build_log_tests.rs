@@ -7,7 +7,7 @@ fn build_feed_acknowledges_expiration_from_either_cursor_range() {
     let mut job = fixture.state.jobs["job-1"].clone();
     job.attempt = Some(
         serde_json::from_value(serde_json::json!({
-            "host":"local", "started_ms":1, "ended_ms":2, "memory_limit":1,
+            "host":"local", "started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(2).to_utc_text().unwrap(), "memory_limit":1,
             "usage":wrq_runner::ResourceUse::default(), "steps":[], "diagnostics":[]
         }))
         .unwrap(),
@@ -84,7 +84,22 @@ fn build_failure_retention_age_is_read_from_the_saved_tail() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     fs::write(dir.join("job.job-tail"), r#"{"retention_age_secs":86400}"#).unwrap();
-    assert_eq!(failure_age(dir, "job"), Some(86_400));
+    assert_eq!(failure_age(dir, "job"), Some(Duration::from_secs(86_400)));
+}
+
+#[test]
+fn build_retention_preserves_rollback_and_large_ages() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut coordinator = crate::fixtures::basic(root).unwrap();
+    coordinator.state.jobs.get_mut("job-1").unwrap().ended_ms = Some(1000);
+    let mut log = BuildLog::default();
+    for (age, now, kept) in [(1, 999, true), (u64::MAX, u64::MAX, true), (0, 999, false)] {
+        log.retention_age_secs = Some(age);
+        log.save(root, "job-1", Vec::new(), 512).unwrap();
+        expire(&coordinator, now);
+        assert_eq!(retained(root, "job-1"), kept);
+    }
 }
 
 #[test]

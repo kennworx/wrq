@@ -643,9 +643,9 @@ pub use stats::{log_sample_copy, LiveReading};
 
 pub use accepted::{highest_number, number_start, save_coverage, Coverage};
 pub use attempt_db::{
-    attempt_version_readonly, delete_attempt_from_db, read_attempt_readonly, save_attempt_to_db,
-    save_attempt_with_logs_to_db, try_attempt_version_readonly, visit_logs_readonly,
-    AttemptLogMeta, AttemptLogStore, AttemptStore, SqliteAttemptDb,
+    attempt_version_readonly, delete_attempt_from_db, encode_attempt_record, read_attempt_readonly,
+    save_attempt_to_db, save_attempt_with_logs_to_db, try_attempt_version_readonly,
+    visit_logs_readonly, AttemptLogMeta, AttemptLogStore, AttemptStore, SqliteAttemptDb,
 };
 pub use base_prune::{
     base_image_versions, check_intake_quiescence, preview_base_images, remove_base_image_versions,
@@ -694,8 +694,8 @@ pub use logs::{
 };
 pub use model::{
     Attempt, AttemptEnd, ContainerIdentity, ContainerMemory, EndReason, FreezeTime,
-    HostPressureSegment, Outcome, Phase, ResourceUse, RunRequest, RunnerConfig, Signal, WireSample,
-    POLL_EVERY_MS,
+    HostPressureSegment, Outcome, Phase, ResourceUse, RunRequest, RunnerConfig, Signal,
+    StoredAttemptEnd, StoredFreezeTime, StoredStep, WireSample, POLL_EVERY_MS,
 };
 pub use observation::{
     local_observation, ContainerView, Observation, ObservationHandle, ObservationThread,

@@ -11,7 +11,7 @@ use std::{
     fmt::Debug,
     io::Write,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use wrq_api::{
     client::{wrq, Error},
@@ -24,7 +24,7 @@ mod tests;
 
 // Update actions can verify a Forge candidate or wait for switch preparation.
 // Status and progress reads do not wait for the build or the switch.
-const UPDATE_ACTION_SECONDS: u64 = 30;
+const UPDATE_ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Update<'a> {
     base: &'a str,
@@ -46,11 +46,8 @@ pub(crate) fn run(
     );
     let update = Update {
         base,
-        transport: UreqTransport::new(Duration::from_secs(transport::call_seconds()?)),
-        action_timeout: Duration::from_secs(transport::number(
-            "WRQ_CALL_SECS",
-            UPDATE_ACTION_SECONDS,
-        )?),
+        transport: UreqTransport::new(transport::call_timeout()?),
+        action_timeout: transport::configured_call_timeout(UPDATE_ACTION_TIMEOUT)?,
     };
     match command {
         Some(command) => update.single(command, out),
@@ -161,8 +158,8 @@ impl Update<'_> {
     }
 
     fn wait(&self, build_only: bool, out: &mut impl Write, stop: &AtomicBool) -> Result<u8> {
-        let poll = Duration::from_millis(transport::number("WRQ_POLL_MS", 500)?);
-        let reconnect = transport::number("WRQ_RECONNECT_SECS", transport::RECONNECT_SECONDS)?;
+        let poll = transport::poll_interval()?;
+        let reconnect = transport::reconnect_window()?;
         check_interrupt(stop)?;
         let mut body = UpdateRequest {
             verb: "build".into(),
@@ -204,7 +201,7 @@ impl Update<'_> {
         &self,
         input: &wrq::client_update_progress::Request,
         poll: Duration,
-        reconnect: u64,
+        reconnect: Duration,
         stop: &AtomicBool,
     ) -> Result<UpdateProgress> {
         let mut lost = None;
@@ -223,19 +220,18 @@ impl Update<'_> {
                 result => return result,
             };
             let start = lost.get_or_insert_with(|| {
-                let now = Instant::now();
+                let now = wrq_runner::clock::instant();
                 eprintln!("{}", transport::reconnecting(reconnect));
                 now
             });
             failures = failures.saturating_add(1);
-            let window = Duration::from_secs(reconnect);
             sleep_interruptibly(
-                poll.min(window.saturating_sub(start.elapsed())),
+                poll.min(reconnect.saturating_sub(start.elapsed())),
                 stop,
                 &mut std::thread::sleep,
             );
             check_interrupt(stop)?;
-            if start.elapsed() >= window {
+            if start.elapsed() >= reconnect {
                 return Err(ConnectionFault(transport::exhausted(
                     &error.to_string(),
                     reconnect,

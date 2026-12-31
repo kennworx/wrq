@@ -271,11 +271,13 @@ impl ForgeAdapter for Gitea {
         Some((Self::from_config(config), pin))
     }
 
-    fn poll_interval_ms(settings: &Self) -> u64 {
+    fn poll_interval(settings: &Self) -> Duration {
         settings
             .config
             .as_ref()
-            .map_or(2000, |cfg| cfg.poll_interval_secs.saturating_mul(1000))
+            .map_or(Duration::from_secs(2), |cfg| {
+                crate::forge_adapter::poll_interval_from_secs(cfg.poll_interval_secs)
+            })
     }
 
     fn poll_credentials(settings: &Self) -> Option<String> {

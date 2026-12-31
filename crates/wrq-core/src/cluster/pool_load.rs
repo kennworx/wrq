@@ -1,6 +1,12 @@
-use crate::{CpuId, Ledger};
+//! Load readings for a pool's current CPU IDs.
+//! Drops incomplete or stale samples before averaging.
+
+use crate::{CpuId, Ledger, UnixMillis};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::time::Duration;
+
+const MAX_SAMPLE_AGE: Duration = Duration::from_secs(5);
 
 /// Known per-CPU busy percentages, averaged over ten and sixty seconds respectively.
 pub type CpuLoads = BTreeMap<CpuId, [f64; 2]>;
@@ -19,8 +25,13 @@ pub struct PoolLoad {
 impl Ledger {
     /// Read the load of exactly these pool CPUs. One unknown CPU invalidates the pool reading.
     pub fn pool_load(&self, cpus: &[CpuId], now_ms: u64) -> Option<PoolLoad> {
+        self.pool_load_at(cpus, UnixMillis::from_millis(now_ms))
+    }
+
+    pub(crate) fn pool_load_at(&self, cpus: &[CpuId], now: UnixMillis) -> Option<PoolLoad> {
         let (received, loads) = self.cpu_loads.as_ref()?;
-        if cpus.is_empty() || now_ms.saturating_sub(*received) > 5_000 {
+        let age = now.saturating_duration_since(*received);
+        if cpus.is_empty() || age > MAX_SAMPLE_AGE {
             return None;
         }
         let mut load = PoolLoad {

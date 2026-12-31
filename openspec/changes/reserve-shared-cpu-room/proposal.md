@@ -14,4 +14,4 @@ Reserve CPU room for an aging eligible head of the general side under load admis
 
 ## Impact
 
-Host admission and waiting reasons. The new setting has a default; staged rollout leaves pve's host config unchanged.
+Host admission and waiting reasons. The new setting has a default; staged rollout leaves the deployed host config unchanged.

@@ -32,6 +32,7 @@ for item in 'node-runtime:22.23.5:node/22.23.5/bin/node:node@22.23.5' 'node-runt
     before=$(wc -l < "$work/project/installs")
     if bash "$work/installer" >"$work/retry.log" 2>&1; then echo "missing entry accepted: $path" >&2; exit 1; fi
     [[ $(wc -l < "$work/project/installs") == "$before" ]]
+    # r[verify jobs.tools-verification]
     test -f "$TEST_ROOT/.wrq-complete/$id-$version"
     mv "$work/saved" "$base/$path"
 done

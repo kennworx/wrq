@@ -1,7 +1,11 @@
+//! CPU reservations for the oldest eligible general-side queue entries.
+//! Protects the head's preferred pool and any shared resources necessary to fit it.
+
 use super::{
     pool_size, Admission, AdmissionLimit, Ledger, PinResult, PoolMemory, Resolved, Waiting,
 };
 use crate::{JobId, Side};
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 pub(super) struct ReservedCpuRoom {
@@ -66,7 +70,7 @@ impl FittingRoute {
 
 pub(super) struct CpuReservation<'a> {
     head: &'a Waiting,
-    age_ms: u64,
+    age: Duration,
     pools: ReservedCpuRoom,
     preferred_lent: bool,
 }
@@ -109,7 +113,11 @@ impl<'a> CpuReservation<'a> {
 
 impl Ledger {
     pub(crate) fn cpu_reservations_enabled(&self) -> bool {
-        self.load_overbooking() && self.config.admit_by_load.reserve_after_secs != 0
+        self.load_overbooking() && !self.cpu_reserve_after().is_zero()
+    }
+
+    fn cpu_reserve_after(&self) -> Duration {
+        Duration::from_secs(u64::from(self.config.admit_by_load.reserve_after_secs))
     }
 
     pub(super) fn reservation_order(&self) -> (Vec<&Waiting>, Option<CpuReservation<'_>>) {
@@ -132,7 +140,7 @@ impl Ledger {
             .filter_map(|job| self.reservation_for(job))
             .min_by_key(|r| {
                 (
-                    std::cmp::Reverse(r.age_ms),
+                    std::cmp::Reverse(r.age),
                     std::cmp::Reverse(r.head.priority),
                     r.head.seq,
                 )
@@ -171,8 +179,8 @@ impl Ledger {
 
     fn reservation_for<'a>(&self, head: &'a Waiting) -> Option<CpuReservation<'a>> {
         let since = *self.cpu_queue_since.get(&head.id)?;
-        let age_ms = self.reservation_now.saturating_sub(since);
-        if age_ms <= u64::from(self.config.admit_by_load.reserve_after_secs) * 1000 {
+        let age = self.reservation_now.saturating_duration_since(since);
+        if age <= self.cpu_reserve_after() {
             return None;
         }
         let demand = head.demand.resolve(&self.config);
@@ -206,7 +214,7 @@ impl Ledger {
             })?;
         Some(CpuReservation {
             head,
-            age_ms,
+            age,
             pools: ReservedCpuRoom {
                 tests: !lent,
                 lent,
@@ -294,7 +302,7 @@ impl Ledger {
             {
                 return None;
             }
-            let age = crate::waiting_numbers::duration(reservation.age_ms / 1000);
+            let age = crate::waiting_numbers::duration(reservation.age);
             format!("held for {} (waiting {age})", reservation.head.id)
         };
         Some(summary)

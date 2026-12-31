@@ -18,7 +18,7 @@ impl RunnerClient for MockRunner {
     fn call(&self, request: &RunnerRequest) -> anyhow::Result<RunnerReply> {
         self.verbs.lock().unwrap().push(request.verb.clone());
         Ok(RunnerReply {
-            host: Some("pve1".into()),
+            host: Some("host1".into()),
             version: wrq_core::PROTOCOL_VERSION,
             ..Default::default()
         })
@@ -67,8 +67,8 @@ reserve = "1GiB"
     )
     .unwrap();
     let host = PoolHost {
-        name: "pve1".into(),
-        context: "pve1".into(),
+        name: "host1".into(),
+        context: "host1".into(),
         container: "wrq-runner".into(),
         platform: "linux/amd64".into(),
         kinds: vec![JobKind::Container],
@@ -100,7 +100,7 @@ fn graceful_restart_holds_drains_waits_for_reply_and_clears_hold_on_shutdown() {
     // No active restart -> cancel fails.
     assert!(handle_action(&mut coordinator, &pending, FleetAction::CancelRestart, 100).is_err());
 
-    // Add a running job to pve1 so restart stays in draining state.
+    // Add a running job to host1 so restart stays in draining state.
     let job_id = JobId::new("job-1");
     let host = coordinator
         .state
@@ -108,7 +108,7 @@ fn graceful_restart_holds_drains_waits_for_reply_and_clears_hold_on_shutdown() {
         .as_mut()
         .unwrap()
         .hosts
-        .get_mut("pve1")
+        .get_mut("host1")
         .unwrap();
     let req = JobRequest {
         id: job_id.clone(),
@@ -167,7 +167,7 @@ fn graceful_restart_holds_drains_waits_for_reply_and_clears_hold_on_shutdown() {
         .as_mut()
         .unwrap()
         .hosts
-        .get_mut("pve1")
+        .get_mut("host1")
         .unwrap()
         .ledger
         .finish(&job_id));
@@ -206,6 +206,21 @@ fn graceful_restart_holds_drains_waits_for_reply_and_clears_hold_on_shutdown() {
 }
 
 #[test]
+fn activation_recovers_after_marker_removal_without_a_history_row() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("state.sqlite");
+    drop(SqliteStore::open(&path).unwrap());
+    let version = "0.2.0-abcdef0-20261224T120000Z";
+    fs::create_dir_all(dir.path().join("versions").join(version)).unwrap();
+    activate_staged_version(dir.path(), version).unwrap();
+    let store = SqliteStore::open(&path).unwrap();
+    let record = store.runner_version(version).unwrap().unwrap();
+    assert!(matches!(record.applied_outcome, AppliedOutcome::Applied));
+    assert!(record.applied_ms.is_some());
+    assert_eq!(record.replaces, Some(crate::switch::running_version()));
+}
+
+#[test]
 fn stage_pool_bundle_and_apply_to_mock_runner_and_activate() {
     let dir = TempDir::new().unwrap();
     let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
@@ -223,7 +238,7 @@ fn stage_pool_bundle_and_apply_to_mock_runner_and_activate() {
     let seen_verbs = Arc::new(Mutex::new(Vec::<String>::new()));
     let mut remotes = Runners::new();
     remotes.insert(
-        "pve1".into(),
+        "host1".into(),
         Arc::new(MockRunner {
             verbs: Arc::clone(&seen_verbs),
         }),
@@ -303,15 +318,17 @@ fn stage_pool_release_downloads_verifies_and_caches_release_bundle() {
     let commit = "1234567890abcdef1234567890abcdef12345678";
     let tag = "v0.3.0";
     let arch = std::env::consts::ARCH;
-    let target = match arch {
-        "x86_64" => "x86_64-unknown-linux-gnu",
-        "aarch64" => "aarch64-unknown-linux-gnu",
+    let (other_arch, other_platform) = match arch {
+        "x86_64" => ("aarch64", "linux/arm64"),
+        "aarch64" => ("x86_64", "linux/amd64"),
         other => panic!("unexpected test arch {other}"),
     };
-    let asset = format!("wrqd-{tag}-{target}.tar.gz");
+    let asset = format!("wrqd-{tag}-{arch}-unknown-linux-gnu.tar.gz");
+    let other_asset = format!("wrqd-{tag}-{other_arch}-unknown-linux-gnu.tar.gz");
     let bundle = make_tar_gz(&fake_wrq_script(crate::LEDGER_SCHEMA));
     let digest = format!("{:x}", Sha256::digest(&bundle));
-    let sums = format!("{digest}  {asset}\n");
+    let sums = format!("{digest}  {asset}\n{digest}  {other_asset}\n");
+    let expected_bundle = bundle.clone();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -321,13 +338,14 @@ fn stage_pool_release_downloads_verifies_and_caches_release_bundle() {
         "target_commitish": commit,
         "assets": [
             { "name": asset, "browser_download_url": format!("{base}/dl/{asset}") },
+            { "name": other_asset, "browser_download_url": format!("{base}/dl/{other_asset}") },
             { "name": "SHA256SUMS", "browser_download_url": format!("{base}/dl/SHA256SUMS") }
         ]
     })
     .to_string();
 
     let server = std::thread::spawn(move || {
-        for _ in 0..3 {
+        for _ in 0..6 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             let n = stream.read(&mut buf).unwrap();
@@ -354,17 +372,16 @@ fn stage_pool_release_downloads_verifies_and_caches_release_bundle() {
     ))
     .unwrap();
     let mut pool = test_pool(true);
-    pool.hosts.get_mut("pve1").unwrap().platform = if arch == "aarch64" {
-        "linux/arm64".into()
-    } else {
-        "linux/amd64".into()
-    };
+    pool.hosts.get_mut("host1").unwrap().platform = other_platform.into();
     let version = stage_pool_release(dir.path(), &cfg, commit, "0.3.0", &pool).unwrap();
     server.join().unwrap();
     assert!(version.starts_with("0.3.0-1234567-"));
-    assert!(crate::version_history::is_staged(
-        &dir.path().join("versions").join(&version)
-    ));
+    let staged = dir.path().join("versions").join(&version);
+    assert!(crate::version_history::is_staged(&staged));
+    assert_eq!(
+        fs::read(staged.join(format!("bundle-{other_arch}.tar.gz"))).unwrap(),
+        expected_bundle
+    );
 }
 
 #[test]
@@ -387,7 +404,7 @@ fn runner_stage_update_and_restart_rpcs_install_idempotently_and_trigger_restart
     let runner = wrq_runner::Runner::open(
         root.join("attempts"),
         wrq_runner::RunnerConfig {
-            host: "pve1".into(),
+            host: "host1".into(),
             ..wrq_runner::RunnerConfig::default()
         },
     )
@@ -446,7 +463,7 @@ fn pool_growth_refresh_skips_orphaned_running_ledger_entry_without_panicking() {
         .as_mut()
         .unwrap()
         .hosts
-        .get_mut("pve1")
+        .get_mut("host1")
         .unwrap();
     host.ledger
         .submit(JobRequest {
@@ -463,13 +480,13 @@ fn pool_growth_refresh_skips_orphaned_running_ledger_entry_without_panicking() {
 
     let mut remotes = Runners::new();
     remotes.insert(
-        "pve1".into(),
+        "host1".into(),
         Arc::new(MockRunner {
             verbs: Arc::new(Mutex::new(Vec::new())),
         }),
     );
     coordinator.coverage.insert(
-        "pve1".into(),
+        "host1".into(),
         wrq_runner::Coverage {
             instance: "inst-1".into(),
             number: 1,
@@ -490,7 +507,7 @@ impl RunnerClient for FailingRunner {
             anyhow::bail!("connection reset");
         }
         Ok(RunnerReply {
-            host: Some("pve2".into()),
+            host: Some("host2".into()),
             version: wrq_core::PROTOCOL_VERSION,
             error: Some("busy".into()),
             ..Default::default()
@@ -534,13 +551,13 @@ fn step_restart_recovers_from_activation_error_and_restart_runners_logs_errors()
     // Exercise both runner error and transport failure paths in restart_runners.
     let mut remotes = Runners::new();
     remotes.insert(
-        "pve1".into(),
+        "host1".into(),
         Arc::new(FailingRunner {
             transport_err: true,
         }),
     );
     remotes.insert(
-        "pve2".into(),
+        "host2".into(),
         Arc::new(FailingRunner {
             transport_err: false,
         }),
@@ -548,6 +565,7 @@ fn step_restart_recovers_from_activation_error_and_restart_runners_logs_errors()
     restart_runners(&remotes);
 }
 
+// r[verify jobs.reservation-recovery]
 #[test]
 fn open_pool_reaps_orphaned_running_ledger_entries_on_restart() {
     let dir = TempDir::new().unwrap();
@@ -565,8 +583,8 @@ reserve = "1GiB"
         )
         .unwrap();
         let host = PoolHost {
-            name: "pve1".into(),
-            context: "pve1".into(),
+            name: "host1".into(),
+            context: "host1".into(),
             container: "wrq-runner".into(),
             platform: "linux/amd64".into(),
             kinds: vec![JobKind::Container],
@@ -584,14 +602,14 @@ reserve = "1GiB"
         1000,
     )
     .unwrap();
-    let admit_on_pve1 = |coord: &mut Manager<SqliteStore>, id: &str| {
+    let admit_on_host1 = |coord: &mut Manager<SqliteStore>, id: &str| {
         let host = coord
             .state
             .pool
             .as_mut()
             .unwrap()
             .hosts
-            .get_mut("pve1")
+            .get_mut("host1")
             .unwrap();
         host.ledger
             .submit(JobRequest {
@@ -606,7 +624,7 @@ reserve = "1GiB"
         host.ledger.admit_next().unwrap();
     };
     // 1. Orphan with no job in state.jobs.
-    admit_on_pve1(&mut first, "ghost-container-job");
+    admit_on_host1(&mut first, "ghost-container-job");
     // 2. Ended job still in state.jobs without any hold.
     let make_job = |id: &str, phase: &str, host: &str, host_lost_cpu_hold: bool| {
         let mut job: crate::Job = serde_json::from_value(serde_json::json!({
@@ -618,13 +636,13 @@ reserve = "1GiB"
             "tree": "/tmp/p",
             "phase": phase,
             "outcome": if phase == "Ended" { serde_json::json!("Passed") } else { serde_json::Value::Null },
-            "submitted_ms": 1,
-            "ended_ms": if phase == "Ended" { serde_json::json!(10) } else { serde_json::Value::Null },
+            "submitted_at":"1970-01-01T00:00:00.001Z",
+            "ended_at": if phase == "Ended" { serde_json::json!("1970-01-01T00:00:00.010Z") } else { serde_json::Value::Null },
             "cpu_ids": [],
             "attempt": null,
             "fault": null,
             "host": host,
-            "lease_until": 0
+            "lease_until":"1970-01-01T00:00:00.000Z"
         }))
         .unwrap();
         job.host_lost_cpu_hold = host_lost_cpu_hold;
@@ -632,30 +650,30 @@ reserve = "1GiB"
     };
     first.state.jobs.insert(
         "ended-no-hold".into(),
-        make_job("ended-no-hold", "Ended", "pve1", false),
+        make_job("ended-no-hold", "Ended", "host1", false),
     );
-    admit_on_pve1(&mut first, "ended-no-hold");
-    // 2b. Live Running job on pve1 and Ended job with host_lost_cpu_hold on pve1 (must be retained).
+    admit_on_host1(&mut first, "ended-no-hold");
+    // 2b. Live Running job on host1 and Ended job with host_lost_cpu_hold on host1 (must be retained).
     first.state.jobs.insert(
         "live-running".into(),
-        make_job("live-running", "Running", "pve1", false),
+        make_job("live-running", "Running", "host1", false),
     );
-    admit_on_pve1(&mut first, "live-running");
+    admit_on_host1(&mut first, "live-running");
     first.state.jobs.insert(
         "ended-with-hold".into(),
-        make_job("ended-with-hold", "Ended", "pve1", true),
+        make_job("ended-with-hold", "Ended", "host1", true),
     );
-    admit_on_pve1(&mut first, "ended-with-hold");
-    // 2c. Running job whose host is pve2 (stale reservation on pve1 must be reaped without touching pool queue).
+    admit_on_host1(&mut first, "ended-with-hold");
+    // 2c. Running job whose host is host2 (stale reservation on host1 must be reaped without touching pool queue).
     first.state.jobs.insert(
-        "running-on-pve2".into(),
-        make_job("running-on-pve2", "Running", "pve2", false),
+        "running-on-host2".into(),
+        make_job("running-on-host2", "Running", "host2", false),
     );
-    admit_on_pve1(&mut first, "running-on-pve2");
+    admit_on_host1(&mut first, "running-on-host2");
     // 3. Stale synthetic entries (no matching placeholder / retired placement, or wrong host).
-    admit_on_pve1(&mut first, "steal:stale-ph");
-    admit_on_pve1(&mut first, "!lost:stale-att");
-    admit_on_pve1(&mut first, "!lost:wrong-host");
+    admit_on_host1(&mut first, "steal:stale-ph");
+    admit_on_host1(&mut first, "!lost:stale-att");
+    admit_on_host1(&mut first, "!lost:wrong-host");
     first
         .state
         .pool
@@ -665,7 +683,7 @@ reserve = "1GiB"
         .insert(
             "wrong-host".into(),
             wrq_core::RetiredPlacement {
-                host: "pve2".into(),
+                host: "host2".into(),
                 instance: "inst-2".into(),
                 deadline_ms: 99_999,
             },
@@ -676,7 +694,7 @@ reserve = "1GiB"
         .pool
         .as_mut()
         .unwrap()
-        .reserve_steal_placeholder("pve1", "ph-1", JobKind::Container, "linux/amd64", 1, 256)
+        .reserve_steal_placeholder("host1", "ph-1", JobKind::Container, "linux/amd64", 1, 256)
         .unwrap();
     first.state.peer_executor.placeholders.insert(
         "ph-1".into(),
@@ -690,7 +708,7 @@ reserve = "1GiB"
             branch: None,
             kind: wrq_api::peer::types::Kind::Container,
             platform: "linux/amd64".into(),
-            host: "pve1".into(),
+            host: "host1".into(),
             cpus: 1,
             memory_mib: 256,
             timeout_secs: 60,
@@ -701,8 +719,8 @@ reserve = "1GiB"
             cpu_ids: vec![2],
         },
     );
-    // 5. Live retired placement (`!lost:att-1`) on pve1 that must NOT be reaped on restart.
-    admit_on_pve1(&mut first, "!lost:att-1");
+    // 5. Live retired placement (`!lost:att-1`) on host1 that must NOT be reaped on restart.
+    admit_on_host1(&mut first, "!lost:att-1");
     first
         .state
         .pool
@@ -712,7 +730,7 @@ reserve = "1GiB"
         .insert(
             "att-1".into(),
             wrq_core::RetiredPlacement {
-                host: "pve1".into(),
+                host: "host1".into(),
                 instance: "inst-1".into(),
                 deadline_ms: 99_999,
             },
@@ -728,7 +746,7 @@ reserve = "1GiB"
     )
     .unwrap();
     assert!(!reopened.unsaved);
-    let mut remaining: Vec<String> = reopened.state.pool.as_ref().unwrap().hosts["pve1"]
+    let mut remaining: Vec<String> = reopened.state.pool.as_ref().unwrap().hosts["host1"]
         .ledger
         .running()
         .iter()
@@ -754,7 +772,7 @@ reserve = "1GiB"
         1000,
     )
     .unwrap();
-    let mut persisted_ids: Vec<String> = persisted.state.pool.as_ref().unwrap().hosts["pve1"]
+    let mut persisted_ids: Vec<String> = persisted.state.pool.as_ref().unwrap().hosts["host1"]
         .ledger
         .running()
         .iter()
@@ -772,6 +790,7 @@ reserve = "1GiB"
     );
 }
 
+// r[verify jobs.reservation-recovery]
 #[test]
 fn open_single_host_reaps_orphaned_running_ledger_entries_on_restart() {
     let dir = TempDir::new().unwrap();
@@ -803,13 +822,13 @@ reserve = "1GiB"
         "tree": "/tmp/p",
         "phase": "Running",
         "outcome": null,
-        "submitted_ms": 1,
-        "ended_ms": null,
+        "submitted_at":"1970-01-01T00:00:00.001Z",
+        "ended_at": null,
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap();
     first.state.jobs.insert("single-host-live".into(), live_job);
@@ -849,6 +868,7 @@ reserve = "1GiB"
     assert_eq!(remaining, vec!["single-host-live"]);
 }
 
+// r[verify jobs.ledger-ownership]
 #[test]
 fn forget_ended_beyond_retains_ended_job_still_holding_running_ledger_entry() {
     let dir = TempDir::new().unwrap();
@@ -864,13 +884,13 @@ fn forget_ended_beyond_retains_ended_job_still_holding_running_ledger_entry() {
         "tree": "/tmp/p",
         "phase": "Ended",
         "outcome": "Passed",
-        "submitted_ms": 1,
-        "ended_ms": 10,
+        "submitted_at":"1970-01-01T00:00:00.001Z",
+        "ended_at": "1970-01-01T00:00:00.010Z",
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
-        "host": "pve1",
-        "lease_until": 0
+        "host": "host1",
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap();
     job.host_lost_cpu_hold = false;
@@ -881,7 +901,7 @@ fn forget_ended_beyond_retains_ended_job_still_holding_running_ledger_entry() {
         .as_mut()
         .unwrap()
         .hosts
-        .get_mut("pve1")
+        .get_mut("host1")
         .unwrap();
     host.ledger
         .submit(JobRequest {

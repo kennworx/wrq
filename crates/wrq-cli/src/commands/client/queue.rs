@@ -1,7 +1,7 @@
 //! Queue hold controls and drain-view rendering.
 //! Reports queue state and elastic group targets from manager replies.
 
-use super::{now_ms, span, transport, QueueCommand, Request, Result, Write};
+use super::{now, span, transport, Duration, QueueCommand, Request, Result, UnixMillis, Write};
 
 pub(super) fn queue(command: &QueueCommand, out: &mut impl Write) -> Result<u8> {
     let mut request = Request::new(match command {
@@ -18,7 +18,7 @@ pub(super) fn queue(command: &QueueCommand, out: &mut impl Write) -> Result<u8> 
         write!(
             out,
             "{}",
-            queue_status_text(reply.queue_hold.as_ref(), &drain, now_ms())
+            queue_status_text(reply.queue_hold.as_ref(), &drain, now())
         )?;
         if !reply.progress.is_empty() {
             writeln!(out, "{}", reply.progress)?;
@@ -35,7 +35,7 @@ pub(super) fn queue(command: &QueueCommand, out: &mut impl Write) -> Result<u8> 
         return Ok(0);
     }
     match reply.queue_hold {
-        Some(hold) => writeln!(out, "{}", queue_hold_note(&hold, now_ms())),
+        Some(hold) => writeln!(out, "{}", queue_hold_note(&hold, now())),
         None => writeln!(out, "queue released"),
     }?;
     Ok(0)
@@ -43,9 +43,14 @@ pub(super) fn queue(command: &QueueCommand, out: &mut impl Write) -> Result<u8> 
 
 /// What `status` and `queue hold` say while the whole queue is held: since when (UTC), how long,
 /// and why. The time of day is enough with the age beside it.
-pub(crate) fn queue_hold_note(hold: &wrq_core::QueueHold, now_ms: u64) -> String {
-    let since = hold.since_ms / 1000;
-    let ago = (now_ms / 1000).saturating_sub(since);
+pub(crate) fn queue_hold_note(hold: &wrq_core::QueueHold, now: UnixMillis) -> String {
+    // The display measures age between whole-second timestamps, not whole seconds elapsed.
+    let since = hold.since.as_millis() / 1000;
+    let displayed_now = UnixMillis::from_millis(now.as_millis() / 1000 * 1000);
+    let displayed_since = UnixMillis::from_millis(since * 1000);
+    let ago = displayed_now
+        .saturating_duration_since(displayed_since)
+        .as_secs();
     let age = match ago {
         0..=59 => format!("{ago}s"),
         60..=3599 => format!("{}m", ago / 60),
@@ -69,11 +74,11 @@ pub(crate) fn queue_hold_note(hold: &wrq_core::QueueHold, now_ms: u64) -> String
 pub(crate) fn queue_status_text(
     hold: Option<&wrq_core::QueueHold>,
     drain: &wrq_manager::DrainView,
-    now_ms: u64,
+    now: UnixMillis,
 ) -> String {
     let mut lines = vec![hold.map_or_else(
         || "queue not held".to_owned(),
-        |hold| queue_hold_note(hold, now_ms),
+        |hold| queue_hold_note(hold, now),
     )];
     lines.push(if drain.jobs.is_empty() {
         "nothing is running: a restart loses no job".to_owned()
@@ -83,7 +88,7 @@ pub(crate) fn queue_status_text(
         format!(
             "{} running; the hosts are idle within {}",
             drain.jobs.len(),
-            span(drain.idle_in_s)
+            span(Duration::from_secs(drain.idle_in_s))
         )
     });
     lines.extend(drain.jobs.iter().map(|job| {
@@ -93,7 +98,7 @@ pub(crate) fn queue_status_text(
                 job.id,
                 job.name,
                 job.host,
-                span(job.running_s)
+                span(Duration::from_secs(job.running_s))
             );
         }
         format!(
@@ -101,9 +106,9 @@ pub(crate) fn queue_status_text(
             job.id,
             job.name,
             job.host,
-            span(job.running_s),
-            span(job.cap_s),
-            span(job.left_s)
+            span(Duration::from_secs(job.running_s)),
+            span(Duration::from_secs(job.cap_s)),
+            span(Duration::from_secs(job.left_s))
         )
     }));
     lines.join("\n") + "\n"

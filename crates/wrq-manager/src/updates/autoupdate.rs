@@ -1,8 +1,9 @@
+//! Track automatic updates durably and poll for apply preparation on the service loop.
+//! Preparation runs off the loop and is applied only at a quiet point.
 use crate::{
     update::Checks, update_apply::PreparedApply, AppliedOutcome, SqliteStore, VersionBuildQueue,
 };
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
     sync::Arc,
@@ -11,13 +12,12 @@ use std::{
 };
 use wrq_core::UpdateConfig;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default)]
 pub(crate) struct Automatic {
     pub(crate) target: Option<String>,
-    #[serde(default)]
     pub(crate) policy: [String; 3],
-    failures: u32,
-    reason: String,
+    pub(crate) failures: u32,
+    pub(crate) reason: String,
 }
 
 pub(crate) fn policy(config: &UpdateConfig) -> [&str; 3] {
@@ -259,7 +259,7 @@ impl ApplyLoop {
             && self.task.is_none()
             && self
                 .polled
-                .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1))
+                .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
         {
             self.polled = Some(now);
             let (root, checks, config) = (c.root.clone(), Arc::clone(checks), config.clone());

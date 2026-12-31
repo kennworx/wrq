@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use wrq_core::{JobId, Ledger};
+use wrq_core::{JobId, Ledger, UnixMillis};
 use wrq_runner::Phase;
 
 use crate::{
@@ -25,7 +25,7 @@ pub(crate) fn bind_start(
     if let Some((deadline, owner)) = deadline.zip(owner) {
         request.start_confirmation_instance = Some(owner);
         request.start_confirm_deadline_ms = Some(deadline);
-        request.start_confirm_budget_secs = Some(deadline.saturating_sub(now) / 1_000);
+        request.start_confirm_window_secs = Some(deadline.saturating_sub(now) / 1_000);
     }
 }
 
@@ -94,7 +94,9 @@ impl<S: Store> Manager<S> {
             let Some(owner) = job.start_confirmation_instance.as_ref() else {
                 continue;
             };
-            let age = now.saturating_sub(deadline) / 1_000;
+            let age = UnixMillis::from_millis(now)
+                .saturating_duration_since(UnixMillis::from_millis(deadline))
+                .as_secs();
             let note = format!("start not confirmed, waiting for runner proof ({age} s)");
             if job.fault.as_ref() != Some(&note) {
                 job.fault = Some(note);

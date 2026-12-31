@@ -13,7 +13,7 @@ export type Job = {
   kind: "container" | "tla" | "quint";
   cleaning_up?: boolean;
   state: "running" | "queued" | "stopping" | "paused" | "ended" | "frozen" | "held";
-  ended_ms?: number | null;
+  ended_at?: string | null;
   outcome: string | null;
   priority: number;
   source: { project: string; worktree: string; /** The git branch (or short commit) of the worktree; absent on a job recorded before it was kept. */ branch?: string | null; /** Unauthenticated submitter label. */ owner?: string };
@@ -83,8 +83,8 @@ export type Pause = {
   tla?: { running_s: number; cap_s: number; probe: TlaDetail["probe"]; progress: TlaProgress | null; estimate_note: string | null };
 };
 
-/** The hold of the whole queue: since when (Unix ms) and the reason the operator gave (empty if none). */
-export type QueueHold = { since_ms: number; reason: string };
+/** The queue hold's UTC start timestamp and the operator's reason (empty if none). */
+export type QueueHold = { since: string; reason: string };
 
 /** A running job against its time cap, in seconds: what a restart waits for. */
 export type DrainJob = { id: string; name: string; host: string; running_s: number; cap_s: number; left_s: number };
@@ -148,8 +148,8 @@ export type RunEntry = {
   complete: boolean;
   /** Its spec and configuration hashes equal the reference's. */
   comparable: boolean;
-  running_ms: number;
-  ended_ms: number;
+  running: string;
+  ended_at: string;
   engine: string;
   peak_memory: number;
   peak_disk: number;
@@ -166,7 +166,7 @@ export type RunRecord = {
   coarse: boolean;
   resources: { memory_current: number | null; memory_peak: number | null; disk_bytes: number };
 };
-export type AttemptEnd = { attempt: number; ran_s: number; started_at: number | null; ended_at: number | null; waited_s: number | null };
+export type AttemptEnd = { attempt: number; ran_s: number; started_at: string | null; ended_at: string | null; waited_s: number | null };
 export type RunFigures = { cpu_mean: number; cpu_median: number; cpu_p90: number; cpu_peak: number; memory_peak: number; throttled_usec: number; frozen_usec: number; contended_share?: number | null };
 export type ResourceFigures = {
   attempts: { attempt: number; figures: RunFigures | null; frozen_usec?: number }[];
@@ -182,7 +182,7 @@ export type UsageProfile = {
   position: { elapsed_s: number; cpu_now: number | null; expected_mean: number; expected_max: number } | null;
   own_steps: UsageStep[] | null;
 };
-export type JobDetail = Job & { container_written_bytes?: Record<string, number>; waiting_for?: string; overload_frozen_ms?: number; lent_placement?: "pending" | "unknown" | "lent" | "tests"; lent_move?: { at_ms: number; cpu_ids: number[] } | null; declared_cpus?: number; admitted_cpus?: number | null; usage_profile?: UsageProfile | null; usage_profile_unavailable?: string; resource_figures?: ResourceFigures; resource_figures_unavailable?: string; attempt_number: number; attempts: AttemptEnd[]; attempt_started_ms: number | null; steps: Step[]; series: Sample[]; last_output_s_ago: number | null; peak_mem_gib: number; /** Why a job ended out of memory when its containers together passed the quota: names the quota and container readings. */ oom_reason?: string | null; tla?: TlaDetail };
+export type JobDetail = Job & { container_written_bytes?: Record<string, number>; waiting_for?: string; overload_frozen_ms?: number; lent_placement?: "pending" | "unknown" | "lent" | "tests"; lent_move?: { at_ms: number; cpu_ids: number[] } | null; declared_cpus?: number; admitted_cpus?: number | null; usage_profile?: UsageProfile | null; usage_profile_unavailable?: string; resource_figures?: ResourceFigures; resource_figures_unavailable?: string; attempt_number: number; attempts: AttemptEnd[]; attempt_started_at: string | null; steps: Step[]; series: Sample[]; last_output_s_ago: number | null; peak_mem_gib: number; /** Why a job ended out of memory when its containers together passed the quota: names the quota and container readings. */ oom_reason?: string | null; tla?: TlaDetail };
 
 /** `services` names each line's service, and `service_counts` counts the lines per service (both absent from an older manager). */
 export type LogPage = { from: number; count: number; total: number; lines: string[]; streams: string[]; services?: string[]; service_counts?: Record<string, number>; sequences: number[]; reset: boolean; ended: boolean; stale_as_of?: number };
@@ -197,12 +197,12 @@ export type Disk = { filesystem: string; free_bytes: number; total_bytes: number
 type PoolLoad = { avg10: number; avg60: number; max_cpu_avg10: number };
 export type TestsPool = { cpus: number[]; size: number; used: number; jobs: { id: string; cpus: number }[]; load: PoolLoad | null };
 export type ImageReport = { count: number; wrq_count: number; total_bytes: number; count_warn: number; warn: boolean; sweep_ms: number; removed: number; kept: Record<string, number>; sweep_error?: string; dangling?: number; no_progress_passes?: number };
-export type Host = { host: string; state?: string | null; available?: boolean; snapshot?: SnapshotOrder | undefined; forge_status?: Record<string, string>; image_report?: ImageReport; cpu_pressure?: { avg10: number; avg60: number; load1_per_cpu: number } | null; disk_writes?: { device: string; written_today_bytes?: number | null; written_24h_bytes?: number | null; window_secs?: number | null; approximate?: boolean | null; warn_bytes?: number; level?: "ok" | "warn" | null; text: string }; topology_source?: string; topology?: { id: number; kind: string; core_id: number | null; siblings: number[] }[]; disk?: Disk[]; state_volume?: StateVolumeSize; /** Older servers can omit the tests pool. */ tests_pool?: TestsPool | null; lent_pool?: TestsPool | null; tla_cpus: number[]; general_cpus: number[]; free_memory_mib: number; log_reserve_mib?: number; cpus: { id: number; job: string | null; borrowed: boolean }[]; waiting: { id: string; waiting_for: string | null; why?: string | null; short?: string | null }[] };
+export type Host = { host: string; state?: string | null; available?: boolean; snapshot?: SnapshotOrder | undefined; forge_status?: Record<string, string>; image_report?: ImageReport; cpu_pressure?: { avg10: number; avg60: number; load1_per_cpu: number } | null; disk_writes?: { device: string; written_today_bytes?: number | null; written_24h_bytes?: number | null; window?: string | null; approximate?: boolean | null; warn_bytes?: number; level?: "ok" | "warn" | null; text: string }; topology_source?: string; topology?: { id: number; kind: string; core_id: number | null; siblings: number[] }[]; disk?: Disk[]; state_volume?: StateVolumeSize; /** Older servers can omit the tests pool. */ tests_pool?: TestsPool | null; lent_pool?: TestsPool | null; tla_cpus: number[]; general_cpus: number[]; free_memory_mib: number; log_reserve_mib?: number; cpus: { id: number; job: string | null; borrowed: boolean }[]; waiting: { id: string; waiting_for: string | null; why?: string | null; short?: string | null }[] };
 /**
  * An ended job. `exit_code` is the code of a failed job (null otherwise); `expected` says what a check that passed was
  * expected to find (`Safety is violated`), null when it expected a clean pass.
  */
-export type HistoryJob = Job & { ended_ms: number | null; peak_mem_gib: number; exit_code?: number | null; expected?: string | null };
+export type HistoryJob = Job & { ended_at: string | null; peak_mem_gib: number; exit_code?: number | null; expected?: string | null };
 /** One page of the history, newest first; `total` counts every job the filters match, not only this page's. */
 export type HistoryPage = { total: number; jobs: HistoryJob[] };
 /** A median, 95th percentile and largest value. */
@@ -253,7 +253,7 @@ export type StatsTotals = {
 };
 export type StatsGauge = { mean: number; max: number };
 export type StatsAllocation = {
-  host: string; scope: string; since_ms: number;
+  host: string; scope: string; since: string;
   used_cpu_millis: StatsGauge | null; used_memory: StatsGauge | null;
   declared_cpus: StatsGauge | null; declared_memory_mib: StatsGauge | null;
   ratio: StatsGauge | null; cpu_waiting: StatsGauge | null; memory_waiting: StatsGauge | null;
@@ -262,7 +262,7 @@ export type StatsAllocation = {
   overbooked_ms?: number; overbooked_admissions?: number;
 };
 type StatsSampleTotal = { cpu_hours: number; memory_gib_hours: number; throttled_seconds: number | null };
-export type StatsMetrics = { samples_since_ms: number | null; sample_hosts: { host: string | null; since_ms: number }[]; allocations_since_ms: number | null; throttled_seconds: number | null; sampled_memory_gib_h: number | null; host_totals: (StatsSampleTotal & { host: string | null })[]; pool_totals?: (StatsSampleTotal & { host: string; pool: string; since_ms: number })[]; allocations: StatsAllocation[] };
+export type StatsMetrics = { samples_since: string | null; sample_hosts: { host: string | null; since: string }[]; allocations_since: string | null; throttled_seconds: number | null; sampled_memory_gib_h: number | null; host_totals: (StatsSampleTotal & { host: string | null })[]; pool_totals?: (StatsSampleTotal & { host: string; pool: string; since: string })[]; allocations: StatsAllocation[] };
 export type RunnerUsageWindow = {
   minutes: number; process_cpu_ms: number; exited_cpu_ms: number;
   thread_groups: { thread: string; cpu_ms: number }[];
@@ -293,7 +293,7 @@ async function snapshotRows<T extends { snapshot?: SnapshotOrder | undefined }>(
 /** The first ended row is newest in the bounded poll; its identity changes when another job ends. */
 export function newestEnded(jobs: Job[] | undefined): string {
   const job = jobs?.find((item) => item.state === "ended");
-  return job ? `${job.id}:${job.ended_ms ?? ""}` : "";
+  return job ? `${job.id}:${job.ended_at ?? ""}` : "";
 }
 
 /** A control verb of the manager, the same operations `wrq` sends. */

@@ -2,7 +2,7 @@
 //! quota; a job with exclusive ids (as TLA and Quint get) keeps those ids.
 //!
 //! This proof is in the `e2e` set, is `#[ignore]`d, and needs a **local** Docker
-//! with at least 6 CPUs and cgroup v2. Run it by hand, not on pve:
+//! with at least 4 CPUs and cgroup v2. Run it by hand on a dedicated test host:
 //!
 //! ```text
 //! just e2e --run-ignored only -E 'test(docker_tests_pool)'
@@ -15,8 +15,8 @@ use wrq_runner::{Outcome, Phase, RunRequest, Runner, RunnerConfig};
 
 use super::{scratch, wait};
 
-/// The pool: the four highest CPU ids of the machine. A job pinned to ids of its own takes CPU 0.
-const POOL_SIZE: u32 = 4;
+/// Wider than the two-CPU quota and disjoint from the pinned job on CPU 0.
+const POOL_SIZE: u32 = 3;
 
 /// What a job that only reads its settings prints.
 const SETTINGS: &str = "echo \"cpuset=$(cat /sys/fs/cgroup/cpuset.cpus.effective)\"; \
@@ -111,11 +111,15 @@ fn get<'a>(printed: &'a [(String, String)], key: &str) -> &'a str {
 
 /// The pool: the machine's top `POOL_SIZE` CPU ids, as a share of `cpus` declared CPUs.
 fn pool(cpus: u32) -> (TestsShare, String) {
-    let machine = u32::try_from(std::thread::available_parallelism().unwrap().get()).unwrap();
+    // Docker Desktop's VM can have fewer CPUs than the machine running this test.
+    let info = wrq_runner::active_engine()
+        .expect("local Docker socket")
+        .daemon_info(Duration::from_secs(5))
+        .unwrap();
+    let machine = u32::try_from(info["NCPU"].as_u64().unwrap()).unwrap();
     assert!(
-        machine >= POOL_SIZE + 2,
-        "the pool needs {} CPUs besides CPU 0",
-        POOL_SIZE + 1
+        machine > POOL_SIZE,
+        "Docker needs {POOL_SIZE} CPUs besides CPU 0"
     );
     let ids: Vec<u32> = (machine - POOL_SIZE..machine).collect();
     let text = format!("{}-{}", ids[0], ids[ids.len() - 1]);
@@ -130,7 +134,7 @@ fn pool(cpus: u32) -> (TestsShare, String) {
 }
 
 #[test]
-#[ignore = "needs a local Docker on cgroup v2 and 6 CPUs; run by hand, the gate never starts it"]
+#[ignore = "requires a local Docker on cgroup v2 with at least 4 CPUs"]
 fn docker_tests_pool_gives_the_pool_cpuset_and_hard_quota() {
     if !guard::allowed() {
         return;

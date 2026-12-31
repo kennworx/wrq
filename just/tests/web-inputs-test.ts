@@ -14,7 +14,7 @@ test("external test input requires web stage COPY", () => {
     fs.mkdirSync(path.join(root, "ui/tests"), { recursive: true });
     fs.mkdirSync(path.join(root, "docker"), { recursive: true });
     fs.mkdirSync(path.join(root, "just/deps"), { recursive: true });
-    fs.writeFileSync(path.join(root, "ui/tests/legend.test.ts"), 'readFileSync("../docs/ui-icons.md");\n');
+    fs.writeFileSync(path.join(root, "ui/tests/legend.test.ts"), 'readFileSync("../mdbook/development/ui-requirements.md");\n');
     fs.writeFileSync(path.join(root, "just/deps/node.version"), "22.23.5\n");
     const dockerfile = path.join(root, "docker/runner.Dockerfile");
     const baseText =
@@ -30,11 +30,11 @@ test("external test input requires web stage COPY", () => {
 
     const missing = check();
     assert.notEqual(missing.status, 0);
-    assert.match(missing.stderr, /\.\.\/docs\/ui-icons\.md/);
+    assert.match(missing.stderr, /\.\.\/mdbook\/development\/ui-requirements\.md/);
 
     const good = baseText.replace(
       "RUN just web-test",
-      "COPY docs/ui-icons.md docs/ui-icons.md\nRUN just web-test",
+      "COPY mdbook/development/ui-requirements.md mdbook/development/ui-requirements.md\nRUN just web-test",
     );
     fs.writeFileSync(dockerfile, good);
     const ok = check();
@@ -45,7 +45,7 @@ test("external test input requires web stage COPY", () => {
       good.replace("RUN just web-test", "RUN echo just web-test"),
       good.replace("RUN just web-test", "RUN pnpm test"),
       good.replace("COPY just/web.justfile justfile", "COPY other.justfile justfile"),
-      baseText.replace("FROM base", "COPY docs/ui-icons.md docs/ui-icons.md\nFROM base"),
+      baseText.replace("FROM base", "COPY mdbook/development/ui-requirements.md mdbook/development/ui-requirements.md\nFROM base"),
     ]) {
       fs.writeFileSync(dockerfile, broken);
       assert.notEqual(check().status, 0, broken);

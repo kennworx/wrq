@@ -139,7 +139,7 @@ pub(crate) fn expand_listing(value: &mut serde_json::Value) {
             ("tree", serde_json::json!("")),
             ("cpu_ids", serde_json::json!([])),
             ("fault", serde_json::Value::Null),
-            ("lease_until", serde_json::json!(0)),
+            ("lease_until", serde_json::json!("1970-01-01T00:00:00.000Z")),
         ] {
             job.entry(key).or_insert(default);
         }
@@ -150,8 +150,8 @@ pub(crate) fn expand_listing(value: &mut serde_json::Value) {
             let written = attempt.remove("written_bytes");
             for (key, default) in [
                 ("host", serde_json::json!("")),
-                ("started_ms", serde_json::json!(0)),
-                ("ended_ms", serde_json::Value::Null),
+                ("started_at", serde_json::json!("1970-01-01T00:00:00.000Z")),
+                ("ended_at", serde_json::Value::Null),
                 ("memory_limit", serde_json::json!(0)),
                 (
                     "usage",
@@ -255,7 +255,9 @@ fn submit(
         }),
         identity: submission.tla.as_ref().map(|input| input.identity.clone()),
         x_wrq_lease: submission.lease.clone(),
-        x_wrq_lease_window_ms: submission.lease_window_ms.map(|ms| ms.to_string()),
+        x_wrq_lease_window: submission
+            .lease_window_ms
+            .map(|ms| wrq_core::duration_text::format(std::time::Duration::from_millis(ms))),
         x_wrq_rerun_on_loss: submission.rerun_on_loss.then(|| "true".into()),
         x_wrq_critical: submission.critical.then(|| "true".into()),
         x_wrq_no_cache: submission.no_cache.then(|| "true".into()),

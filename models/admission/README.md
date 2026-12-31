@@ -1,6 +1,6 @@
 # Admission: shared CPUs, memory, time, overtaking, service timing and CPU IDs
 
-One ledger with tests and lent pools of 8 and 6 model CPUs (16 and 12 pve
+One ledger with tests and lent pools of 8 and 6 model CPUs (16 and 12 host
 CPUs). Seven reusable slots represent successive jobs of size 1, 2 or 4
 model CPUs. Priority then FIFO orders submissions until the age-first reservation
 kicks in (the older rules keep priority then FIFO); the distinguished head's
@@ -50,16 +50,16 @@ probe defers the grant and a second job can join the other pool without consumin
 The Rust links for service timing and CPU IDs are pinned to the revision with
  included, so later line shifts do not change the symbols they point to.
 
-[`collect_attempt_calls`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/service.rs#L1969
-[`serve_inner_with_poll`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/service.rs#L826-L853
-[`publish_settlement`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/coordinator.rs#L1672
-[`admit_ready`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/service.rs#L2017
-[`ListSnapshot::age_ms`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/jobs.rs#L189
-[`pin_with_limited_pools`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3126
-[`pin_exclusive`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3193
-[`topology_loan`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L2909
-[`pin_lent_pool`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3053-L3107
-[`lend_reclaim::widen`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/lend_reclaim.rs#L372
+[`collect_attempt_calls`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/service.rs#L1969
+[`serve_inner_with_poll`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/service.rs#L826-L853
+[`publish_settlement`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/coordinator.rs#L1672
+[`admit_ready`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/service.rs#L2017
+[`ListSnapshot::age_ms`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/jobs.rs#L189
+[`pin_with_limited_pools`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3126
+[`pin_exclusive`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3193
+[`topology_loan`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L2909
+[`pin_lent_pool`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3053-L3107
+[`lend_reclaim::widen`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-coordinator/src/lend_reclaim.rs#L372
 
 The [generated queue results](RESULTS.md#queue-results) cover every declared
 admission configuration on the same packaged sources, including the timed,
@@ -100,7 +100,7 @@ not model log reserve or load changing between a pin and its confirmation;
 those checks belong to the ledger. In `model-admission-alternate-memory`, the
 head fits tests and quiet lent has room for both CPU declarations, but each
 job fits memory only on its own. `inv_shared_budget_preserved` requires the
-waiter to stay queued; [the earlier rule violated it](https://wrq.pve.local/api/jobs/de0e93064d3c7ed3c002f4f243a7ec3d1114f5b135dd18c418f87874df934ca5/log/raw).
+waiter to stay queued; the earlier rule violated it (job `de0e93064d3c`).
 
 The separate post-deploy fixture (`model-admission-four-lent-ids`) gives the
 4-CPU head zero tests room and four lendable IDs at 2.7% load. At the 85%
@@ -163,14 +163,14 @@ The timing of confirmations, job sizes, CPU eligibility and readings are
 fixture choices, not facts recovered from the incident. See
 [RESULTS.md](RESULTS.md#timed-checks-1655) for the accounting in both runs.
 
-[`load_elapsed_ms`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3726-L3736
-[`start_not_in_load`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3651-L3665
-[`grant_ramp_remaining_ms`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3719-L3724
-[`ramp_forecast`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3750-L3773
-[`pool_windows_cover`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3701-L3706
-[`startup_reservations`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3610-L3636
-[`observe_load_profile`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L763
-[`confirm_pool_start`]: https://git.pve.local/sergey/wrq/src/commit/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L793
+[`load_elapsed_ms`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3726-L3736
+[`start_not_in_load`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3651-L3665
+[`grant_ramp_remaining_ms`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3719-L3724
+[`ramp_forecast`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3750-L3773
+[`pool_windows_cover`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3701-L3706
+[`startup_reservations`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L3610-L3636
+[`observe_load_profile`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L763
+[`confirm_pool_start`]: https://github.com/martynovs/wrq/blob/80bdb1bcfbdef81d4f412ca5b9a2db8e7cf53c40/crates/wrq-core/src/ledger.rs#L793
 
 ### Overtaking bound and its limit
 
@@ -293,11 +293,10 @@ config reload, freezes, reclaim, or delivery of cpuset changes to Docker.
 - `inv_lent_kind_after_growth` fails on the same deployed rules. Growth
   records the newly idle efficiency ID in a running performance-only job's
   lent cpuset without repeating the entry check. This is a ledger-level
-  finding, not a confirmed Docker update or a pve incident.
+  finding, not a confirmed Docker update or an observed host incident.
 
- measured the manager
-at 191% of one CPU over 30 s on pve. No conversion from that measurement to
-per-pass latency is assumed here.
+A separate measurement showed the manager using 191% of one CPU over
+30 s. No conversion from that measurement to per-pass latency is assumed here.
 
 ## What is checked
 
@@ -335,7 +334,7 @@ per-pass latency is assumed here.
 | `live_shape_deployedTest` / Rust `live_shape_deployed` | Full tests declarations and half-busy lent pool. Each of the five running members finishes and a younger small job starts in its place. The same abstract state repeats with the aged head still waiting. |
 | `live_shape_fixedTest` | The same first replacement waits. Two tests members end, the head reaches its first probe, and a scan after probe completion starts it. This is the nonvacuous witness. |
 | `fits_deployedTest`, `fits_fixedTest` | Idle pools fit an unprobed head, but that scan launches a probe instead of granting it. Neither revision meets the literal CPU-only property. |
-| `probe_handoffTest` | With 10 pve CPUs of tests room and 7 lent, the deployed scan probes the head and admits a younger 4-CPU job, dropping tests room to 6. With !1638 the reservation holds the younger job while the head is probed. |
+| `probe_handoffTest` | With 10 host CPUs of tests room and 7 lent, the deployed scan probes the head and admits a younger 4-CPU job, dropping tests room to 6. With !1638 the reservation holds the younger job while the head is probed. |
 | `unsettled_overbookTest`, `unsettled_certificateTest` | A second overbook waits for reflection and settle expiry despite actual room. Forcing it through while the first is unreflected yields an over tag but no certificate, and the safety invariant fails. |
 | `ready_idleTest`, `busy_slow_windowTest` | 's reason change does not change CPU admission: a ready head starts on idle readings; a busy slow window can reject it while a smaller job fits. Neither sequence establishes the original live blocker. |
 | `timed_burst_pendingTest`, `timed_late_confirmationTest` | Unconfirmed startup charge expires from the grant; the late confirmed profile uses the real start but still cannot extend that deadline. |

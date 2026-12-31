@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Report fixtures ported from ruex origin/main 80a5fb0, exercised without Docker.
+# Replay recorded CI logs without Docker.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p tmp/ci-output-test/logs

@@ -65,7 +65,7 @@ fn jobs(count: u64, base: &Job) -> Vec<Job> {
 }
 
 #[test]
-fn ended_stats_http_reads_half_backfilled_history_and_decodes_on_old_client() {
+fn ended_stats_http_reads_durable_history_and_decodes_on_old_client() {
     let fixture = Fixture::new();
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     fixture.configure(move |coordinator| {
@@ -74,13 +74,7 @@ fn ended_stats_http_reads_half_backfilled_history_and_decodes_on_old_client() {
     });
     let rows = receive.recv().unwrap();
     let db = ledger(&fixture);
-    write_jobs(&db, &rows[..64], true);
-    write_jobs(&db, &rows[64..], false);
-    db.execute_batch(
-        "DELETE FROM ended_job_keys WHERE job_id >= 'history-00096';
-         UPDATE ended_job_scan SET after_id='history-00063',last_id='history-00127'",
-    )
-    .unwrap();
+    write_jobs(&db, &rows);
     let (status, value) = fixture.get(STATS);
     assert_eq!(status, 200, "{value}");
     let old: OldStats = serde_json::from_value(value).unwrap();
@@ -100,12 +94,10 @@ fn ended_stats_preserve_invalid_declaration_failure_outside_window() {
         job.job_file = "[unclosed".into();
         send.send(job).unwrap();
     });
-    let mut db = ledger(&fixture);
-    write_jobs(&db, &[receive.recv().unwrap()], false);
+    let db = ledger(&fixture);
+    write_jobs(&db, &[receive.recv().unwrap()]);
     let path = "/api/v1/stats?window=1h";
-    assert_eq!(fixture.get(path).0, 500, "pending row");
-    assert_eq!(crate::ended_jobs::backfill_batch(&mut db).unwrap(), 1);
-    assert_eq!(fixture.get(path).0, 500, "ready row outside the window");
+    assert_eq!(fixture.get(path).0, 500, "ended row outside the window");
 }
 
 #[test]
@@ -132,7 +124,7 @@ fn compare_stats_half(offset: usize) {
     let snapshot = snapshot_cache.publish(&mut coordinator.state, "fixture");
     let db = Connection::open(dir.path().join("state.sqlite")).unwrap();
     db.pragma_update(None, "synchronous", "OFF").unwrap();
-    write_jobs(&db, &history, true);
+    write_jobs(&db, &history);
     for job in history {
         coordinator.state.jobs.insert(job.id.clone(), job);
     }
@@ -185,8 +177,7 @@ fn ended_stats_preserve_model_limits_waits_and_dirty_job_precedence() {
         }
     }
     let db = Connection::open(dir.path().join("state.sqlite")).unwrap();
-    write_jobs(&db, &rows[..4], true);
-    write_jobs(&db, &rows[4..], false);
+    write_jobs(&db, &rows);
     // A retained old ended row must not hide the current paused job with that ID.
     for i in [1, 5] {
         let mut dirty = rows[i].clone();
@@ -201,31 +192,9 @@ fn ended_stats_preserve_model_limits_waits_and_dirty_job_precedence() {
             coordinator.state.jobs.insert(job.id.clone(), job);
         }
     }
-    // Commit the remaining projections after Stats reads pending jobs but before
-    // it reads the typed rows. The answer and waits must still use the old snapshot.
     let reader = crate::ended_read::open(dir.path()).unwrap();
-    let mut writer = Connection::open(dir.path().join("state.sqlite")).unwrap();
-    let mut backfilled = false;
-    reader
-        .authorizer(Some(move |context: AuthContext<'_>| {
-            if !backfilled
-                && matches!(
-                    context.action,
-                    AuthAction::Read {
-                        table_name: "ended_job_keys",
-                        column_name: "stats_end_ms"
-                    }
-                )
-            {
-                assert_eq!(crate::ended_jobs::backfill_batch(&mut writer).unwrap(), 5);
-                backfilled = true;
-            }
-            Authorization::Allow
-        }))
-        .unwrap();
     let now = 80_000;
     let (actual, choices) = stats::read(&reader, &snapshot, Window::All, now).unwrap();
-    assert!(crate::ended_read::pending(&db).unwrap().is_empty());
     let expected = stats::input(&coordinator.state, "fixture", Window::All, now).unwrap();
     let query = BTreeMap::new();
     assert_eq!(
@@ -246,6 +215,7 @@ fn ended_stats_preserve_model_limits_waits_and_dirty_job_precedence() {
     );
 }
 
+// r[verify storage.ended-reads]
 #[test]
 fn ended_stats_reads_no_payload_over_first_50000_ready_rows() {
     deny_payload_half(1, 50_000);
@@ -263,21 +233,15 @@ fn deny_payload_half(first: u32, last: u32) {
     let db = Connection::open(dir.path().join("state.sqlite")).unwrap();
     db.pragma_update(None, "synchronous", "OFF").unwrap();
     db.pragma_update(None, "cache_size", -65_536).unwrap();
-    // Each test walks its whole half with `json` denied, rather than sampling rows.
-    db.set_db_config(
-        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER,
-        false,
-    )
-    .unwrap();
     let tx = db.unchecked_transaction().unwrap();
     tx.execute(
         "WITH RECURSIVE ids(n) AS (VALUES(?1) UNION ALL SELECT n+1 FROM ids WHERE n<?2)
-        INSERT INTO ended_jobs (id,json,kind,name,project,submitted_ms,cursor_ms,stats_end_ms,
+        INSERT INTO ended_jobs (id,kind,name,project,worktree,submitted_ms,cursor_ms,stats_end_ms,
             counted_outcome,declared_cpus,declared_memory_bytes,attempt_started_ms,attempt_ended_ms,
             attempt_memory_limit,peak_memory_bytes,peak_cpu_millis,prior_running_ms,first_attempt,
-            metered,meter_cpu_ms,meter_mem_mib_ms,projection_sha256)
-        SELECT printf('ended-%06d',n),'not a payload','container','gate','wrq',n,n+2000,n+2000,
-            'passed',2,134217728,n+1000,n+2000,134217728,1024,500,0,1,0,0,0,zeroblob(32) FROM ids",
+            metered,meter_cpu_ms,meter_mem_mib_ms)
+        SELECT printf('ended-%06d',n),'container','gate','wrq','/tree',n,n+2000,n+2000,
+            'passed',2,134217728,n+1000,n+2000,134217728,1024,500,0,1,0,0,0 FROM ids",
         [first, last],
     )
     .unwrap();
@@ -290,13 +254,15 @@ fn deny_payload_half(first: u32, last: u32) {
     reader
         .authorizer(Some(|context: AuthContext<'_>| match context.action {
             AuthAction::Read {
-                column_name: "json",
+                table_name: "ledger_job",
                 ..
             } => Authorization::Deny,
             _ => Authorization::Allow,
         }))
         .unwrap();
-    let error = reader.prepare("SELECT json FROM ended_jobs").unwrap_err();
+    let error = reader
+        .prepare("SELECT record_id FROM ledger_job")
+        .unwrap_err();
     assert!(error.to_string().contains("prohibited"), "{error}");
     let (input, _) = stats::read(&reader, &snapshot, Window::All, 200_000).unwrap();
     assert_eq!(input.run_count(), 50_000);

@@ -1,4 +1,4 @@
-//! The host state machine of a lost host, as pure code over state values (`DESIGN.md`, section 7).
+//! The host state machine of a lost host, as pure code over state values (book: `operating/state-and-restarts.md`).
 //!
 //! A host is `Up` while its runner answers. A runner that stops answering is marked `Silent` once
 //! `silent_after` has passed since its last answer, and `Down` once it has stayed silent for
@@ -8,31 +8,42 @@
 //! The order of events decides even at equal timestamps.
 //! Legacy host-loss handling never leads back to a start.
 
+use crate::UnixMillis;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
-/// The host-config times of a lost host, in seconds. All three count from the moment the host was
+/// The host-config times of a lost host. All three count from the moment the host was
 /// marked silent, except `silent_after`, which counts from the runner's last answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContactPolicy {
     /// How long a runner may go without answering before the host is marked silent.
-    pub silent_after_secs: u64,
+    #[serde(with = "crate::policy::duration_text")]
+    pub silent_after: Duration,
     /// How long a silent host stays silent before it is marked down.
-    pub down_after_secs: u64,
+    #[serde(with = "crate::policy::duration_text")]
+    pub down_after: Duration,
     /// Grace before a lost-contact job can end while its host is silent or down.
-    pub lost_grace_secs: u64,
+    #[serde(with = "crate::policy::duration_text")]
+    pub lost_grace: Duration,
 }
 
 impl Default for ContactPolicy {
     fn default() -> Self {
         Self {
-            silent_after_secs: 30,
-            down_after_secs: 2 * 60,
-            lost_grace_secs: 10 * 60,
+            silent_after: Duration::from_secs(30),
+            down_after: Duration::from_mins(2),
+            lost_grace: Duration::from_mins(10),
         }
     }
 }
 
-/// Where a host stands. `since_ms` is when it was marked silent (Unix milliseconds); a down host
+// Contact has always capped configured delays at the range of its millisecond clock.
+fn contact_delay(duration: Duration) -> Duration {
+    duration.min(Duration::from_millis(u64::MAX))
+}
+
+/// Where a host stands. `since` is when it was marked silent; a down host
 /// keeps it, because the grace period counts from there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostState {
@@ -41,12 +52,14 @@ pub enum HostState {
     /// The runner stopped answering.
     Silent {
         /// When the host was marked silent.
-        since_ms: u64,
+        #[serde(rename = "since_ms")]
+        since: UnixMillis,
     },
     /// The runner has been silent for `down_after`: its queued jobs go elsewhere.
     Down {
         /// When the host was marked silent.
-        since_ms: u64,
+        #[serde(rename = "since_ms")]
+        since: UnixMillis,
     },
 }
 
@@ -95,15 +108,20 @@ pub enum HostChange {
 /// A host's state and when its runner last answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostContact {
-    last_seen_ms: u64,
+    #[serde(rename = "last_seen_ms")]
+    last_seen: UnixMillis,
     state: HostState,
 }
 
 impl HostContact {
     /// A host that answered at `now_ms`.
     pub fn up(now_ms: u64) -> Self {
+        Self::up_at(UnixMillis::from_millis(now_ms))
+    }
+
+    pub(crate) fn up_at(now: UnixMillis) -> Self {
         Self {
-            last_seen_ms: now_ms,
+            last_seen: now,
             state: HostState::Up,
         }
     }
@@ -111,6 +129,10 @@ impl HostContact {
     /// Where the host stands.
     pub fn state(&self) -> HostState {
         self.state
+    }
+
+    pub(crate) fn is_up(&self) -> bool {
+        self.state.is_up()
     }
 
     /// Apply `event` at `now_ms`; the changes it caused, in order. A tick later than its due time
@@ -122,26 +144,38 @@ impl HostContact {
         now_ms: u64,
         policy: &ContactPolicy,
     ) -> Vec<HostChange> {
+        self.step_at(event, UnixMillis::from_millis(now_ms), policy)
+    }
+
+    pub(crate) fn step_at(
+        &mut self,
+        event: HostEvent,
+        now: UnixMillis,
+        policy: &ContactPolicy,
+    ) -> Vec<HostChange> {
         let mut changes = Vec::new();
         match event {
             HostEvent::Answered => {
-                self.last_seen_ms = now_ms;
-                if !self.state.is_up() {
-                    changes.push(HostChange::Returned { from: self.state });
+                self.last_seen = now;
+                if !self.is_up() {
+                    changes.push(HostChange::Returned { from: self.state() });
                     self.state = HostState::Up;
                 }
             }
             HostEvent::Tick => {
-                let silent_ms = policy.silent_after_secs.saturating_mul(1000);
-                if self.state.is_up() && now_ms.saturating_sub(self.last_seen_ms) >= silent_ms {
-                    let since_ms = self.last_seen_ms.saturating_add(silent_ms);
-                    self.state = HostState::Silent { since_ms };
-                    changes.push(HostChange::WentSilent { since_ms });
+                let silent_after = contact_delay(policy.silent_after);
+                let idle = now.saturating_duration_since(self.last_seen);
+                if self.is_up() && idle >= silent_after {
+                    let since_ms = self.last_seen.saturating_add(silent_after);
+                    self.state = HostState::Silent { since: since_ms };
+                    changes.push(HostChange::WentSilent {
+                        since_ms: since_ms.as_millis(),
+                    });
                 }
-                if let HostState::Silent { since_ms } = self.state {
-                    let down_ms = policy.down_after_secs.saturating_mul(1000);
-                    if now_ms.saturating_sub(since_ms) >= down_ms {
-                        self.state = HostState::Down { since_ms };
+                if let HostState::Silent { since: since_ms } = self.state {
+                    let silent_for = now.saturating_duration_since(since_ms);
+                    if silent_for >= contact_delay(policy.down_after) {
+                        self.state = HostState::Down { since: since_ms };
                         changes.push(HostChange::WentDown);
                     }
                 }
@@ -160,6 +194,7 @@ pub enum JobContact {
     /// Its host went silent; the job is kept, not killed, until the grace passes.
     LostContact {
         /// When the grace started: host silence or the most recent coordinator restart.
+        #[serde(rename = "since", with = "crate::utc_millis")]
         since_ms: u64,
     },
     /// It ended `error: host lost`. Nothing leads out of this state: wrq never re-runs it.
@@ -190,14 +225,16 @@ pub fn job_contact(
     now_ms: u64,
     policy: &ContactPolicy,
 ) -> (JobContact, JobAction) {
-    let grace_over = |since_ms: u64| {
-        now_ms.saturating_sub(since_ms) >= policy.lost_grace_secs.saturating_mul(1000)
-    };
+    let now = UnixMillis::from_millis(now_ms);
+    let grace = contact_delay(policy.lost_grace);
+    let grace_over =
+        |since_ms| now.saturating_duration_since(UnixMillis::from_millis(since_ms)) >= grace;
     match (job, host) {
         (JobContact::HostLost, _) => (JobContact::HostLost, JobAction::Keep),
         (JobContact::Running, HostState::Up) => (JobContact::Running, JobAction::Keep),
         (JobContact::LostContact { .. }, HostState::Up) => (JobContact::Running, JobAction::Settle),
-        (JobContact::Running, HostState::Silent { since_ms } | HostState::Down { since_ms }) => {
+        (JobContact::Running, HostState::Silent { since } | HostState::Down { since }) => {
+            let since_ms = since.as_millis();
             if grace_over(since_ms) {
                 (JobContact::HostLost, JobAction::EndHostLost)
             } else {

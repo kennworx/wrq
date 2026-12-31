@@ -1,6 +1,6 @@
 ## Why
 
-On pve (#1704), the engine removed one ended attempt's objects in about one second. Its quota slice still held `conmon` processes from removed Podman containers. Ten refusals repeated Docker inventory and kept the grant occupied for over six minutes (#1708).
+On the job host (#1704), the engine removed one ended attempt's objects in about one second. Its quota slice still held `conmon` processes from removed Podman containers. Ten refusals repeated Docker inventory and kept the grant occupied for over six minutes (#1708).
 
 ## What Changes
 

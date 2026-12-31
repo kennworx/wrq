@@ -10,4 +10,4 @@ A host with `lend_tla_as_pool` can lend idle TLA CPUs in the combined service, b
 
 ## Impact
 
-[#1351](https://git.pve.local/sergey/wrq/issues/1351) supersedes the single-host-only restriction in `lend-tla-as-pool` and `pool-host-load-admission`. The change touches host placement, runner execution and recovery. The work is split at those boundaries; this first step records the design, with no runtime change.
+[#1351](https://github.com/martynovs/wrq/issues/1351) supersedes the single-host-only restriction in `lend-tla-as-pool` and `pool-host-load-admission`. The change touches host placement, runner execution and recovery. The work is split at those boundaries; this first step records the design, with no runtime change.

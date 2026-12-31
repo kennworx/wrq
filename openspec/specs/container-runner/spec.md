@@ -80,7 +80,7 @@ directory, as `docker compose -f <file>` does by default. The job file's `compos
 remain relative to the job tree root. Declared output paths SHALL remain relative to the
 container's working directory.
 
-#### Scenario: Ruex's nested compose file
+#### Scenario: Nested Compose file in a CI project
 - **WHEN** a job names `docker.compose/ci.yml` with `extends.file: db.yml` and build context `..`
 - **THEN** Compose reads `docker.compose/db.yml` and uses the job tree root as the build context
 - **AND** it reads the project `.env` from `docker.compose/`
@@ -91,7 +91,7 @@ keys and explain that resolved external names are not keys. External names with 
 SHALL be resolved by Compose before Docker volume creation.
 
 #### Scenario: An interpolated external volume
-- **WHEN** the job declares `target` and Compose names it `ruex-target-${RUEX_CI_CHECKOUT:?}`
+- **WHEN** the job declares `target` and Compose names it `demo-target-${DEMO_CI_CHECKOUT:?}`
 - **THEN** the runner creates the resolved volume name with persistent source labels
 - **AND** declaring that resolved name instead of `target` reports the allowed keys
 
@@ -179,7 +179,7 @@ Persistent volumes SHALL be excluded from this sweep.
 - **THEN** its outcome and end time do not change, and interrupted cleanup can be repeated
 
 ### Requirement: Preserve output with retention
-Stdout and stderr SHALL remain distinct timestamped records that can be interleaved. Ruex step
+Stdout and stderr SHALL remain distinct timestamped records that can be interleaved. CI step
 markers SHALL be recognized. Capped logs SHALL retain their head/tail and an omission marker.
 Retention SHALL evict only finished attempts, oldest first, on age or disk-floor limits. Records
 SHALL retain monotonic sequences and newline termination across restart. Docker continuation
@@ -302,8 +302,8 @@ SHALL preserve that outcome.
 Every Compose call for a job, including config resolution, create and start, SHALL receive its
 declared environment as process variables, overriding inherited variables and the project `.env`.
 
-#### Scenario: Ruex fixture uses declared variables
-- **WHEN** a job declares the `RUEX_CI_*` variables needed by ruex's real `ci.yml`
+#### Scenario: CI fixture uses declared variables
+- **WHEN** a job declares the `DEMO_CI_*` variables needed by the `ci.yml` fixture
 - **THEN** Compose resolves its build args and external volume names using them
 - **AND** the generated override still enforces the admitted resources for the service and sidecars
 
@@ -337,7 +337,7 @@ such an environment; observation, cancellation and cleanup SHALL keep the runner
 - **WHEN** a saved attempt contains a Docker control variable in its environment
 - **THEN** a Compose call is refused before spawning, identifying the name without its value
 
-### Requirement: Exercise the ruex Compose shape in the gate
+### Requirement: Exercise the Compose database example in the gate
 The repository SHALL provide an independent runnable example of a built container
 job with a real PostgreSQL sidecar. Gate tests SHALL submit it through wrq and
 verify health-gated startup, declared output, resource overrides and cleanup.

@@ -1,3 +1,5 @@
+use crate::*;
+// r[verify jobs.bind-sources]
 #[test]
 fn docker_interpolated_bind_sources_are_checked_before_creating_resources() {
     let _docker = wrq_runner::MockEngine::install();

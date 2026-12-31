@@ -10,7 +10,7 @@ use crate::{
 };
 
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, time::Duration};
 
 #[derive(Serialize, Deserialize)]
 struct Placement {
@@ -44,7 +44,7 @@ impl Placement {
 }
 
 /// How long one `docker update` may take; the coordinator's tick waits for it.
-const UPDATE_BOUND: u64 = 30;
+const UPDATE_BOUND: Duration = Duration::from_secs(30);
 
 /// Whether a container with this status no longer runs, so its cpuset no longer matters.
 pub(crate) fn gone(status: &str) -> bool {

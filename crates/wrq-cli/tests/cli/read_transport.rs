@@ -155,7 +155,7 @@ fn ls_http_and_exec_list_the_same_records_with_different_order() {
         .unwrap()
         .success());
     let fake = DockerStub::empty();
-    let jobs: Vec<wrq_manager::Job> = ["older", "newer"].into_iter().enumerate().map(|(index, id)| serde_json::from_value(serde_json::json!({"id":id,"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Ended","outcome":null,"submitted_ms":index,"cpu_ids":[],"attempt":null,"fault":null,"lease_until":0})).unwrap()).collect();
+    let jobs: Vec<wrq_manager::Job> = ["older", "newer"].into_iter().enumerate().map(|(index, id)| serde_json::from_value(serde_json::json!({"id":id,"name":"job","source":{"project":"p","worktree":"/w","agent":null},"job_file":"","args":[],"tree":"","phase":"Ended","outcome":null,"submitted_at":wrq_core::UnixMillis::from_millis(u64::try_from(index).unwrap()).to_utc_text().unwrap(),"cpu_ids":[],"attempt":null,"fault":null,"lease_until":"1970-01-01T00:00:00.000Z"})).unwrap()).collect();
     let response = |jobs| wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         jobs,

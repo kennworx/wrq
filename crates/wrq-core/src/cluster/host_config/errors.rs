@@ -38,6 +38,14 @@ pub enum ConfigError {
         /// What is wrong with it.
         source: UnitError,
     },
+    /// A duration does not fit its persisted resolution or range.
+    #[error("host config `{field}` must be expressed in {requirement}")]
+    UnstorableDuration {
+        /// The operator configuration key.
+        field: &'static str,
+        /// The supported resolution and range.
+        requirement: &'static str,
+    },
     /// A CPU id appears twice, in one list or in both.
     #[error("CPU {0} is listed more than once in the host config")]
     CpuListedTwice(CpuId),
@@ -120,7 +128,7 @@ pub enum ConfigError {
     BadAdmissionHistory(&'static str, &'static str),
     /// Invalid window or thresholds for overload freeze.
     #[error(
-        "overload_freeze needs window_secs > 0, live_percent in 1..=100 and 0 < unfreeze_percent < freeze_percent"
+        "overload_freeze needs a positive window, live_percent in 1..=100 and 0 < unfreeze_percent < freeze_percent"
     )]
     BadOverloadThresholds,
     /// The removed tests pool table was supplied.

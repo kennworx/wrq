@@ -2,6 +2,8 @@
 //! Keeps referenced inputs and checkpoints while applying configured retention ages.
 
 use super::{Manager, Phase, Result, Store};
+use std::time::Duration;
+use wrq_core::UnixMillis;
 
 impl<S: Store> Manager<S> {
     /// Evict oldest ended jobs above `keep` from in-memory `state.jobs` (SQLite retains them).
@@ -39,7 +41,7 @@ impl<S: Store> Manager<S> {
     /// The trees and archives of the jobs that have not ended: a queued, running or paused job
     /// still starts or resumes from its input, an ended job never does. Identical inputs share one
     /// tree, so it stays until the last job that names it has ended.
-    pub(super) fn needed_inputs(&self) -> std::collections::BTreeSet<std::path::PathBuf> {
+    fn needed_inputs(&self) -> Result<std::collections::BTreeSet<std::path::PathBuf>> {
         let mut needed = std::collections::BTreeSet::new();
         for job in self
             .state
@@ -49,12 +51,15 @@ impl<S: Store> Manager<S> {
         {
             needed.insert(job.tree.clone());
             needed.insert(job.tree.with_extension("tar.gz"));
+            if let Some(ci) = &job.ci {
+                needed.extend(ci.registration_snapshot_path(&self.root)?);
+            }
         }
         for tree in self.image_checks.inputs() {
             needed.insert(tree.clone());
             needed.insert(tree.with_extension("tar.gz"));
         }
-        needed
+        Ok(needed)
     }
 
     /// Remove the input of every job that has ended. Call it only after the state that ended the
@@ -99,12 +104,18 @@ impl<S: Store> Manager<S> {
     }
 
     pub(super) fn retain_input_archives(&self) -> Result<crate::archive::Removed> {
-        crate::archive::prune_archives(
-            &self.root,
-            &self.needed_inputs(),
-            std::time::SystemTime::now(),
-            std::time::Duration::from_secs(self.state.ledger.config().retention.archives),
-        )
+        let needed = self.needed_inputs()?;
+        let now = std::time::SystemTime::now();
+        let age = self.state.ledger.config().retention.archives;
+        let mut removed = crate::archive::prune_archives(&self.root, &needed, now, age)?;
+        let snapshots = self.root.join(crate::forgejo_job::REGISTRATION_SNAPSHOTS);
+        if snapshots.try_exists()? {
+            crate::forgejo_job::check_snapshot_directory(&snapshots)?;
+            let registrations = crate::archive::prune_directory(&snapshots, &needed, now, age)?;
+            removed.entries += registrations.entries;
+            removed.bytes = removed.bytes.saturating_add(registrations.bytes);
+        }
+        Ok(removed)
     }
 
     /// Sweep expired state on the coordinator, which can confirm local attempts synchronously.
@@ -142,6 +153,7 @@ impl<S: Store> Manager<S> {
     }
 
     pub(crate) fn retain_local_attempts(&self, now: u64) -> (crate::archive::Removed, u128) {
+        let now = UnixMillis::from_millis(now);
         let mut removed = crate::archive::Removed::default();
         let Some(runner) = &self.local_runner else {
             return (removed, 0);
@@ -150,12 +162,15 @@ impl<S: Store> Manager<S> {
             return (removed, 0);
         };
         let acquired = std::time::Instant::now();
-        let age = u64::try_from(runner.config().retention_age.as_millis()).unwrap_or(u64::MAX);
-        let old = |ended: u64| now.checked_sub(ended).is_some_and(|elapsed| elapsed >= age);
+        // Retention compares whole persisted milliseconds, including for a sub-millisecond age.
+        let age = Duration::from_millis(
+            u64::try_from(runner.config().retention_age.as_millis()).unwrap_or(u64::MAX),
+        );
+        let old = |ended: UnixMillis| now >= ended && now.saturating_duration_since(ended) >= age;
         // The coordinator loop owns job state; no submit or recovery settlement can interleave
         // these checks and removal. The runner also verifies the exact on-disk attempt.
         for job in self.state.jobs.values() {
-            if job.phase != Phase::Ended || !job.ended_ms.is_some_and(old) {
+            if job.phase != Phase::Ended || !job.ended_at().is_some_and(old) {
                 continue;
             }
             let history = job.attempts.iter().filter_map(|row| {
@@ -166,7 +181,7 @@ impl<S: Store> Manager<S> {
             let current = job
                 .attempt
                 .as_ref()
-                .and_then(|attempt| attempt.ended_ms)
+                .and_then(crate::AttemptStatus::ended_at)
                 .filter(|ended| old(*ended))
                 .map(|ended| (job.attempt_number, ended));
             for (number, ended) in history
@@ -174,16 +189,16 @@ impl<S: Store> Manager<S> {
                 .chain(current)
             {
                 let id = job.attempt_id_at(number);
-                match runner.prune_attempt(&id, now, || {
+                match runner.prune_attempt(&id, now.as_millis(), || {
                     self.state.jobs.get(&job.id).is_some_and(|current| {
                         current.phase == Phase::Ended
                             && current.attempt_number == job.attempt_number
-                            && current.ended_ms.is_some_and(old)
+                            && current.ended_at().is_some_and(old)
                             && if number == current.attempt_number {
                                 current
                                     .attempt
                                     .as_ref()
-                                    .and_then(|attempt| attempt.ended_ms)
+                                    .and_then(crate::AttemptStatus::ended_at)
                                     == Some(ended)
                             } else {
                                 current.attempts.iter().any(|row| {

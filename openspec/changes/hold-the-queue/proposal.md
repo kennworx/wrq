@@ -1,7 +1,7 @@
 ## Why
 
-On 2026-11-17 and 18 the owner could not restart the runner for hours because the queue kept pve
-busy, and cancelled jobs by hand to get quiet ([#338](https://git.pve.local/sergey/wrq/issues/338)).
+On 2026-11-17 and 18 the owner could not restart the runner for hours because the queue kept the job host
+busy, and cancelled jobs by hand to get quiet ([#338](https://github.com/martynovs/wrq/issues/338)).
 Only a single queued job can be held today; twenty cannot, and a job submitted afterwards starts.
 
 ## What Changes

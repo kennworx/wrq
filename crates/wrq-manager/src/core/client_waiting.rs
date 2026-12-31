@@ -111,7 +111,12 @@ pub(crate) fn capture(
     let timings = drain
         .as_ref()
         .ok()
-        .map(|d| d.estimate_timings(now, &state.duration_history))
+        .map(|d| {
+            d.estimate_timings(
+                wrq_core::UnixMillis::from_millis(now),
+                &state.duration_history,
+            )
+        })
         .unwrap_or_default();
     let holders: Vec<_> = timings
         .iter()

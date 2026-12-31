@@ -1,3 +1,4 @@
+// r[verify cluster.host-grace]
 #[test]
 fn first_startup_list_reports_renewed_lost_contact_grace() {
     let platforms = ["linux/amd64"];
@@ -40,7 +41,8 @@ fn first_startup_list_reports_renewed_lost_contact_grace() {
     let wrq_api::types::ClientContact::ClientContactLost(contact) = &job.contact else {
         panic!("expected lost contact, got {:?}", job.contact);
     };
-    assert!((before..=crate::service::now()).contains(&contact.lost_contact.since_ms));
+    let since = wrq_core::UnixMillis::from_utc_text(&contact.lost_contact.since).unwrap();
+    assert!((before..=crate::service::now()).contains(&since.as_millis()));
 }
 
 #[test]
@@ -113,6 +115,7 @@ fn restart_during_lost_contact(first_tick: u64, answers: bool) {
     assert_eq!(reopened.state.jobs[id].ended_ms, Some(DEADLINE));
 }
 
+// r[verify cluster.host-contact]
 #[test]
 fn a_returning_host_settles_a_job_that_kept_running() {
     let mut rig = Rig::new(&["linux/amd64"]);

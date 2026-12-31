@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-lend-reclaim` | passes | 29575776 | 271956569 | 42 | 254 s | `c5b1982020e8` |
+| `model-lend-reclaim` | passes | 29575776 | 271956569 | 42 | 191 s | `9e2212ef996b` |
 
-<!-- models-results sha256: df5920741d2299882136f6b2c714545a9b4f44e67fda359132ccc98b72e0d991 b3add3f63665a26e6b4edfd478611a29e2f07119cbb36d8a68aec978de2160f3 c5b1982020e8125334f6f8fc9cadf23f4cc8bc06440b172fed5800353b0d5bed -->
+<!-- models-results sha256: 33b95d5117fc83aa61cd2d2772880580e40ca322c8d3d6a8981c6c7173b8b80b 3b4720ef36b6a4992eba5ddf7e54ddb88ea19738680263d29ba364deb8c55803 9e2212ef996b01958a8583ab042366ad1fe3399ca692348472d99522f54dae11 -->

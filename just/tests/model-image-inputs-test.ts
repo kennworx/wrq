@@ -46,12 +46,12 @@ test("copy after build is too late", () => {
 
 test("test fragments do not require fixtures in the release build", () => {
   withFixture(({ root, source, check }) => {
-    fs.writeFileSync(path.join(root, "DESIGN.md"), "");
+    fs.writeFileSync(path.join(root, "fixture.md"), "");
     const testDir = path.join(path.dirname(source), "tests", "split");
     fs.mkdirSync(testDir, { recursive: true });
     fs.writeFileSync(
       path.join(testDir, "fixture.rs"),
-      'const INPUT: &str = include_str!("../../../../../DESIGN.md");\n',
+      'const INPUT: &str = include_str!("../../../../../fixture.md");\n',
     );
     const result = check();
     assert.equal(result.status, 0, result.stderr);
@@ -60,16 +60,16 @@ test("test fragments do not require fixtures in the release build", () => {
 
 test("missing input is reported with each macro delimiter", () => {
   withFixture(({ root, source, check }) => {
-    fs.writeFileSync(path.join(root, "DESIGN.md"), "");
+    fs.writeFileSync(path.join(root, "fixture.md"), "");
     for (const [left, right] of [
       ["(", ")"],
       ["{", "}"],
       ["[", "]"],
     ]) {
-      fs.writeFileSync(source, `const INPUT: &str = include_str! ${left}"../../../DESIGN.md"${right};\n`);
+      fs.writeFileSync(source, `const INPUT: &str = include_str! ${left}"../../../fixture.md"${right};\n`);
       const missing = check();
       assert.equal(missing.status, 1);
-      assert.match(missing.stderr, /model-check\.Dockerfile wrq stage does not copy DESIGN\.md/);
+      assert.match(missing.stderr, /model-check\.Dockerfile wrq stage does not copy fixture\.md/);
     }
   });
 });

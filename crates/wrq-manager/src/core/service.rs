@@ -1,6 +1,7 @@
 //! One serialized queue and independent per-attempt Docker calls. A local socket is used only by
 //! vm inside the runner container; clients keep the existing Docker-context authentication.
 use crate::forge_adapter::{ForgeLifecycle, ForgePolling, ForgeStartup, Forgejo, StartFence};
+use crate::sample_store::SqliteSampleStore;
 use crate::switch_guard::{self, Armed};
 use crate::upkeep_journal::Timing as UpkeepTiming;
 use crate::{
@@ -23,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 use wrq_core::{HostConfig, JobFile};
-use wrq_runner::{Attempt, Phase, RunRequest, Runner, RunnerConfig};
+use wrq_runner::{clock::std_instant, Attempt, Phase, RunRequest, Runner, RunnerConfig};
 
 mod socket;
 pub use socket::proxy;
@@ -160,17 +161,19 @@ std::thread_local! {
 }
 
 pub(crate) fn now() -> u64 {
-    #[cfg(test)]
-    if let Some(now) = TEST_NOW.get() {
-        return now;
-    }
-    wrq_runner::clock::now_ms()
+    now_unix().as_millis()
 }
 
-/// The least time between two rounds of polls. A round polls every running job that is not busy,
-/// sharing the Docker calls among them; the loop used to poll a job as soon as its last poll ended
-///.
-const POLL_EVERY_MS: u64 = wrq_runner::POLL_EVERY_MS;
+pub(crate) fn now_unix() -> wrq_core::UnixMillis {
+    #[cfg(test)]
+    if let Some(now) = TEST_NOW.get() {
+        return wrq_core::UnixMillis::from_millis(now);
+    }
+    wrq_runner::clock::now_unix()
+}
+
+/// Maximum time between service passes when no request or exit wakes the loop.
+const TICK_WAIT: Duration = Duration::from_millis(100);
 
 /// How long a stop waits for in-flight calls. The runner's unit gives the container a `StopTimeout`
 /// of 300 s, which leaves this a wide margin to mark the jobs, save the ledger and exit.
@@ -199,12 +202,13 @@ pub fn serve(
     switch_guard::queue_startup_diagnostic(root, "claim");
     let claimed = claim(root)?;
     let _ownership = claimed.0.try_clone()?;
+    let working = crate::update_startup::working_path(root)?;
+    check_coordinator_storage(root, working.as_deref())?;
     crate::usage::begin();
     name_tick();
     // A version a switch started goes back to the one before it if it is not ready in time or cannot
     // start the service.
     let running = crate::switch::running_version();
-    let working = crate::update_startup::working_path(root)?;
     let update = crate::update_apply::OpenApply::for_target(root, &running)?;
     // For an isolated start the launcher settles failure against the right side of the rename.
     let armed = if working.is_some() {
@@ -251,7 +255,7 @@ pub fn serve(
             shutdown,
             reload,
             http,
-            POLL_EVERY_MS,
+            wrq_runner::POLL_EVERY_MS,
             Some(claimed),
             #[cfg(test)]
             None,
@@ -278,6 +282,33 @@ impl From<Option<crate::http::HttpServer>> for HttpStartup {
     }
 }
 
+fn open_local_runner(
+    root: &Path,
+    config: RunnerConfig,
+    coordinator: &mut Manager<SqliteStore>,
+) -> Result<Arc<Runner>> {
+    switch_guard::startup_step(root, "runner open");
+    let runner = Arc::new(Runner::open_combined(root, config)?);
+    coordinator.local_runner = Some(Arc::clone(&runner));
+    coordinator
+        .retention_policies
+        .insert(runner.config().host.clone(), runner.config().into());
+    sample_apart(&runner);
+    Ok(runner)
+}
+
+fn attach_http(
+    server: Option<&crate::http::HttpServer>,
+    runner: &Arc<Runner>,
+    coordinator: &Manager<SqliteStore>,
+) -> Result<Arc<std::sync::Mutex<crate::http::ListSnapshots>>> {
+    if let Some(server) = server {
+        server.attach_live_runner(runner);
+        server.set_auth(coordinator.state.ledger.config().auth.clone())?;
+    }
+    Ok(crate::http::list_snapshots(server, &runner.config().host))
+}
+
 fn start_http(
     root: &Path,
     runner: &RunnerConfig,
@@ -296,6 +327,17 @@ fn start_http(
         )),
     )?
     .with_replay(replay)
+}
+
+// HTTP startup, apply recovery and manager startup can all write SQLite. Check every
+// store before any of them run, while holding the coordinator's directory lock.
+pub(crate) fn check_coordinator_storage(root: &Path, working: Option<&Path>) -> Result<()> {
+    let ledger = root.join("state.sqlite");
+    SqliteStore::check_existing_schema(working.unwrap_or(&ledger))?;
+    SqliteSampleStore::check_existing_schema(&root.join(crate::sample_store::FILE))?;
+    // The pool manager also caches remote attempts under attempts/.
+    Runner::check_combined_storage(root)?;
+    Ok(())
 }
 
 /// Take the state directory lock without touching the socket.
@@ -354,7 +396,7 @@ pub(crate) fn serve_inner(
         shutdown,
         reload,
         http,
-        POLL_EVERY_MS,
+        wrq_runner::POLL_EVERY_MS,
         None,
         #[cfg(test)]
         None,
@@ -421,17 +463,19 @@ pub(crate) fn serve_inner_with_poll(
     reload: Option<&Reload<'_>>,
     http: impl Into<HttpStartup>,
     poll_every_ms: u64,
-    claimed: Option<crate::update_startup::Claim>,
+    preflighted_claim: Option<crate::update_startup::Claim>,
     #[cfg(test)] injected_snapshots: Option<Arc<std::sync::Mutex<crate::http::ListSnapshots>>>,
     #[cfg(test)] mut loop_hook: Option<LoopPause>,
 ) -> Result<Option<Switch>> {
-    let started = Instant::now();
+    let poll_interval = Duration::from_millis(poll_every_ms);
+    let started = std_instant();
     let running = crate::switch::running_version();
     let interval = switch_guard::ready_interval();
     let (mut http, isolated) = match http.into() {
         HttpStartup::Active(http) => (http, None),
         HttpStartup::Passive(listener, replay, path) => (None, Some((listener, replay, path))),
     };
+    let working = isolated.as_ref().map(|(_, _, path)| path.as_path());
     let crate::update_startup::Startup {
         lock: _lock,
         listener,
@@ -444,8 +488,8 @@ pub(crate) fn serve_inner_with_poll(
         &runner_config,
         config.into(),
         grace_ms,
-        claimed,
-        isolated.as_ref().map(|(_, _, path)| path.as_path()),
+        preflighted_claim,
+        working,
     )?;
     let sampling = crate::thread_cpu::start(crate::thread_cpu::INTERVAL);
     coordinator.job_image_task.use_shutdown(shutdown);
@@ -459,13 +503,7 @@ pub(crate) fn serve_inner_with_poll(
         .observe_topology(runner_config.topology.clone());
     coordinator.limits = limits;
     coordinator.config_path = reload.map(|reload| reload.path.clone());
-    switch_guard::startup_step(root, "runner open");
-    let runner = Arc::new(Runner::open_combined(root, runner_config)?);
-    coordinator.local_runner = Some(Arc::clone(&runner));
-    coordinator
-        .retention_policies
-        .insert(runner.config().host.clone(), runner.config().into());
-    sample_apart(&runner);
+    let runner = open_local_runner(root, runner_config, &mut coordinator)?;
     // Ordinary startups answer during Docker recovery. Isolated starts keep both listeners
     // passive until recovery is complete and the service owns a store at the final path.
     let cap = coordinator.limits.compressed.saturating_mul(4).div_ceil(3) + 1024 * 1024;
@@ -489,11 +527,7 @@ pub(crate) fn serve_inner_with_poll(
         crate::update_startup::announce(root, &mut announced, apply.as_ref(), &mut coordinator)?;
         http = Some(start_http(root, runner.config(), tcp, replay)?);
     }
-    if let Some(server) = &http {
-        server.attach_live_runner(&runner);
-        server.set_auth(coordinator.state.ledger.config().auth.clone())?;
-    }
-    let snapshots = crate::http::list_snapshots(http.as_ref(), &runner.config().host);
+    let snapshots = attach_http(http.as_ref(), &runner, &coordinator)?;
     #[cfg(test)]
     let snapshots = injected_snapshots.unwrap_or(snapshots);
     #[cfg(test)]
@@ -527,16 +561,16 @@ pub(crate) fn serve_inner_with_poll(
     #[cfg(test)]
     LoopPause::park_at(&mut loop_hook, None);
     let mut tasks = BTreeMap::<String, JoinHandle<Result<Attempt>>>::new();
-    // When the last round of polls began: one starts at most once a second.
-    let mut polled = 0_u64;
+    // The first round is due immediately; later rounds are spaced by the poll interval.
+    let mut polled = None;
     // Maintenance polls every attempt and talks to Docker, so it runs on its own thread: a slow
     // Docker never keeps this loop from answering a request.
     let mut upkeep = None::<JoinHandle<Result<()>>>;
-    let mut maintenance = now();
+    let mut maintenance = std_instant();
     let mut maintenance_retry = crate::docker_retry::DockerRetry::default();
     let mut sqlite_maintenance = None::<JoinHandle<()>>;
-    let mut sqlite_maintenance_at = Instant::now();
-    let mut metric_maintenance_at = 0;
+    let mut sqlite_maintenance_at = std_instant();
+    let mut metric_maintenance_at = wrq_core::UnixMillis::default();
     let mut metric_maintenance = None;
     let mut disk = DiskWatch::default();
     let mut forge = coordinator.forge.poller();
@@ -548,9 +582,8 @@ pub(crate) fn serve_inner_with_poll(
     if let Some(server) = &http {
         updates.checks = server.update_checks();
     }
-    let mut version_poll = Instant::now();
+    let mut version_poll = std_instant();
     let version_store = crate::version_build_service::BuildStore::default();
-    let backfill = crate::ended_jobs::Backfill::start(root);
     while !coordinator.stopping(
         shutdown,
         image_recording.blocks_switch()
@@ -608,7 +641,7 @@ pub(crate) fn serve_inner_with_poll(
             wait_for_tick(
                 &mut http,
                 &mut coordinator,
-                Duration::from_millis(100),
+                TICK_WAIT,
                 &wake_receive,
                 &wake_send,
                 &acceptor,
@@ -621,7 +654,7 @@ pub(crate) fn serve_inner_with_poll(
             image_sweep.tick_when_ready(
                 &runner,
                 root,
-                started.elapsed(),
+                std_instant().saturating_duration_since(started),
                 interval,
                 Some(coordinator.state.ledger.config()),
                 Some(&coordinator.image_checks),
@@ -640,7 +673,7 @@ pub(crate) fn serve_inner_with_poll(
         timing.mark("maintenance");
         crate::sample_store::maintain(
             &coordinator,
-            now(),
+            now_unix(),
             &mut metric_maintenance_at,
             &mut metric_maintenance,
         );
@@ -656,7 +689,7 @@ pub(crate) fn serve_inner_with_poll(
             &mut tasks,
             &mut polled,
             !due,
-            poll_every_ms,
+            poll_interval,
         )?;
         timing.mark("observe_and_admit");
         #[cfg(test)]
@@ -675,7 +708,8 @@ pub(crate) fn serve_inner_with_poll(
             &mut upkeep,
             due,
             tasks.is_empty(),
-            image_recording.retention_ready(started.elapsed() >= interval),
+            image_recording
+                .retention_ready(std_instant().saturating_duration_since(started) >= interval),
             Some(shutdown),
         );
         crate::http::publish_list_snapshot_if_due(&snapshots, &mut coordinator);
@@ -683,7 +717,7 @@ pub(crate) fn serve_inner_with_poll(
         wait_for_tick(
             &mut http,
             &mut coordinator,
-            Duration::from_millis(poll_every_ms.min(100)),
+            poll_interval.min(TICK_WAIT),
             &wake_receive,
             &wake_send,
             &acceptor,
@@ -704,7 +738,6 @@ pub(crate) fn serve_inner_with_poll(
         );
     })?;
     switch_guard::stopped();
-    drop(backfill);
     forge.finish();
     let _stopped = version_builds.map(crate::version_build_service::Builds::finish);
     if let Some(task) = upkeep {
@@ -774,7 +807,7 @@ fn publish_after_recovery(
             &mut PassTiming::new(),
         )?;
         if coordinator.recovering.is_some() {
-            thread::sleep(Duration::from_millis(100));
+            wrq_runner::clock::sleep_blocking(TICK_WAIT);
         }
     }
     if shutdown.load(Ordering::Relaxed) {

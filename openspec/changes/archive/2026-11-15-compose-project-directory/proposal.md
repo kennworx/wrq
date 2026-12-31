@@ -1,7 +1,7 @@
 ## Why
 
 Issue #71 blocks acceptance check 4: forcing the job tree root as Compose's project directory
-breaks ruex's `docker.compose/ci.yml`, its sibling `db.yml`, `.env` and build context `..`.
+breaks the external project's `docker.compose/ci.yml`, its sibling `db.yml`, `.env` and build context `..`.
 
 ## What Changes
 
@@ -10,7 +10,7 @@ breaks ruex's `docker.compose/ci.yml`, its sibling `db.yml`, `.env` and build co
   container's working directory.
 - Name the allowed Compose volume keys when a persistent volume declaration is refused.
 - Refuse `include` explicitly: the current validator does not follow included services or mounts.
-- Refresh ruex's fixtures and check their real layout through the runner's Compose invocation.
+- Refresh the Compose fixtures and check their real layout through the runner's Compose invocation.
 
 ## Capabilities
 

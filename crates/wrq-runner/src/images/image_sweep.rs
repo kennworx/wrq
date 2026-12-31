@@ -16,6 +16,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use wrq_core::UnixMillis;
 
 #[path = "image_sweep_progress.rs"]
 mod progress;
@@ -34,10 +35,7 @@ pub type SweepBuildKeys = Mutex<Option<BTreeSet<String>>>;
 impl Runner {
     /// Record the coordinator's latest queued build-key snapshot for standalone-runner image sweep.
     pub fn note_remote_sweep_keys(&self, keys: Option<BTreeSet<String>>) {
-        self.note_remote_sweep_keys_at(keys, Instant::now());
-    }
-
-    pub(crate) fn note_remote_sweep_keys_at(&self, keys: Option<BTreeSet<String>>, now: Instant) {
+        let now = crate::clock::std_instant();
         let mut stored = self
             .remote_sweep_keys
             .lock()
@@ -52,14 +50,7 @@ impl Runner {
     /// Return the coordinator-supplied queued build keys, clearing them to `None` if stale.
     #[must_use]
     pub fn remote_sweep_keys(&self, max_age: Duration) -> Arc<SweepBuildKeys> {
-        self.remote_sweep_keys_at(Instant::now(), max_age)
-    }
-
-    pub(crate) fn remote_sweep_keys_at(
-        &self,
-        now: Instant,
-        max_age: Duration,
-    ) -> Arc<SweepBuildKeys> {
+        let now = crate::clock::std_instant();
         let mut stored = self
             .remote_sweep_keys
             .lock()
@@ -137,10 +128,10 @@ impl From<&wrq_core::HostConfig> for ImageSweepAges {
 fn eligible(
     image: &ImageInfo,
     runner: &Runner,
-    now: u64,
+    now: UnixMillis,
     dangling: bool,
     ages: ImageSweepAges,
-    min_age: Option<u64>,
+    min_age: Option<Duration>,
 ) -> bool {
     let age = if image
         .repo_tags
@@ -150,18 +141,21 @@ fn eligible(
         if label(image, "wrq.image.runner") != runner.instance() {
             return false;
         }
-        ages.prepared_secs
+        Duration::from_secs(ages.prepared_secs)
     } else {
-        min_age.unwrap_or(ages.job_secs)
+        min_age.unwrap_or_else(|| Duration::from_secs(ages.job_secs))
     };
     (dangling && min_age.is_none())
         || ((dangling || label(image, "wrq.component") == "job")
-            && creation_ms(image)
-                .is_some_and(|created| now.saturating_sub(created) > age.saturating_mul(1000)))
+            && creation_time(image)
+                .is_some_and(|created| now.saturating_duration_since(created) > age))
 }
 
-fn creation_ms(image: &ImageInfo) -> Option<u64> {
-    label(image, "wrq.created").parse().ok()
+fn creation_time(image: &ImageInfo) -> Option<UnixMillis> {
+    label(image, "wrq.created")
+        .parse()
+        .ok()
+        .map(UnixMillis::from_millis)
 }
 
 /// Runner version retention for one named runner on the engine.
@@ -245,7 +239,7 @@ pub(crate) fn remove_by_id(id: &str) -> Result<()> {
 
 fn prune_stale_dangling() -> Result<()> {
     let args = docker::words(&["image", "prune", "--force", "--filter", "until=3h"]);
-    docker::with_read_deadline(Duration::from_secs(docker::READ_BOUND), || {
+    docker::with_read_deadline(docker::READ_BOUND, || {
         docker::command_within(docker::READ_BOUND, &args).map(|_| ())
     })
 }
@@ -255,7 +249,7 @@ fn remove_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
     args.extend(ids.into_iter().map(str::to_owned));
     // Do not cancel writes on stop. A timeout bounds the CLI, not the daemon;
     // the durable claim reservation remains if the command does not succeed.
-    docker::with_read_deadline(Duration::from_secs(docker::READ_BOUND), || {
+    docker::with_read_deadline(docker::READ_BOUND, || {
         docker::command_within(docker::READ_BOUND, &args).map(|_| ())
     })
 }
@@ -383,7 +377,7 @@ impl Runner {
             if let Err(error) = prune_stale_dangling() {
                 eprintln!("wrq: could not prune stale dangling images: {error}");
             }
-            if let Err(error) = self.prune_image_uses(now, stop, |id| {
+            if let Err(error) = self.prune_image_uses(UnixMillis::from_millis(now), stop, |id| {
                 images
                     .binary_search_by(|image| image.id.as_str().cmp(id))
                     .is_ok()
@@ -456,6 +450,7 @@ impl Runner {
         let (before, later) =
             images.split_at(images.partition_point(|image| image.id.as_str() <= after.as_str()));
         let mut progress = progress::Pass::new(&mut after, Instant::now());
+        let at = UnixMillis::from_millis(report.sweep_ms);
         for image in later
             .iter()
             .chain(before)
@@ -479,11 +474,11 @@ impl Runner {
             let reason = keep_reason(image, &used, protection, || {
                 old_version
                     || (untagged && dangling.contains(&image.id))
-                    || (key.is_some() && eligible(image, self, report.sweep_ms, false, ages, None))
+                    || (key.is_some() && eligible(image, self, at, false, ages, None))
             });
             let aged_dangling = untagged
-                && creation_ms(image).is_some_and(|created| {
-                    report.sweep_ms.saturating_sub(created) > ages.job_secs.saturating_mul(1000)
+                && creation_time(image).is_some_and(|created| {
+                    at.saturating_duration_since(created) > Duration::from_secs(ages.job_secs)
                 });
             let reason = match reason {
                 Some(reason) => Some(reason),

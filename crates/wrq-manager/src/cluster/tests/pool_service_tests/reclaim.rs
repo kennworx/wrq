@@ -35,11 +35,13 @@ impl crate::runner_transport::RunnerClient for ReclaimRunner {
     }
 }
 
+// r[verify sched.lend-reclaim]
 #[test]
 fn pool_reclaim_waits_for_the_selected_hosts_reply() {
     pool_reclaim_waits(false, false);
 }
 
+// r[verify sched.lend-reclaim]
 #[test]
 fn pool_reclaim_before_thaw_waits_for_the_owning_hosts_reply() {
     pool_reclaim_waits(true, false);
@@ -186,7 +188,7 @@ fn pool_reclaim_waits(thaw: bool, failover: bool) {
                 coordinator,
                 &remotes,
                 &mut tasks,
-                now,
+                wrq_core::UnixMillis::from_millis(now),
                 start + Duration::from_secs(age),
             )
             .unwrap();

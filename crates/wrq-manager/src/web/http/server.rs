@@ -379,13 +379,20 @@ impl HttpServer {
             .map_err(|error| anyhow::anyhow!(error.clone()))?;
         Ok((
             old,
-            snapshot_record(&self.context, snapshot, compact, now, true)?,
+            snapshot_record(
+                &self.context,
+                snapshot,
+                compact,
+                wrq_core::UnixMillis::from_millis(now),
+                true,
+            )?,
         ))
     }
 
     #[cfg(test)]
     pub(crate) fn snapshot_queue_at(&self, now: u64) -> Result<Reply> {
-        self.context.queue_at(now)
+        self.context
+            .queue_at(wrq_core::UnixMillis::from_millis(now))
     }
 
     #[cfg(test)]
@@ -460,9 +467,9 @@ impl HttpServer {
         command: Option<&Request>,
         reply: &SyncSender<Result<Answer>>,
         error: &mut anyhow::Error,
-        now: u64,
+        now: wrq_core::UnixMillis,
     ) -> bool {
-        coordinator.defer_intake(error, now, || {
+        coordinator.defer_intake(error, now.as_millis(), || {
             let request = command.expect("deferred submission").clone();
             let reply = reply.clone();
             let snapshots = Arc::clone(&self.list_snapshots);
@@ -517,11 +524,11 @@ impl HttpServer {
                 .origin
                 .clone()
                 .unwrap_or_else(|| "http path=unknown".into());
-            let now = crate::service::now();
+            let now = crate::service::now_unix();
             let mut result = operation.command.as_ref().map_or_else(
                 || Ok(Reply::default()),
                 |request| {
-                    let mut response = coordinator.handle(request, now)?;
+                    let mut response = coordinator.handle_at(request, now)?;
                     response.recovering = coordinator.recovering;
                     response.recovery_checked = coordinator.recovery_checked;
                     Ok(response)
@@ -538,7 +545,7 @@ impl HttpServer {
                         self.snapshot.state = None;
                         self.lease_revision = coordinator.lease_revision;
                     }
-                    let now = crate::service::now();
+                    let now = wrq_runner::clock::std_instant();
                     let mut state = self.snapshot.get(now, coordinator.revision, || {
                         Ok(coordinator.snapshot_with_leases())
                     })?;

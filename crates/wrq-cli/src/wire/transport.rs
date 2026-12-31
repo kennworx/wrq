@@ -10,9 +10,10 @@ use std::{
         Arc, LazyLock,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use wrq_manager::{Request, Response};
+use wrq_runner::clock;
 
 #[derive(Debug)]
 pub(crate) struct ConnectionFault(pub String);
@@ -79,7 +80,7 @@ pub(crate) fn number(name: &str, default: u64) -> Result<u64> {
     })
 }
 
-/// The arguments after `timeout` of one call: Docker executes `wrq vm VERB` in the container.
+/// Docker executes `wrq vm VERB` in the container.
 fn exec_args(context: &str, container: &str, verb: &str) -> Vec<String> {
     [
         "docker",
@@ -97,65 +98,74 @@ fn exec_args(context: &str, container: &str, verb: &str) -> Vec<String> {
 }
 
 /// Default deadline for an ordinary coordinator call.
-const CALL_SECONDS: u64 = 10;
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Version replies may read and hash the runner executable before answering.
-const VERSION_CALL_SECONDS: u64 = 30;
+const VERSION_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Keep the existing allowance for status detail, unpaged exec lists and history reads.
-const HISTORY_CALL_SECONDS: u64 = 30;
+const HISTORY_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Reload may spend 10 seconds probing a candidate binary before replying.
-const RELOAD_CALL_SECONDS: u64 = 30;
+const RELOAD_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bulk cancellation can update and report many jobs in one durable decision.
-const BULK_CANCEL_SECONDS: u64 = 30;
+const BULK_CANCEL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Resume checks the owning host's checkpoint; exec wait can fetch logs from that host.
-const RUNNER_READ_CALL_SECONDS: u64 = 30;
+const RUNNER_READ_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Inventory, planning, adoption and stopping a build can wait on Docker on the runner.
-const IMAGE_CALL_SECONDS: u64 = 30;
+const IMAGE_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A pool inventory may consume the runner RPC's full timeout plus reply time.
-const IMAGE_PREVIEW_SECONDS: u64 = 605;
+const IMAGE_PREVIEW_TIMEOUT: Duration = Duration::from_secs(605);
 /// Preserve the advertised lease window even when its individual calls fail sooner.
-pub(crate) const LEASE_CALL_SECONDS: u64 = 30;
+pub(crate) const LEASE_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Default client reconnect window.
-pub(crate) const RECONNECT_SECONDS: u64 = 600;
-/// Default coordinator foreground lease grace.
-pub(crate) const LEASE_SECONDS: u64 = 660;
-
-pub(crate) fn call_seconds() -> Result<u64> {
-    number("WRQ_CALL_SECS", CALL_SECONDS)
+const RECONNECT_WINDOW: Duration = Duration::from_secs(600);
+pub(crate) fn call_timeout() -> Result<Duration> {
+    configured_call_timeout(CALL_TIMEOUT)
 }
 
-fn default_request_seconds(request: &Request, exec: bool) -> u64 {
+pub(crate) fn configured_call_timeout(default: Duration) -> Result<Duration> {
+    number("WRQ_CALL_SECS", default.as_secs()).map(Duration::from_secs)
+}
+
+pub(crate) fn reconnect_window() -> Result<Duration> {
+    number("WRQ_RECONNECT_SECS", RECONNECT_WINDOW.as_secs()).map(Duration::from_secs)
+}
+
+pub(crate) fn poll_interval() -> Result<Duration> {
+    number("WRQ_POLL_MS", 500).map(Duration::from_millis)
+}
+
+fn default_request_timeout(request: &Request, exec: bool) -> Duration {
     match request.verb.as_str() {
-        "version" | "versions" => VERSION_CALL_SECONDS,
-        "status" | "runs" | "series" => HISTORY_CALL_SECONDS,
-        "ls" if exec && request.id.is_none() => HISTORY_CALL_SECONDS,
-        "reload" => RELOAD_CALL_SECONDS,
-        "cancel-all" => BULK_CANCEL_SECONDS,
-        "resume" | "wait" => RUNNER_READ_CALL_SECONDS,
+        "version" | "versions" => VERSION_CALL_TIMEOUT,
+        "status" | "runs" | "series" => HISTORY_CALL_TIMEOUT,
+        "ls" if exec && request.id.is_none() => HISTORY_CALL_TIMEOUT,
+        "reload" => RELOAD_CALL_TIMEOUT,
+        "cancel-all" => BULK_CANCEL_TIMEOUT,
+        "resume" | "wait" => RUNNER_READ_CALL_TIMEOUT,
         "images-plan" | "images-inventory" | "images-adopt-host" | "images-build-stop" => {
-            IMAGE_CALL_SECONDS
+            IMAGE_CALL_TIMEOUT
         }
-        _ => CALL_SECONDS,
+        _ => CALL_TIMEOUT,
     }
 }
 
-pub(crate) fn request_call_seconds(request: &Request, exec: bool) -> Result<u64> {
-    let seconds = number("WRQ_CALL_SECS", default_request_seconds(request, exec))?;
+pub(crate) fn request_timeout(request: &Request, exec: bool) -> Result<Duration> {
+    let timeout = configured_call_timeout(default_request_timeout(request, exec))?;
     Ok(
         if matches!(request.verb.as_str(), "submit" | "submit-from") {
-            submit_timeout_seconds(seconds)
+            submit_timeout(timeout)
         } else {
-            seconds
+            timeout
         },
     )
 }
 
-fn exec_deadline(stderr: &[u8], seconds: u64) -> ExecDeadline {
+fn exec_deadline(stderr: &[u8], timeout: Duration) -> ExecDeadline {
     let detail = String::from_utf8_lossy(stderr)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let mut message = format!("Docker exec did not answer within {seconds} s");
+    let mut message = format!("Docker exec did not answer within {} s", timeout.as_secs());
     if !detail.is_empty() {
         message.push_str(": ");
         message.push_str(&detail);
@@ -191,7 +201,8 @@ fn refusal_message(message: &str, failures: u64) -> String {
 }
 
 /// Describe the last failure after the reconnect window expires.
-pub(crate) fn exhausted(error: &str, wait: u64, failures: u64) -> String {
+pub(crate) fn exhausted(error: &str, wait: Duration, failures: u64) -> String {
+    let wait = wait.as_secs();
     refusal_message(
         &format!(
             "{error}\nwrq: gave up after waiting {wait} s for the coordinator (WRQ_RECONNECT_SECS)"
@@ -200,8 +211,11 @@ pub(crate) fn exhausted(error: &str, wait: u64, failures: u64) -> String {
     )
 }
 
-pub(crate) fn reconnecting(wait: u64) -> String {
-    format!("wrq: lost the coordinator, reconnecting (up to {wait} s)")
+pub(crate) fn reconnecting(wait: Duration) -> String {
+    format!(
+        "wrq: lost the coordinator, reconnecting (up to {} s)",
+        wait.as_secs()
+    )
 }
 
 /// One call, retried while the coordinator is not there (it is starting, or reconciling): a
@@ -235,8 +249,8 @@ pub(crate) fn call_with_transport(
 
 /// Retry a transport operation with the shared lost-contact rules.
 pub(crate) fn retry<T>(mut operation: impl FnMut(bool) -> Result<T>) -> Result<T> {
-    let start = Instant::now();
-    let wait = number("WRQ_RECONNECT_SECS", RECONNECT_SECONDS)?;
+    let start = clock::instant();
+    let wait = reconnect_window()?;
     let mut announced = false;
     let mut failures = 0_u64;
     let mut http_failed = false;
@@ -252,14 +266,12 @@ pub(crate) fn retry<T>(mut operation: impl FnMut(bool) -> Result<T>) -> Result<T
                     eprintln!("{}", reconnecting(wait));
                     announced = true;
                 }
-                if start.elapsed() >= Duration::from_secs(wait)
-                    || interrupt().load(Ordering::Relaxed)
-                {
+                if start.elapsed() >= wait || interrupt().load(Ordering::Relaxed) {
                     return Err(
                         ConnectionFault(exhausted(&error.to_string(), wait, failures)).into(),
                     );
                 }
-                std::thread::sleep(Duration::from_millis(number("WRQ_POLL_MS", 500)?));
+                thread::sleep(poll_interval()?);
             }
             Err(error) => {
                 if let Some(remote) = error.downcast_ref::<RemoteFault>() {
@@ -277,14 +289,14 @@ pub(crate) fn retry<T>(mut operation: impl FnMut(bool) -> Result<T>) -> Result<T
 }
 
 pub(crate) fn image_preview(request: &Request) -> Result<Response> {
-    call_once(request, false, None, Some(IMAGE_PREVIEW_SECONDS))
+    call_once(request, false, None, Some(IMAGE_PREVIEW_TIMEOUT))
 }
 
 pub(crate) fn image_cleanup(request: &Request) -> Result<Response> {
     if request.verb != "images-apply-job-clean" {
         return image_preview(request);
     }
-    call_once(request, false, None, Some(CALL_SECONDS)).map_err(|error| {
+    call_once(request, false, None, Some(CALL_TIMEOUT)).map_err(|error| {
         if error.is::<RemoteFault>() {
             error
         } else {
@@ -299,10 +311,10 @@ pub(crate) fn image_build(request: &Request, target: &str) -> Result<String> {
         .context("--target must be CONTEXT/CONTAINER")?;
     crate::config::check_name("target context", context)?;
     crate::config::check_name("target container", container)?;
-    let seconds = request_call_seconds(request, true)?;
+    let timeout = request_timeout(request, true)?;
     // Discovery and stop both bypass HTTP and configuration. Never replay stop by key.
     let stop = request.verb == "images-build-stop";
-    let response = exec_call(request, context, container, seconds, || {
+    let response = exec_call(request, context, container, timeout, || {
         format!("no container {container} on explicit Docker context {context}")
     })
     .map_err(|error| {
@@ -324,19 +336,19 @@ pub(crate) fn image_build(request: &Request, target: &str) -> Result<String> {
 
 pub(crate) fn cancel_once(request: &Request) -> Result<Response> {
     // Only an HTTP connection-open failure may fall back: no mutation was sent.
-    call_once(request, false, None, Some(2))
+    call_once(request, false, None, Some(Duration::from_secs(2)))
 }
 
 /// Submit may wait for the coordinator's full intake deadline plus reply time.
-pub(crate) fn submit_timeout_seconds(call_seconds: u64) -> u64 {
-    call_seconds.max(wrq_core::INTAKE_REPLY_SECS + 30)
+pub(crate) fn submit_timeout(timeout: Duration) -> Duration {
+    timeout.max(Duration::from_secs(wrq_core::INTAKE_REPLY_SECS) + Duration::from_secs(30))
 }
 
 fn call_once(
     request: &Request,
     http_failed: bool,
     http: Option<&crate::http_transport::UreqTransport>,
-    timeout: Option<u64>,
+    timeout: Option<Duration>,
 ) -> Result<Response> {
     let settings = crate::config::effective()?;
     let apply = request.verb == "images-apply-job-clean";
@@ -354,7 +366,7 @@ fn call_once(
                 crate::http_reads::read(
                     &settings.url.value,
                     request,
-                    Duration::from_secs(attempt_seconds(request, false, timeout)?),
+                    attempt_timeout(request, false, timeout)?,
                     !http_failed,
                 )?
             };
@@ -370,7 +382,7 @@ fn call_once(
         request,
         &settings.context.value,
         &settings.runner.value,
-        attempt_seconds(request, true, timeout)?,
+        attempt_timeout(request, true, timeout)?,
         || crate::config::explain_missing_runner(&settings),
     ) {
         Err(error) if error.is::<ExecDeadline>() => {
@@ -380,14 +392,14 @@ fn call_once(
     }
 }
 
-fn attempt_seconds(request: &Request, exec: bool, timeout: Option<u64>) -> Result<u64> {
-    timeout.map_or_else(|| request_call_seconds(request, exec), Ok)
+fn attempt_timeout(request: &Request, exec: bool, timeout: Option<Duration>) -> Result<Duration> {
+    timeout.map_or_else(|| request_timeout(request, exec), Ok)
 }
 
 fn retry_read_over_http(
     request: &Request,
     url: &str,
-    timeout: Option<u64>,
+    timeout: Option<Duration>,
     deadline: anyhow::Error,
 ) -> Result<Response> {
     // A missing exec reply does not prove a mutation wasn't applied.
@@ -405,8 +417,8 @@ fn retry_read_over_http(
         return Err(deadline);
     }
     eprintln!("wrq: {deadline}; trying HTTP once");
-    let seconds = attempt_seconds(request, false, timeout)?;
-    crate::http_reads::read(url, request, Duration::from_secs(seconds), false)
+    let timeout = attempt_timeout(request, false, timeout)?;
+    crate::http_reads::read(url, request, timeout, false)
         .and_then(|response| response.context("HTTP fallback not available for this request"))
         .map_err(|error| {
             if error.is::<RemoteFault>() {
@@ -421,7 +433,7 @@ fn exec_call(
     request: &Request,
     context: &str,
     container: &str,
-    call_seconds: u64,
+    timeout: Duration,
     explain_missing: impl FnOnce() -> String,
 ) -> Result<Response> {
     let apply = request.verb == "images-apply-job-clean";
@@ -451,7 +463,7 @@ fn exec_call(
     let output = if apply {
         observe_cleanup(child)?
     } else {
-        bounded_exec_output(child, &upload, call_seconds)?
+        bounded_exec_output(child, &upload, timeout)?
     };
     let sent = upload
         .join()
@@ -472,7 +484,7 @@ fn exec_call(
 fn bounded_exec_output(
     mut child: Child,
     upload: &JoinHandle<std::io::Result<()>>,
-    seconds: u64,
+    timeout: Duration,
 ) -> Result<Output> {
     let stdout = child.stdout.take().context("Docker stdout was not piped")?;
     let stderr = child.stderr.take().context("Docker stderr was not piped")?;
@@ -482,10 +494,10 @@ fn bounded_exec_output(
     let stop = Arc::new(AtomicBool::new(false));
     let stdout = drain_pipe(stdout, Arc::clone(&stop));
     let stderr = drain_pipe(stderr, Arc::clone(&stop));
-    let start = Instant::now();
+    let start = clock::instant();
     let ending = wait_exec(
         &mut child,
-        Duration::from_secs(seconds),
+        timeout,
         || stdout.is_finished() && stderr.is_finished() && upload.is_finished(),
         || start.elapsed(),
     );
@@ -494,7 +506,7 @@ fn bounded_exec_output(
     let (status, expired) = ending.map_err(|error| ConnectionFault(error.to_string()))?;
     let stderr = collect_pipe(stderr)?;
     if expired {
-        return Err(exec_deadline(&stderr, seconds).into());
+        return Err(exec_deadline(&stderr, timeout).into());
     }
     Ok(Output {
         status,

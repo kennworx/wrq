@@ -16,11 +16,14 @@ fn read(base: &str, request: &Request, timeout: Duration) -> anyhow::Result<Opti
 fn listing_expansion_only_supplies_missing_view_fields() {
     let mut missing = serde_json::json!({});
     super::expand_listing(&mut missing);
-    let mut value = serde_json::json!({"jobs": [null, {"tree":"/real", "attempt": null}, {"attempt":{"host":"actual", "last_output_ms":42}}]});
+    let mut value = serde_json::json!({"jobs": [null, {"tree":"/real", "attempt": null}, {"attempt":{"host":"actual", "last_output_at":"1970-01-01T00:00:00.042Z"}}]});
     super::expand_listing(&mut value);
     assert_eq!(value["jobs"][1]["tree"], "/real");
     assert_eq!(value["jobs"][2]["attempt"]["host"], "actual");
-    assert_eq!(value["jobs"][2]["attempt"]["last_output_ms"], 42);
+    assert_eq!(
+        value["jobs"][2]["attempt"]["last_output_at"],
+        "1970-01-01T00:00:00.042Z"
+    );
     assert_eq!(value["jobs"][2]["attempt"]["steps"], serde_json::json!([]));
 }
 
@@ -495,7 +498,7 @@ fn generated_submit_sends_archive_job_file_and_secret_header() {
         assert!(req
             .headers()
             .iter()
-            .any(|h| h.field.equiv("X-Wrq-Lease-Window-Ms") && h.value.as_str() == "1320500"));
+            .any(|h| h.field.equiv("X-Wrq-Lease-Window") && h.value.as_str() == "1320500ms"));
         assert!(req
             .headers()
             .iter()
@@ -641,7 +644,7 @@ fn generated_controls_send_complete_request_and_preserve_refusal() {
     }
 }
 
-// r[verify client.api-contracts]
+// r[verify jobs.worktree-scope]
 #[test]
 fn generated_cancel_sends_scope_and_preserves_refusal() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
@@ -716,7 +719,7 @@ fn generated_status_reads_an_old_server_attempt_row() {
     let job: wrq_manager::Job = serde_json::from_value(serde_json::json!({
         "id":"abc", "name":"model", "source":{"project":"test", "worktree":"/a", "agent":null},
         "job_file":"", "args":[], "tree":"", "phase":"Ended", "outcome":null,
-        "submitted_ms":0, "cpu_ids":[], "attempt":null, "fault":null, "lease_until":0,
+        "submitted_at":"1970-01-01T00:00:00.000Z", "cpu_ids":[], "attempt":null, "fault":null, "lease_until":"1970-01-01T00:00:00.000Z",
         "attempts":[{"attempt":0,"exit_code":0,"signal":"None","oom_killed":false,"error":null,"reason":"Exited","ran_s":10}]
     })).unwrap();
     let response = Response {

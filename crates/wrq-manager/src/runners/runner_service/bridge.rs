@@ -5,12 +5,14 @@ use super::{
     ensure, thread, Arc, AtomicBool, Context, Duration, Ordering, Path, QuicRunnerOptions, Result,
     Shutdown, UnixStream, Write,
 };
+use crate::runner_events::{RunnerEventLog, TelemetryPayloadV1};
 
 pub(crate) fn run_quic_bridge(
     sock_path: &Path,
     host: &str,
     opts: &QuicRunnerOptions,
     stop: &Arc<AtomicBool>,
+    mut event_log: RunnerEventLog,
 ) {
     let runtime = wrq_runner::io_runtime();
     let mut backoff = Duration::from_millis(500);
@@ -46,7 +48,7 @@ pub(crate) fn run_quic_bridge(
                     "wrq: connected to manager `{}` at {target_desc}",
                     welcome.manager_id
                 );
-                replay_runner_heartbeat(runtime, sock_path, &client, welcome.ack_event_seq);
+                replay_runner_heartbeat(runtime, &mut event_log, &client, welcome.ack_event_seq);
                 let sock = sock_path.to_path_buf();
                 let handler = Arc::new(move |bytes: Vec<u8>| forward_to_runner_sock(&sock, &bytes));
                 let _ = runtime.block_on(client.serve_loop(handler, Arc::clone(stop)));
@@ -70,11 +72,7 @@ enum BridgeClient {
 }
 
 impl BridgeClient {
-    async fn replay_and_ack(
-        &self,
-        log: &mut crate::runner_events::RunnerEventLog,
-        after_seq: u64,
-    ) -> Result<u64> {
+    async fn replay_and_ack(&self, log: &mut RunnerEventLog, after_seq: u64) -> Result<u64> {
         match self {
             Self::Noq(client) => client.replay_and_ack(log, after_seq).await,
             Self::Iroh(client) => client.replay_and_ack(log, after_seq).await,
@@ -136,31 +134,25 @@ fn connect_bridge_client(
 
 fn replay_runner_heartbeat(
     runtime: &tokio::runtime::Handle,
-    sock_path: &Path,
+    event_log: &mut RunnerEventLog,
     client: &BridgeClient,
     ack_event_seq: u64,
 ) {
-    if let Some(root) = sock_path.parent() {
-        if let Ok(mut event_log) =
-            crate::runner_events::RunnerEventLog::open(&root.join("runner-events.sqlite"))
-        {
-            let ts_ms = u64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis()),
-            )
-            .unwrap_or(u64::MAX);
-            let _ = event_log.append(
-                ts_ms,
-                &crate::runner_events::TelemetryPayloadV1::Heartbeat {
-                    active_attempts: 0,
-                    load_general_tenths: 0,
-                    load_lent_tenths: 0,
-                },
-            );
-            let _ = runtime.block_on(client.replay_and_ack(&mut event_log, ack_event_seq));
-        }
-    }
+    let ts_ms = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis()),
+    )
+    .unwrap_or(u64::MAX);
+    let _ = event_log.append(
+        ts_ms,
+        &TelemetryPayloadV1::Heartbeat {
+            active_attempts: 0,
+            load_general_tenths: 0,
+            load_lent_tenths: 0,
+        },
+    );
+    let _ = runtime.block_on(client.replay_and_ack(event_log, ack_event_seq));
 }
 
 pub(crate) fn forward_to_runner_sock(sock_path: &Path, request_bytes: &[u8]) -> Result<Vec<u8>> {

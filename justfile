@@ -18,7 +18,7 @@ runner-image tag:
 runner-image-smoke:
     @bash just/scripts/runner-image-smoke.sh
 
-# Switch the runner to a build of HEAD without stopping jobs. Verify CPU before and after (docs/pve-operator.md#verify-manager-cpu-after-a-deploy).
+# Switch the combined service to a build of HEAD without stopping jobs.
 [positional-arguments]
 runner-deploy *args:
     bash just/scripts/runner.sh deploy "$@"
@@ -95,14 +95,14 @@ test *args:
     {{ cov_setup }}
     step compile-and-test run_nextest cargo nextest run --workspace "$@"
 
-# Run the real-Docker e2e set on orca:agents (Linux x86-64), using its local Docker; the run removes what the tests leave.
+# Run the Linux x86-64 e2e tests on a disposable WRQ_TEST_DOCKER_CONTEXT and clean up afterward.
 [positional-arguments]
 e2e *args:
     @bash just/scripts/e2e.sh "$@"
 
 # Check the installer against real locked Rust components in a disposable tools directory.
-e2e-rust-components ruex_lock:
-    bash just/tests/e2e-rust-components-test.sh {{ quote(ruex_lock) }}
+e2e-rust-components candidate_lock:
+    bash just/tests/e2e-rust-components-test.sh {{ quote(candidate_lock) }}
 
 # Generate the API contract with the pinned TypeSpec tools.
 api:
@@ -412,18 +412,42 @@ anchr-check *args:
         exec mise x github:martynovs/anchr@0.3.0 -- anchr check {{ args }}
     fi
 
+# Check book paragraphs, including list items and block quotes.
+mdbook-lint:
+    mise x vale@3.25.1 -- vale --no-global --config=.vale/vale.ini --output=line mdbook
+
+# Integration targets already use their file paths. Unit tests also use #[path] and include!.
+book_evidence := '''
+anchr_cmd="anchr mdbook"
+if [[ -n $junit ]]; then
+    mkdir -p tmp
+    evidence=$(mktemp -d "$PWD/tmp/anchr-XXXXXXXX")
+    trap 'rm -rf "$evidence"' EXIT
+    report() {
+        if anchr --version >/dev/null 2>&1; then
+            anchr report --json
+        else
+            mise x github:martynovs/anchr@0.3.0 -- anchr report --json
+        fi
+    }
+    report | jq -r '.requirements[].links[] | select(.file | contains("/src/") and endswith(".rs")) | [.test.binary, .test.name, .file] | @tsv' \
+        | python3 just/scripts/anchr-junit.py "$junit" "$evidence"
+    # mdBook splits preprocessor commands with shlex, including paths under $PWD.
+    anchr_cmd="anchr mdbook --junit $(jq -nr --arg path "$evidence" '$path | @sh')"
+fi
+'''
+
 # Build the mdBook into tmp/mdbook (optionally passing junit=<path> for test outcomes).
-mdbook dest="tmp/mdbook" junit="":
+mdbook dest="tmp/mdbook" junit="": mdbook-lint
     #!/usr/bin/env bash
     set -euo pipefail
-    anchr_cmd="anchr mdbook"
-    if [ -n "{{ junit }}" ]; then
-        anchr_cmd="anchr mdbook --junit {{ junit }}"
-    fi
+    junit={{ quote(junit) }}
+    {{ book_evidence }}
+    dest="$PWD"/{{ quote(dest) }}
     run_build() {
         [ -f mdbook/pele.global.js ] || mdbook-pele install mdbook
         MDBOOK_PREPROCESSOR__ANCHR__COMMAND="$anchr_cmd" \
-            mdbook build mdbook --dest-dir "$(pwd)/{{ dest }}"
+            mdbook build mdbook --dest-dir "$dest"
     }
     if anchr --version >/dev/null 2>&1 && mdbook-pele --version >/dev/null 2>&1 && mdbook-termlink --version >/dev/null 2>&1; then
         run_build
@@ -431,19 +455,17 @@ mdbook dest="tmp/mdbook" junit="":
         mise x github:martynovs/anchr@0.3.0 github:ld3z/mdbook-pele@0.1.2 "cargo:https://github.com/martynovs/mdbook-termlink@rev:5f789905e739c3321a42b08c469e5eb01d67caef" -- bash -c '
             set -euo pipefail
             [ -f mdbook/pele.global.js ] || mdbook-pele install mdbook
-            MDBOOK_PREPROCESSOR__ANCHR__COMMAND="'"$anchr_cmd"'" \
-                mdbook build mdbook --dest-dir "'"$(pwd)/{{ dest }}"'"
-        '
+            MDBOOK_PREPROCESSOR__ANCHR__COMMAND="$1" \
+                mdbook build mdbook --dest-dir "$2"
+        ' _ "$anchr_cmd" "$dest"
     fi
 
 # Serve the mdBook locally.
-mdbook-serve junit="":
+mdbook-serve junit="": mdbook-lint
     #!/usr/bin/env bash
     set -euo pipefail
-    anchr_cmd="anchr mdbook"
-    if [ -n "{{ junit }}" ]; then
-        anchr_cmd="anchr mdbook --junit {{ junit }}"
-    fi
+    junit={{ quote(junit) }}
+    {{ book_evidence }}
     if anchr --version >/dev/null 2>&1 && mdbook-pele --version >/dev/null 2>&1 && mdbook-termlink --version >/dev/null 2>&1; then
         [ -f mdbook/pele.global.js ] || mdbook-pele install mdbook
         MDBOOK_PREPROCESSOR__ANCHR__COMMAND="$anchr_cmd" \
@@ -452,9 +474,9 @@ mdbook-serve junit="":
         mise x github:martynovs/anchr@0.3.0 github:ld3z/mdbook-pele@0.1.2 "cargo:https://github.com/martynovs/mdbook-termlink@rev:5f789905e739c3321a42b08c469e5eb01d67caef" -- bash -c '
             set -euo pipefail
             [ -f mdbook/pele.global.js ] || mdbook-pele install mdbook
-            MDBOOK_PREPROCESSOR__ANCHR__COMMAND="'"$anchr_cmd"'" \
+            MDBOOK_PREPROCESSOR__ANCHR__COMMAND="$1" \
                 mdbook serve mdbook --open
-        '
+        ' _ "$anchr_cmd"
     fi
 
 # Clear files from./tmp. Careful:./tmp also holds scratch that is worth keeping while a task is open.

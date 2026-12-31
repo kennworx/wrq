@@ -1,6 +1,6 @@
 ## Why
 
-`just ci` goes through wrq only when a `wrq` client is found, and no Worker's checkout has one, so every Worker's CI still ran through the interim script and its CI slots (#221). The owner decided that wrq runs its own CI and that ruex runs its jobs through wrq.
+`just ci` goes through wrq only when a `wrq` client is found, and no Worker's checkout has one, so every Worker's CI still ran through the interim script and its CI slots (#221). The owner decided that wrq runs its own CI and that the external project runs its jobs through wrq.
 
 ## What Changes
 

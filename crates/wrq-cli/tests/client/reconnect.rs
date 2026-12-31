@@ -1,9 +1,11 @@
+use crate::*;
+
 #[test]
 fn docker_reconnect_resumes_logs_after_retry() {
     reconnect_resumes_logs(false);
 }
 
-fn reconnect_resumes_logs(long_window: bool) {
+pub(crate) fn reconnect_resumes_logs(long_window: bool) {
     let mut fixture = Fixture::with_host_and_reconnect(
         "[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'",
         "300",
@@ -212,6 +214,7 @@ fn failed_calls_outlast_the_reconnect_window_and_cancel_the_job() {
     );
 }
 
+// r[verify jobs.lease-expiry]
 #[test]
 fn docker_abandoned_foreground_lease_expires() {
     let fixture = Fixture::with_host_and_reconnect(

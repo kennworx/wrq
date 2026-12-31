@@ -1,3 +1,4 @@
+// r[verify jobs.tools-volume]
 #[test]
 fn tools_volume_survives_a_container_job() {
     use crate::{RunRequest, Runner, RunnerConfig};
@@ -101,7 +102,13 @@ fn tools_override_passes_fake_compose_config_after_stamp() {
     })
     .unwrap();
     let mut value: serde_norway::Value = serde_norway::from_str(&doc.to_yaml().unwrap()).unwrap();
-    crate::runner::stamp(&mut value, 1, "wrq-j", "instance", &[]);
+    crate::runner::stamp(
+        &mut value,
+        wrq_core::UnixMillis::from_millis(1),
+        "wrq-j",
+        "instance",
+        &[],
+    );
     assert_eq!(value["volumes"]["wrq-tools"]["name"], "wrq-tools");
     assert!(value["volumes"]["wrq-tools"].get("labels").is_none());
     std::fs::write(&override_path, serde_norway::to_string(&value).unwrap()).unwrap();
@@ -120,6 +127,7 @@ fn tools_override_passes_fake_compose_config_after_stamp() {
     assert_eq!(reply.code, 0, "{}", reply.stderr);
 }
 
+// r[verify jobs.resource-labels]
 #[test]
 fn the_runner_override_labels_job_resources_with_the_scheme() {
     use crate::runner::stamp;
@@ -146,13 +154,13 @@ fn the_runner_override_labels_job_resources_with_the_scheme() {
     let mut yaml: serde_norway::Value = serde_norway::from_str(&doc.to_yaml().unwrap()).unwrap();
     stamp(
         &mut yaml,
-        1234,
+        wrq_core::UnixMillis::from_millis(1234),
         "wrq-x-j1",
         "0123456789abcdef",
         &[
             ("wrq.kind", "quint"),
             ("wrq.name", "j"),
-            ("wrq.source", "ruex"),
+            ("wrq.source", "demo"),
         ],
     );
     let doc = serde_json::to_value(yaml).unwrap();
@@ -166,7 +174,7 @@ fn the_runner_override_labels_job_resources_with_the_scheme() {
         serde_json::json!({
             "wrq.managed": "true", "wrq.component": "job", "wrq.created": "1234",
             "wrq.job": "j1", "wrq.host": "h", "wrq.runner": "0123456789abcdef",
-            "wrq.kind": "quint", "wrq.name": "j", "wrq.source": "ruex"
+            "wrq.kind": "quint", "wrq.name": "j", "wrq.source": "demo"
         })
     );
     for labels in [
@@ -196,8 +204,8 @@ fn persistent_volume_name_sanitizes_and_falls_back() {
         "wrq-vol-wrq-pnpm-store"
     );
     assert_eq!(
-        crate::runner::persistent_volume_name("Sergey/Ruex", "Cache_1"),
-        "wrq-vol-sergey-ruex-cache_1"
+        crate::runner::persistent_volume_name("Team/Demo", "Cache_1"),
+        "wrq-vol-team-demo-cache_1"
     );
     assert_eq!(
         crate::runner::persistent_volume_name("///", "pnpm-store"),

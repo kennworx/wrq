@@ -6,6 +6,7 @@
 
 use crate::{HostConfig, JobKind, Side};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// Static sizing and eligibility policy for one `[[elastic]]` group.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,7 +146,7 @@ pub struct ElasticSizingDecision {
 
 fn job_counts_as_unmet_demand(policy: &ElasticGroupPolicy, job: &ElasticDemandJob) -> bool {
     if job.pinned
-        || job.wait_secs < policy.scale_out_after_secs
+        || Duration::from_secs(job.wait_secs) < Duration::from_secs(policy.scale_out_after_secs)
         || !policy.kinds.contains(&job.kind)
         || (job.requires_privileged && !policy.template_allow_privileged)
     {

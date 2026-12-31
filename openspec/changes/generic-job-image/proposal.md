@@ -1,6 +1,6 @@
 ## Why
 
-#438: ruex and wrq each keep a hand-built CI image, and a third copy is set up by hand on the Mac and the agent machines. ruex decided (its issue 1426, ADR-0108) to provision every tool from one `mise.lock` onto a shared volume. This change settles the four boundaries #438 lists before any code: how a job gets the volume, who owns the install script, the volume's size and removal, and where wrq's own Rust tools come from. It is spec only (#439); the build is #440 (image and pin), #441 (volume and install script) and #442 (move wrq's own jobs).
+#438: An external project and wrq each keep a hand-built CI image, and a third copy is set up by hand on the Mac and the agent machines. The external project decided (its issue 1426, ADR-0108) to provision every tool from one `mise.lock` onto a shared volume. This change settles the four boundaries #438 lists before any code: how a job gets the volume, who owns the install script, the volume's size and removal, and where wrq's own Rust tools come from. It is spec only (#439); the build is #440 (image and pin), #441 (volume and install script) and #442 (move wrq's own jobs).
 
 ## What Changes
 
@@ -30,4 +30,4 @@ Design only in this change. The build touches `wrq-core` (a `tools_volume` modul
 
 ## Non-goals
 
-arm64; the TLA and Quint engine images (they hold engines, not project tools); ruex's repository and its `mise.lock`; per-project volumes or isolation between projects on the volume; any change to the `cargo-registry` and `sccache` volumes, which stay other tenants' (the gate keeps using them).
+arm64; the TLA and Quint engine images (they hold engines, not project tools); the external project's repository and its `mise.lock`; per-project volumes or isolation between projects on the volume; any change to the `cargo-registry` and `sccache` volumes, which stay other tenants' (the gate keeps using them).

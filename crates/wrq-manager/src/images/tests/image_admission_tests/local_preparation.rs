@@ -107,17 +107,31 @@ fn missing_image_at_start(claimed: bool, base: bool, retries: u8, expected: Opti
         assert!(images.claim.is_some());
     }
     assert!(runner.claim_prepared_project(id, &images).unwrap());
+    assert_eq!(coordinator.image_checks.ready_queue_age_start(job), None);
     coordinator
         .image_checks
         .ready
         .insert((id.into(), None), images);
+    assert_eq!(
+        coordinator.image_checks.ready_queue_age_start(job),
+        Some(job.submitted_ms),
+        "image readiness must not reset the local job's queue age"
+    );
     let job = coordinator.state.jobs.get_mut(id).unwrap();
     job.prepared_start_retries = (retries != 0).then_some(retries);
     assert_eq!(job.phase, Phase::Queued);
     assert_eq!(fake.docker(&["image", "rm", &tag]).code, 0);
 
     let mut tasks = std::collections::BTreeMap::new();
-    crate::service::tick(&mut coordinator, &runner, &mut tasks, &mut 0, true, 1).unwrap();
+    crate::service::tick(
+        &mut coordinator,
+        &runner,
+        &mut tasks,
+        &mut None,
+        true,
+        Duration::from_millis(1),
+    )
+    .unwrap();
     assert!(tasks.contains_key(id));
     let Some(expected) = expected else {
         drain_stale_start(&mut coordinator, &runner, tasks, id);
@@ -158,7 +172,15 @@ fn wait_for_local_finish(
     }
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
-        crate::service::tick(coordinator, runner, tasks, &mut 0, true, 1).unwrap();
+        crate::service::tick(
+            coordinator,
+            runner,
+            tasks,
+            &mut None,
+            true,
+            Duration::from_millis(1),
+        )
+        .unwrap();
         let job = coordinator.state.jobs.get(id).unwrap();
         if job.phase == Phase::Ended {
             assert_eq!(job.outcome.as_ref(), Some(expected));

@@ -17,8 +17,15 @@ pub(super) fn bind_listener(dir: &Path, _: &Path) -> io::Result<UnixListener> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn bind_listener(_: &Path, path: &Path) -> io::Result<UnixListener> {
-    UnixListener::bind(path)
+pub(super) fn bind_listener(dir: &Path, path: &Path) -> io::Result<UnixListener> {
+    if let Ok(address) = std::os::unix::net::SocketAddr::from_pathname(path) {
+        return UnixListener::bind_addr(&address);
+    }
+    // Only bind needs the short name. The socket remains in the mounted directory.
+    let alias = tempfile::tempdir()?;
+    let short = alias.path().join("s");
+    std::os::unix::fs::symlink(dir, &short)?;
+    UnixListener::bind(short.join("docker.sock"))
 }
 
 pub(super) async fn serve(
@@ -26,15 +33,19 @@ pub(super) async fn serve(
     placement: Arc<Placement>,
     mut stopped: oneshot::Receiver<()>,
 ) {
+    let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
-            _ = &mut stopped => return,
+            _ = &mut stopped => break,
+            Some(_) = connections.join_next() => {},
             accepted = listener.accept() => {
-                let Ok((stream, _)) = accepted else { return };
-                tokio::spawn(connection(stream, Arc::clone(&placement)));
+                let Ok((stream, _)) = accepted else { break };
+                connections.spawn(connection(stream, Arc::clone(&placement)));
             }
         }
     }
+    // An upgraded exec stream cannot outlive this attempt's filtering socket.
+    connections.shutdown().await;
 }
 
 pub(super) async fn connection(stream: UnixStream, placement: Arc<Placement>) {

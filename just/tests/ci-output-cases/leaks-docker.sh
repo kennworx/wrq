@@ -6,7 +6,7 @@ if [ "$1" = rm ]; then forget "${*: -1}"; exit 0; fi # docker rm --force --volum
 [ "$1" != info ] || exit 0
 if [ "$1 ${2:-}" = 'context inspect' ]; then
     case "$3" in
-        pve) printf '%s\n' "$E2E_PRODUCTION_ENDPOINT" ;;
+        production) printf '%s\n' "$E2E_PRODUCTION_ENDPOINT" ;;
         disposable) printf '%s\n' "$E2E_DISPOSABLE_ENDPOINT" ;;
         *) exit 1 ;;
     esac

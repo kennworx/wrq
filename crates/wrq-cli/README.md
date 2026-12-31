@@ -1,8 +1,8 @@
 # wrq-cli
 
 The `wrq` binary: the agents' commands (`run`, `submit`, `wait`, `status`, `ls`, `cancel`, `tla...`,
-`queue...`) and the container entry points of the coordinator and the runner. See `DESIGN.md`,
-section 6, for the client.
+`queue...`) and the container entry points of the coordinator and the runner. See the book's
+[CLI, MCP & Web UI](../../mdbook/using/client-and-ui.md) chapter for the client.
 
 ## Updating the macOS client
 
@@ -57,7 +57,7 @@ the job ends before the client starts following it.
 Set the runner's HTTP address once per machine:
 
 ```sh
-wrq config set url https://wrq.pve.local
+wrq config set url https://wrq.example.test
 ```
 
 Version, status, ls, queue status, capabilities, runs and series read through that address.
@@ -71,9 +71,8 @@ argument and each of id, project, worktree, agent, branch, owner, job name, mode
 bytes, and the encoded query to 4096 bytes. The client names an exceeded limit before sending. The
 generated client limits the response to 16 MiB. No client verb uses exec as its primary transport;
 `wrq client hosts` has no exec fallback. Without `url`, or if the first HTTP connection cannot open,
-the other HTTP-capable calls use Docker exec. See the
-[control transport measurement](../../docs/http-control-measurement.md) for fixture timings and
-their limits. Once a connection opens, transport faults and transient gateway failures are retried over
+the other HTTP-capable calls use Docker exec.
+Once a connection opens, transport faults and transient gateway failures are retried over
 HTTP; a refusal is returned without retry. If a Docker exec call reaches its deadline, the client
 reports it without waiting out the reconnect window. It tries a supported read once more over
 configured HTTP, but does not replay writes or switch the transport of an exec log stream. A
@@ -86,7 +85,9 @@ history, unpaged exec lists, exec wait, checkpoint validation on resume, reload,
 cancellation, runner update actions and image operations that inspect or change the engine
 normally keep their 30 s allowance. Image cleanup preview
 has a separate 605 s limit; apply observes the runner's individually bounded engine calls.
-`wrq self-update` allows 120 s per HTTP download request; its Docker binary transfer is
+`wrq self-update` and `wrq install` try HTTP only when `WRQ_URL` is set. Otherwise,
+or if the download fails, they use the configured Docker context (`default` if unset).
+Each HTTP download request allows 120 s; the Docker binary transfer is
 outside the coordinator call limit. HTTP replay and foreground lease renewals use short
 requests, not one call that waits for the job to finish.
 `WRQ_RECONNECT_SECS` (default 600) sets the reconnect window and
@@ -127,54 +128,10 @@ queue release and reload are for the owner or Manager by operator rule.
 This checks the worktree the client claims, not an authenticated identity. A caller can name
 another worktree. When the coordinator configures `manager_credential_file`, an omitted
 worktree no longer bypasses cancel, pause or resume; without it the legacy unscoped behavior
-remains. Queue-level controls have no credential check. See [job control ownership](../../docs/job-control-ownership.md)
+remains. Queue-level controls have no credential check. See [job control ownership](../../mdbook/using/job-control-ownership.md)
 for the Manager override, limits, other controls and refusal inventory.
 
-## `wrq mcp`: a read-only MCP server
+## MCP server
 
-`wrq mcp` speaks the [Model Context Protocol](https://modelcontextprotocol.io) over stdio, for
-manager and planning agents that look at the queue and the hosts without scraping `docker exec`
-output or `tmp/ci-*.log`. It only reads. Agents that run jobs keep using the CLI, which streams,
-keeps the exit-code contract and prints queued `wrq:` lines every 10 seconds; no tool here runs, submits,
-waits for, cancels or re-prioritises a job, or holds the queue. A write tool needs the owner's word,
-because wrq cannot enforce against bypassing the queue.
-
-It is a client of the coordinator's [HTTP API](../wrq-manager/API.md), `GET` only, at the address
-in `WRQ_URL` (the one the page is served on, such as `https://wrq.pve.local`, or `http://pve:8080` on the
-coordinator's own port). It needs no token and opens no port. Without `WRQ_URL`, or with an address that
-is not http or https, it exits 64 and says so on stderr.
-
-Add it to a Claude Code session:
-
-```sh
-claude mcp add wrq --env WRQ_URL=https://wrq.pve.local -- wrq mcp
-```
-
-or in `.mcp.json`:
-
-```json
-{ "mcpServers": { "wrq": { "command": "wrq", "args": ["mcp"], "env": { "WRQ_URL": "https://wrq.pve.local" } } } }
-```
-
-### Tools
-
-Every tool is marked read-only, takes only the arguments below (any other is refused by name) and
-answers structured JSON, with the same JSON as text. A bad argument or a fault of the coordinator is a
-result marked `isError` that says why.
-
-| Tool | Arguments | Answers |
-| --- | --- | --- |
-| `wrq_status` | `project`, `worktree`, `kind` (`container`, `tla`, `quint`), `ended` (0 to 50, default 0) | `{queue_hold, recovering, jobs, ended?}`: the live jobs (queued, held, running, frozen, stopping, paused) with `id`, `name`, `kind`, `state`, `priority`, `size`, `host`, `cpu_ids`, `mem_gib`, `project`, `branch`, `elapsed_s` (running) or `queued_s_ago`, `position`, `last_output_s_ago` (running) and `waiting_for` (`[{host, reason}]`, queued); `ended` lists that many of the latest ended jobs |
-| `wrq_hosts` | none | `{hosts}`: per host `state` (`up`, `silent`, `down`), `free_cpus`, `lent` (`[{cpu, job}]`), `usable_memory_mib`, `used_memory_mib`, `free_memory_mib`, `running` admissions, `waiting`, `disk_short`, and in a pool `platform`, `kinds`, `load` |
-| `wrq_job` | `id` | One job: the list fields, `exit_code`, `outcome`, `peak_mem_gib`, `steps`, `usage` (the latest CPU and memory sample), `waiting_for` while queued, and for a TLA or Quint check `tla`: `progress`, `estimate_note`, `probe`, `cap_s` and the latest 20 `levels` of `levels_total` (`levels_columns` names them) |
-| `wrq_log` | `id`, `from` (default 0), `count` (1 to 200, default 100), `stream` (`stdout`, `stderr`), `service` | `{id, from, total, next, lines, streams, services?, ended}`: the retained records from an index, a line cut at 2000 characters; `next` is where to continue, null at the end. A stderr line is not necessarily an error |
-| `wrq_history` | `project`, `job`, `configuration` (all required), `outcome`, `complete`, `engine`, `comparable`, `limit` (1 to 50, default 10) | `{key, reference, total, runs}`: the earlier runs of one TLA or Quint configuration, newest first (`total` counts all that match, `runs` the first `limit`), each with `run`, `engine`, `identity`, `size`, `host`, `started_ms`, `ended_ms`, `outcome`, `complete`, `running_ms`, `paused_ms`, `counts`, `peak_memory` and `peak_disk` (bytes) and `comparable`: whether its spec and configuration equal the `reference` (the newest run's). No level series |
-
-The estimate of a running TLA job from earlier runs is in `wrq_job`'s `tla.estimate_note`;
-`wrq_history` does not repeat it.
-
-### Tests
-
-`src/mcp_tests.rs` drives the protocol against a fake API, `src/mcp_tools_tests.rs` checks each tool's
-result shape and that there is no write tool, and `tests/mcp.rs` runs the built `wrq mcp` over stdio with
-a scripted MCP client against a fake coordinator on HTTP. None of them touches Docker.
+The [manager's MCP endpoint](../../mdbook/using/mcp.md) accepts HTTP requests
+at `/mcp` and exposes job controls as well as read tools.

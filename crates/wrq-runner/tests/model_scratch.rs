@@ -7,6 +7,8 @@ use std::fs;
 use wrq_core::{Admission, JobFile, JobId, SizeSpec, TlaInput};
 use wrq_runner::{expand_quint, expand_tla, Phase, RunRequest, Runner, RunnerConfig};
 
+// r[verify jobs.model-oom]
+// r[verify jobs.checkpoint-retention]
 #[test]
 fn oom_tlc_settlement_recovers_published_checkpoint_when_diff_hides_scratch() {
     check_tlc_published_checkpoint(false);

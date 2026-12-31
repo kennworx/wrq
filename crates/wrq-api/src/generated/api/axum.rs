@@ -3277,8 +3277,8 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
         pub const IDENTITY_DESCRIPTION: &'static str = r#"Advertised immutable checker identity."#;
         pub const X_WRQ_LEASE_DESCRIPTION: &'static str =
             r#"Foreground lease secret; never put it in a URL."#;
-        pub const X_WRQ_LEASE_WINDOW_MS_DESCRIPTION: &'static str =
-            r#"Minimum foreground lease window, including call headroom, in milliseconds."#;
+        pub const X_WRQ_LEASE_WINDOW_DESCRIPTION: &'static str =
+            r#"Minimum foreground lease window with an explicit unit, such as "1320500ms"."#;
         pub const X_WRQ_RERUN_ON_LOSS_DESCRIPTION: &'static str =
             r#"Saved opt-in for rerun after fenced placement loss."#;
         pub const X_WRQ_CRITICAL_DESCRIPTION: &'static str = r#"Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead; checked on arrival."#;
@@ -3304,7 +3304,7 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
             pub size: Option<String>,
             pub identity: Option<String>,
             pub x_wrq_lease: Option<String>,
-            pub x_wrq_lease_window_ms: Option<String>,
+            pub x_wrq_lease_window: Option<String>,
             pub x_wrq_rerun_on_loss: Option<String>,
             pub x_wrq_critical: Option<String>,
             pub x_wrq_no_cache: Option<String>,
@@ -3422,7 +3422,7 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
             path = "/api/v1/client/submit",
             operation_id = "clientSubmit",
             description = "Submit a container or model-check job: gzip archive and job_file, with model metadata when\napplicable. The lease travels only in X-Wrq-Lease. Retrying the same id follows the existing\nmodel reuse and container idempotence rules. Each query value is at most 1024 UTF-8 bytes, with at most 32 args;\nthe encoded query is at most 4096 bytes. The job file is at most 65536 bytes.",
-            params(("id" = String, Query, description = "Unique submission id."), ("project" = String, Query, description = "Source project."), ("worktree" = String, Query, description = "Source worktree path."), ("agent" = Option<String>, Query, description = "Source agent, if any."), ("branch" = Option<String>, Query, description = "Source branch or detached commit, if any."), ("repository" = Option<String>, Query, description = "Git repository identity for base image alias ownership."), ("owner" = Option<String>, Query, description = "Unauthenticated submitter label, if known."), ("name" = String, Query, description = "Job name in the job file."), ("args" = Option<Vec<String>>, Query, description = "Command arguments, one query pair per argument."), ("kind" = Option<String>, Query, description = "Model kind; absent for container jobs."), ("configuration" = Option<String>, Query, description = "Selected configuration or Quint model path."), ("size" = Option<String>, Query, description = "Explicit size override."), ("identity" = Option<String>, Query, description = "Advertised immutable checker identity."), ("X-Wrq-Lease" = Option<String>, Header, description = "Foreground lease secret; never put it in a URL."), ("X-Wrq-Lease-Window-Ms" = Option<u64>, Header, description = "Minimum foreground lease window, including call headroom, in milliseconds."), ("X-Wrq-Rerun-On-Loss" = Option<bool>, Header, description = "Saved opt-in for rerun after fenced placement loss."), ("X-Wrq-Critical" = Option<bool>, Header, description = "Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead; checked on arrival."), ("X-Wrq-No-Cache" = Option<bool>, Header, description = "Bypass cached ended results and start a fresh attempt."), ("X-Wrq-Expect-Source-Sha256" = Option<String>, Header, description = "Expected canonical source tree SHA-256 (`sha256:<64-hex>`); coordinator rejects container upload on mismatch.")),
+            params(("id" = String, Query, description = "Unique submission id."), ("project" = String, Query, description = "Source project."), ("worktree" = String, Query, description = "Source worktree path."), ("agent" = Option<String>, Query, description = "Source agent, if any."), ("branch" = Option<String>, Query, description = "Source branch or detached commit, if any."), ("repository" = Option<String>, Query, description = "Git repository identity for base image alias ownership."), ("owner" = Option<String>, Query, description = "Unauthenticated submitter label, if known."), ("name" = String, Query, description = "Job name in the job file."), ("args" = Option<Vec<String>>, Query, description = "Command arguments, one query pair per argument."), ("kind" = Option<String>, Query, description = "Model kind; absent for container jobs."), ("configuration" = Option<String>, Query, description = "Selected configuration or Quint model path."), ("size" = Option<String>, Query, description = "Explicit size override."), ("identity" = Option<String>, Query, description = "Advertised immutable checker identity."), ("X-Wrq-Lease" = Option<String>, Header, description = "Foreground lease secret; never put it in a URL."), ("X-Wrq-Lease-Window" = Option<String>, Header, description = "Minimum foreground lease window with an explicit unit, such as \"1320500ms\"."), ("X-Wrq-Rerun-On-Loss" = Option<bool>, Header, description = "Saved opt-in for rerun after fenced placement loss."), ("X-Wrq-Critical" = Option<bool>, Header, description = "Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead; checked on arrival."), ("X-Wrq-No-Cache" = Option<bool>, Header, description = "Bypass cached ended results and start a fresh attempt."), ("X-Wrq-Expect-Source-Sha256" = Option<String>, Header, description = "Expected canonical source tree SHA-256 (`sha256:<64-hex>`); coordinator rejects container upload on mismatch.")),
             responses((status = 200, description = "The request has succeeded.", body = crate::types::ClientStatus, content_type = "application/json")),
         )]
         pub(crate) async fn run(AxState(call): AxState<Call>, request: AxRequest) -> AxResponse {
@@ -3503,9 +3503,9 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
                     .headers
                     .get("X-Wrq-Lease")
                     .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
-                x_wrq_lease_window_ms: parts
+                x_wrq_lease_window: parts
                     .headers
-                    .get("X-Wrq-Lease-Window-Ms")
+                    .get("X-Wrq-Lease-Window")
                     .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
                 x_wrq_rerun_on_loss: parts
                     .headers
@@ -7770,7 +7770,7 @@ the encoded query is at most 4096 bytes. The job file is at most 65536 bytes."#;
         info(
             title = "wrq Client API",
             version = "0.0.0",
-            description = "HTTP /api/v1 contract served by the wrq manager for the wrq CLI, wrq mcp, and the embedded React Web UI."
+            description = "HTTP /api/v1 contract served by the wrq manager for the wrq CLI, MCP tools, and the embedded React Web UI."
         ),
         paths(
             client_cancel::run,

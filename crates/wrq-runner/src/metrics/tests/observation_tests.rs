@@ -93,6 +93,7 @@ fn a_failing_listing_keeps_the_previous_snapshot_marked_stale_with_its_age() {
     assert_eq!(failed.taken_at, previous.taken_at);
     assert_eq!(failed.containers[0].id(), "one");
     assert_eq!(failed.age(6000), Duration::from_secs(3));
+    assert_eq!(failed.age(2999), Duration::ZERO);
     drop(handle);
     let _ignored = resume.send(());
 }

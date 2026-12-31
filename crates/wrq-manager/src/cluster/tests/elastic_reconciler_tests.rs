@@ -1,6 +1,6 @@
 use crate::{
     cloud_provider::{CloudInstance, CloudInstanceStatus, CloudProvider},
-    elastic_reconciler::{ElasticReconcileEvent, ElasticReconciler},
+    elastic_reconciler::{ElasticReconcileEvent, ElasticReconciler, DEFAULT_RECONCILE_INTERVAL_MS},
     enrollment::{ElasticHostPhase, VerifiedInstance},
     pool_config::ElasticGroupConfig,
     Job, Manager, Source, SqliteStore,
@@ -11,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tempfile::TempDir;
 use wrq_core::{HostConfig, JobId, JobKind, JobRequest, Pool, PoolHost, PoolJob};
@@ -143,7 +144,7 @@ fn test_group(min_hosts: u32, max_hosts: u32, max_hours: u32) -> ElasticGroupCon
 
 fn open_pool_coord(dir: &TempDir, group: ElasticGroupConfig) -> Manager<SqliteStore> {
     let static_host = PoolHost {
-        name: "pve".into(),
+        name: "host1".into(),
         context: "local".into(),
         container: "wrq-runner".into(),
         platform: "linux/amd64".into(),
@@ -233,18 +234,20 @@ fn submit_container_job(coord: &mut Manager<SqliteStore>, id: &str, now_ms: u64)
         "tree": "/tmp/wt",
         "phase": Phase::Queued,
         "outcome": null,
-        "submitted_ms": now_ms,
+        "submitted_at":wrq_core::UnixMillis::from_millis(now_ms).to_utc_text().unwrap(),
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))
     .unwrap();
     coord.state.jobs.insert(id.to_owned(), job);
     id.to_owned()
 }
 
+// r[verify cluster.elastic-demand]
+// r[verify cluster.elastic-idle]
 #[test]
 fn burst_scales_out_runs_job_drains_deletes_and_returns_to_min_hosts() {
     let dir = TempDir::new().unwrap();
@@ -359,6 +362,8 @@ fn burst_scales_out_runs_job_drains_deletes_and_returns_to_min_hosts() {
     );
 }
 
+// r[verify cluster.elastic-idle]
+// r[verify cluster.elastic-scale]
 #[test]
 fn draining_host_with_active_work_is_never_deleted_and_undrains_when_demand_returns() {
     let dir = TempDir::new().unwrap();
@@ -485,14 +490,18 @@ fn startup_list_reconciliation_handles_missing_removable_lost_and_orphan_instanc
     // Unknown booting instance was not deleted.
     assert_eq!(fake.live_names(), vec!["vm-booting".to_owned()]);
 
-    // Throttled immediately after startup reconcile; runs again after interval_ms.
-    assert!(reconciler
-        .reconcile_if_due(&mut coord, None, 5_000)
-        .is_empty());
-    let _ = reconciler.reconcile_if_due(&mut coord, None, 15_000);
+    // The supplied clock controls the interval, including the exact boundary and rollback.
+    let _ = reconciler.reconcile_if_due(&mut coord, None, 10_999);
+    assert_eq!(fake.state.lock().unwrap().list_calls, 1);
+    let _ = reconciler.reconcile_if_due(&mut coord, None, 11_000);
     assert_eq!(fake.state.lock().unwrap().list_calls, 2);
+    let _ = reconciler.reconcile_if_due(&mut coord, None, 10_999);
+    assert_eq!(fake.state.lock().unwrap().list_calls, 3);
+    let _ = reconciler.reconcile_if_due(&mut coord, None, 11_000);
+    assert_eq!(fake.state.lock().unwrap().list_calls, 3);
 }
 
+// r[verify cluster.elastic-demand]
 #[test]
 fn provider_errors_and_spending_cap_are_handled_safely() {
     let dir = TempDir::new().unwrap();
@@ -709,69 +718,57 @@ fn startup_retries_after_initial_list_failure_and_poll_async_runs_nonblocking() 
     async_rec.register_provider("fake", Arc::new(fake.clone()));
     let _ = submit_container_job(&mut coord, "async-job", 1_000);
 
-    // Kick off startup list on background thread.
-    let _ = async_rec.poll_async(&mut coord, None, 100_000);
-    wrq_runner::clock::sleep_blocking(std::time::Duration::from_millis(50));
-    let _ = async_rec.poll_async(&mut coord, None, 100_100);
-
-    // Kick off periodic list -> triggers background create(1).
-    let mut scaled = false;
-    let mut t = 120_000;
-    for _ in 0..20 {
-        let ev = async_rec.poll_async(&mut coord, None, t);
-        if ev.iter().any(|e| {
-            matches!(
-                e,
-                ElasticReconcileEvent::ScaledOut {
-                    desired_size: 1,
-                    ..
-                }
-            )
-        }) {
-            scaled = true;
-            break;
+    // A due tick can pass while a request is still in flight. Keep driving the
+    // coordinator until it applies the reply, regardless of thread scheduling.
+    let mut now = 100_000;
+    let mut poll_until = |coord: &mut Manager<SqliteStore>, expected: ElasticReconcileEvent| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let events = async_rec.poll_async(coord, None, now);
+            now += DEFAULT_RECONCILE_INTERVAL_MS;
+            if events.contains(&expected) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for {expected:?}, got {events:?}"
+            );
+            wrq_runner::clock::sleep_blocking(Duration::from_millis(1));
         }
-        wrq_runner::clock::sleep_blocking(std::time::Duration::from_millis(15));
-        t += 1_000;
-    }
-    assert!(scaled, "poll_async must complete background scale-out");
+    };
+    poll_until(
+        &mut coord,
+        ElasticReconcileEvent::ScaledOut {
+            group: group.name.clone(),
+            desired_size: 1,
+        },
+    );
 
-    // Exercise background delete reply path via Lost instance.
-    enroll_vm(&mut coord, &group, "vm-async-del");
-    coord.mark_host_lost(None, "vm-async-del").unwrap();
-    fake.seed("vm-async-del", CloudInstanceStatus::Running);
-    let mut deleted = false;
-    t += 20_000;
-    for _ in 0..20 {
-        let ev = async_rec.poll_async(&mut coord, None, t);
-        if ev.iter().any(|e| {
-            matches!(
-                e,
-                ElasticReconcileEvent::DeletedInstances { instances, .. }
-                    if instances.contains(&"vm-async-del".to_owned())
-            )
-        }) {
-            deleted = true;
-            break;
-        }
-        wrq_runner::clock::sleep_blocking(std::time::Duration::from_millis(15));
-        t += 1_000;
-    }
-    assert!(deleted, "poll_async must complete background delete");
+    // The poll reporting scale-out also starts a list. The instance it just
+    // created is present even if that list finishes before enrollment.
+    enroll_vm(&mut coord, &group, "vm-1");
+    coord.mark_host_lost(None, "vm-1").unwrap();
+    poll_until(
+        &mut coord,
+        ElasticReconcileEvent::DeletedInstances {
+            group: group.name.clone(),
+            instances: vec!["vm-1".into()],
+        },
+    );
 
-    // Verify BackgroundIo recovers cleanly after a panicking provider kills the background thread.
-    fake.state.lock().unwrap().panic_once_list = true;
-    t += 20_000;
-    let _ = async_rec.poll_async(&mut coord, None, t);
-    wrq_runner::clock::sleep_blocking(std::time::Duration::from_millis(50));
-    // First poll detects Disconnected and clears in_flight + io; next due poll respawns cleanly.
-    let _ = async_rec.poll_async(&mut coord, None, t + 100);
-    let calls_before = fake.state.lock().unwrap().list_calls;
-    let _ = async_rec.poll_async(&mut coord, None, t + 20_000);
-    wrq_runner::clock::sleep_blocking(std::time::Duration::from_millis(50));
-    let _ = async_rec.poll_async(&mut coord, None, t + 20_100);
-    assert!(
-        fake.state.lock().unwrap().list_calls > calls_before,
-        "poll_async must respawn background thread after disconnect"
+    // The first list panics without replying. Only a replacement thread can
+    // return the injected error on the next list.
+    {
+        let mut state = fake.state.lock().unwrap();
+        state.panic_once_list = true;
+        state.fail_list = true;
+    }
+    poll_until(
+        &mut coord,
+        ElasticReconcileEvent::ProviderError {
+            group: group.name,
+            action: "list",
+            message: "injected list failure".into(),
+        },
     );
 }

@@ -1,4 +1,4 @@
-// r[verify client.foreground-lease]
+// r[verify client.run-interrupt]
 #[test]
 fn an_interrupted_run_cancels_its_own_job_over_http() {
     use std::sync::{
@@ -147,6 +147,7 @@ fn lease_failure_display_preserves_the_diagnostic() {
     assert_eq!(failure.to_string(), "lease lost");
 }
 
+// r[verify client.reconnect]
 #[test]
 fn foreground_http_wait_reports_exhausted_lease_reconnect() {
     let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();

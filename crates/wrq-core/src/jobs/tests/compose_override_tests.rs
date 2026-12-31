@@ -10,11 +10,11 @@ use crate::compose_override::{
 use crate::job_file::{ContainerJob, JobFile};
 use crate::tests_pool::TestsShare;
 
-const RUEX_CI: &str = include_str!("../../../tests/fixtures/ruex-ci.yml");
-const RUEX_DB: &str = include_str!("../../../tests/fixtures/ruex-db.yml");
+const DEMO_CI: &str = include_str!("../../../tests/fixtures/demo-ci.yml");
+const DEMO_DB: &str = include_str!("../../../tests/fixtures/demo-db.yml");
 const ROOT: &str = "/work";
 
-/// The job file of the tests: ruex's `gate` (the job alone) and `test` (the job and its Postgres).
+/// The fixture's `gate` (the job alone) and `test` (the job and its Postgres).
 const JOBS: &str = r#"
 [jobs.gate]
 kind = "container"
@@ -80,10 +80,10 @@ compose = "docker.compose/ci.yml"
 service = "job-pg"
 "#;
 
-fn ruex() -> Compose {
+fn demo() -> Compose {
     let files = [
-        ("docker.compose/ci.yml", RUEX_CI),
-        ("docker.compose/db.yml", RUEX_DB),
+        ("docker.compose/ci.yml", DEMO_CI),
+        ("docker.compose/db.yml", DEMO_DB),
     ];
     from_files(&files, "docker.compose/ci.yml")
 }
@@ -120,7 +120,7 @@ fn generate(
         compose,
         job_id: "4f2a",
         project_name: "wrq-short",
-        host: "pve",
+        host: "host1",
         cpu_ids,
         args: &args,
         tests_pool: None,
@@ -135,17 +135,18 @@ fn rendered(override_: &ComposeOverride) -> Value {
     yaml(&override_.to_yaml().unwrap())
 }
 
+// r[verify jobs.tools-volume]
 #[test]
 fn tools_mount_reaches_every_started_service() {
     let text = JOBS.replace("[jobs.test]\n", "[jobs.test]\ntools = true\n");
     let job = JobFile::parse(&text).unwrap().job("test").unwrap().clone();
-    let compose = ruex();
+    let compose = demo();
     let result = compose_override(&OverrideRequest {
         job: &job,
         compose: &compose,
         job_id: "4f2a",
         project_name: "wrq-short",
-        host: "pve",
+        host: "host1",
         cpu_ids: &[1, 2, 3, 4],
         args: &[],
         tests_pool: None,
@@ -184,7 +185,7 @@ fn tools_mount_reaches_every_started_service() {
         compose: &compose,
         job_id: "4f2a",
         project_name: "wrq-short",
-        host: "pve",
+        host: "host1",
         cpu_ids: &[1, 2, 3, 4],
         args: &[],
         tests_pool: None,
@@ -212,7 +213,7 @@ fn tools_renderings_agree_and_unrequested_jobs_are_unchanged() {
     )));
     assert!(option.contains(&crate::tools_volume::DEFAULT_MAX_BYTES.to_string()));
     assert_eq!(crate::tools_volume::labels(123)["wrq.persistent"], "true");
-    let result = generate(&ruex(), "test", &[1, 2, 3, 4], &[])
+    let result = generate(&demo(), "test", &[1, 2, 3, 4], &[])
         .unwrap()
         .to_yaml()
         .unwrap();
@@ -221,8 +222,8 @@ fn tools_renderings_agree_and_unrequested_jobs_are_unchanged() {
 }
 
 #[test]
-fn the_gate_job_of_ruex_ci_file_gets_its_cpus_memory_and_labels() {
-    let override_ = generate(&ruex(), "gate", &[4, 5, 6, 7, 8, 9, 10, 11], &[]).unwrap();
+fn the_gate_job_of_demo_ci_file_gets_its_cpus_memory_and_labels() {
+    let override_ = generate(&demo(), "gate", &[4, 5, 6, 7, 8, 9, 10, 11], &[]).unwrap();
     let expected = "
 services:
   job:
@@ -233,27 +234,27 @@ services:
     command: [gate]
     labels:
       wrq.job: 4f2a
-      wrq.host: pve
+      wrq.host: host1
       wrq.managed: 'true'
       wrq.component: job
     build:
       labels:
         wrq.image.job: 4f2a
-        wrq.image.host: pve
+        wrq.image.host: host1
         wrq.managed: 'true'
         wrq.component: job
 networks:
   default:
     labels:
       wrq.job: 4f2a
-      wrq.host: pve
+      wrq.host: host1
       wrq.managed: 'true'
       wrq.component: job
 volumes:
   exchange:
     labels:
       wrq.job: 4f2a
-      wrq.host: pve
+      wrq.host: host1
       wrq.managed: 'true'
       wrq.component: job
 ";
@@ -262,7 +263,7 @@ volumes:
 
 #[test]
 fn a_sidecar_shares_the_jobs_cpus_and_its_declared_cap_stays_inside_the_quota() {
-    let override_ = generate(&ruex(), "test", &[0, 1, 2, 3], &[]).unwrap();
+    let override_ = generate(&demo(), "test", &[0, 1, 2, 3], &[]).unwrap();
     let doc = rendered(&override_);
     let services = &doc["services"];
     assert_eq!(services["job-pg"]["cpuset"], yaml("0-3"));
@@ -281,31 +282,35 @@ fn a_sidecar_shares_the_jobs_cpus_and_its_declared_cap_stays_inside_the_quota() 
 
 #[test]
 fn every_service_the_job_starts_is_labelled_with_the_job_id_and_host() {
-    let override_ = generate(&ruex(), "test", &[0, 1, 2, 3], &[]).unwrap();
+    let override_ = generate(&demo(), "test", &[0, 1, 2, 3], &[]).unwrap();
     let doc = rendered(&override_);
     for service in ["job-pg", "db"] {
         assert_eq!(doc["services"][service]["labels"][LABEL_JOB], yaml("4f2a"));
-        assert_eq!(doc["services"][service]["labels"][LABEL_HOST], yaml("pve"));
+        assert_eq!(
+            doc["services"][service]["labels"][LABEL_HOST],
+            yaml("host1")
+        );
     }
     assert_eq!((LABEL_JOB, LABEL_HOST), ("wrq.job", "wrq.host"));
 }
 
 #[test]
 fn the_cpus_given_are_sorted_and_written_as_ranges() {
-    let override_ = generate(&ruex(), "test", &[10, 2, 3, 8], &[]).unwrap();
+    let override_ = generate(&demo(), "test", &[10, 2, 3, 8], &[]).unwrap();
     let doc = rendered(&override_);
     assert_eq!(doc["services"]["job-pg"]["cpuset"], yaml("\"2-3,8,10\""));
     assert_eq!(doc["services"]["db"]["cpuset"], yaml("\"2-3,8,10\""));
-    let single = generate(&ruex(), "bare", &[7], &[]).unwrap();
+    let single = generate(&demo(), "bare", &[7], &[]).unwrap();
     assert_eq!(
         rendered(&single)["services"]["job"]["cpuset"],
         yaml("\"7\"")
     );
 }
 
+// r[verify jobs.cpu-quota]
 #[test]
 fn every_service_is_pinned_to_all_of_the_jobs_cpus() {
-    let override_ = generate(&ruex(), "test", &[3, 4, 5, 6], &[]).unwrap();
+    let override_ = generate(&demo(), "test", &[3, 4, 5, 6], &[]).unwrap();
     let doc = rendered(&override_);
     assert_eq!(doc["services"]["job-pg"]["cpuset"], yaml("3-6"));
     assert_eq!(doc["services"]["db"]["cpuset"], yaml("3-6"));
@@ -314,21 +319,21 @@ fn every_service_is_pinned_to_all_of_the_jobs_cpus() {
 #[test]
 fn arguments_after_the_dashes_are_appended_to_the_command() {
     let override_ = generate(
-        &ruex(),
+        &demo(),
         "gate",
         &[0, 1, 2, 3, 4, 5, 6, 7],
-        &["package(ruex-store)", "-v"],
+        &["package(demo-store)", "-v"],
     )
     .unwrap();
     assert_eq!(
         rendered(&override_)["services"]["job"]["command"],
-        yaml("[gate, package(ruex-store), -v]")
+        yaml("[gate, package(demo-store), -v]")
     );
 }
 
 #[test]
 fn a_job_with_no_command_and_no_arguments_leaves_the_services_own() {
-    let override_ = generate(&ruex(), "bare", &[0], &[]).unwrap();
+    let override_ = generate(&demo(), "bare", &[0], &[]).unwrap();
     assert!(rendered(&override_)["services"]["job"]
         .get("command")
         .is_none());
@@ -336,7 +341,7 @@ fn a_job_with_no_command_and_no_arguments_leaves_the_services_own() {
 
 #[test]
 fn arguments_for_a_job_with_no_command_are_refused() {
-    let err = generate(&ruex(), "bare", &[0], &["x"]).unwrap_err();
+    let err = generate(&demo(), "bare", &[0], &["x"]).unwrap_err();
     assert!(matches!(err, OverrideError::ArgsWithoutCommand { .. }));
     assert_eq!(
         err.to_string(),
@@ -346,7 +351,7 @@ fn arguments_for_a_job_with_no_command_are_refused() {
 
 #[test]
 fn fewer_cpus_than_the_job_asks_for_are_refused() {
-    let err = generate(&ruex(), "gate", &[0, 1, 2], &[]).unwrap_err();
+    let err = generate(&demo(), "gate", &[0, 1, 2], &[]).unwrap_err();
     assert!(matches!(
         err,
         OverrideError::CpuCount {
@@ -362,7 +367,7 @@ fn fewer_cpus_than_the_job_asks_for_are_refused() {
 }
 
 #[test]
-fn ruex_test_entry_with_sidecar_caps_runs_in_its_own_quota() {
+fn demo_test_entry_with_sidecar_caps_runs_in_its_own_quota() {
     let sidecars = "[jobs.j.sidecars.db]\ncpus = 2\nmemory = \"3g\"\n[jobs.j.sidecars.ch]\ncpus = 2\nmemory = \"3g\"\n";
     let job_file = job_file(sidecars).replace(
         "cpus = 2\nmemory = \"2g\"\ntimeout",
@@ -400,26 +405,26 @@ fn a_sidecar_cap_equal_to_the_job_quota_is_kept() {
 
 #[test]
 fn more_cpus_than_the_quota_are_assigned_when_a_coordinator_reserved_the_sum_of_the_services() {
-    // A coordinator from before one quota per job reserved 8 + 2 + 2 = 12 CPUs for the ruex `test`
+    // A coordinator from before one quota per job reserved 8 + 2 + 2 = 12 CPUs for the demo `test`
     // entry: the job is pinned to the lowest 8 and the others stay idle in the ledger.
     let ids: Vec<u32> = (4..16).collect();
-    let doc = rendered(&generate(&ruex(), "gate", &ids, &[]).unwrap());
+    let doc = rendered(&generate(&demo(), "gate", &ids, &[]).unwrap());
     assert_eq!(doc["services"]["job"]["cpuset"], yaml("4-11"));
     assert_eq!(doc["services"]["job"]["cpus"], yaml("8"));
-    let err = generate(&ruex(), "test", &[0, 1, 2, 3, 3, 4], &[]).unwrap_err();
+    let err = generate(&demo(), "test", &[0, 1, 2, 3, 3, 4], &[]).unwrap_err();
     assert!(matches!(err, OverrideError::DuplicateCpu { cpu: 3 }));
 }
 
 #[test]
 fn a_cpu_assigned_twice_is_refused() {
-    let err = generate(&ruex(), "test", &[0, 1, 4, 4], &[]).unwrap_err();
+    let err = generate(&demo(), "test", &[0, 1, 4, 4], &[]).unwrap_err();
     assert!(matches!(err, OverrideError::DuplicateCpu { cpu: 4 }));
     assert_eq!(err.to_string(), "CPU 4 is assigned twice");
 }
 
 #[test]
 fn a_service_the_job_starts_without_a_declaration_shares_the_whole_quota() {
-    let doc = rendered(&generate(&ruex(), "missing", &[7], &[]).unwrap());
+    let doc = rendered(&generate(&demo(), "missing", &[7], &[]).unwrap());
     let db = &doc["services"]["db"];
     assert_eq!(db["cpuset"], yaml("\"7\""));
     assert_eq!(db["cpus"], yaml("1"));
@@ -427,9 +432,10 @@ fn a_service_the_job_starts_without_a_declaration_shares_the_whole_quota() {
     assert_eq!(db["labels"]["wrq.job"], yaml("4f2a"));
 }
 
+// r[verify jobs.service-set]
 #[test]
 fn a_sidecar_the_job_does_not_start_is_refused() {
-    let err = generate(&ruex(), "stray", &[0, 1], &[]).unwrap_err();
+    let err = generate(&demo(), "stray", &[0, 1], &[]).unwrap_err();
     assert!(matches!(&err, OverrideError::UnusedSidecar { service, .. } if service == "db"));
     assert_eq!(
         err.to_string(),
@@ -470,10 +476,11 @@ fn a_bind_mount_of_a_service_the_job_does_not_start_is_not_checked() {
     generate(&compose, "bare", &[0], &[]).unwrap();
 }
 
+// r[verify jobs.privilege-limits]
 #[test]
-fn ruex_privileged_deployment_test_job_is_limited_like_any_other() {
+fn demo_privileged_deployment_test_job_is_limited_like_any_other() {
     // `job-dtest` extends `job-pg`, which extends `job`, and is `privileged: true`.
-    let doc = rendered(&generate(&ruex(), "dtest", &[0, 1, 2, 3], &[]).unwrap());
+    let doc = rendered(&generate(&demo(), "dtest", &[0, 1, 2, 3], &[]).unwrap());
     let service = &doc["services"]["job-dtest"];
     assert_eq!(service["cpuset"], yaml("0-3"));
     assert_eq!(service["cpus"], yaml("4"));
@@ -490,7 +497,7 @@ fn ruex_privileged_deployment_test_job_is_limited_like_any_other() {
     // volumes that exist already are not declared.
     assert_eq!(
         doc["volumes"]["exchange"]["labels"],
-        yaml("{wrq.job: 4f2a, wrq.host: pve, wrq.managed: 'true', wrq.component: job}")
+        yaml("{wrq.job: 4f2a, wrq.host: host1, wrq.managed: 'true', wrq.component: job}")
     );
     assert!(doc["volumes"].get("cargo-registry").is_none());
     assert!(doc["volumes"].get("target").is_none());
@@ -503,12 +510,13 @@ fn a_service_that_mounts_the_docker_socket_is_accepted() {
     generate(&compose, "bare", &[0], &[]).unwrap();
 }
 
+// r[verify jobs.resource-labels]
 #[test]
 fn what_the_project_creates_is_labelled_and_what_exists_already_is_not() {
     let text = "services: { job: {} }\nvolumes:\n  scratch:\n  kept: { external: true }\nnetworks:\n  back:\n  shared: { external: true }\n";
     let compose = from_files(&[("docker.compose/ci.yml", text)], "docker.compose/ci.yml");
     let doc = rendered(&generate(&compose, "bare", &[0], &[]).unwrap());
-    let labels = yaml("{wrq.job: 4f2a, wrq.host: pve, wrq.managed: 'true', wrq.component: job}");
+    let labels = yaml("{wrq.job: 4f2a, wrq.host: host1, wrq.managed: 'true', wrq.component: job}");
     assert_eq!(doc["volumes"]["scratch"]["labels"], labels);
     assert_eq!(doc["networks"]["back"]["labels"], labels);
     assert_eq!(doc["networks"]["default"]["labels"], labels);
@@ -517,8 +525,8 @@ fn what_the_project_creates_is_labelled_and_what_exists_already_is_not() {
 }
 
 #[test]
-fn ruex_external_volumes_are_not_declared_by_the_override() {
-    let doc = rendered(&generate(&ruex(), "gate", &[0, 1, 2, 3, 4, 5, 6, 7], &[]).unwrap());
+fn demo_external_volumes_are_not_declared_by_the_override() {
+    let doc = rendered(&generate(&demo(), "gate", &[0, 1, 2, 3, 4, 5, 6, 7], &[]).unwrap());
     let volumes = doc["volumes"].as_mapping().unwrap();
     assert_eq!(volumes.len(), 1);
     assert!(volumes.contains_key("exchange"));
@@ -526,7 +534,7 @@ fn ruex_external_volumes_are_not_declared_by_the_override() {
 
 #[test]
 fn the_override_is_yaml_that_reads_back_the_same() {
-    let override_ = generate(&ruex(), "test", &[0, 1, 2, 3], &["a: b", "'quoted'"]).unwrap();
+    let override_ = generate(&demo(), "test", &[0, 1, 2, 3], &["a: b", "'quoted'"]).unwrap();
     let text = override_.to_yaml().unwrap();
     let doc = yaml(&text);
     assert_eq!(
@@ -556,7 +564,7 @@ fn generate_from(
         compose: &compose,
         job_id: "4f2a",
         project_name: "wrq-short",
-        host: "pve",
+        host: "host1",
         cpu_ids,
         args: &[],
         tests_pool: None,
@@ -586,7 +594,7 @@ fn a_sidecar_that_is_the_jobs_own_service_is_refused_not_merged_into_it() {
         compose: &compose,
         job_id: "4f2a",
         project_name: "wrq-short",
-        host: "pve",
+        host: "host1",
         cpu_ids: &[0, 1, 2, 3],
         args: &[],
         tests_pool: None,
@@ -666,9 +674,9 @@ fn an_external_default_network_is_left_alone() {
 
 #[test]
 fn a_volume_with_no_name_becomes_a_labelled_volume_of_the_project() {
-    let doc = rendered(&generate(&ruex(), "test", &[0, 1, 2, 3], &[]).unwrap());
-    let labels = yaml("{wrq.job: 4f2a, wrq.host: pve, wrq.managed: 'true', wrq.component: job}");
-    // ruex's database keeps its data at `/var/lib/postgresql` in an anonymous volume.
+    let doc = rendered(&generate(&demo(), "test", &[0, 1, 2, 3], &[]).unwrap());
+    let labels = yaml("{wrq.job: 4f2a, wrq.host: host1, wrq.managed: 'true', wrq.component: job}");
+    // The database keeps its data at `/var/lib/postgresql` in an anonymous volume.
     assert_eq!(
         doc["services"]["db"]["volumes"],
         yaml("[{target: /var/lib/postgresql, type: volume, source: wrq-anon-db-0}]")
@@ -712,13 +720,13 @@ fn a_capped_job_limits_every_service_to_the_cap_and_a_sidecar_cap_stays_inside_i
     let job = job_named("test")
         .capped_to(crate::Memory::from_bytes(6 << 30))
         .unwrap();
-    let compose = ruex();
+    let compose = demo();
     let override_ = compose_override(&OverrideRequest {
         job: &job,
         compose: &compose,
         job_id: "4f2a",
         project_name: "wrq-short",
-        host: "pve",
+        host: "host1",
         cpu_ids: &[0, 1, 2, 3],
         args: &[],
         tests_pool: None,
@@ -735,7 +743,7 @@ fn a_capped_job_limits_every_service_to_the_cap_and_a_sidecar_cap_stays_inside_i
         compose: &compose,
         job_id: "4f2a",
         project_name: "wrq-short",
-        host: "pve",
+        host: "host1",
         cpu_ids: &[0, 1, 2, 3],
         args: &[],
         tests_pool: None,
@@ -762,10 +770,10 @@ fn pool_override(job: &str, share: &TestsShare) -> Result<ComposeOverride, Overr
     let job = job_named(job);
     compose_override(&OverrideRequest {
         job: &job,
-        compose: &ruex(),
+        compose: &demo(),
         job_id: "4f2a",
         project_name: "wrq-short",
-        host: "pve",
+        host: "host1",
         cpu_ids: &[],
         tests_pool: Some(share),
         args: &[],

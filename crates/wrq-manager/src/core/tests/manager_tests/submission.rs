@@ -31,6 +31,7 @@ fn rerun_on_loss_survives_restart_without_exposing_it_to_legacy_toml_parsers() {
     assert!(refused.to_string().contains("submission id already exists"));
 }
 
+// r[verify jobs.env-privacy]
 #[test]
 fn public_job_records_and_debug_keep_environment_values_private() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

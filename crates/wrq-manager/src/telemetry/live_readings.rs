@@ -2,16 +2,24 @@
 
 use crate::Job;
 use serde_json::{json, Value};
+use std::time::Duration;
+use wrq_core::UnixMillis;
 use wrq_runner::{LiveReading, Phase, Runner};
 
-fn reading(runner: &Runner, job: &Job) -> Option<(LiveReading, u64)> {
+fn reading(runner: &Runner, job: &Job) -> Option<(LiveReading, Duration)> {
     let attempt = job.attempt.as_ref()?;
     if job.reported_phase() != Phase::Running || attempt.host != runner.config().host {
         return None;
     }
     let reading = runner.live_reading(&job.attempt_id())?;
-    (reading.at_ms >= attempt.started_ms && reading.at_ms > job.meter.used_at_ms)
-        .then_some((reading, attempt.started_ms))
+    let sampled = UnixMillis::from_millis(reading.at_ms);
+    let started = UnixMillis::from_millis(attempt.started_ms);
+    let metered = UnixMillis::from_millis(job.meter.used_at_ms);
+    if sampled < started || sampled <= metered {
+        return None;
+    }
+    let elapsed = sampled.saturating_duration_since(started);
+    Some((reading, elapsed))
 }
 
 pub(crate) fn status(runner: &Runner, job: &mut Job) {
@@ -46,7 +54,7 @@ pub(crate) fn snapshot_page(
 }
 
 fn page(runner: &Runner, job: &Job, detail: bool, value: &mut Value) {
-    let Some((live, started)) = reading(runner, job) else {
+    let Some((live, elapsed)) = reading(runner, job) else {
         return;
     };
     let Some(fields) = value.as_object_mut() else {
@@ -60,7 +68,7 @@ fn page(runner: &Runner, job: &Job, detail: bool, value: &mut Value) {
     if live.partial {
         fields.insert("cpu_reading_partial".into(), json!(true));
     }
-    let t = live.at_ms.saturating_sub(started) / 1000;
+    let t = elapsed.as_secs();
     let cpu = crate::http_views::cpu(live.cpu_millis);
     let (key, limit, point) = if detail {
         (

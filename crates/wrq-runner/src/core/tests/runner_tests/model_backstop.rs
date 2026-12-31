@@ -14,6 +14,7 @@ fn running_jobs_carries_optional_service_and_kind_labels() {
     assert_eq!(entries[2].kind, None);
 }
 
+// r[verify jobs.model-backstop]
 #[test]
 fn quint_cap_backstop_stops_a_container_that_ignores_term() {
     use crate::{RunRequest, Runner, RunnerConfig};
@@ -203,7 +204,8 @@ fn check_cap_poll_exited(legacy: bool, retry: bool) {
             crate::PauseKind::Cap,
             "cap",
         )));
-        attempt.cap_stop_requested_ms = Some(crate::runner::now() + 1_000);
+        attempt.cap_stop_requested_ms =
+            Some(crate::clock::now_unix().saturating_add(std::time::Duration::from_secs(1)));
         attempt.phase = crate::Phase::Stopping;
     }
     runner.save(&attempt).unwrap();

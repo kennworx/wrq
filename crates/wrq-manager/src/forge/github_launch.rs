@@ -187,7 +187,9 @@ impl GithubCiRequest {
 
     /// Render the `.wrq.toml` declaration submitted to the ledger.
     pub(crate) fn named_job_file(&self, name: &str) -> String {
-        let timeout_secs = self.ci_cap_secs.saturating_add(self.grace_secs).max(60);
+        let timeout = Duration::from_secs(self.ci_cap_secs)
+            .saturating_add(Duration::from_secs(self.grace_secs))
+            .max(Duration::from_secs(60));
         let key = if name.is_empty() { JOB_NAME } else { name };
         let mut job = toml::Table::new();
         job.insert("kind".into(), "container".into());
@@ -195,7 +197,7 @@ impl GithubCiRequest {
         job.insert("service".into(), SERVICE.into());
         job.insert("cpus".into(), i64::from(self.cpus).into());
         job.insert("memory".into(), format!("{}m", self.memory_mib).into());
-        job.insert("timeout".into(), format!("{timeout_secs}s").into());
+        job.insert("timeout".into(), format!("{}s", timeout.as_secs()).into());
         let mut jobs = toml::Table::new();
         jobs.insert(key.into(), toml::Value::Table(job));
         let mut root = toml::Table::new();

@@ -3,7 +3,7 @@
 
 use super::{
     attempt_end, checkpoint_end, detailed_mark, detailed_poll_enabled, directory_bytes, docker,
-    end_line, fs, is_main, logs, missing_supervisor_facts, needs_stop, now, phase_mark,
+    end_line, fs, is_main, logs, missing_supervisor_facts, needs_stop, phase_mark,
     record_output_error, settle_tla_facts, stop_signal, uses_cap_deadline, Attempt, Container,
     Outcome, PauseKind, Phase, Result, Runner,
 };
@@ -169,7 +169,7 @@ impl Runner {
             return Ok(());
         };
         self.record_placement_settlement(&attempt.id);
-        let detailed = detailed_poll_enabled(attempt.started_ms, now());
+        let detailed = detailed_poll_enabled(attempt.started_at(), crate::clock::now_unix());
         detailed_mark(&attempt.id, "log_capture_begin", detailed);
         let captured = logs::capture(
             attempt,
@@ -195,9 +195,9 @@ impl Runner {
         let mut outputs_complete = true;
         if !(attempt.expectation.is_some() && outcome == Outcome::Cancelled) {
             if let Some(main) = settled.iter().find(|c| is_main(attempt, c)) {
-                phase_mark(&attempt.id, "outputs_copy_begin", now());
+                phase_mark(&attempt.id, "outputs_copy_begin", crate::clock::now_unix());
                 let copied = self.outputs(attempt, main);
-                phase_mark(&attempt.id, "outputs_copy_end", now());
+                phase_mark(&attempt.id, "outputs_copy_end", crate::clock::now_unix());
                 if let Err(error) = copied {
                     outputs_complete = record_output_error(attempt, &mut outcome, &error);
                 }
@@ -231,7 +231,7 @@ impl Runner {
             {
                 Ok(facts) => {
                     if matches!(outcome, Outcome::Passed | Outcome::Failed(_)) {
-                        outcome = settle_tla_facts(&facts, expected, attempt.timeout_ms);
+                        outcome = settle_tla_facts(&facts, expected, attempt.timeout());
                     }
                     attempt.facts = Some(facts);
                 }
@@ -321,14 +321,14 @@ impl Runner {
             attempt.end = Some(attempt_end(attempt, None, &outcome));
         }
         attempt.outcome = Some(outcome);
-        let ended = now();
-        attempt.ended_ms = Some(ended);
+        let ended = crate::clock::now_unix();
+        attempt.ended_ms = Some(ended.as_millis());
         attempt.overload_freeze.close(ended);
         self.save(attempt)?;
         if let Some(end) = &attempt.end {
             eprintln!("{}", end_line(attempt, end));
         }
-        phase_mark(&attempt.id, "ended_recorded", now());
+        phase_mark(&attempt.id, "ended_recorded", crate::clock::now_unix());
         self.cleanup(attempt)
     }
 }

@@ -124,6 +124,7 @@ fn pool_start_preparation_timeout_recovery_cannot_settle_an_in_flight_start() {
     }
 }
 
+// r[verify jobs.start-replay]
 #[test]
 fn start_confirmation_fence_survives_restart_and_refuses_late_starts() {
     let docker = wrq_runner::MockEngine::install();
@@ -181,7 +182,7 @@ fn start_confirmation_fence_survives_restart_and_refuses_late_starts() {
     start.model_dispatch_instance = None;
     let mut wire = serde_json::to_value(&start).unwrap();
     wire["start_confirmation_instance"] = runner.instance().into();
-    wire["start_confirm_budget_secs"] = 0.into();
+    wire["start_confirm_window"] = "0s".into();
     let mut not_a_start = wire.clone();
     not_a_start["verb"] = "runner-poll".into();
     let refused = respond_json(&root, &runner, &locks, &not_a_start);
@@ -190,19 +191,19 @@ fn start_confirmation_fence_survives_restart_and_refuses_late_starts() {
         .unwrap()
         .contains("requires a start or placement prepare"));
     let reply = respond_json(&root, &runner, &locks, &wire);
-    assert!(reply.error.unwrap().contains("start confirmation budget"));
+    assert!(reply.error.unwrap().contains("start confirmation window"));
     close.id = start.id.clone();
 
     // A newer request cannot extend a receipt whose preparation budget has expired.
     runner
         .stage_start_confirmation(&start.id, Instant::now(), 0)
         .unwrap();
-    wire["start_confirm_budget_secs"] = 60.into();
+    wire["start_confirm_window"] = "1m".into();
     let reply = respond_json(&root, &runner, &locks, &wire);
     assert!(reply.error.is_none(), "{:?}", reply.error);
     let attempt = reply.attempt.unwrap();
     assert!(
-        matches!(attempt.outcome, Some(wrq_runner::Outcome::Error(ref error)) if error.contains("start confirmation budget")),
+        matches!(&attempt.outcome, Some(wrq_runner::Outcome::Error(error)) if error.contains("start confirmation window")),
         "{:?}",
         attempt.outcome
     );
@@ -213,6 +214,7 @@ fn start_confirmation_fence_survives_restart_and_refuses_late_starts() {
     assert_close_state(&root, &runner, &close, "finished_and_cleaned_up");
 }
 
+// r[verify jobs.start-replay]
 #[test]
 fn start_confirmation_close_recovers_a_lost_start_reply_without_launching_again() {
     let docker = wrq_runner::MockEngine::install();
@@ -227,8 +229,8 @@ fn start_confirmation_close_recovers_a_lost_start_reply_without_launching_again(
     start.id = job.attempt_id();
     let mut wire = serde_json::to_value(&start).unwrap();
     wire["start_confirmation_instance"] = runner.instance().into();
-    wire["start_confirm_deadline_ms"] = 1.into(); // Wall time is not launch authority.
-    wire["start_confirm_budget_secs"] = 60.into();
+    wire["start_confirm_deadline"] = wire_time(1).into(); // Wall time is not launch authority.
+    wire["start_confirm_window"] = "1m".into();
     let lost = respond_json(&root, &runner, &AttemptLocks::default(), &wire);
     assert!(lost.error.is_none(), "{:?}", lost.error);
     let attempt = lost.attempt.unwrap();

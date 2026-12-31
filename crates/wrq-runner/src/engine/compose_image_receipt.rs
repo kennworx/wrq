@@ -3,18 +3,21 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    time::Duration,
 };
 
 use crate::{docker, runner::Result, Attempt, ImageUseCoverage, ImageUseScope, Runner};
+use wrq_core::UnixMillis;
 
 const ROSTER: &str = "compose-image-roster.json";
+const LOOKUP_BOUND: Duration = Duration::from_secs(2);
 
 type Roster = BTreeMap<String, String>; // container ID -> immutable image ID
 pub(crate) type UseScope<'a> = (&'a ImageUseCoverage, ImageUseScope);
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct CreateReceipt {
-    used_ms: u64,
+    used_ms: UnixMillis,
     services: BTreeSet<String>,
     roster: Roster,
 }
@@ -32,7 +35,7 @@ impl Runner {
         attempt: &Attempt,
         expected: &BTreeSet<String>,
         containers: &[docker::Container],
-        used_ms: u64,
+        used_ms: UnixMillis,
     ) {
         let receipt = create_roster(expected, containers, used_ms)
             .filter(|receipt| project_matches(attempt, &receipt.roster));
@@ -48,7 +51,7 @@ impl Runner {
             journal.record_compose(
                 scope,
                 receipt.roster.values().map(String::as_str),
-                receipt.used_ms,
+                receipt.used_ms.as_millis(),
             )
         })();
         warn(attempt, result);
@@ -80,8 +83,8 @@ impl Runner {
         (journal, scope): UseScope<'_>,
         attempt: &Attempt,
         LaunchEvidence(receipt): LaunchEvidence,
-        begin_ms: u64,
-        end_ms: u64,
+        begin: UnixMillis,
+        end: UnixMillis,
     ) {
         let Some(containers) = self.launch_containers(attempt, &receipt) else {
             return;
@@ -93,10 +96,10 @@ impl Runner {
             .map(|container| {
                 let started =
                     chrono::DateTime::parse_from_rfc3339(&container.state.started_at).ok()?;
-                let ms = u64::try_from(started.timestamp_millis()).ok()?;
-                (begin_ms..=end_ms)
-                    .contains(&ms)
-                    .then_some((container.image.as_str(), ms))
+                let at = UnixMillis::from_millis(u64::try_from(started.timestamp_millis()).ok()?);
+                (begin..=end)
+                    .contains(&at)
+                    .then_some((container.image.as_str(), at.as_millis()))
             })
             .collect();
         if let Some(times) = times {
@@ -117,7 +120,7 @@ impl Runner {
         }
         let mut args = docker::words(&["inspect"]);
         args.extend(receipt.roster.keys().cloned());
-        let reply = docker::text_within(2, &args).ok()?;
+        let reply = docker::text_within(LOOKUP_BOUND, &args).ok()?;
         let containers: Vec<docker::Container> = serde_json::from_str(&reply).ok()?;
         let owned = containers.iter().all(|container| {
             let labels = &container.config.labels;
@@ -140,7 +143,7 @@ pub(crate) struct LaunchEvidence(CreateReceipt);
 fn create_roster(
     expected: &BTreeSet<String>,
     containers: &[docker::Container],
-    used_ms: u64,
+    used_ms: UnixMillis,
 ) -> Option<CreateReceipt> {
     let mut missing = expected.clone();
     let mut roster = Roster::new();
@@ -177,7 +180,7 @@ fn project_matches(attempt: &Attempt, roster: &Roster) -> bool {
     // a container Compose can select that is missing those labels must veto the receipt.
     let filter = format!("label=com.docker.compose.project={}", attempt.project_name);
     let args = docker::words(&["ps", "-a", "-q", "--no-trunc", "--filter", &filter]);
-    docker::text_within(2, &args).is_ok_and(|ids| {
+    docker::text_within(LOOKUP_BOUND, &args).is_ok_and(|ids| {
         let mut ids: Vec<_> = ids.lines().collect();
         ids.sort_unstable();
         ids.into_iter().eq(roster.keys().map(String::as_str))

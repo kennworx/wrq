@@ -34,6 +34,7 @@ impl crate::http_attempt_log::HistoricalLogSource for StaleHistory {
     }
 }
 
+// r[verify api.log-availability]
 #[test]
 fn a_stale_cached_log_is_served_with_stale_as_of() {
     let fixture = Fixture::with_source(|_| {}, |root| Arc::new(StaleHistory(root.to_owned())));
@@ -53,6 +54,7 @@ fn an_unknown_attempt_number_is_404() {
     }
 }
 
+// r[verify api.attempt-log]
 #[test]
 fn search_and_raw_of_an_earlier_attempt_are_405() {
     let fixture = Fixture::with_history();
@@ -128,6 +130,7 @@ impl crate::http_attempt_log::HistoricalLogSource for OfflineHistory {
     }
 }
 
+// r[verify api.log-availability]
 #[test]
 fn an_unreachable_host_without_cache_is_503() {
     let fixture = Fixture::with_source(|_| {}, |_| Arc::new(OfflineHistory));
@@ -150,6 +153,7 @@ impl crate::http_attempt_log::HistoricalLogSource for MissingHistory {
     }
 }
 
+// r[verify api.log-expiry]
 #[test]
 fn a_missing_attempt_is_404_with_a_reason() {
     let fixture = Fixture::with_source(|_| {}, |_| Arc::new(MissingHistory));
@@ -176,6 +180,7 @@ impl crate::http_attempt_log::HistoricalLogSource for ExpiredHistory {
     }
 }
 
+// r[verify api.log-expiry]
 #[test]
 fn an_expired_attempt_is_410_with_the_retention_age() {
     let fixture = Fixture::with_source(|_| {}, |_| Arc::new(ExpiredHistory));
@@ -196,6 +201,7 @@ fn historical_log_filters_keep_markers() {
     );
 }
 
+// r[verify api.attempt-log]
 #[test]
 fn a_kept_old_attempt_log_is_served_in_windows() {
     let fixture = Fixture::with_history();
@@ -229,7 +235,7 @@ fn http_jobs_match_the_prototype_without_private_submission_data() {
     assert_eq!(status, 200);
     assert_eq!(detail["attempt_number"], 0);
     assert_eq!(
-        detail.get("attempt_started_ms"),
+        detail.get("attempt_started_at"),
         Some(&serde_json::Value::Null)
     );
     assert_eq!(detail["steps"], serde_json::json!([]));
@@ -248,20 +254,26 @@ fn reused_log_scan_preserves_records_and_errors() {
     log(&fixture, &[], true);
     let path = fixture.root.path().join("attempts/job-tail-fixture.json");
     for (data, valid) in [
+        ("null", false),
+        (r#"{"phase":"Ended","log":{}}"#, false),
         (
-            r#"{"phase":"Ended","next_log_sequence":5,"log":[{"sequence":1,"newline":true,"timestamp_ms":3,"service":"one","stream":"Stdout","text":"hello"},{"sequence":4,"newline":false,"timestamp_ms":8,"service":"two","stream":"Stderr","text":"escaped \\\"text\\\""}]}"#,
+            r#"{"phase":"Ended","next_log_sequence":5,"log":[{"sequence":1,"newline":true,"timestamp":"1970-01-01T00:00:00.003Z","service":"one","stream":"Stdout","text":"hello"},{"sequence":4,"newline":false,"timestamp":"1970-01-01T00:00:00.008Z","service":"two","stream":"Stderr","text":"escaped \\\"text\\\""}]}"#,
             true,
         ),
         (
-            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp_ms":3,"service":"one","stream":"Stdout"}]}"#,
+            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp":"1970-01-01T00:00:00.003Z","service":"one","stream":"Stdout"}]}"#,
             false,
         ),
         (
-            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp_ms":"bad","service":"one","stream":"Stdout","text":"hi"}]}"#,
+            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp":"bad","service":"one","stream":"Stdout","text":"hi"}]}"#,
             false,
         ),
         (
-            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp_ms":3,"service":"one","stream":"Stdout","text":"hi"},{"sequence":2,"newline":true,"timestamp_ms":4,"service":"two","stream":"Stdout"}]}"#,
+            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp_ms":3,"service":"one","stream":"Stdout","text":"hi"}]}"#,
+            false,
+        ),
+        (
+            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp":"1970-01-01T00:00:00.003Z","service":"one","stream":"Stdout","text":"hi"},{"sequence":2,"newline":true,"timestamp":"1970-01-01T00:00:00.004Z","service":"two","stream":"Stdout"}]}"#,
             false,
         ),
     ] {
@@ -313,6 +325,7 @@ fn reused_log_scan_preserves_records_and_errors() {
     }
 }
 
+// r[verify api.log-search]
 #[test]
 fn http_windows_and_search_stream_a_long_log() {
     let fixture = Fixture::new();
@@ -373,6 +386,7 @@ fn http_windows_and_search_stream_a_long_log() {
     );
 }
 
+// r[verify api.log-raw]
 #[test]
 fn http_log_windows_clamp_and_raw_download_crosses_the_chunk_boundary() {
     use std::fmt::Write as _;
@@ -405,6 +419,7 @@ fn http_log_windows_clamp_and_raw_download_crosses_the_chunk_boundary() {
     assert_eq!(body, expected.as_bytes());
 }
 
+// r[verify api.log-tail]
 #[test]
 fn http_retention_reconnect_expiration_and_bad_requests() {
     let fixture = Fixture::new();

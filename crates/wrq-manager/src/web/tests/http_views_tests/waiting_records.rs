@@ -235,7 +235,7 @@ fn client_waiting_status_and_ls_obey_response_limits() {
     let fixture = Fixture::with_state(|coordinator| {
         let mut pool = crate::pool_config_tests::pool(&["linux/amd64"; 8]);
         pool.hold_queue(wrq_core::QueueHold {
-            since_ms: 0,
+            since: wrq_core::UnixMillis::from_millis(0),
             reason: "x".repeat(600),
         });
         let template = coordinator.state.jobs["job-1"].clone();
@@ -294,7 +294,7 @@ fn client_waiting_status_and_ls_obey_response_limits() {
 fn client_waiting_clips_long_hold_reason_on_utf8_boundaries() {
     let fixture = Fixture::with_state(|coordinator| {
         coordinator.state.ledger.hold_queue(wrq_core::QueueHold {
-            since_ms: 0,
+            since: wrq_core::UnixMillis::from_millis(0),
             reason: format!("quoted tests pool: actual room {}", "🙂".repeat(200)),
         });
         coordinator.state.jobs.get_mut("job-1").unwrap().phase = wrq_runner::Phase::Queued;
@@ -431,10 +431,10 @@ fn http_hosts_waiting_holder_timing_comes_from_drain_snapshot() {
         let attempt: wrq_runner::Attempt = serde_json::from_value(json!({
             "id":"job-1", "host":"fixture", "project_name":"fixture", "tree":".", "compose":"compose.yml", "service":"job",
             "source_project":"test", "source_worktree":"/a", "cpu_ids":[0,1], "memory_limit":1073741824,
-            "phase":"Running", "outcome":null, "started_ms":now.saturating_sub(10_000), "ended_ms":null, "timeout_ms":1_080_000, "boot_id":"test",
+            "phase":"Running", "outcome":null, "started_at":wrq_core::UnixMillis::from_millis(now.saturating_sub(10_000)).to_utc_text().unwrap(), "ended_at":null, "timeout":"18m", "boot_id":"test",
             "outputs":[], "stop_reason":null, "cleaned":false,
             "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-            "last_output_ms":null, "steps":[], "diagnostics":[], "log":[], "omitted":0, "seen":{}
+            "last_output_at":null, "steps":[], "diagnostics":[], "log":[], "omitted":0, "seen":{}
         })).unwrap();
         let mut waiting = coordinator.state.jobs["job-1"].clone();
         waiting.id = "waiting".into();

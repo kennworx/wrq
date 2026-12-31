@@ -1,0 +1,17 @@
+[Unit]
+Description=wrq isolated engine tests
+After=network.target containerd.service
+Wants=containerd.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/work
+ExecStart=/bin/bash just/scripts/e2e-guest.sh
+ExecStopPost=/usr/bin/systemctl --no-block poweroff
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+TimeoutStartSec=90min
+
+[Install]
+WantedBy=multi-user.target

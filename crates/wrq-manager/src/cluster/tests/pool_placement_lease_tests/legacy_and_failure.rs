@@ -1,3 +1,4 @@
+// r[verify cluster.placement-eligibility]
 #[test]
 fn old_and_enforcer_unready_runners_keep_legacy_lost_grace() {
     for instance in [None, Some("runner")] {
@@ -17,6 +18,7 @@ fn old_and_enforcer_unready_runners_keep_legacy_lost_grace() {
     }
 }
 
+// r[verify cluster.placement-eligibility]
 #[test]
 fn downgrade_between_discovery_and_start_never_falls_back_to_legacy_start() {
     let (mut rig, peer) = rig(Some("runner"), true);

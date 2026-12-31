@@ -2,10 +2,10 @@ pub(crate) fn ended_attempt() -> wrq_runner::Attempt {
     serde_json::from_value(serde_json::json!({
         "id":"job-1","host":"0","project_name":"fixture","tree":".","compose":"compose.yml","service":"job",
         "source_project":"test","source_worktree":"/a","cpu_ids":[0],"memory_limit":134_217_728,
-        "phase":"Ended","outcome":"Passed","started_ms":1000,"ended_ms":2000,"timeout_ms":5000,"boot_id":"test",
+        "phase":"Ended","outcome":"Passed","started_at":"1970-01-01T00:00:01.000Z","ended_at":"1970-01-01T00:00:02.000Z","timeout":"5s","boot_id":"test",
         "outputs":[],"stop_reason":null,"cleaned":false,
         "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-        "last_output_ms":null,"steps":[],"diagnostics":[],"log":[],"omitted":0,"seen":{}
+        "last_output_at":null,"steps":[],"diagnostics":[],"log":[],"omitted":0,"seen":{}
     })).unwrap()
 }
 
@@ -121,9 +121,17 @@ mod start_confirmation {
     ) -> Vec<String> {
         let remote: Arc<dyn RunnerClient> = Arc::new(Close(Mutex::new(Some(result))));
         let remotes = Runners::from([("0".into(), remote)]);
-        request_start_proofs(coordinator, &remotes, DEADLINE - 1);
+        request_start_proofs(
+            coordinator,
+            &remotes,
+            wrq_core::UnixMillis::from_millis(DEADLINE - 1),
+        );
         assert!(coordinator.start_proofs.is_empty());
-        request_start_proofs(coordinator, &remotes, DEADLINE);
+        request_start_proofs(
+            coordinator,
+            &remotes,
+            wrq_core::UnixMillis::from_millis(DEADLINE),
+        );
         let task = &coordinator.start_proofs[ID].1;
         let start = Instant::now();
         while !task.is_finished() {
@@ -133,6 +141,7 @@ mod start_confirmation {
         coordinator.collect_start_proofs(DEADLINE + 1).unwrap()
     }
 
+    // r[verify jobs.stale-report]
     #[test]
     fn start_confirmation_deadline_requeues_on_nonstart_and_rejects_late_report() {
         assert_requeues(ClosedStart::NotStarted);
@@ -188,6 +197,7 @@ mod start_confirmation {
             .awaits_start_confirmation(&JobId::new(ID)));
     }
 
+    // r[verify jobs.stale-report]
     #[test]
     fn start_confirmation_deadline_retains_reservation_without_owning_runner_proof() {
         let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -216,7 +226,11 @@ mod start_confirmation {
         let mut late = response(ClosedStart::FinishedAndCleanedUp);
         late.closed_start = None;
         settle_task(&mut coordinator, ID, Ok(late), DEADLINE + 1).unwrap();
-        request_start_proofs(&mut coordinator, &Runners::new(), DEADLINE + 4_000);
+        request_start_proofs(
+            &mut coordinator,
+            &Runners::new(),
+            wrq_core::UnixMillis::from_millis(DEADLINE + 4_000),
+        );
         let job = &coordinator.state.jobs[ID];
         assert_eq!(
             job.fault.as_deref(),
@@ -275,7 +289,7 @@ mod start_confirmation {
         request_start_proofs(
             &mut coordinator,
             &Runners::from([("0".into(), remote)]),
-            DEADLINE,
+            wrq_core::UnixMillis::from_millis(DEADLINE),
         );
         assert!(coordinator.start_proofs.is_empty());
         assert!(coordinator.state.jobs[ID].fault.is_none());
@@ -293,7 +307,11 @@ mod start_confirmation {
         let mut reply = response(ClosedStart::Running);
         reply.closed_start = None;
         settle_task(&mut coordinator, ID, Ok(reply), DEADLINE - 1_000).unwrap();
-        request_start_proofs(&mut coordinator, &Runners::new(), DEADLINE);
+        request_start_proofs(
+            &mut coordinator,
+            &Runners::new(),
+            wrq_core::UnixMillis::from_millis(DEADLINE),
+        );
         assert!(!coordinator.start_proof_due(&coordinator.state.jobs[ID], DEADLINE));
         assert!(coordinator.state.jobs[ID].fault.is_none());
     }
@@ -415,7 +433,7 @@ mod start_confirmation {
             ledger.start_confirmation_deadline(&JobId::new(ID)),
             11_000,
         );
-        assert_eq!(start.start_confirm_budget_secs, Some(119));
+        assert_eq!(start.start_confirm_window_secs, Some(119));
         assert_eq!(start.start_confirmation_instance.as_deref(), Some(OWNER));
         assert_eq!(
             attempt_close(&mut coordinator, Ok(response(ClosedStart::NotStarted))),
@@ -542,7 +560,7 @@ mod start_confirmation {
             Some(DEADLINE),
             11_001,
         );
-        assert_eq!(request.start_confirm_budget_secs, Some(118));
+        assert_eq!(request.start_confirm_window_secs, Some(118));
         assert_eq!(request.start_confirm_deadline_ms, Some(DEADLINE));
         assert_eq!(request.start_confirmation_instance.as_deref(), Some(OWNER));
     }

@@ -25,9 +25,39 @@ config = "../anchr.toml"
 [preprocessor.pele]
 command = "mdbook-pele"
 
+[preprocessor.check-sections]
+command = "jq -f ../just/lib/mdbook-sections.jq --args"
+after = ["links", "pele", "anchr"]
+renderers = ["html"]
+
 [output.html]
 default-theme = "navy"
 preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/martynovs/wrq"
-additional-js = ["pele.global.js", "pele-init.js"]
+additional-js = ["pele.global.js", "pele-init.js", "theme/sidebar.js"]
 additional-css = ["pele.css", "theme/custom.css"]
+
+[output.html.redirect]
+"/using/client-and-ui.html#cli-commands-and-ownership" = "cli-commands.html"
+"/using/client-and-ui.html#connection-and-fallback" = "cli-commands.html#connection-and-fallback"
+"/using/client-and-ui.html#foreground-lease-and-reconnect" = "cli-commands.html#foreground-lease-and-reconnect"
+"/using/client-and-ui.html#typespec-api-contracts" = "../reference/api.html"
+"/using/typespec-contracts.html" = "../reference/api.html"
+"/using/client-and-ui.html#mcp-server-wrq-mcp" = "mcp.html"
+"/using/client-and-ui.html#embedded-web-ui" = "web-ui.html"
+"/using/ui-icons.html" = "../development/ui-requirements.html#job-icons"
+"/using/web-ui.html#job-icons" = "../development/ui-requirements.html#job-icons"
+"/using/web-ui.html#ui.peer-views" = "../development/ui-requirements.html#ui.peer-views"
+"/using/job-kinds.html" = "jobs.html#job-kinds-and-identity"
+"/using/jobs.html#container-jobs" = "container-jobs.html"
+"/using/jobs.html#outcomes-and-exit-codes" = "cli-commands.html#outcomes-and-exit-codes"
+"/using/container-jobs.html#outcomes-and-exit-codes" = "cli-commands.html#outcomes-and-exit-codes"
+"/using/jobs.html#tla-and-quint-model-checking" = "model-checking.html"
+"/using/jobs.html#shared-tools-volume" = "container-jobs.html#shared-tools-volume"
+"/using/shared-tools.html" = "container-jobs.html#shared-tools-volume"
+"/using/jobs.html#attempt-identities-and-ledger-ownership" = "attempts.html"
+"/operating/forges-and-ci.html#supported-forges" = "supported-forges.html"
+"/operating/forges-and-ci.html#polling-and-idempotent-claiming" = "ci-claim.html"
+"/operating/forges-and-ci.html#pool-wide-ci-placement" = "ci-placement.html"
+"/operating/forges-and-ci.html#sizing-and-priority-labels" = "ci-labels.html"
+"/operating/forges-and-ci.html#filtering-container-api-proxy" = "ci-proxy.html"

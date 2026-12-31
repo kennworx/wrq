@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-switch-migration` | passes | 331 | 1191 | 29 | 6 s | `743884189281` |
+| `model-switch-migration` | passes | 331 | 1191 | 29 | 4 s | `3f8f81b0fffc` |
 
-<!-- models-results sha256: 6162193d9840b2024db833ca27f8be001c16f6b59c77dad801ba0417134a08f6 0abc60a89be412033a1526e8a84e5744f7495bd344c03a4c9ae154a437b704af 743884189281e4e0507490ddd3a53b23e49f7b25f4ddc2f8765f65b5ee0a520c -->
+<!-- models-results sha256: ceda65b1c8eae9373ffe2e5532a18bf58f63b21a6aa861b00618a75f3598b262 e810b6028d28fd8980b39562c2b76e947bc0521908f41abc0f979b6b6ba25acf 3f8f81b0fffc18bba417d29d9a3b76ccd031384d45a898ba3def4da4f22559df -->

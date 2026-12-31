@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 
 pub(crate) const UUID: &str = "11111111-2222-3333-4444-555555555555";
 pub(crate) const TOKEN: &str = "tok-0123456789abcdef";
-pub(crate) const INSTANCE: &str = "https://git.pve.local/";
+pub(crate) const INSTANCE: &str = "https://git.example.test/";
 
 /// The connections YAML the Forgejo UI hands out.
 pub(crate) fn connections() -> String {
@@ -15,14 +15,14 @@ pub(crate) fn connections() -> String {
 /// The `.runner` JSON `forgejo-runner register` writes.
 pub(crate) fn runner_json() -> String {
     format!(
-        r#"{{"id":7,"uuid":"{UUID}","name":"wrq-pve","token":"{TOKEN}","address":"{INSTANCE}","labels":["wrq-ci:docker://x"]}}"#
+        r#"{{"id":7,"uuid":"{UUID}","name":"wrq-host1","token":"{TOKEN}","address":"{INSTANCE}","labels":["wrq-ci:docker://x"]}}"#
     )
 }
 
 /// The `.runner` JSON as the owner's secret has it: the labels are wrq's config, not the card's.
 pub(crate) fn runner_json_without_labels() -> String {
     format!(
-        r#"{{"id":7,"uuid":"{UUID}","name":"wrq-pve","token":"{TOKEN}","address":"{INSTANCE}"}}"#
+        r#"{{"id":7,"uuid":"{UUID}","name":"wrq-host1","token":"{TOKEN}","address":"{INSTANCE}"}}"#
     )
 }
 
@@ -31,6 +31,7 @@ pub(crate) fn connections_with_labels() -> String {
     format!("{}      labels:\n        - own:docker://y\n", connections())
 }
 
+// r[verify ci.named-registration]
 #[test]
 fn pool_forgejo_named_registration_rejects_paths() {
     for name in ["", ".", "../card", "/run/secrets/card", "card\n"] {

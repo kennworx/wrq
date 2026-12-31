@@ -1,6 +1,6 @@
 ## Why
 
-Issue #73 requires a repeatable runner image and pve deployment instead of a hand-built image.
+Issue #73 requires a repeatable runner image and runner deployment instead of a hand-built image.
 
 ## What changes
 

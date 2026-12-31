@@ -320,10 +320,10 @@ if [ "${1:-}" = runner-options ]; then
   grep -F '| runner-options-ok' "$log" >/dev/null
   exit 0
 fi
-if [ "${1:-}" = pve-flock ]; then
+if [ "${1:-}" = volume-flock ]; then
   output=$(wrq run -f just/tests/tools-flock-job.toml tools-flock)
   printf '%s\n' "$output"
-  printf '%s\n' "$output" | grep -Fx 'pve-volume-flock-excludes' >/dev/null
+  printf '%s\n' "$output" | grep -Fx 'volume-flock-excludes' >/dev/null
   exit 0
 fi
 if [ "${1:-}" != internal ]; then

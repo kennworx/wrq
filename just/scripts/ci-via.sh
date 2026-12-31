@@ -22,7 +22,7 @@ if [ "$via" = script ]; then
 fi
 
 # `wrq` reaches the coordinator through the runner container on the Docker context of its own config (`wrq config show`: --context,
-# WRQ_CONTEXT, ~/.config/wrq/config.toml, then pve): the probe and the job ask the same one. WRQ_CI_DOCKER_CONTEXT is a deprecated alias of WRQ_CONTEXT.
+# WRQ_CONTEXT, ~/.config/wrq/config.toml, then default): the probe and the job ask the same one. WRQ_CI_DOCKER_CONTEXT is a deprecated alias of WRQ_CONTEXT.
 . just/scripts/wrq-context.sh
 if [ -z "${WRQ_CONTEXT:-}" ] && [ -n "${WRQ_CI_DOCKER_CONTEXT:-}" ]; then
     echo "ci-via: WRQ_CI_DOCKER_CONTEXT is deprecated; set the context once with: wrq config set context <name>"
@@ -110,7 +110,7 @@ else
                 note "protocol mismatch: running wrq self-update ($bin)"
                 "$bin" self-update </dev/null && continue
             fi
-            echo "error: wrq answers on $ctx but speaks another protocol: $probe_msg; redeploy the runner from this checkout (\`just runner-deploy\`, or \`just runner-image\` and \`just runner-up\` for the first move) or use a client of the runner's protocol (WRQ_BIN), which \`wrq self-update\` fetches from the runner (WRQ_CI_SELF_UPDATE=1 runs it here); CI is not run outside the queue"
+            echo "error: wrq answers on $ctx but speaks another protocol: $probe_msg; select a matching client with WRQ_BIN or run \`wrq self-update\` (WRQ_CI_SELF_UPDATE=1 runs it here); CI is not run outside the queue"
             exit 64
         fi
         echo "error: ${bin} ls on $ctx failed with exit $probe_status: $probe_msg; CI is not run outside the queue"

@@ -14,9 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The schema of the ledger (`state.sqlite`) this build writes. A build reads and migrates the
-/// ledgers of this schema and the lower ones, and refuses a higher one.
-pub const LEDGER_SCHEMA: u32 = crate::ended_jobs::SCHEMA;
+/// The relational ledger (`state.sqlite`) schema this build reads and writes.
+pub const LEDGER_SCHEMA: u32 = 22;
 
 /// How long a binary has to answer `version --check`.
 pub(crate) const ANSWER: Duration = Duration::from_secs(10);
@@ -26,7 +25,7 @@ pub(crate) const ANSWER: Duration = Duration::from_secs(10);
 pub struct Facts {
     /// The protocol version it speaks.
     pub protocol: u32,
-    /// The ledger schema it writes, and can read and migrate up from.
+    /// The ledger schema it writes.
     pub ledger_schema: u32,
     /// Implements cooperative handover and launcher-owned reload deadlines.
     #[serde(default)]

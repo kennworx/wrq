@@ -2091,7 +2091,7 @@ pub mod wrq {
             pub size: Option<String>,
             pub identity: Option<String>,
             pub x_wrq_lease: Option<String>,
-            pub x_wrq_lease_window_ms: Option<String>,
+            pub x_wrq_lease_window: Option<String>,
             pub x_wrq_rerun_on_loss: Option<String>,
             pub x_wrq_critical: Option<String>,
             pub x_wrq_no_cache: Option<String>,
@@ -2178,8 +2178,8 @@ pub mod wrq {
             if let Some(value) = &input.x_wrq_lease {
                 builder = builder.header("X-Wrq-Lease", value.as_str());
             }
-            if let Some(value) = &input.x_wrq_lease_window_ms {
-                builder = builder.header("X-Wrq-Lease-Window-Ms", value.as_str());
+            if let Some(value) = &input.x_wrq_lease_window {
+                builder = builder.header("X-Wrq-Lease-Window", value.as_str());
             }
             if let Some(value) = &input.x_wrq_rerun_on_loss {
                 builder = builder.header("X-Wrq-Rerun-On-Loss", value.as_str());

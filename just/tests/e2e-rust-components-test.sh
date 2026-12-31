@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 installer="$PWD/docker/job-image/wrq-tools-install"
-ruex_lock=${1:?pass the ruex mise.lock from the candidate gate checkout}
+candidate_lock=${1:?pass the mise.lock from the candidate gate checkout}
 mkdir -p tmp
 work=$(mktemp -d "$PWD/tmp/e2e-rust-components-XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -14,7 +14,7 @@ export WRQ_TOOLS_COMPLETE_DIR="$root/.wrq-complete"
 unset RUSTUP_TOOLCHAIN
 mkdir -p "$WRQ_TOOLS_COMPLETE_DIR" "$CARGO_HOME" "$work/project/.cargo"
 cp mise.lock "$work/wrq.lock"
-cp "$ruex_lock" "$work/ruex.lock"
+cp "$candidate_lock" "$work/candidate.lock"
 
 # Load the installer's lock parser and probe, not the entry that takes the shared lock.
 source <(awk '/^locked_rust\(\)/ { parse=1 } /^warn_postinstalls\(\)/ { parse=0 } /^rust_host=/ { probe=1 } /^verify_effective_rust\(\)/ { exit } parse || probe' "$installer")
@@ -22,7 +22,7 @@ declare -A rust_components=() rust_locked_targets=() seen=()
 miri_version=''
 cd "$work/project"
 printf '[alias]\nmiri = "does-not-exist"\n' > .cargo/config.toml
-for project in wrq ruex; do
+for project in wrq candidate; do
     cp "$work/$project.lock" mise.lock
     rows=$(locked_rust)
     [[ -n $rows ]] || { echo "$project mise.lock lists no Rust toolchains" >&2; exit 1; }

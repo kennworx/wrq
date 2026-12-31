@@ -1,4 +1,4 @@
-# Run as a wrq job on pve; success prints pve-volume-flock-excludes.
+# Run as a wrq job to check lock exclusion on a shared volume.
 services:
   holder:
     image: wrq-job:current
@@ -15,6 +15,6 @@ services:
       holder:
         condition: service_healthy
     volumes: ["shared:/shared"]
-    command: ["sh", "-c", "if flock -n /shared/lock true; then echo lock-failed; exit 1; fi; echo pve-volume-flock-excludes; echo release > /shared/release; flock /shared/lock true"]
+    command: ["sh", "-c", "if flock -n /shared/lock true; then echo lock-failed; exit 1; fi; echo volume-flock-excludes; echo release > /shared/release; flock /shared/lock true"]
 volumes:
   shared: {}

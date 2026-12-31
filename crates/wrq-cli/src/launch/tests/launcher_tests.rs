@@ -45,6 +45,29 @@ fn startup_outcome_treats_only_the_image_timeout_as_terminal_error() {
 }
 
 #[test]
+fn unversioned_ledger_is_fresh_only_without_user_tables() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let db = rusqlite::Connection::open(root.path().join("state.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE jobs(id INTEGER PRIMARY KEY AUTOINCREMENT)")
+        .unwrap();
+    assert_eq!(super::ledger_schema(root.path()).unwrap(), Some(0));
+
+    // Dropping the last user table leaves SQLite's internal sqlite_sequence table.
+    db.execute_batch("DROP TABLE jobs").unwrap();
+    assert_eq!(super::ledger_schema(root.path()).unwrap(), None);
+}
+
+#[test]
+fn ledger_metadata_error_is_not_a_missing_database() {
+    let root = tempfile::NamedTempFile::new_in("../../tmp").unwrap();
+    let error = super::ledger_schema(root.path()).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::NotADirectory
+    );
+}
+
+#[test]
 fn launcher_refuses_to_start_if_stop_handler_setup_fails() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let code = super::launch_with_stop(root.path(), [], || {

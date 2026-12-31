@@ -6,6 +6,6 @@
 
 | Configuration | Outcome | Distinct states | Generated | Depth | Time | Job |
 | --- | --- | --- | --- | --- | --- | --- |
-| `model-peer-steal` | passes | 14976384 | 175868577 | 56 | 15 s | `dfb057d3cd63` |
+| `model-peer-steal` | passes | 14976384 | 175868577 | 56 | 10 s | `a105f6ef4298` |
 
-<!-- models-results sha256: 5ed56a2eab3e1ac28624a1a4f9af3550db557d6835b21e3aeebdf87014d1430b 7dfca154697ae917e1abfde67bf5486bf91da5714a4367a1361aae3b7060d75b dfb057d3cd63b4a16cf4b8509ce1829cb404ee1bad3b72cba4d0a1b1fdd6d559 -->
+<!-- models-results sha256: ba45bdb6c9804be25c222e8e302ae89360d666077076aa604a7029ed756eaedf bf45d94a35eec742d6f1c9f5c98246ce3a4dd54787a3acd97b37727836621603 a105f6ef429802a500caa0296d76a226584833928fc42668042217b6a5594f2d -->

@@ -19,6 +19,10 @@ use url::Url;
 use wrq_core::UpdateConfig;
 use wrq_runner::{Outcome, Phase};
 
+#[cfg(test)]
+#[path = "tests/github_release_tests.rs"]
+mod tests;
+
 const METADATA_CAP_BYTES: usize = 262_144;
 const CHECKSUMS_CAP_BYTES: usize = 65_536;
 const BUNDLE_CAP_BYTES: usize = 256 * 1024 * 1024;
@@ -460,14 +464,14 @@ fn unpack_release_bundle(tar_gz: &[u8], dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn run_version_check(binary: &Path) -> Result<std::process::Output> {
+fn run_version_check(binary: &Path, timeout: Duration) -> Result<std::process::Output> {
     let mut child = Command::new(binary)
         .args(["version", "--check"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .with_context(|| format!("spawn {} version --check", binary.display()))?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         if child.try_wait()?.is_some() {
             return Ok(child.wait_with_output()?);
@@ -475,7 +479,10 @@ fn run_version_check(binary: &Path) -> Result<std::process::Output> {
         if std::time::Instant::now() >= deadline {
             let _killed = child.kill();
             let _reaped = child.wait();
-            bail!("{} version --check timed out after 10s", binary.display());
+            bail!(
+                "{} version --check timed out after {timeout:?}",
+                binary.display()
+            );
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -484,7 +491,7 @@ fn run_version_check(binary: &Path) -> Result<std::process::Output> {
 fn write_candidate_manifest(candidate_dir: &Path, version: &str) -> Result<()> {
     let binary = candidate_dir.join("wrq");
     ensure!(binary.is_file(), "release bundle missing `wrq` binary");
-    let output = run_version_check(&binary)?;
+    let output = run_version_check(&binary, Duration::from_secs(10))?;
     ensure!(
         output.status.success(),
         "release binary `wrq version --check` failed with {}",
@@ -548,13 +555,13 @@ fn synthetic_job(root: &Path, id: &str, build: &VersionBuild, repository: &str) 
         "tree": root.join("archives").join(id),
         "phase": Phase::Ended,
         "outcome": Outcome::Passed,
-        "submitted_ms": now,
-        "ended_ms": now,
+        "submitted_at": wrq_core::UnixMillis::from_millis(now).to_utc_text(),
+        "ended_at": wrq_core::UnixMillis::from_millis(now).to_utc_text(),
         "cpu_ids": [],
         "attempt": null,
         "fault": null,
         "host": null,
-        "lease_until": 0
+        "lease_until":"1970-01-01T00:00:00.000Z"
     }))?;
     Ok(job)
 }

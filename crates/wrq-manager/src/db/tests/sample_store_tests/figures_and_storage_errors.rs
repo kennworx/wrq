@@ -1,3 +1,4 @@
+// r[verify sched.history-key]
 #[test]
 fn last_figures_filter_and_order_eligible_attempts() {
     let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
@@ -19,6 +20,11 @@ fn last_figures_filter_and_order_eligible_attempts() {
         (6, "error"),
     ] {
         figures.cpu_p90 = f64::from(n);
+        figures.contended_share = match n {
+            1 => Some(0.1),
+            3 => Some(0.2),
+            _ => None,
+        };
         store
             .save_figures(
                 "job",
@@ -56,23 +62,8 @@ fn last_figures_filter_and_order_eligible_attempts() {
             .unwrap(),
         []
     );
-    let index: String = store
-        .0
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE type='index' AND name='run_figures_key_end'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(index.contains("run_figures(grouping_key, ended_ms DESC)"));
-    store
-        .0
-        .execute(
-            "UPDATE run_figures SET figures = 'invalid' WHERE job_id = 'job' AND attempt = 4",
-            [],
-        )
-        .unwrap();
-    store.last_figures(&key, 1).unwrap_err();
+    let quiet = store.figures_below_contention(&key, 1, Some(0.2)).unwrap();
+    assert_eq!(quiet.iter().map(|f| f.cpu_p90).collect::<Vec<_>>(), [1.0]);
     store.0.execute("DROP TABLE run_figures", []).unwrap();
     store.last_figures(&key, 1).unwrap_err();
 }
@@ -136,11 +127,34 @@ fn last_attempts_returns_eligible_identities_in_order() {
 }
 
 #[test]
-fn stored_attempt_figures_are_keyed_by_attempt() {
+fn attempt_lookup_distinguishes_invalid_keys_and_broken_storage_from_absence() {
     let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
-    let figures = crate::run_figures::figures(&[sample("one", None)]).unwrap();
-    let key = crate::run_figures::FiguresKey::Container {
-        project: "p".into(),
+    let error = store.attempt_figures("job", u64::MAX).unwrap_err();
+    assert!(error.is::<std::num::TryFromIntError>());
+
+    store.0.execute_batch("DROP TABLE run_figures").unwrap();
+    let error = store.attempt_figures("job", 1).unwrap_err();
+    assert!(
+        error.to_string().contains("no such table: run_figures"),
+        "{error}"
+    );
+}
+
+#[test]
+fn stored_attempt_figures_are_keyed_by_attempt() {
+    use crate::run_figures::FiguresKey;
+    let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
+    let mut figures = crate::run_figures::figures(&[sample("one", None)]).unwrap();
+    figures.memory_peak = u64::MAX;
+    let key = FiguresKey::NamedCi {
+        forge_name: "company-forge".into(),
+        repo_id: u64::MAX,
+        workflow: "workflow".into(),
+        job: "j".into(),
+    };
+    let other = FiguresKey::Ci {
+        repo_id: u64::MAX,
+        workflow: "workflow".into(),
         job: "j".into(),
     };
     store
@@ -151,6 +165,8 @@ fn stored_attempt_figures_are_keyed_by_attempt() {
         Some(figures.clone())
     );
     assert_eq!(store.attempt_figures("job", 1).unwrap(), None);
+    assert_eq!(store.last_figures(&key, 10).unwrap(), [figures.clone()]);
+    assert!(store.last_figures(&other, 10).unwrap().is_empty());
     store
         .save_figures("job", 1, None, "cancelled", 200, &figures)
         .unwrap();
@@ -168,6 +184,7 @@ fn containers_of_one_job_are_separate() {
     assert_eq!(store.read(&second.container, 0, 200).unwrap(), vec![second]);
 }
 
+// r[verify storage.sample-commit]
 #[test]
 fn batch_is_durable_and_atomic_on_failure() {
     let dir = tempfile::tempdir().unwrap();

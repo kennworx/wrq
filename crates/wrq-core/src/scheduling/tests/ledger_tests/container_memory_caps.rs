@@ -45,6 +45,7 @@ fn cap_test_host(exclusive: bool, usable: u64) -> HostConfig {
     )
 }
 
+// r[verify sched.memory-cap]
 #[test]
 fn container_memory_cap_follows_the_cpu_grant() {
     for explicit in [false, true] {
@@ -61,6 +62,7 @@ fn container_memory_cap_follows_the_cpu_grant() {
     }
 }
 
+// r[verify sched.tmpfs-cap]
 #[test]
 fn tmpfs_does_not_count_against_the_pool_memory_cap() {
     let general = (0..16).collect::<Vec<_>>();
@@ -109,6 +111,7 @@ fn tmpfs_does_not_count_against_the_exclusive_memory_cap() {
     assert_eq!(admitted.memory_mib, 10816);
 }
 
+// r[verify sched.tmpfs-cap]
 #[test]
 fn tmpfs_may_use_an_exclusive_grant_when_the_pool_cap_is_too_low() {
     let mut state = Ledger::new(cap_test_host(true, 100));
@@ -294,6 +297,7 @@ fn container_memory_wait_can_be_either_pool_cpus_or_exclusive_memory() {
     assert_eq!(state.admit_next().unwrap().memory_mib, mib(8));
 }
 
+// r[verify sched.memory-cap]
 #[test]
 fn lent_pool_keeps_the_container_memory_cap() {
     let mut config = cap_test_host(true, 100);

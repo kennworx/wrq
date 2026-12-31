@@ -336,14 +336,14 @@ fn verdict_job(state: &crate::State, job: &crate::Job) -> Result<ReplayJob> {
             "tla": {"errors": f.tla.errors.first().into_iter().collect::<Vec<_>>(),
                     "probe": f.tla.probe, "out_of_memory": false}
         }));
-        json!({"host":"", "started_ms":0, "memory_limit":0, "usage":wrq_runner::ResourceUse::default(),
+        json!({"host":"", "started_at":"1970-01-01T00:00:00.000Z", "memory_limit":0, "usage":wrq_runner::ResourceUse::default(),
             "steps":[], "diagnostics":[], "oom_reason":a.oom_reason, "overload_freeze":a.overload_freeze,
             "facts":facts})
     });
     let mut compact = json!({
         "id":job.id, "name":job.name, "source":{"project":"", "worktree":"", "agent":null},
         "job_file":"", "args":[], "tree":"", "phase":job.phase, "outcome":job.outcome,
-        "submitted_ms":job.submitted_ms, "ended_ms":job.ended_ms, "cpu_ids":[], "lease_until":0,
+        "submitted_at":wrq_core::UnixMillis::from_millis(job.submitted_ms).to_utc_text(), "ended_at":job.ended_at().and_then(wrq_core::UnixMillis::to_utc_text), "cpu_ids":[], "lease_until":"1970-01-01T00:00:00.000Z",
         "size":job.size, "tla":job.tla, "checkpoint":job.checkpoint,
         "checkpoint_workers":job.tlc_checkpoint_cpus().ok().flatten(),
         "expectation":job.expectation, "attempt":attempt, "progress":crate::Progress {

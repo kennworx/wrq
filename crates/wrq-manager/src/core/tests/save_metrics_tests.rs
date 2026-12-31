@@ -86,17 +86,15 @@ fn counts_successful_saves_and_formats_intervals() {
     let mut store =
         SaveMetrics::new(crate::SqliteStore::open(std::path::Path::new(":memory:")).unwrap());
     store.save(&state).unwrap();
-    let mut saved = serde_json::to_value(&state).unwrap();
-    saved["ended_jobs_split"] = true.into();
-    let size = serde_json::to_vec(&saved).unwrap().len();
-    assert_eq!(store.last_save_json_bytes(), size as u64);
+    let size = store.last_save_bytes();
+    assert!(size > 0);
     assert_eq!(
         store.line(None),
-        format!("saves=1 bytes=na state_json_bytes={size} by=other:1")
+        format!("saves=1 bytes=na state_row_bytes={size} by=other:1")
     );
     assert_eq!(
         store.line(Some(123)),
-        "saves=0 bytes=123 state_json_bytes=0 by=none"
+        "saves=0 bytes=123 state_row_bytes=0 by=none"
     );
 }
 
@@ -117,10 +115,22 @@ fn level_merges_reach_the_wrapped_store() {
     let mut store =
         SaveMetrics::new(crate::SqliteStore::open(std::path::Path::new(":memory:")).unwrap());
     store
-        .append_level("run", 1, &crate::level_facts_tests::record("level", 1), 10)
+        .append_level(
+            "run",
+            "run",
+            1,
+            &crate::level_facts_tests::record("level", 1),
+            10,
+        )
         .unwrap();
     store
-        .append_level("run", 2, &crate::level_facts_tests::record("level", 2), 10)
+        .append_level(
+            "run",
+            "run",
+            2,
+            &crate::level_facts_tests::record("level", 2),
+            10,
+        )
         .unwrap();
     store.merge_levels("run", 1, 2).unwrap();
     assert_eq!(store.levels("run").unwrap().len(), 1);
@@ -133,13 +143,13 @@ fn failed_saves_are_not_counted() {
     let mut store = SaveMetrics::new(crate::SqliteStore::open(&path).unwrap());
     let db = rusqlite::Connection::open(path).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER refuse BEFORE INSERT ON state BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        "CREATE TRIGGER refuse BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT, 'refused'); END;",
     )
     .unwrap();
     assert!(store.save(&crate::store_tests::state()).is_err());
     assert_eq!(store.breakdowns, 0);
     assert_eq!(
         store.line(None),
-        "saves=0 bytes=na state_json_bytes=0 by=none"
+        "saves=0 bytes=na state_row_bytes=0 by=none"
     );
 }

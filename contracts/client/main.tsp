@@ -8,7 +8,7 @@ import "./models/logs.tsp";
 using TypeSpec.Http;
 
 @service(#{ title: "wrq Client API" })
-@doc("HTTP /api/v1 contract served by the wrq manager for the wrq CLI, wrq mcp, and the embedded React Web UI.")
+@doc("HTTP /api/v1 contract served by the wrq manager for the wrq CLI, MCP tools, and the embedded React Web UI.")
 @route("/api/v1")
 namespace Wrq;
 
@@ -49,7 +49,7 @@ namespace Wrq;
   /** Explicit size override. */ @query size?: "small" | "medium" | "big",
   /** Advertised immutable checker identity. */ @query identity?: string,
   /** Foreground lease secret; never put it in a URL. */ @header("X-Wrq-Lease") lease?: string,
-  /** Minimum foreground lease window, including call headroom, in milliseconds. */ @header("X-Wrq-Lease-Window-Ms") leaseWindowMs?: uint64,
+  /** Minimum foreground lease window with an explicit unit, such as "1320500ms". */ @header("X-Wrq-Lease-Window") leaseWindow?: string,
   /** Saved opt-in for rerun after fenced placement loss. */ @header("X-Wrq-Rerun-On-Loss") rerunOnLoss?: boolean,
   /** Run ASAP bypassing numeric priority, non-critical reservations, and skip-ahead; checked on arrival. */ @header("X-Wrq-Critical") critical?: boolean,
   /** Bypass cached ended results and start a fresh attempt. */ @header("X-Wrq-No-Cache") noCache?: boolean,

@@ -1,22 +1,38 @@
 //! Validate submissions and reuse only completed TLA checking results.
+//! Submission timing uses the caller's clock and is converted back at numeric boundaries.
 use crate::{Job, Manager, Store, Submission};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::Read;
-use wrq_core::{JobFile, JobId, JobKind, JobRequest, Kind, Size, TlaContents, TlaFile, TlaLimits};
+use std::time::Duration;
+use wrq_core::{
+    JobFile, JobId, JobKind, JobRequest, Kind, Size, TlaContents, TlaFile, TlaLimits, UnixMillis,
+};
 use wrq_runner::{Outcome, Phase};
 
 mod model_checks;
 #[cfg(test)]
 pub(crate) use model_checks::contents;
 
-const MAX_CLIENT_LEASE_WINDOW_SECS: u64 = 3600;
+const MAX_CLIENT_LEASE_WINDOW: Duration = Duration::from_hours(1);
+
+struct SubmissionTime {
+    received_at: UnixMillis,
+    grace: Duration,
+    lease_window: Option<Duration>,
+}
+
+impl SubmissionTime {
+    fn lease_deadline(&self, window: Option<Duration>) -> UnixMillis {
+        self.received_at
+            .saturating_add(self.grace.max(window.unwrap_or_default()))
+    }
+}
 
 fn parse_declaration<'a>(
     submission: &'a Submission,
     intake: &Intake<'_>,
 ) -> Result<(JobFile, Kind, std::borrow::Cow<'a, str>, bool)> {
-    validate_lease_window(submission)?;
     let file = JobFile::parse(&submission.job_file)?;
     let kind = file.kind(&submission.name)?;
     validate_source_expectation(submission, kind, intake)?;
@@ -25,18 +41,20 @@ fn parse_declaration<'a>(
     Ok((file, kind, job_file, rerun_on_loss))
 }
 
-fn validate_lease_window(submission: &Submission) -> Result<()> {
-    if let Some(window) = submission.lease_window_ms {
+fn validate_lease_window(submission: &Submission) -> Result<Option<Duration>> {
+    let window = submission.lease_window_ms.map(Duration::from_millis);
+    if let Some(window) = window {
         ensure!(
             submission.lease.is_some(),
             "a lease window requires a foreground lease"
         );
         ensure!(
-            window <= MAX_CLIENT_LEASE_WINDOW_SECS * 1000,
-            "client lease window longer than {MAX_CLIENT_LEASE_WINDOW_SECS} seconds"
+            window <= MAX_CLIENT_LEASE_WINDOW,
+            "client lease window longer than {} seconds",
+            MAX_CLIENT_LEASE_WINDOW.as_secs()
         );
     }
-    Ok(())
+    Ok(window)
 }
 
 fn validate_source_expectation(
@@ -78,19 +96,33 @@ impl<S: Store> Manager<S> {
         self.submit_input(submission, now, Intake::Upload)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "submission validation and the durable job record form one atomic decision"
-    )]
     pub(crate) fn submit_input(
         &mut self,
         submission: &Submission,
         now: u64,
         intake: Intake<'_>,
     ) -> Result<(Job, bool)> {
+        self.submit_input_at(submission, UnixMillis::from_millis(now), intake)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "submission validation and the durable job record form one atomic decision"
+    )]
+    fn submit_input_at(
+        &mut self,
+        submission: &Submission,
+        received_at: UnixMillis,
+        intake: Intake<'_>,
+    ) -> Result<(Job, bool)> {
         if submission.critical {
             self.check_critical_allowed(submission)?;
         }
+        let time = SubmissionTime {
+            received_at,
+            grace: self.lease_grace,
+            lease_window: validate_lease_window(submission)?,
+        };
         let (file, kind, job_file, rerun_on_loss) = parse_declaration(submission, &intake)?;
         let mut run = crate::history::RunTrack::default();
         let (mut request, expectation) = if kind == Kind::Tla {
@@ -163,7 +195,7 @@ impl<S: Store> Manager<S> {
         if let Some(result) = self.restore_or_reuse(
             submission,
             kind,
-            now,
+            &time,
             replacing,
             &job_file,
             rerun_on_loss,
@@ -249,7 +281,7 @@ impl<S: Store> Manager<S> {
             outcome: None,
             written_bytes: None,
             log_bytes: None,
-            submitted_ms: now,
+            submitted_ms: received_at.as_millis(),
             cpu_ids: vec![],
             attempt: None,
             fault: None,
@@ -285,7 +317,7 @@ impl<S: Store> Manager<S> {
                         vec![crate::JobReference {
                             source: submission.source.clone(),
                             name: submission.name.clone(),
-                            submitted_ms: Some(now),
+                            submitted_ms: Some(received_at.as_millis()),
                         }]
                     },
                     |job| job.references.clone(),
@@ -303,15 +335,14 @@ impl<S: Store> Manager<S> {
             placement_lease: None,
             host_state: None,
             lease: submission.lease.clone(),
-            lease_until: now
-                .saturating_add(self.grace_ms.max(submission.lease_window_ms.unwrap_or(0))),
+            lease_until: time.lease_deadline(time.lease_window).as_millis(),
             lease_window_ms: submission.lease_window_ms,
             lease_expired: false,
         };
         if replacing {
             // The new attempt has a ledger entry. Retire the pause before publishing it at the
             // same id. The targeted decision saves both changes together or rolls them back.
-            self.cancel(&job.id, now)?;
+            self.cancel(&job.id, received_at.as_millis())?;
         }
         self.state.jobs.insert(job.id.clone(), job.clone());
         self.last_sample_refresh_ms = None;
@@ -326,7 +357,7 @@ impl<S: Store> Manager<S> {
         &mut self,
         submission: &Submission,
         kind: Kind,
-        now: u64,
+        time: &SubmissionTime,
         replacing: bool,
         job_file: &str,
         rerun_on_loss: bool,
@@ -341,7 +372,7 @@ impl<S: Store> Manager<S> {
         self.reusable(
             submission,
             kind,
-            now,
+            time,
             job_file,
             rerun_on_loss,
             unseeded_simulate,

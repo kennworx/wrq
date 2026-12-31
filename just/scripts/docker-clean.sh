@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `just docker-clean [--dry-run] [--days N]`: remove wrq-labelled containers, networks and volumes
 # that nothing uses and that are older than N days (default 2, by `wrq.created`) on the Docker
-# host of the wrq Docker context (`wrq config show`, default pve, as `just ci`; WRQ_CI_DOCKER_CONTEXT is a deprecated alias). See just/README.md, "Cleaning up".
+# host of the wrq Docker context (`wrq config show`, as `just ci`; WRQ_CI_DOCKER_CONTEXT is a deprecated alias). See just/README.md, "Cleaning up".
 #
 # Never removed: an object without `wrq.managed=true` (a listing filter on Podman can return other
 # tenants' objects, so each object's own labels are checked, see docker-clean.jq), one without a

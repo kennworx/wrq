@@ -186,13 +186,7 @@ fn publish_fenced(
     sync_directories(staging)?;
     let pointer_path = &paths.pointer;
     let pointer = fs::File::create(pointer_path)?;
-    serde_json::to_writer(
-        &pointer,
-        &serde_json::json!({
-            "format": 2, "generation": generation,
-            "elapsed_ms": u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-        }),
-    )?;
+    serde_json::to_writer(&pointer, &Snapshot::new(generation, elapsed))?;
     pointer.sync_all()?;
     let _guard = fence
         .commit
@@ -398,7 +392,7 @@ impl TlcSnapshots {
 
 pub(crate) fn read_snapshot(state: &Path) -> io::Result<Option<Snapshot>> {
     match fs::read(state.join(POINTER)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => Snapshot::decode(&bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }

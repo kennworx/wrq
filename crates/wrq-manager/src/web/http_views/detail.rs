@@ -3,14 +3,16 @@
 use super::history::gib;
 use crate::Job;
 use serde_json::{json, Value};
-use wrq_core::Size;
+use std::time::Duration;
+use wrq_core::{Size, UnixMillis};
 
-pub(super) fn job_detail(value: &mut Value, job: &Job, now: u64) {
+pub(super) fn job_detail(value: &mut Value, job: &Job, now: UnixMillis) {
     let attempt = job.attempt.as_ref();
     value["lent_move"] = json!(job.lent_move);
     value["attempt_number"] = json!(job.attempt_number);
     value["attempts"] = json!(job.attempts);
-    value["attempt_started_ms"] = json!(attempt.map(|attempt| attempt.started_ms));
+    value["attempt_started_at"] =
+        json!(attempt.and_then(|attempt| attempt.started_at().to_utc_text()));
     if let Some(attempt) =
         attempt.filter(|attempt| !attempt.usage.container_written_bytes.is_empty())
     {
@@ -18,7 +20,7 @@ pub(super) fn job_detail(value: &mut Value, job: &Job, now: u64) {
     }
     value["steps"] = json!(attempt.map_or_else(Vec::new, |attempt| steps(
         &attempt.steps,
-        attempt.started_ms
+        UnixMillis::from_millis(attempt.started_ms)
     )));
     value["series"] = json!(attempt.map_or_else(Vec::new, |attempt| {
         attempt
@@ -26,7 +28,8 @@ pub(super) fn job_detail(value: &mut Value, job: &Job, now: u64) {
             .iter()
             .map(|sample| {
                 json!({
-                    "t":sample.timestamp_ms.saturating_sub(attempt.started_ms)/1000,
+                    "t":UnixMillis::from_millis(sample.timestamp_ms)
+                        .saturating_duration_since(UnixMillis::from_millis(attempt.started_ms)).as_secs(),
                     "cpu":cpu(sample.cpu_millis), "mem_gib":gib(sample.memory),
                     "containers":sample.containers
                 })
@@ -34,12 +37,13 @@ pub(super) fn job_detail(value: &mut Value, job: &Job, now: u64) {
             .collect::<Vec<_>>()
     }));
     value["last_output_s_ago"] = json!(attempt
-        .and_then(|attempt| attempt.last_output_ms)
-        .map(|time| now.saturating_sub(time) / 1000));
+        .and_then(|attempt| attempt.last_output_at)
+        .map(|time| now.saturating_duration_since(time).as_secs()));
     value["peak_mem_gib"] = json!(attempt.map_or(0.0, |attempt| gib(attempt.usage.peak_memory)));
     value["oom_reason"] = json!(attempt.and_then(|attempt| attempt.oom_reason.as_deref()));
     if let Some(freeze) = attempt.and_then(|attempt| attempt.overload_freeze.as_ref()) {
-        value["overload_frozen_ms"] = json!(freeze.elapsed_ms(job.ended_ms.unwrap_or(now)));
+        value["overload_frozen_ms"] =
+            json!(freeze.elapsed_ms(job.ended_ms.unwrap_or_else(|| now.as_millis())));
     }
 }
 
@@ -49,7 +53,7 @@ pub(super) fn job_detail(value: &mut Value, job: &Job, now: u64) {
 /// and hashes, which key its comparison with earlier runs, the running seconds of each resume, the running time so far, the counters and estimate, the time cap
 /// (a resume's own timeout replaces the size's), whether the latest level is coarse, the probe,
 /// and the sentence that stands in for a withheld estimate.
-pub(super) fn tla_panel(job: &Job, size_cap_s: u64, now: u64) -> Value {
+pub(super) fn tla_panel(job: &Job, size_cap_s: u64, now: UnixMillis) -> Value {
     let attempt = job.attempt.as_ref();
     let disk = job.disk_use();
     let levels: Vec<_> = attempt
@@ -71,15 +75,18 @@ pub(super) fn tla_panel(job: &Job, size_cap_s: u64, now: u64) -> Value {
     });
     // The cap applies to running time across resumes, as the supervisor counts it: the earlier
     // attempts' plus this one's, and never behind the latest level.
-    let running_ms = job
-        .prior_running_ms
-        .saturating_add(
-            job.active_times()
-                .map_or(0, |(start, end)| end.unwrap_or(now).saturating_sub(start)),
-        )
-        .max(levels.last().map_or(0, |record| record.running_ms));
+    let elapsed = job
+        .active_timestamps()
+        .map_or(Duration::ZERO, |(start, end)| {
+            end.unwrap_or(now).saturating_duration_since(start)
+        });
+    let last = Duration::from_millis(levels.last().map_or(0, |record| record.running_ms));
+    let running = Duration::from_millis(job.prior_running_ms)
+        .saturating_add(elapsed)
+        .min(Duration::from_millis(u64::MAX))
+        .max(last);
     json!({
-        "running_s": running_ms / 1000,
+        "running_s": running.as_secs(),
         "levels": levels.iter().map(|record| json!([
             record.running_ms / 1000, record.counts.depth, record.counts.generated,
             record.counts.distinct, record.counts.queue, record.size,
@@ -107,7 +114,7 @@ pub(super) fn tla_panel(job: &Job, size_cap_s: u64, now: u64) -> Value {
 /// What the list shows of a job stopped at its cap, for the owner's decision: the cap it stopped at,
 /// the running time it used, the probe's verdict and the estimate. The level series stays on the
 /// job page.
-pub(super) fn cap_facts(job: &Job, size_cap_s: u64, now: u64) -> Value {
+pub(super) fn cap_facts(job: &Job, size_cap_s: u64, now: UnixMillis) -> Value {
     let panel = tla_panel(job, size_cap_s, now);
     json!({
         "running_s": panel["running_s"], "cap_s": panel["cap_s"], "probe": panel["probe"],
@@ -140,25 +147,30 @@ pub(crate) fn tla_size(job: &Job, declaration: &wrq_core::TlaJob) -> Size {
         .unwrap_or(Size::Small)
 }
 
-fn steps(events: &[wrq_runner::Step], started_ms: u64) -> Vec<Value> {
+fn steps(events: &[wrq_runner::Step], started_at: UnixMillis) -> Vec<Value> {
     let mut steps: Vec<Value> = Vec::new();
     let mut events: Vec<_> = events.iter().collect();
     events.sort_by_key(|event| (event.timestamp_ms, event.status != "started"));
     for event in events {
+        let seconds_since_start = UnixMillis::from_millis(event.timestamp_ms)
+            .saturating_duration_since(started_at)
+            .as_secs();
         let previous = steps.iter_mut().rev().find(|step| {
             step["name"] == event.name && step["depth"] == event.depth && step["state"] == "running"
         });
         if event.status != "started" {
             if let Some(previous) = previous {
                 previous["state"] = json!(step_state(&event.status));
-                previous["duration_s"] = json!((event.timestamp_ms.saturating_sub(started_ms)
-                    / 1000)
-                    .saturating_sub(previous["started_s"].as_u64().unwrap_or(0)));
+                previous["duration_s"] =
+                    json!(seconds_since_start
+                        .saturating_sub(previous["started_s"].as_u64().unwrap_or(0)));
                 continue;
             }
         }
-        steps.push(json!({"depth":event.depth,"name":event.name,"state":step_state(&event.status),
-            "started_s":event.timestamp_ms.saturating_sub(started_ms)/1000,"duration_s":null,"timestamp_ms":event.timestamp_ms,"line":null}));
+        if let Some(timestamp) = UnixMillis::from_millis(event.timestamp_ms).to_utc_text() {
+            steps.push(json!({"depth":event.depth,"name":event.name,"state":step_state(&event.status),
+                "started_s":seconds_since_start,"duration_s":null,"timestamp":timestamp,"line":null}));
+        }
     }
     steps
 }
@@ -222,7 +234,7 @@ pub(crate) fn disk_writes_view(
         last.map_or_else(|| "unknown".into(), write_size),
         level.unwrap_or("unknown")
     );
-    let mut value = json!({"device":short,"written_today_bytes":today,"written_24h_bytes":last,"window_secs":reading.and_then(|r| r.window_secs),"approximate":reading.and_then(|r| r.approximate),"warn_bytes":warn_bytes,"text":text});
+    let mut value = json!({"device":short,"written_today_bytes":today,"written_24h_bytes":last,"window":reading.and_then(|r| r.window).map(wrq_core::duration_text::format),"approximate":reading.and_then(|r| r.approximate),"warn_bytes":warn_bytes,"text":text});
     if let Some(level) = level {
         value["level"] = json!(level);
     }

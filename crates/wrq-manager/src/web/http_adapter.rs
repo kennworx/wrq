@@ -57,9 +57,13 @@ impl ClientSubmit for Api {
     fn client_submit_handler(&self) -> Option<client_submit::Call> {
         Some(client_submit::call_with_state(
             Arc::clone(&self.0),
-            |context, _, input| async move {
+            |context, parts, input| async move {
                 use base64::{engine::general_purpose::STANDARD, Engine};
                 let bad = || wrq_api::api::Refused::from(StatusCode::BAD_REQUEST);
+                // Never silently shorten the requested foreground lease.
+                if parts.headers.contains_key("x-wrq-lease-window-ms") {
+                    return Err(bad());
+                }
                 let values = [
                     &input.id,
                     &input.project,
@@ -159,11 +163,10 @@ impl ClientSubmit for Api {
                     archive: STANDARD.encode(&input.body.archive.contents),
                     lease: input.x_wrq_lease,
                     lease_window_ms: input
-                        .x_wrq_lease_window_ms
+                        .x_wrq_lease_window
                         .as_deref()
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(|_error| bad())?,
+                        .map(|text| wrq_core::duration_text::parse_millis(text).ok_or_else(bad))
+                        .transpose()?,
                     tla,
                     expect_source_sha256: input
                         .x_wrq_expect_source_sha256

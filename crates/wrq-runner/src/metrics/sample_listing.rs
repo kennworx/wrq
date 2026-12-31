@@ -1,28 +1,32 @@
 //! Listing and path discovery can block independently of the sampler's own cadence.
 
 use super::{docker, Groups, Sampler};
-use crate::runner::{now, Result};
+use crate::runner::Result;
 use std::{
     path::Path,
     sync::{mpsc, Arc, OnceLock},
     time::{Duration, Instant},
 };
+use wrq_core::UnixMillis;
 
 /// Healthy listings usually complete in this window. It bounds the pass's wait, not Docker's.
 const LISTING_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy)]
-pub(super) struct PassTrace(u64);
+pub(super) struct PassTrace(UnixMillis);
 
 impl PassTrace {
     pub(super) fn start() -> Self {
-        let trace = Self(now());
+        let trace = Self(crate::clock::now_unix());
         trace.event(format_args!("start"));
         trace
     }
 
     pub(super) fn event(self, detail: std::fmt::Arguments<'_>) {
-        log(format_args!("wrq: sampler pass={} {detail}", self.0));
+        log(format_args!(
+            "wrq: sampler pass={} {detail}",
+            self.0.as_millis()
+        ));
     }
 }
 
@@ -47,7 +51,7 @@ pub(super) struct Listing {
 struct Inventory {
     jobs: Vec<docker::RunningJob>,
     groups: Groups,
-    pressure: (Option<u64>, Instant, u64),
+    pressure: (Option<u64>, Instant, UnixMillis),
 }
 
 pub(super) enum InventoryState {
@@ -134,7 +138,7 @@ fn fetch(
             Inventory {
                 jobs,
                 groups,
-                pressure: (total, Instant::now(), now()),
+                pressure: (total, Instant::now(), crate::clock::now_unix()),
             }
         });
         drop(send.send(inventory));

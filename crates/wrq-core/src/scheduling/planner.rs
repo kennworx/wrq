@@ -4,10 +4,11 @@
 //! ranked into a deterministic `order`, and the planner emits explicit [`PlanAction`] values
 //! (`Place`, `EstablishLentPool`, `DropLentPool`, `ReclaimLentPool`, `Freeze`, `Unfreeze`).
 
-use crate::{CpuId, JobId, JobKind, PlacementPolicy, PlacementStrategy, Side};
+use crate::{CpuId, JobId, JobKind, PlacementPolicy, PlacementStrategy, Side, UnixMillis};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 /// A job currently executing on a machine. Only running jobs consume CPUs and memory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,12 @@ pub struct RunningJob {
     pub freeze_ready: bool,
     /// Unix timestamp in milliseconds when the job started.
     pub started_ms: u64,
+}
+
+impl RunningJob {
+    fn started_at(&self) -> UnixMillis {
+        UnixMillis::from_millis(self.started_ms)
+    }
 }
 
 /// Snapshot of one machine's capacity, CPU sets, live load, and running jobs.
@@ -146,6 +153,12 @@ pub struct WaitingJob {
     pub held: bool,
 }
 
+impl WaitingJob {
+    fn submitted_at(&self) -> UnixMillis {
+        UnixMillis::from_millis(self.submitted_ms)
+    }
+}
+
 /// Concrete CPU/pool target chosen for a placed job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlacementTarget {
@@ -231,8 +244,18 @@ pub fn plan(
     policy: &PlacementPolicy,
     now_ms: u64,
 ) -> Plan {
+    plan_at(machines, waiting, policy, UnixMillis::from_millis(now_ms))
+}
+
+fn plan_at(
+    machines: &[MachineState],
+    waiting: &[WaitingJob],
+    policy: &PlacementPolicy,
+    now: UnixMillis,
+) -> Plan {
     let mut state: Vec<MachineState> = machines.to_vec();
-    let ordered_refs = rank_waiting(waiting, policy, now_ms);
+    let age_threshold = Duration::from_millis(policy.age_threshold_ms);
+    let ordered_refs = rank_waiting(waiting, policy, age_threshold, now);
     let order: Vec<JobId> = ordered_refs.iter().map(|job| job.id.clone()).collect();
     let mut actions = Vec::new();
 
@@ -275,7 +298,7 @@ pub fn plan(
         if !policy.cpus_within_cap(owner, current_owner_cpus, job.cpus) {
             continue;
         }
-        let aged = is_aged(job, policy, now_ms);
+        let aged = is_aged(job, age_threshold, now);
         let eligible_indices: Vec<usize> = state
             .iter()
             .enumerate()
@@ -293,7 +316,7 @@ pub fn plan(
             &smallest_blocked,
         ) {
             let host = state[host_idx].host.clone();
-            apply_placement(&mut state[host_idx], job, &target, now_ms);
+            apply_placement(&mut state[host_idx], job, &target, now);
             if let Some(name) = owner {
                 let entry = owner_cpus.entry(name.to_owned()).or_insert(0);
                 *entry = entry.saturating_add(job.cpus);
@@ -348,25 +371,25 @@ pub fn plan(
     Plan { order, actions }
 }
 
-fn is_aged(job: &WaitingJob, policy: &PlacementPolicy, now_ms: u64) -> bool {
-    policy.age_threshold_ms > 0
-        && now_ms.saturating_sub(job.submitted_ms) >= policy.age_threshold_ms
+fn is_aged(job: &WaitingJob, age_threshold: Duration, now: UnixMillis) -> bool {
+    !age_threshold.is_zero() && now.saturating_duration_since(job.submitted_at()) >= age_threshold
 }
 
 fn rank_waiting<'a>(
     waiting: &'a [WaitingJob],
     policy: &PlacementPolicy,
-    now_ms: u64,
+    age_threshold: Duration,
+    now: UnixMillis,
 ) -> Vec<&'a WaitingJob> {
     let mut ranked: Vec<&'a WaitingJob> = waiting.iter().collect();
     ranked.sort_by_key(|job| {
         let eff_prio = policy.effective_priority(job.owner.as_deref(), job.ci, job.priority);
-        let aged = !job.critical && is_aged(job, policy, now_ms);
+        let aged = !job.critical && is_aged(job, age_threshold, now);
         (
             Reverse(job.critical),
             Reverse(aged),
             Reverse(eff_prio),
-            job.submitted_ms,
+            job.submitted_at(),
             job.id.clone(),
         )
     });
@@ -389,7 +412,7 @@ fn plan_overload(state: &mut [MachineState], actions: &mut Vec<PlanAction>) {
                         && job.freeze_ready
                         && job.kind.side() == Side::General
                 })
-                .min_by_key(|job| (job.priority, Reverse(job.started_ms), job.id.clone()))
+                .min_by_key(|job| (job.priority, Reverse(job.started_at()), job.id.clone()))
             {
                 victim.frozen = true;
                 actions.push(PlanAction::Freeze {
@@ -403,7 +426,7 @@ fn plan_overload(state: &mut [MachineState], actions: &mut Vec<PlanAction>) {
                 .running
                 .iter_mut()
                 .filter(|job| job.frozen)
-                .max_by_key(|job| (job.priority, Reverse(job.started_ms)))
+                .max_by_key(|job| (job.priority, Reverse(job.started_at())))
             {
                 target.frozen = false;
                 actions.push(PlanAction::Unfreeze {
@@ -658,7 +681,7 @@ fn apply_placement(
     machine: &mut MachineState,
     job: &WaitingJob,
     target: &PlacementTarget,
-    now_ms: u64,
+    now: UnixMillis,
 ) {
     let (cpus, on_lent_pool) = match target {
         PlacementTarget::TestsPool { .. } => (Vec::new(), false),
@@ -677,6 +700,6 @@ fn apply_placement(
         on_lent_pool,
         frozen: false,
         freeze_ready: false,
-        started_ms: now_ms,
+        started_ms: now.as_millis(),
     });
 }

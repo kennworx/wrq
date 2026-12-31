@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# No default CPU set in the CI scripts includes an id from 0 to 3, which the owner reserves on pve
-#. It reads every `WRQ_CI_CPUSET:-<list>` default in just/ and docker.compose/, and the default
+# Check that the CI image build defaults avoid reserved CPU IDs 0 to 3.
+# Read every `WRQ_CI_CPUSET:-<list>` default in just/ and docker.compose/, and the default
 # column of the WRQ_CI_CPUSET row in just/README.md, and expects the image build script's default.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

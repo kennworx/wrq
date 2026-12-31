@@ -1,7 +1,8 @@
+// r[verify ci.workflow-ca]
 #[test]
 fn the_one_job_joins_the_network_and_gets_the_hosts_and_the_ca_from_the_config() {
     let mut config = forgejo(REACH);
-    config.api_url = "https://git.pve.local/api/v1".to_owned();
+    config.api_url = "https://git.example.test/api/v1".to_owned();
     let request = ci_job_request("h", "o/r", CiProfile::DEFAULT, &config).unwrap();
     let compose: serde_norway::Value = serde_norway::from_str(&request.compose()).unwrap();
     let service = &compose["services"]["job"];
@@ -9,7 +10,7 @@ fn the_one_job_joins_the_network_and_gets_the_hosts_and_the_ca_from_the_config()
     assert_eq!(service["networks"][0], "default");
     assert_eq!(service["networks"][1], "forgejo");
     assert_eq!(compose["networks"]["forgejo"]["external"], true);
-    assert_eq!(service["extra_hosts"][0], "git.pve.local:host-gateway");
+    assert_eq!(service["extra_hosts"][0], "git.example.test:host-gateway");
     assert_eq!(
         service["environment"]["SSL_CERT_DIR"],
         "/etc/ssl/certs:/etc/home-lan-ca"
@@ -40,7 +41,7 @@ fn one_job_native_git_matches_the_ca_against_the_original_remote_url() {
         &crate::forgejo_registration_tests::runner_json(),
     )
     .unwrap();
-    registration.instance = "https://git.pve.local:8443/forge/".to_owned();
+    registration.instance = "https://git.example.test:8443/forge/".to_owned();
     let mut config = forgejo(REACH);
     config.image = "data.forgejo.org/forgejo/runner:13.2.0".to_owned();
     let request = ci_job_request("h", "o/r", CiProfile::DEFAULT, &config).unwrap();
@@ -75,12 +76,12 @@ fn one_job_native_git_matches_the_ca_against_the_original_remote_url() {
     let matched = git(&[
         "--get-urlmatch",
         "http.sslCAInfo",
-        "https://git.pve.local:8443/other/repo.git",
+        "https://git.example.test:8443/other/repo.git",
     ]);
     assert!(matched.status.success(), "{matched:?}");
     assert_eq!(matched.stdout, b"/etc/home-lan-ca/ca.crt\n");
     for other in [
-        "https://git.pve.local/repo.git",
+        "https://git.example.test/repo.git",
         "https://code.forgejo.org/actions/checkout",
         "http://forgejo/api/v1",
     ] {
@@ -92,7 +93,7 @@ fn one_job_native_git_matches_the_ca_against_the_original_remote_url() {
         git(&[
             "--get-urlmatch",
             "http.sslVerify",
-            "https://git.pve.local:8443/other/repo.git",
+            "https://git.example.test:8443/other/repo.git",
         ])
         .stdout,
         b"true\n"
@@ -115,10 +116,11 @@ fn one_job_native_git_matches_the_ca_against_the_original_remote_url() {
     );
 }
 
+// r[verify ci.workflow-ca]
 #[test]
 fn the_containers_the_runner_creates_get_the_hosts_the_ca_and_the_envs() {
     let mut config = forgejo(
-        "network = \"forgejo\"\nextra_hosts = [\"git.pve.local:host-gateway\", \"a:b\"]\nca_file = \"/srv/ca.crt\"\n",
+        "network = \"forgejo\"\nextra_hosts = [\"git.example.test:host-gateway\", \"a:b\"]\nca_file = \"/srv/ca.crt\"\n",
     );
     config.api_url = "http://forgejo:3000/api/v1".to_owned();
     let registration = crate::forgejo_registration::Registration::parse(
@@ -140,7 +142,7 @@ fn the_containers_the_runner_creates_get_the_hosts_the_ca_and_the_envs() {
     assert_eq!(
         generated["container"]["options"],
         format!(
-            "--cpuset-cpus 0,1 --memory 8192m {LABELS} --add-host=git.pve.local:host-gateway \
+            "--cpuset-cpus 0,1 --memory 8192m {LABELS} --add-host=git.example.test:host-gateway \
              --add-host=a:b -v /srv/ca.crt:/etc/home-lan-ca.crt:ro -v wrq-tools:/opt/wrq/tools -e WRQ_TOOLS_MAX_BYTES=42949672960"
         )
         .as_str()
@@ -152,7 +154,7 @@ fn the_containers_the_runner_creates_get_the_hosts_the_ca_and_the_envs() {
     assert_eq!(envs["GIT_CONFIG_COUNT"], "1");
     assert_eq!(
         envs["GIT_CONFIG_KEY_0"],
-        "http.https://git.pve.local/.sslCAInfo"
+        "http.https://git.example.test/.sslCAInfo"
     );
     assert_eq!(envs["GIT_CONFIG_VALUE_0"], "/etc/home-lan-ca.crt");
 }
@@ -161,10 +163,10 @@ fn the_containers_the_runner_creates_get_the_hosts_the_ca_and_the_envs() {
 fn git_ca_origin_keeps_port_and_drops_path() {
     for (address, origin) in [
         (
-            "https://git.pve.local:8443/path",
-            "https://git.pve.local:8443",
+            "https://git.example.test:8443/path",
+            "https://git.example.test:8443",
         ),
-        ("https://git.pve.local/path", "https://git.pve.local"),
+        ("https://git.example.test/path", "https://git.example.test"),
     ] {
         let mut registration = crate::forgejo_registration::Registration::parse(
             &crate::forgejo_registration_tests::runner_json(),
@@ -212,6 +214,8 @@ fn a_config_without_the_reach_keys_changes_nothing() {
     assert_eq!(generated, plain);
 }
 
+// r[verify ci.pool-placement]
+// r[verify ci.registration-redaction]
 #[test]
 fn inline_registration_and_ca_with_podman_socket_are_unpinned_for_pool_spread() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -261,14 +265,17 @@ fn inline_registration_and_ca_with_podman_socket_are_unpinned_for_pool_spread() 
     // Runner resolves inline registration bytes without needing the manager's path on disk.
     request.config_file = dir.path().join("out/job.yaml");
     request.registration_file = std::path::PathBuf::from("/nonexistent/on/runner");
-    let registration = crate::forgejo_ci::resolve_registration(&mut request).unwrap();
-    assert_eq!(registration.instance, "https://git.pve.local/");
-    assert!(request.registration_file.exists());
+    let registration = crate::forgejo_ci::resolve_registration(&mut request, dir.path()).unwrap();
+    assert_eq!(registration.instance, "https://git.example.test/");
+    assert_eq!(
+        std::fs::read(&request.registration_file).unwrap(),
+        reg_json.as_bytes()
+    );
 
     // Invalid UTF-8 and malformed inline registration errors are scrubbed of secret content.
     let mut bad_utf8 = request.clone();
     bad_utf8.registration_bytes = Some(crate::forgejo_job::SecretBytes(vec![0xff, 0xfe]));
-    let utf8_err = crate::forgejo_ci::resolve_registration(&mut bad_utf8)
+    let utf8_err = crate::forgejo_ci::resolve_registration(&mut bad_utf8, dir.path())
         .unwrap_err()
         .to_string();
     assert!(utf8_err.contains("not valid UTF-8"), "{utf8_err}");
@@ -277,7 +284,7 @@ fn inline_registration_and_ca_with_podman_socket_are_unpinned_for_pool_spread() 
     bad_parse.registration_bytes = Some(crate::forgejo_job::SecretBytes(
         b"super-secret-token-value-123".to_vec(),
     ));
-    let parse_err = crate::forgejo_ci::resolve_registration(&mut bad_parse)
+    let parse_err = crate::forgejo_ci::resolve_registration(&mut bad_parse, dir.path())
         .unwrap_err()
         .to_string();
     assert!(

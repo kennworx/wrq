@@ -1,12 +1,13 @@
+// r[verify api.job-detail]
 #[test]
 fn http_details_show_steps_series_and_live_ledger() {
     let fixture = Fixture::with_state(|coordinator| {
         coordinator.state.ledger.admit_all();
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.phase = wrq_runner::Phase::Running;
-        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_ms":1000, "ended_ms":null, "memory_limit":134_217_728,
-            "usage":{"cpu_millis":500,"peak_cpu_millis":1000,"memory":67_108_864,"peak_memory":100_663_296}, "last_output_ms":2000,
-            "steps":[{"timestamp_ms":1000,"depth":1,"name":"compile","status":"started"},{"timestamp_ms":3000,"depth":1,"name":"compile","status":"passed in 2s"}],
+        job.attempt = Some(serde_json::from_value(serde_json::json!({"host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(), "ended_at":null, "memory_limit":134_217_728,
+            "usage":{"cpu_millis":500,"peak_cpu_millis":1000,"memory":67_108_864,"peak_memory":100_663_296}, "last_output_at":"1970-01-01T00:00:02.000Z",
+            "steps":[{"timestamp":"1970-01-01T00:00:01.000Z","depth":1,"name":"compile","status":"started"},{"timestamp":"1970-01-01T00:00:03.000Z","depth":1,"name":"compile","status":"passed in 2s"}],
             "diagnostics":[],"series":[{"timestamp_ms":2000,"cpu_millis":500,"memory":67_108_864,"containers":{"db":{"anon_mib":1,"file_mib":2,"active_file_mib":1,"current_mib":4}}}]})).unwrap());
     });
     log(
@@ -38,7 +39,7 @@ fn http_details_show_steps_series_and_live_ledger() {
 #[test]
 fn http_failed_control_commit_preserves_the_job() {
     let fixture = Fixture::new();
-    rusqlite::Connection::open(fixture.root.path().join("state.sqlite")).unwrap().execute_batch("CREATE TRIGGER refuse_update BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
+    rusqlite::Connection::open(fixture.root.path().join("state.sqlite")).unwrap().execute_batch("CREATE TRIGGER refuse_update BEFORE INSERT ON ledger_state BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
     assert_eq!(
         fixture
             .json("PATCH", "/api/v1/jobs/job-1/priority", "{\"priority\":99}")
@@ -93,12 +94,43 @@ fn http_hosts_show_idle_tla_cpus_when_general_cpus_are_full() {
     assert_eq!(hosts[0]["free_memory_mib"], 896);
 }
 
+fn stalled_control(fixture: &Fixture) -> TcpStream {
+    let mut socket = TcpStream::connect(&fixture.address).unwrap();
+    write!(socket, "PATCH /api/v1/jobs/job-1/priority HTTP/1.1\r\nHost: fixture\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{{\r\n").unwrap();
+    socket
+}
+
+#[test]
+fn ordinary_reads_return_503_at_capacity_and_recover_when_one_slot_opens() {
+    let fixture = Fixture::new();
+    let mut stalled: Vec<_> = (0..32).map(|_| stalled_control(&fixture)).collect();
+    let wait_for_active = |count| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while fixture.active_http.load(Ordering::Acquire) != count {
+            assert!(std::time::Instant::now() < deadline, "expected {count} active requests");
+            wrq_runner::clock::sleep_blocking(Duration::from_millis(1));
+        }
+    };
+    wait_for_active(32);
+    let paths = ["/api/v1/queue", "/api/v1/hosts"];
+    for path in paths {
+        let (status, body) = fixture.get(path);
+        assert_eq!(status, 503, "{path}: {body}");
+        assert_eq!(body["error"], "too many HTTP requests");
+    }
+
+    drop(stalled.pop().unwrap());
+    wait_for_active(31);
+    for path in paths {
+        assert_eq!(fixture.get(path).0, 200, "{path}");
+    }
+}
+
 #[test]
 fn http_burst_reuses_a_bounded_set_of_threads() {
     let fixture = Fixture::new();
     // A stalled body occupies one handler while fast requests continue.
-    let mut stalled = TcpStream::connect(&fixture.address).unwrap();
-    write!(stalled, "PATCH /api/v1/jobs/job-1/priority HTTP/1.1\r\nHost: fixture\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{{\r\n").unwrap();
+    let stalled = stalled_control(&fixture);
     for _ in 0..40 {
         assert_eq!(fixture.get("/api/v1/status").0, 200);
     }
@@ -176,8 +208,7 @@ fn http_preflight_matches_the_prototype_lan_access() {
 #[test]
 fn http_shutdown_does_not_wait_for_an_incomplete_control_body() {
     let fixture = Fixture::new();
-    let mut socket = TcpStream::connect(&fixture.address).unwrap();
-    write!(socket, "PATCH /api/v1/jobs/job-1/priority HTTP/1.1\r\nHost: fixture\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{{\r\n").unwrap();
+    let socket = stalled_control(&fixture);
     // A completed read request proves the listener has accepted the earlier control request.
     assert_eq!(fixture.get("/api/v1/jobs").0, 200);
     let (send, receive) = std::sync::mpsc::channel();
@@ -195,10 +226,10 @@ fn http_observed_series_is_bounded_and_survives_reopening() {
         let attempt: wrq_runner::Attempt = serde_json::from_value(serde_json::json!({
             "id":"job-1","host":"fixture","project_name":"fixture-job-1","tree":".","compose":"compose.yml","service":"job",
             "source_project":"test","source_worktree":"/a","cpu_ids":[0],"memory_limit":134_217_728,
-            "phase":"Running","outcome":null,"started_ms":1000,"ended_ms":null,"timeout_ms":5000,"boot_id":"test",
+            "phase":"Running","outcome":null,"started_at":"1970-01-01T00:00:01.000Z","ended_at":null,"timeout":"5s","boot_id":"test",
             "outputs":[],"stop_reason":null,"cleaned":false,
             "usage":{"cpu_millis":500,"cpu_sampled_at_ms":2000,"peak_cpu_millis":1000,"memory":67_108_864,"peak_memory":100_663_296},
-            "last_output_ms":2000,"steps":[],"diagnostics":[],"log":[],"omitted":0,"seen":{}
+            "last_output_at":"1970-01-01T00:00:02.000Z","steps":[],"diagnostics":[],"log":[],"omitted":0,"seen":{}
         })).unwrap();
         let mut status = crate::AttemptStatus::from(&attempt);
         status.series = (0..120)
@@ -341,13 +372,14 @@ fn http_error_outcome_keeps_cleanup_fault() {
     );
 }
 
+// r[verify api.job-detail]
 #[test]
 fn http_passed_job_exposes_log_capture_diagnostic() {
     let fixture = Fixture::with_state(|coordinator| {
         let attempt: crate::AttemptStatus = serde_json::from_value(serde_json::json!({
-            "host":"fixture", "started_ms":1000, "ended_ms":2000, "memory_limit":123,
+            "host":"fixture", "started_at":wrq_core::UnixMillis::from_millis(1000).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(2000).to_utc_text().unwrap(), "memory_limit":123,
             "usage":{"cpu_millis":0,"peak_cpu_millis":0,"memory":0,"peak_memory":0},
-            "last_output_ms":null,"steps":[],"diagnostics":["log capture failed: HTTP 404 (container abc)"]
+            "last_output_at":null,"steps":[],"diagnostics":["log capture failed: HTTP 404 (container abc)"]
         })).unwrap();
         let job = coordinator.state.jobs.get_mut("job-1").unwrap();
         job.phase = wrq_runner::Phase::Ended;

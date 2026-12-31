@@ -61,6 +61,14 @@ impl fmt::Debug for Registration {
     }
 }
 
+// Parser messages can contain arbitrary input (for example, a duplicate YAML key).
+#[derive(Debug, thiserror::Error)]
+#[error("the {format} is malformed at line {line}")]
+struct Malformed {
+    format: Format,
+    line: usize,
+}
+
 impl Registration {
     /// The runner token.
     pub fn token(&self) -> &str {
@@ -75,10 +83,18 @@ impl Registration {
 
     /// Read the raw UTF-8 text of a Forgejo registration file (regular file, mode 600, non-blocking).
     pub(crate) fn read_text(path: &Path) -> Result<String> {
+        Self::read_text_with_flags(path, 0)
+    }
+
+    pub(crate) fn read_snapshot_text(path: &Path) -> Result<String> {
+        Self::read_text_with_flags(path, libc::O_NOFOLLOW)
+    }
+
+    fn read_text_with_flags(path: &Path, flags: i32) -> Result<String> {
         // Opening a FIFO for reading can block before its descriptor can be checked.
         let mut file = File::options()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK | flags)
             .open(path)
             .context("cannot open the Forgejo registration file, which must be a regular file with mode 600")?;
         let metadata = file
@@ -108,11 +124,25 @@ impl Registration {
         Ok((path, registration))
     }
 
+    /// Start failures may cross the runner RPC. Keep syntax locations but not connection names.
+    pub(crate) fn parse_for_start(text: &str, source: &str) -> Result<Self> {
+        Self::parse(text).map_err(|error| {
+            if let Some(location) = error.downcast_ref::<Malformed>() {
+                anyhow::anyhow!("cannot parse {source}: {location}")
+            } else {
+                anyhow::anyhow!("cannot parse {source}")
+            }
+        })
+    }
+
     /// Detect the format of `text` (JSON when it opens with `{`, else YAML) and read it.
     pub fn parse(text: &str) -> Result<Self> {
         if text.trim_start().starts_with('{') {
-            let value: serde_json::Value = serde_json::from_str(text)
-                .map_err(|error| anyhow::anyhow!("the `.runner` JSON is malformed: {error}"))?;
+            let value: serde_json::Value =
+                serde_json::from_str(text).map_err(|error| Malformed {
+                    format: Format::Runner,
+                    line: error.line(),
+                })?;
             Ok(Self {
                 format: Format::Runner,
                 instance: field(&value, "address")?,
@@ -129,7 +159,14 @@ impl Registration {
             })
         } else {
             let value: serde_norway::Value = serde_norway::from_str(text).map_err(|error| {
-                anyhow::anyhow!("the `server.connections` YAML is malformed: {error}")
+                if let Some(location) = error.location() {
+                    anyhow::Error::new(Malformed {
+                        format: Format::Connections,
+                        line: location.line(),
+                    })
+                } else {
+                    anyhow::anyhow!("the `server.connections` YAML is malformed")
+                }
             })?;
             let connections = value
                 .get("server")

@@ -5,4 +5,4 @@
 - [x] 1.3 Test and add the supervisor's stop: a pause with a checkpoint, an error without, a resume at a
   bigger size, no stop below the cap or without one.
 - [x] 1.4 Show the disk and the cap in `wrq status`, its JSON and the job page.
-- [x] 1.5 Name the caps in `docs/pve-operator.md`; run the gate and strict OpenSpec validation.
+- [x] 1.5 Name the caps in the operator guide; run the gate and strict OpenSpec validation.

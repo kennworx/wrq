@@ -186,7 +186,7 @@ total = "8GiB"
 reserve = "1GiB"
 [forges.forgejo]
 kind = "forgejo"
-api_url = "https://git.pve.local/api/v1"
+api_url = "https://git.example.test/api/v1"
 scope = "instance"
 token_file = "/run/secrets/wrq-forgejo-token"
 registration_file = "/run/secrets/wrq-forgejo-registration"
@@ -194,7 +194,7 @@ registration_file = "/run/secrets/wrq-forgejo-registration"
 source = "github-release"
 repository = "https://github.com/martynovs/wrq"
 [critical]
-projects = ["ruex"]
+projects = ["demo"]
 "#,
     )
     .unwrap();
@@ -240,8 +240,8 @@ projects = ["rogue"]
     runner_cfg.placement.ci_priority_boost = 99;
     let mut pool = Pool::new(
         vec![PoolHost {
-            name: "pve1".into(),
-            context: "pve1".into(),
+            name: "host1".into(),
+            context: "host1".into(),
             container: "wrq-runner".into(),
             platform: "linux/amd64".into(),
             kinds: vec![JobKind::Container],
@@ -256,8 +256,8 @@ projects = ["rogue"]
 
     // Updating an existing host applies runner-owned fields but preserves all 6 manager-owned fields.
     pool.register_or_update_host(PoolHost {
-        name: "pve1".into(),
-        context: "pve1".into(),
+        name: "host1".into(),
+        context: "host1".into(),
         container: "wrq-runner".into(),
         platform: "linux/amd64".into(),
         kinds: vec![JobKind::Container, JobKind::Tla],
@@ -266,7 +266,7 @@ projects = ["rogue"]
         volumes: BTreeSet::new(),
         available: true,
     });
-    let updated = pool.hosts["pve1"].ledger.config();
+    let updated = pool.hosts["host1"].ledger.config();
     assert_eq!(updated.forges, expected_forges);
     assert_eq!(updated.critical, expected_critical);
     assert_eq!(updated.auth, expected_auth);
@@ -275,15 +275,15 @@ projects = ["rogue"]
     assert_eq!(updated.update, expected_update);
     assert_eq!(updated.usable_memory_mib(), 15 * 1024);
     assert_eq!(
-        pool.hosts["pve1"].kinds,
+        pool.hosts["host1"].kinds,
         vec![JobKind::Container, JobKind::Tla]
     );
-    assert!(pool.hosts["pve1"].available);
+    assert!(pool.hosts["host1"].available);
 
     // Registering a brand-new runner strips all 6 manager-owned fields so it cannot inject them.
     pool.register_or_update_host(PoolHost {
-        name: "pve2".into(),
-        context: "pve2".into(),
+        name: "host2".into(),
+        context: "host2".into(),
         container: "wrq-runner".into(),
         platform: "linux/amd64".into(),
         kinds: vec![JobKind::Container],
@@ -292,7 +292,7 @@ projects = ["rogue"]
         volumes: BTreeSet::new(),
         available: true,
     });
-    let added = pool.hosts["pve2"].ledger.config();
+    let added = pool.hosts["host2"].ledger.config();
     assert!(added.forges.is_empty());
     assert_eq!(added.critical, crate::CriticalPolicy::default());
     assert_eq!(added.auth, None);

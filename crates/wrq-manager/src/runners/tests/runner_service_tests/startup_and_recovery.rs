@@ -13,6 +13,18 @@ fn poll_fault_logging_is_rate_limited_per_path_and_resets() {
     assert!(faults.observe(a, true, now + Duration::from_secs(62)));
 }
 
+fn insert_corrupt_attempt(root: &std::path::Path, id: &str) {
+    let attempts = root.join("attempts");
+    wrq_runner::SqliteAttemptDb::open(&attempts).unwrap();
+    let db = rusqlite::Connection::open(attempts.join("attempts.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms)
+         VALUES (?1, 'invalid', 0, 0, 0, 1)",
+        [id],
+    )
+    .unwrap();
+}
+
 #[test]
 fn standalone_poll_records_corrupt_state_fault() {
     let _fake = wrq_runner::MockEngine::install();
@@ -22,13 +34,7 @@ fn standalone_poll_records_corrupt_state_fault() {
     );
     let path = runner.directory("broken");
     fs::create_dir(&path).unwrap();
-    let _ = wrq_runner::SqliteAttemptDb::open(&root.path().join("attempts")).unwrap();
-    let conn = rusqlite::Connection::open(root.path().join("attempts/attempts.sqlite")).unwrap();
-    conn.execute(
-        "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms, record) VALUES ('broken', 'Running', 0, 0, 0, 1, 'invalid json')",
-        [],
-    )
-    .unwrap();
+    insert_corrupt_attempt(root.path(), "broken");
     let locks = Arc::new(AttemptLocks::default());
     let maintenance = Arc::new(std::sync::RwLock::new(()));
     let faults = Arc::new(std::sync::Mutex::new(

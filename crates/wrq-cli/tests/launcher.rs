@@ -20,7 +20,7 @@ fn version(root: &std::path::Path, name: &str, protocol: u32, script: &str) {
     .unwrap();
     fs::write(path.join("wrq"), format!(r#"#!/bin/sh
 ready() {{
-    printf '{{"pid":%s,"token":"%s","version":"%s","step":"service up","since_ms":1}}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" > "$WRQ_ROOT/startup.json"
+    printf '{{"pid":%s,"token":"%s","version":"%s","step":"service up","since":"1970-01-01T00:00:00.001Z"}}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" > "$WRQ_ROOT/startup.json"
 }}
 {script}
 "#)).unwrap();
@@ -54,8 +54,8 @@ fi
 }
 
 include!("launcher/startup_protocol.rs");
-include!("launcher/schema_compatibility.rs");
-include!("launcher/schema_backup.rs");
+#[path = "launcher/mod.rs"]
+mod launcher;
 include!("launcher/fallback.rs");
 include!("launcher/fallback_order.rs");
 include!("launcher/retention_pins.rs");

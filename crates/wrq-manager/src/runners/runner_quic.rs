@@ -41,8 +41,8 @@ pub use client::QuicRunnerClient;
 
 /// QUIC ALPN identifier for the manager ↔ runner channel.
 pub const ALPN: &[u8] = b"wrq/runner/1";
-/// Current wire protocol version negotiated during the handshake.
-pub const PROTOCOL_VERSION: u16 = 1;
+/// Handshake version 2 requires the strict time-format payloads.
+pub const PROTOCOL_VERSION: u16 = 2;
 /// Capability flag: runner accepts `ManagerCommandV1::Exec` requests.
 pub const CAP_EXEC_V1: u64 = 1 << 0;
 /// Capability flag: runner supports sequenced telemetry streams.
@@ -608,7 +608,7 @@ async fn accept_runner(
     let hello: Hello = read_frame(&mut recv).await?;
     ensure!(
         hello.protocol_version == PROTOCOL_VERSION,
-        "runner `{}` offered unsupported protocol version {}",
+        "runner `{}` offered unsupported protocol version {}; manager requires {PROTOCOL_VERSION}",
         hello.host,
         hello.protocol_version
     );

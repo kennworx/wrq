@@ -3,7 +3,7 @@
 use crate::State;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use wrq_core::{Ledger, Side};
+use wrq_core::{Ledger, Side, UnixMillis};
 
 /// Figures for admitted jobs. CPU use is in thousandths and memory in bytes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -74,12 +74,12 @@ fn record_member(
     );
 }
 
-fn pool_loads(ledger: &Ledger, now: u64) -> Option<PoolLoads> {
+fn pool_loads(ledger: &Ledger, now: UnixMillis) -> Option<PoolLoads> {
     let tests = ledger
         .config()
         .tests_pool()
-        .and_then(|pool| ledger.pool_load(&pool.cpus, now));
-    let lent = ledger.pool_load(&ledger.lent_pool_ids(), now);
+        .and_then(|pool| ledger.pool_load(&pool.cpus, now.as_millis()));
+    let lent = ledger.pool_load(&ledger.lent_pool_ids(), now.as_millis());
     (tests.is_some() || lent.is_some()).then_some(PoolLoads {
         tests,
         lent,
@@ -104,10 +104,10 @@ fn host(
     jobs: &BTreeMap<&str, &crate::Job>,
     name: &str,
     ledger: &Ledger,
-    now: u64,
+    now: UnixMillis,
 ) -> AllocationSnapshot {
     let mut result = AllocationSnapshot {
-        ts_ms: now,
+        ts_ms: now.as_millis(),
         host_name: name.into(),
         host: AllocationFigures {
             pool_loads: pool_loads(ledger, now),
@@ -205,7 +205,7 @@ fn capture_inputs<'a>(
     ledger: &Ledger,
     jobs: impl Iterator<Item = &'a crate::Job>,
     local_host: &str,
-    now: u64,
+    now: UnixMillis,
 ) -> Vec<AllocationSnapshot> {
     let jobs = jobs.map(|job| (job.id.as_str(), job)).collect();
     let waiting = pool.map_or_else(|| ledger.waiting_ids(), wrq_core::Pool::waiting_ids);
@@ -230,7 +230,7 @@ pub(crate) fn capture_snapshot(
         &snapshot.ledger,
         snapshot.client_jobs.iter().map(AsRef::as_ref),
         local_host,
-        now,
+        UnixMillis::from_millis(now),
     )
 }
 
@@ -241,6 +241,6 @@ pub(crate) fn capture(state: &State, local_host: &str, now: u64) -> Vec<Allocati
         &state.ledger,
         state.jobs.values(),
         local_host,
-        now,
+        UnixMillis::from_millis(now),
     )
 }

@@ -84,31 +84,36 @@ pub(crate) fn resolve_coordinate_options(
             } else {
                 None
             };
-            let iroh = secret_key.filter(|_| needs_iroh).map(|secret_key| {
-                let enrollment = if configured.elastic_groups.is_empty() {
-                    None
-                } else {
-                    let initial = load_persisted_enrolled_hosts(root);
-                    let static_hosts = configured.pool.hosts.keys().cloned().collect();
-                    let audience = secret_key.public().to_string();
-                    Some(std::sync::Arc::new(
-                        wrq_manager::EnrollmentAuthority::new(
-                            configured.elastic_groups,
-                            static_hosts,
-                            std::sync::Arc::new(wrq_manager::GceJwtVerifier::new()),
-                            initial,
-                            audience,
-                        )
-                        .with_spill_order(configured.spill_order),
-                    ))
-                };
-                wrq_manager::IrohPoolOptions {
-                    secret_key,
-                    relay: configured.iroh_relay,
-                    host_identities: configured.host_identities,
-                    enrollment,
-                }
-            });
+            let iroh = secret_key
+                .filter(|_| needs_iroh)
+                .map(|secret_key| -> anyhow::Result<_> {
+                    let enrollment = if configured.elastic_groups.is_empty() {
+                        None
+                    } else {
+                        let initial = wrq_manager::SqliteStore::read_enrolled_hosts(
+                            &root.join("state.sqlite"),
+                        )?;
+                        let static_hosts = configured.pool.hosts.keys().cloned().collect();
+                        let audience = secret_key.public().to_string();
+                        Some(std::sync::Arc::new(
+                            wrq_manager::EnrollmentAuthority::new(
+                                configured.elastic_groups,
+                                static_hosts,
+                                std::sync::Arc::new(wrq_manager::GceJwtVerifier::new()),
+                                initial,
+                                audience,
+                            )
+                            .with_spill_order(configured.spill_order),
+                        ))
+                    };
+                    Ok(wrq_manager::IrohPoolOptions {
+                        secret_key,
+                        relay: configured.iroh_relay,
+                        host_identities: configured.host_identities,
+                        enrollment,
+                    })
+                })
+                .transpose()?;
             (configured.pool, iroh, peer_cfg)
         }
         None => {
@@ -136,19 +141,6 @@ pub(crate) fn resolve_coordinate_options(
         None
     };
     Ok((loaded_pool, quic, peer_cfg))
-}
-
-fn load_persisted_enrolled_hosts(root: &Path) -> wrq_manager::EnrolledHosts {
-    use wrq_manager::Store as _;
-    let db = root.join("state.sqlite");
-    if !db.is_file() {
-        return wrq_manager::EnrolledHosts::default();
-    }
-    wrq_manager::SqliteStore::open(&db)
-        .ok()
-        .and_then(|store| store.load().ok().flatten())
-        .map(|state| state.enrolled_hosts)
-        .unwrap_or_default()
 }
 
 #[expect(

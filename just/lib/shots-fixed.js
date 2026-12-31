@@ -11,14 +11,14 @@ const fs = require('fs');
     await page.clock.setFixedTime(now);
     await page.addInitScript(() => { window.EventSource = class { addEventListener() {} close() {} }; });
     const branch = 'impl/687-job-cell-line-1-is-the-project-job-and-branch';
-    const job = { id: 'fixed-job', name: 'gate', kind: 'container', state: 'ended', outcome: 'passed', priority: 5, source: { project: 'wrq', worktree: '/work/wrq', agent: null, branch }, forgejo: null, host: 'fixture', cpus: 2, cpu_ids: [0, 1], pool_size: null, mem_gib: 1, memory_note: null, queued_s_ago: 0, elapsed_s: 120, position: null, lines: 0, live: false, note: null, hold: null, pause_requested: false, stopping_s: null, pause: null, ended_ms: now - 60000, peak_mem_gib: 1, container_count: 1 };
-    const running = { ...job, id: 'running', name: 'test', state: 'running', outcome: null, live: true, forgejo: { forge: 'forgejo', project: 'sergey/ruex', commit: '3a4b5c6d', run: 2739, ref: branch, run_url: 'https://git.example/runs/2739' } };
-    const queued = { ...job, id: 'queued', name: 'lint', state: 'queued', outcome: null, live: true, position: 1 };
+    const job = { id: 'fixed-job', name: 'gate', kind: 'container', state: 'ended', outcome: 'passed', priority: 5, source: { project: 'wrq', worktree: '/work/wrq', agent: null, branch }, forgejo: null, host: 'fixture', cpus: 2, cpu_ids: [0, 1], pool_size: null, mem_gib: 1, memory_note: null, queued_s_ago: 0, elapsed_s: 120, position: null, lines: 0, live: false, note: null, hold: null, pause_requested: false, stopping_s: null, pause: null, ended_at: new Date(now - 60000).toISOString(), peak_mem_gib: 1, container_count: 1 };
+    const running = { ...job, id: 'running', name: 'test', state: 'running', outcome: null, ended_at: null, live: true, forgejo: { forge: 'github', project: 'team/demo', commit: '3a4b5c6d', run: 2739, ref: branch, run_url: 'https://git.example/runs/2739' } };
+    const queued = { ...job, id: 'queued', name: 'lint', state: 'queued', outcome: null, ended_at: null, live: true, position: 1 };
     const jobs = [running, queued, job];
     const host = { host: 'fixture', tla_cpus: [], general_cpus: [0, 1], free_memory_mib: 1024, cpus: [{ id: 0, job: 'running', borrowed: false }, { id: 1, job: 'running', borrowed: false }], waiting: [{ id: 'queued', waiting_for: 'CPUs' }] };
     const detail = { ...job, attempt_number: 1, steps: [], series: [], last_output_s_ago: null, service: 'job', sidecars: [] };
     const buildDetail = { ...detail, name: 'test', attempt_number: 0, cpu_ids: [], elapsed_s: 0, peak_mem_gib: 0, container_count: null, has_build_log: true };
-    const building = { ...buildDetail, id: 'image-building', state: 'queued', outcome: null, ended_ms: null, live: true, position: 1, queued_s_ago: 760, build_waiting: 'building image (12 m 40 s, no output for 11 m)' };
+    const building = { ...buildDetail, id: 'image-building', state: 'queued', outcome: null, ended_at: null, live: true, position: 1, queued_s_ago: 760, build_waiting: 'building image (12 m 40 s, no output for 11 m)' };
     const failed = { ...buildDetail, id: 'image-failed', outcome: 'error', note: 'image build failed: command exited with code 1' };
     const totals = { runs: 1, reserved_gib_h: 1, used_gib_h: 0.5, unused_share: 0.5, reserved_cpu_h: 1, used_cpu_h: 0.5, idle_cpu_h: 1, cpus: 2, hours: 1, memory_bound: 0, cpu_bound: 0 };
     await page.route('**/api/**', async route => {

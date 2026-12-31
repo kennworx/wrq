@@ -9,6 +9,7 @@ use super::{
     Context, Duration, Instant, Ordering, Path, Result, Runner, RunnerReply, RunnerRequest, RwLock,
     Shutdown, UnixStream, Write, CLOSE_START, RUNNER_STATUS, RUNNER_STOP,
 };
+use wrq_core::UnixMillis;
 
 #[cfg(test)]
 pub(crate) fn respond(
@@ -123,7 +124,7 @@ pub(crate) fn respond_with_restart(
             || build_control
             || model_fence
             || closing_start
-            || request.start_confirm_budget_secs.is_some()
+            || request.start_confirm_window_secs.is_some()
             || request.start_confirmation_instance.is_some()
             || load_control
             || fence_control
@@ -285,17 +286,22 @@ pub(crate) fn respond_with_restart(
                 .as_ref()
                 .context("missing placement grant")?;
             let attempt = runner.attempt(&request.id)?;
-            let cap = attempt.started_ms.saturating_add(attempt.timeout_ms);
+            let cap = UnixMillis::from_millis(attempt.started_ms)
+                .saturating_add(Duration::from_millis(attempt.timeout_ms));
+            let stop_deadline = UnixMillis::from_millis(
+                crate::pool_placement_lease::timeout_stop_deadline(cap.as_millis()),
+            );
+            let requested_deadline = UnixMillis::from_millis(grant.deadline_ms);
             ensure!(
                 attempt.phase == wrq_runner::Phase::Running
-                    && crate::service::now() < cap
-                    && grant.deadline_ms <= crate::pool_placement_lease::timeout_stop_deadline(cap),
+                    && crate::service::now_unix() < cap
+                    && requested_deadline <= stop_deadline,
                 "only a running placement may renew within its timeout"
             );
             let deadline = runner.install_placement_grant(
                 &request.id,
                 &grant.instance,
-                grant.deadline_ms,
+                requested_deadline.as_millis(),
                 true,
             )?;
             return Ok(RunnerReply {
@@ -342,12 +348,12 @@ pub(crate) fn respond_with_restart(
                     && !crate::runner_image_fence::opaque_work(&request)),
             "missing image reservation"
         );
-        if let Some(seconds) = request.start_confirm_budget_secs {
+        if let Some(window) = request.start_confirm_window_secs.map(Duration::from_secs) {
             ensure!(
-                received.elapsed() < Duration::from_secs(seconds),
-                "start confirmation budget exhausted"
+                received.elapsed() < window,
+                "start confirmation window elapsed"
             );
-            runner.stage_start_confirmation(&request.id, received, seconds)?;
+            runner.stage_start_confirmation(&request.id, received, window.as_secs())?;
         }
         if fence_control || fenced {
             return crate::runner_image_fence::with_reservation(

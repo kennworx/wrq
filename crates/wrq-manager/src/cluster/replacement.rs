@@ -3,7 +3,7 @@ use crate::{Job, Manager, Store, Submission};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{fs::File, io::Read};
-use wrq_core::Size;
+use wrq_core::{Size, UnixMillis};
 use wrq_runner::{PauseKind, Phase};
 
 impl Job {
@@ -43,10 +43,12 @@ impl Job {
 impl<S: Store> Manager<S> {
     pub(crate) fn replace_model(&mut self, job: &Job, size: Size, now: u64) -> Result<(Job, bool)> {
         let (tla, input) = job.replacement_inputs().map_err(|error| {
-            let age = now.saturating_sub(job.submitted_ms) / 1000;
+            let age = UnixMillis::from_millis(now)
+                .saturating_duration_since(UnixMillis::from_millis(job.submitted_ms))
+                .as_secs();
             let retention = self.state.ledger.config().retention.archives;
             anyhow::anyhow!(
-                "{error:#} (job submitted {age}s ago; retention.archives = {retention}s)"
+                "{error:#} (job submitted {age}s ago; retention.archives = {retention:?})"
             )
         })?;
         ensure!(

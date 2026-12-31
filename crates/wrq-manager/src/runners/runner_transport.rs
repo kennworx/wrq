@@ -27,6 +27,7 @@ pub(crate) struct PlacementMove {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct PlacementGrant {
     pub instance: String,
+    #[serde(rename = "deadline", with = "wrq_core::utc_millis")]
     pub deadline_ms: u64,
 }
 
@@ -72,16 +73,31 @@ pub(crate) struct RunnerRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_dispatch_instance: Option<String>,
     /// Optional ledger deadline for reporting; not a launch clock.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "start_confirm_deadline",
+        with = "wrq_core::utc_millis::optional"
+    )]
     pub start_confirm_deadline_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_confirm_budget_secs: Option<u64>,
-    /// The runner selected for the original grant; required for close and budget-bearing start.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "start_confirm_window",
+        with = "wrq_core::duration_text::optional_seconds"
+    )]
+    pub start_confirm_window_secs: Option<u64>,
+    /// The runner selected for the original grant; required for close and starts with a confirmation window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_confirmation_instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_prepare_instance: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "placement_prepare_until",
+        with = "wrq_core::utc_millis::optional"
+    )]
     pub placement_prepare_until_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_grant: Option<PlacementGrant>,
@@ -211,7 +227,7 @@ impl RunnerRequest {
             expected_host: None,
             model_dispatch_instance: None,
             start_confirm_deadline_ms: None,
-            start_confirm_budget_secs: None,
+            start_confirm_window_secs: None,
             start_confirmation_instance: None,
             placement_prepare_instance: None,
             placement_prepare_until_ms: None,
@@ -289,12 +305,22 @@ pub(crate) struct RunnerReply {
     pub placement_successors: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub placement_prepared: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "placement_stopped_at",
+        with = "wrq_core::utc_millis::optional"
+    )]
     pub placement_stop_ms: Option<u64>,
     /// Exact ended attempt still cleaning up; not proof of settlement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_cleaning_up: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "placement_deadline",
+        with = "wrq_core::utc_millis::optional"
+    )]
     pub placement_deadline_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub placement_cleaned: bool,

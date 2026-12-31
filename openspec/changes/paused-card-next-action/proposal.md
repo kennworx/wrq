@@ -1,6 +1,6 @@
 ## Why
 
-[#1671](https://git.pve.local/sergey/wrq/issues/1671) extends [#1660](https://git.pve.local/sergey/wrq/issues/1660) to the page. A failed resume offers another Resume on the page today, without explaining how the owner can recover.
+[#1671](https://github.com/martynovs/wrq/issues/1671) extends [#1660](https://github.com/martynovs/wrq/issues/1660) to the page. A failed resume offers another Resume on the page today, without explaining how the owner can recover.
 
 ## What changes
 

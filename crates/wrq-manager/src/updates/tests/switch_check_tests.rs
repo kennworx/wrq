@@ -52,7 +52,7 @@ fn refusal(root: &Path, version: &str) -> String {
 #[test]
 fn a_version_whose_manifest_and_binary_agree_is_accepted() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    for (protocol, ledger_schema) in [(4, 2), (5, 2), (4, 3)] {
+    for (protocol, ledger_schema) in [(4, 2), (4, 3)] {
         let facts = Facts {
             protocol,
             ledger_schema,

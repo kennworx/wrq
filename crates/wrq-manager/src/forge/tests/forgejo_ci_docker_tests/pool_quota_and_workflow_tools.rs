@@ -1,3 +1,4 @@
+// r[verify ci.runner-limits]
 #[test]
 fn pooled_ci_jobs_share_cpuset_and_keep_profile_quota() {
     let fake_docker = wrq_runner::MockEngine::install();
@@ -73,11 +74,13 @@ fn pooled_ci_jobs_share_cpuset_and_keep_profile_quota() {
     assert_eq!(fake_docker.docker(&["volume", "rm", "wrq-tools"]).code, 0);
 }
 
+// r[verify ci.workflow-tools]
 #[test]
 fn forgejo_workflow_tools_mount_runner_scripts_read_only() {
     workflow_tools(false);
 }
 
+// r[verify ci.workflow-tools]
 #[test]
 fn forgejo_workflow_tools_refuse_create_when_scripts_cannot_be_mounted() {
     workflow_tools(true);
@@ -188,6 +191,7 @@ fn workflow_tools(block_source: bool) {
     assert_eq!(fake_docker.docker(&["volume", "rm", "wrq-tools"]).code, 0);
 }
 
+// r[verify ci.registration-cleanup]
 #[test]
 fn docker_forgejo_instance_scope_runs_a_job_of_an_unlisted_repository() {
     let fake_docker = wrq_runner::MockEngine::install();
@@ -215,6 +219,10 @@ fn docker_forgejo_instance_scope_runs_a_job_of_an_unlisted_repository() {
     let forgejo = config.forgejo_mut("forgejo").unwrap();
     forgejo.scope = wrq_core::ForgejoScope::Instance;
     forgejo.repositories = vec![];
+    let ca = root.join("forge-ca.pem");
+    let pem = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls/ca.pem"));
+    fs::write(&ca, pem).unwrap();
+    forgejo.ca_file = Some(ca.display().to_string());
     forgejo.image.clone_from(&created.image);
     forgejo.registration_file = registration.to_string_lossy().into_owned();
     forgejo.docker_socket = created.socket();
@@ -242,6 +250,10 @@ fn docker_forgejo_instance_scope_runs_a_job_of_an_unlisted_repository() {
     let mounted: serde_norway::Value =
         serde_norway::from_str(&read_in(&container[0], "/data/config.yaml")).unwrap();
     let options = mounted["container"]["options"].as_str().unwrap();
+    let staged_ca = root.join("attempts/ci-sockets").join(&id).join("ca.crt");
+    assert_eq!(fs::read(&staged_ca).unwrap(), pem.as_slice());
+    assert!(options.contains(staged_ca.to_str().unwrap()), "{options}");
+    assert!(!options.contains(ca.to_str().unwrap()), "{options}");
     assert!(
         options.contains("--label wrq.source.project=repo-42"),
         "{options}"

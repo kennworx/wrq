@@ -34,6 +34,7 @@ fn foreground_window_covers_delayed_submit_replay_and_last_renewal() {
         tla: None,
         expect_source_sha256: None,
     }).unwrap();
+    check_lease_window_serialization(&submission);
     let worktree = submission.source.worktree.clone();
     let config = wrq_core::HostConfig::parse(
         "[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'",
@@ -102,4 +103,12 @@ fn foreground_window_covers_delayed_submit_replay_and_last_renewal() {
     );
     serving.join().unwrap();
     guard.finish().unwrap();
+}
+
+fn check_lease_window_serialization(submission: &wrq_manager::Submission) {
+    assert_eq!(submission.lease_window_ms, Some(2_191_000));
+    std::env::set_var("WRQ_POLL_MS", u64::MAX.to_string());
+    let saturated = crate::client::with_lease_window(submission.clone()).unwrap();
+    assert_eq!(saturated.lease_window_ms, Some(u64::MAX));
+    std::env::set_var("WRQ_POLL_MS", "500");
 }

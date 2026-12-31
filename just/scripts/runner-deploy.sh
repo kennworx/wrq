@@ -118,7 +118,7 @@ deploy_precheck() {
         "${old_schema:-unavailable}" "$new_schema" "${load:-unavailable}" "${limit:-unavailable}"
     if ! jq -e '.handover == true' <<< "$reply" >/dev/null ||
         ! jq -e '.handover == true' <<< "$launcher" >/dev/null; then
-        deploy_risk "legacy or unverified predecessor/launcher: use an updated runner image and on the Podman host run systemctl --user restart $unit; see docs/pve-operator.md" || return 1
+        deploy_risk "legacy or unverified predecessor/launcher: use an updated runner image and on the Podman host run systemctl --user restart $unit; see mdbook/operating/runner-maintenance.md" || return 1
     fi
     # --force skips the drain and does not publish a pending marker.
     if [ -z "$force" ]; then deploy_check_publication "$predecessor" || return 1; fi
@@ -214,7 +214,7 @@ deploy_wait() {
         report=$(jq -ec --arg version "$version" 'select(.version == $version and (.step | type == "string"))' <<< "$report") || report='{}'
         step=$(jq -r '.step // empty' <<< "$report")
         if [ "$current" = "$version" ] && jq -e '.recovering == null and (.progress | startswith("service up,"))' <<< "$reply" >/dev/null 2>&1; then
-            printf 'runner: on each Linux x86-64 host that carries a wrq client (the Orca host), run: wrq self-update\n'
+            printf 'runner: on each Linux x86-64 host with a wrq client, run: wrq self-update\n'
             printf 'runner: now running %s\n' "$(deploy_version_label "$version")"
             return 0
         fi

@@ -57,7 +57,7 @@ fn image_retention_inputs_require_positive_finality_and_aggregate_base_use() {
         runner.image_retention_inputs(&final_jobs).unwrap(),
         crate::ImageRetentionInputs::default()
     );
-    let base = "ruex-ci:1.99.1-22-amd64";
+    let base = "demo-ci:1.99.1-22-amd64";
     let wrq = "wrq-job:fixture";
     for tag in [base, wrq] {
         fake.image(tag, root.path());
@@ -73,7 +73,7 @@ fn image_retention_inputs_require_positive_finality_and_aggregate_base_use() {
     let wrq_id = id(wrq);
     let ready = UseSite {
         root: &runner.root,
-        project: "ruex",
+        project: "demo",
         job: "finished",
         scope: Scope::Build {
             key: "key",
@@ -100,7 +100,7 @@ fn image_retention_inputs_require_positive_finality_and_aggregate_base_use() {
     }
     .built(vec![(wrq_id.clone(), wrq.into())]);
     let db = Connection::open(db_path).unwrap();
-    db.execute_batch("UPDATE image_uses SET first_ms=1, last_ms=500; UPDATE image_uses SET last_ms=900 WHERE project='ruex';").unwrap();
+    db.execute_batch("UPDATE image_uses SET first_ms=1, last_ms=500; UPDATE image_uses SET last_ms=900 WHERE project='demo';").unwrap();
     let advisory = runner.image_retention_inputs(&BTreeSet::new()).unwrap();
     assert_eq!(
         advisory.base_last_ms,
@@ -140,7 +140,7 @@ fn image_use_pruning_cancelled_in_the_transaction_rolls_back_rows_and_cursor() {
     db.execute("UPDATE image_uses SET first_ms=1, last_ms=1", [])
         .unwrap();
     let stop = AtomicBool::new(false);
-    let now = 48 * 60 * 60 * 1000;
+    let now = wrq_core::UnixMillis::from_millis(48 * 60 * 60 * 1000);
     runner.prune_image_uses(now, &stop, |_| true).unwrap();
     db.execute("UPDATE image_use_prune_cursor SET after_row=1", [])
         .unwrap();
@@ -168,6 +168,42 @@ fn image_use_pruning_cancelled_in_the_transaction_rolls_back_rows_and_cursor() {
         (2, 1),
         "cancellation must preserve both rows and cursor"
     );
+}
+
+#[test]
+fn image_use_pruning_preserves_signed_legacy_rows_until_the_first_cutoff() {
+    use std::sync::atomic::AtomicBool;
+    use wrq_core::UnixMillis;
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner =
+        Runner::open(root.path().join("attempts"), crate::RunnerConfig::default()).unwrap();
+    UseSite {
+        root: &runner.root,
+        project: "project",
+        job: "job",
+        scope: Scope::Attempt("job"),
+    }
+    .built(vec![(format!("sha256:{:064x}", 1), "fixture:1".into())]);
+    let db = Connection::open(runner.root.join("image-uses.sqlite")).unwrap();
+    db.execute("UPDATE image_uses SET first_ms=-1, last_ms=-1", [])
+        .unwrap();
+    let count = || {
+        db.query_row("SELECT count(*) FROM image_uses", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .unwrap()
+    };
+
+    let stop = AtomicBool::new(false);
+    let first_cutoff = 24 * 60 * 60 * 1000;
+    runner
+        .prune_image_uses(UnixMillis::from_millis(first_cutoff - 1), &stop, |_| false)
+        .unwrap();
+    assert_eq!(count(), 1);
+    runner
+        .prune_image_uses(UnixMillis::from_millis(first_cutoff), &stop, |_| false)
+        .unwrap();
+    assert_eq!(count(), 0);
 }
 
 #[test]

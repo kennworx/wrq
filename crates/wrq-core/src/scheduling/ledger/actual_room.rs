@@ -2,6 +2,7 @@
 //! Combines busy CPUs, ramp reservations, and staged borrowers.
 
 use super::{CpuRoom, JobId, Ledger};
+use std::time::Duration;
 
 impl Ledger {
     pub(super) fn load_overbooking(&self) -> bool {
@@ -21,8 +22,8 @@ impl Ledger {
     }
 
     fn is_warming_up(&self, id: &JobId) -> bool {
-        let warmup_ms = u64::from(self.config.admit_by_load.warmup_secs) * 1_000;
-        if warmup_ms == 0 {
+        let warmup = Duration::from_secs(u64::from(self.config.admit_by_load.warmup_secs));
+        if warmup.is_zero() {
             return false;
         }
         let start = if let Some(&at) = self.ramp_starts_before_reclaim.get(id) {
@@ -34,7 +35,7 @@ impl Ledger {
                 None => return false,
             }
         };
-        self.load_at_ms.saturating_sub(start) < warmup_ms
+        self.load_at.saturating_duration_since(start) < warmup
     }
 
     pub(super) fn warmup_ramp_cpus(&self, lent: bool, actual_busy: f64) -> f64 {

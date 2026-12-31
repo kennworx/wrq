@@ -23,5 +23,5 @@ Fixture replay failed with the reported invalid-frame error before the decoder c
 data-only lifecycle regression likewise failed when capture errors still propagated. Test
 both stream orders, original timestamp values, empty responses, final output, continuation
 prefixes and malformed/truncated frames. Run the existing Docker Desktop regressions and
-the normal clippy, gate and final format checks. pve use is restricted to the labelled
+the normal clippy, gate and final format checks. Use of the CI host is restricted to the labelled
 capture probes; #44 verifies the resumed acceptance flow after merge.

@@ -7,7 +7,7 @@ previously queued container jobs without inspecting their Compose project.
 
 Implement both consent checks before queueing, including inherited privilege and
 started sidecars, and show the accepted services in CLI status. This step does not
-execute a privileged container or add the ruex-shaped database example.
+execute a privileged container or add the `compose-db` example.
 
 ## Decisions
 

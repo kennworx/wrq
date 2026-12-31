@@ -8,14 +8,14 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use wrq_core::HostConfig;
+use wrq_core::{HostConfig, UnixMillis};
 use wrq_runner::{ImageSweepAges, Runner};
 
 #[derive(Default)]
 pub(crate) struct ImageSweep {
     stop: Arc<AtomicBool>,
     task: Option<JoinHandle<()>>,
-    last_ms: Option<u64>,
+    last_sweep: Option<UnixMillis>,
 }
 
 impl ImageSweep {
@@ -29,7 +29,8 @@ impl ImageSweep {
         images: Option<&crate::image_admission::Checks>,
     ) {
         if elapsed >= fallback_window {
-            self.tick_with_root(runner, root, crate::service::now(), host, images);
+            let now = UnixMillis::from_millis(crate::service::now());
+            self.tick_with_root(runner, root, now, host, images);
         }
     }
 
@@ -43,7 +44,8 @@ impl ImageSweep {
         keys: impl FnOnce() -> Option<Arc<wrq_runner::SweepBuildKeys>>,
     ) {
         if elapsed >= fallback_window {
-            self.tick_with_keys(runner, root, crate::service::now(), host, keys);
+            let now = UnixMillis::from_millis(crate::service::now());
+            self.tick_with_keys(runner, root, now, host, keys);
         }
     }
 
@@ -51,7 +53,7 @@ impl ImageSweep {
         &mut self,
         runner: &Arc<Runner>,
         root: &Path,
-        now: u64,
+        now: UnixMillis,
         host: Option<&HostConfig>,
         images: Option<&crate::image_admission::Checks>,
     ) {
@@ -60,32 +62,37 @@ impl ImageSweep {
         });
     }
 
+    fn due(&self, now: UnixMillis, interval: Duration) -> bool {
+        // The numeric config used to saturate when converting seconds to milliseconds.
+        let interval = interval.min(Duration::from_millis(u64::MAX));
+        self.last_sweep
+            .is_none_or(|last| now.saturating_duration_since(last) >= interval)
+    }
+
     fn tick_with_keys(
         &mut self,
         runner: &Arc<Runner>,
         root: &Path,
-        now: u64,
+        now: UnixMillis,
         host: Option<&HostConfig>,
         keys: impl FnOnce() -> Option<Arc<wrq_runner::SweepBuildKeys>>,
     ) {
         if let Some(task) = self.task.take_if(|task| task.is_finished()) {
             join(task);
         }
-        let interval = host
-            .map_or(runner.config().image_sweep_interval_secs, |config| {
+        let interval = Duration::from_secs(
+            host.map_or(runner.config().image_sweep_interval_secs, |config| {
                 config.image_sweep_interval_secs
-            })
-            .saturating_mul(1000);
-        let sweep_due = self
-            .last_ms
-            .is_none_or(|last| now.saturating_sub(last) >= interval);
+            }),
+        );
+        let sweep_due = self.due(now, interval);
         let at = Instant::now();
         let teardown_due = runner.teardown_images_due(at);
         if self.task.is_some() || (!sweep_due && !teardown_due) {
             return;
         }
         if sweep_due {
-            self.last_ms = Some(now);
+            self.last_sweep = Some(now);
         }
         let ages = host.map(ImageSweepAges::from);
         let keys = if sweep_due { keys() } else { None };
@@ -110,7 +117,7 @@ impl ImageSweep {
                 }
             };
             let result = runner.sweep_images_with_versions(
-                now,
+                now.as_millis(),
                 &stop,
                 versions.as_ref(),
                 ages,

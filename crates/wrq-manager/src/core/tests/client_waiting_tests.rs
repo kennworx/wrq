@@ -21,7 +21,7 @@ fn waiting_short_keeps_resource_and_estimate_clauses() {
     );
     assert_eq!(short("#1 of 1; expected start any moment (estimate for the first position; assumes interchangeable CPUs; ignores lending, shares and holds)"), "expected start any moment (estimate for the first position; assumes interchangeable CPUs; ignores lending, shares and holds)");
     assert_eq!(short("#1 of 1; needs 1 CPU; expected start in about 1m (estimate from the cap: 2m; holder name unavailable); estimate for the first position"), "needs 1 CPU; expected start in about 1m (estimate from the cap: 2m; holder name unavailable)");
-    assert_eq!(short("pinned to pve"), "pinned to pve");
+    assert_eq!(short("pinned to host1"), "pinned to host1");
 }
 
 #[test]

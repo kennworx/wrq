@@ -1,5 +1,9 @@
 //! Durable queue, per-host placement, storage and versioned client/runner interfaces.
 //! Declares domain modules and preserves the public and crate-local re-export interfaces.
+#[macro_use]
+#[path = "db/db_record_macros.rs"]
+mod db_record_macros;
+
 mod cluster;
 mod core;
 mod db;
@@ -74,8 +78,8 @@ pub(crate) use core::memory_tests;
     reason = "re-exported at crate root for sibling modules"
 )]
 pub(crate) use db::{
-    archive, clickhouse_store, postgres_store, sample_store, split_state, storage, store,
-    store_history, store_metrics, upkeep_journal,
+    archive, clickhouse_store, db_records, job_columns, postgres_store, relational, sample_store,
+    split_state, state_columns, storage, store, store_history, store_metrics, upkeep_journal,
 };
 
 #[cfg(test)]

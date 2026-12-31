@@ -1,6 +1,6 @@
 ## Why
 
-Issue #254: on 2026-11-17 pve's Podman volume filled to 99% and wrq's runner crashed twice. Attempt
+Issue #254: on 2026-11-17 the job host's Podman volume filled to 99% and wrq's runner crashed twice. Attempt
 directories held 218 GB, mostly the engine state of ended and cancelled model checks (copied out of the
 container, then copied again as a checkpoint), and an ended job's checkpoint was kept for good. The owner's
 order: after every run wrq removes what it created for it, in the code path that settles the outcome, and
@@ -14,7 +14,7 @@ within their retention). Maintenance is the backstop for what a crash left behin
 - An ended TLA or Quint attempt drops the engine's directories of its copied state (`scratch`, `recover`,
   `emit`) when its containers are cleaned up, and maintenance repeats that for attempts that ended earlier.
   Its engine log, facts and series files stay with its outcome record.
-- `docs/pve-operator.md` says what stays on the host after a run.
+- The operator guide says what stays on the host after a run.
 
 ## Capabilities
 
@@ -25,7 +25,7 @@ within their retention). Maintenance is the backstop for what a crash left behin
 ## Impact
 
 `crates/wrq-runner` (`lifecycle.rs`), `crates/wrq-coordinator` (`coordinator.rs`, `model.rs`,
-`pool_service.rs`, `runner_service.rs`), `docs/pve-operator.md`.
+`pool_service.rs`, `runner_service.rs`), the operator guide.
 
 ## Non-goals
 

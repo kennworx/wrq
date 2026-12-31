@@ -5,19 +5,21 @@ use super::{
     pool_size, Admission, AdmissionLimit, CpuId, JobId, Ledger, PoolMemory, Resolved, Side,
     TestsShare, Waiting,
 };
+use crate::cpu_profile::{profile_fits_timed, TimedProfileDemand};
+use std::time::Duration;
 
 impl Ledger {
     pub(super) fn profile_demand<'a>(
         &'a self,
         id: &JobId,
         declared: u32,
-    ) -> crate::ProfileDemand<'a> {
+    ) -> TimedProfileDemand<'a> {
         let observation = self.cpu_profiles.get(id);
         let declared = u64::from(declared) * 1000;
-        crate::ProfileDemand {
+        TimedProfileDemand {
             profile: observation.and_then(|o| o.profile.as_deref()),
             declared,
-            elapsed_secs: observation.map_or(0, |o| o.elapsed_secs),
+            elapsed: observation.map_or(Duration::ZERO, |o| o.elapsed),
             live: observation.map_or(0, |o| o.live.min(declared)),
         }
     }
@@ -121,10 +123,10 @@ impl Ledger {
                 .iter()
                 .map(|(a, s)| self.profile_demand(&a.id, s.cpus))
                 .collect();
-            crate::profile_fits(
-                &running,
-                &self.profile_demand(id, declared),
-                self.config.admit_by_history.cpu_profile_horizon_secs,
+            profile_fits_timed(
+                &running.iter().copied(),
+                self.profile_demand(id, declared),
+                self.config.admit_by_history.cpu_profile_horizon,
                 size,
             )
         } else {

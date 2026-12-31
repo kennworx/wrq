@@ -1,3 +1,4 @@
+// r[verify jobs.image-alias]
 #[test]
 fn a_workflow_naming_the_alias_runs_the_newly_built_version() {
     let fake = wrq_runner::MockEngine::install();

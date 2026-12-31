@@ -39,7 +39,7 @@ fn build_feed_replay_hands_over_and_resumes_at_each_record() {
         job.outcome = Some(wrq_runner::Outcome::Passed);
         job.attempt = Some(
             serde_json::from_value(serde_json::json!({
-                "host":"local", "started_ms":1, "ended_ms":2, "memory_limit":1,
+                "host":"local", "started_at":wrq_core::UnixMillis::from_millis(1).to_utc_text().unwrap(), "ended_at":wrq_core::UnixMillis::from_millis(2).to_utc_text().unwrap(), "memory_limit":1,
                 "usage":wrq_runner::ResourceUse::default(), "steps":[], "diagnostics":[]
             }))
             .unwrap(),
@@ -160,6 +160,7 @@ fn a_replay_response_carries_the_current_attempt_number() {
     assert_eq!(reply["attempt"], 1);
 }
 
+// r[verify api.replay-attempt]
 #[test]
 fn a_replay_whose_attempt_is_older_restarts_at_the_first_line_and_says_so() {
     let fixture = Fixture::with_state(|coordinator| {
@@ -182,6 +183,7 @@ fn a_replay_whose_attempt_is_older_restarts_at_the_first_line_and_says_so() {
     assert_eq!(reply["next"]["seq"], 3);
 }
 
+// r[verify api.replay-attempt]
 #[test]
 fn a_replay_with_the_current_attempt_keeps_its_cursor() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();

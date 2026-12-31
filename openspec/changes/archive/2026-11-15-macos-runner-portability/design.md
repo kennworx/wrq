@@ -19,7 +19,7 @@ columns and mount paths with spaces do not affect the available column.
 
 Keep GNU `timeout` in existing Docker and Git calls. Document how Homebrew coreutils exposes
 the unprefixed command on macOS. Linux-only paths inside job containers, reference fixtures,
-and the pve operator notes remain intentional; Unix socket/symlink APIs work on both hosts.
+and the operator notes remain intentional; Unix socket/symlink APIs work on both hosts.
 
 ## Verification
 

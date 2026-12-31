@@ -4,6 +4,7 @@ use std::{
     sync::{mpsc, LazyLock},
     time::Instant,
 };
+use wrq_core::UnixMillis;
 
 static JOURNAL: LazyLock<mpsc::SyncSender<Record>> = LazyLock::new(|| {
     let (send, receive) = mpsc::sync_channel::<Record>(64);
@@ -17,15 +18,15 @@ static JOURNAL: LazyLock<mpsc::SyncSender<Record>> = LazyLock::new(|| {
 
 #[derive(Clone, Copy)]
 struct Stamp {
-    ms: u64,
+    time: UnixMillis,
     at: Instant,
 }
 
 impl Stamp {
     fn now() -> Self {
         Self {
-            ms: crate::service::now(),
-            at: Instant::now(),
+            time: UnixMillis::from_millis(crate::service::now()),
+            at: wrq_runner::clock::std_instant(),
         }
     }
 }
@@ -45,13 +46,13 @@ enum Record {
 impl Record {
     fn write(self, out: &mut impl Write) -> io::Result<()> {
         match self {
-            Self::Start(t) => writeln!(out, "wrq: upkeep pass={:?} event=start ms={}", t.pass, t.start.ms),
+            Self::Start(t) => writeln!(out, "wrq: upkeep pass={:?} event=start ms={}", t.pass, t.start.time.as_millis()),
             Self::End(t, end, lock_ms) => writeln!(out,
                 "wrq: upkeep pass={:?} event=end start_ms={} end_ms={} elapsed_ms={} admission_write_lock_ms={lock_ms}",
-                t.pass, t.start.ms, end.ms, end.at.duration_since(t.start.at).as_millis()),
+                t.pass, t.start.time.as_millis(), end.time.as_millis(), end.at.saturating_duration_since(t.start.at).as_millis()),
             Self::Step(t, end, name) => writeln!(out,
                 "wrq: upkeep pass={:?} step={name:?} start_ms={} end_ms={} elapsed_ms={}",
-                t.pass, t.start.ms, end.ms, end.at.duration_since(t.start.at).as_millis()),
+                t.pass, t.start.time.as_millis(), end.time.as_millis(), end.at.saturating_duration_since(t.start.at).as_millis()),
         }
     }
 }
@@ -81,6 +82,7 @@ impl Timing {
         self.start = end;
     }
 
+    // The caller already measured the lock hold and supplies milliseconds for the journal.
     pub(crate) fn finish(self, lock_ms: u128) {
         publish(&JOURNAL, Record::End(self, Stamp::now(), lock_ms));
     }

@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
@@ -20,10 +20,10 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use wrq_core::{AuthConfig, OidcProviderConfig};
+use wrq_core::{AuthConfig, OidcProviderConfig, UnixMillis};
 
 const SESSION_COOKIE_NAME: &str = "wrq_session";
-const PENDING_LOGIN_TTL_SECS: u64 = 600;
+const PENDING_LOGIN_TTL: Duration = Duration::from_secs(600);
 const HMAC_BLOCK_SIZE: usize = 64;
 
 /// Verified identity claims carried by browser session cookies and CLI/MCP bearer tokens.
@@ -51,7 +51,7 @@ struct PendingLogin {
     code_verifier: String,
     redirect_uri: String,
     mode: LoginMode,
-    expires_at: u64,
+    expires_at: UnixMillis,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -138,12 +138,12 @@ impl AuthState {
         self.verify_token(token, now_secs)
     }
 
-    fn insert_pending(&self, state: String, login: PendingLogin, now_secs: u64) -> bool {
+    fn insert_pending(&self, state: String, login: PendingLogin, now: UnixMillis) -> bool {
         let mut pending = self
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        pending.retain(|_, entry| entry.expires_at > now_secs);
+        pending.retain(|_, entry| entry.expires_at > now);
         if pending.len() >= MAX_PENDING_LOGINS {
             return false;
         }
@@ -151,13 +151,13 @@ impl AuthState {
         true
     }
 
-    fn take_pending(&self, state: &str, now_secs: u64) -> Option<PendingLogin> {
+    fn take_pending(&self, state: &str, now: UnixMillis) -> Option<PendingLogin> {
         let mut pending = self
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = pending.remove(state)?;
-        (entry.expires_at > now_secs).then_some(entry)
+        (entry.expires_at > now).then_some(entry)
     }
 
     fn resolve_endpoints(&self, provider: &OidcProviderConfig) -> Result<OidcEndpoints> {
@@ -352,7 +352,7 @@ fn login_redirect(query: Option<&str>, headers: &HeaderMap, auth: Option<&AuthSt
         "{}/auth/callback",
         public_base_url(headers, Some(&auth.config)).trim_end_matches('/')
     );
-    let now = unix_now_secs();
+    let now = pending_login_time(unix_now_secs());
     if !auth.insert_pending(
         state_token.clone(),
         PendingLogin {
@@ -360,7 +360,7 @@ fn login_redirect(query: Option<&str>, headers: &HeaderMap, auth: Option<&AuthSt
             code_verifier,
             redirect_uri: redirect_uri.clone(),
             mode,
-            expires_at: now.saturating_add(PENDING_LOGIN_TTL_SECS),
+            expires_at: now.saturating_add(PENDING_LOGIN_TTL),
         },
         now,
     ) {
@@ -407,7 +407,7 @@ fn login_callback(query: Option<&str>, auth: Option<&AuthState>) -> Response {
         return json_error(StatusCode::BAD_REQUEST, "missing code or state parameter");
     };
     let now = unix_now_secs();
-    let Some(pending) = auth.take_pending(state_token, now) else {
+    let Some(pending) = auth.take_pending(state_token, pending_login_time(now)) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid or expired login state");
     };
     let Some(provider) = auth.config.provider(&pending.provider) else {
@@ -764,6 +764,11 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     outer.update(o_key_pad);
     outer.update(inner_hash);
     outer.finalize().into()
+}
+
+fn pending_login_time(seconds: u64) -> UnixMillis {
+    // Pending state historically expires at whole Unix seconds, like session claims.
+    UnixMillis::from_millis(seconds.saturating_mul(1000))
 }
 
 pub(crate) fn unix_now_secs() -> u64 {

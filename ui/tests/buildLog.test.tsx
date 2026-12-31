@@ -9,7 +9,7 @@ import type { JobDetail } from "../src/api/api";
 
 vi.mock("../src/components/LogViewer", () => ({ LogViewer: () => <h2>Job log</h2> }));
 const reason = "building image (12 m 40 s, no output for 11 m)";
-const job = { id: "job", name: "test", kind: "container", state: "queued", source: { project: "wrq", worktree: "/work" }, host: "pve", priority: 1, position: 1, attempt_number: 0, steps: [], series: [], cpus: 1, mem_gib: 1, peak_mem_gib: 0, elapsed_s: 0, queued_s_ago: 760, build_waiting: reason, has_build_log: true } as unknown as JobDetail;
+const job = { id: "job", name: "test", kind: "container", state: "queued", source: { project: "wrq", worktree: "/work" }, host: "host", priority: 1, position: 1, attempt_number: 0, steps: [], series: [], cpus: 1, mem_gib: 1, peak_mem_gib: 0, elapsed_s: 0, queued_s_ago: 760, build_waiting: reason, has_build_log: true } as unknown as JobDetail;
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 

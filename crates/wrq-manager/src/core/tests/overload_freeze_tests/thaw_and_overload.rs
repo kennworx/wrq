@@ -1,3 +1,4 @@
+// r[verify sched.load-confirm]
 #[test]
 fn load_freeze_confirms_one_thaw_before_rechecking_load() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
@@ -45,7 +46,7 @@ fn idle_trap_thaws_without_burst_headroom_and_admits_to_lent_pool() {
     c.observed("dtest", Ok(obs.clone()), false).unwrap();
     assert!(refresh(&mut c, 10_001));
 
-    let config = HostConfig::parse("lend_tla_as_pool=true\n[cpus]\ntla=[16,17,18,19,20,21,22,23,24,25,26,27]\ngeneral=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_load]\nenabled=true\nwarmup_secs=0\n").unwrap();
+    let config = HostConfig::parse("lend_tla_as_pool=true\n[cpus]\ntla=[16,17,18,19,20,21,22,23,24,25,26,27]\ngeneral=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_load]\nenabled=true\nwarmup='0s'\n").unwrap();
     c.state.ledger.reload(config);
     let mut submission = fixtures::container_submission("waiting").unwrap();
     submission.job_file = submission.job_file.replace("cpus=1", "cpus=8");
@@ -218,6 +219,8 @@ fn config(enabled: bool) -> HostConfig {
     HostConfig::parse(&format!("freeze_on_overload={enabled}\n[cpus]\ntla=[]\ngeneral=[0]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n[admit_by_history]\ncpu=true\n")).unwrap()
 }
 
+// r[verify sched.freeze-accounting]
+// r[verify sched.freeze-opt-in]
 #[test]
 fn overload_freeze_retries_blocks_admission_and_counts_confirmation() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

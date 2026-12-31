@@ -2,10 +2,9 @@
 //! Separates sampling and blocking upkeep from socket handling and poll deadlines.
 
 use super::{
-    fs, maintenance_guard, mpsc, now, respond_parsed, switch_guard, thread, Arc, AtomicBool,
+    fs, maintenance_guard, mpsc, now, respond_parsed, std_instant, switch_guard, Arc, AtomicBool,
     Duration, ForgePolling, Instant, JoinHandle, Manager, Ordering, PassTiming, Path, PathBuf,
     Result, Runner, SocketAcceptor, SqliteStore, Store, Switch, UnixListener, UpkeepTiming,
-    POLL_EVERY_MS,
 };
 
 #[cfg(test)]
@@ -108,8 +107,8 @@ pub(crate) fn poll_version_builds(
                 eprintln!("wrq: runner version build: {error}");
             }
         }
-    } else if Instant::now() >= *next_poll {
-        *next_poll = Instant::now() + Duration::from_secs(1);
+    } else if std_instant() >= *next_poll {
+        *next_poll = std_instant() + Duration::from_secs(1);
         *task = Some(Builds::start(
             &coordinator.root,
             Arc::clone(database),
@@ -143,7 +142,9 @@ pub(crate) fn sqlite_maintenance_tick(
     at: &mut Instant,
     interval: Duration,
 ) {
-    if at.elapsed() < interval || task.as_ref().is_some_and(|t| !t.is_finished()) {
+    if std_instant().saturating_duration_since(*at) < interval
+        || task.as_ref().is_some_and(|t| !t.is_finished())
+    {
         return;
     }
     if let Some(previous) = task.take() {
@@ -157,7 +158,7 @@ pub(crate) fn sqlite_maintenance_tick(
         }
         timing.finish(0);
     }));
-    *at = Instant::now();
+    *at = std_instant();
 }
 
 pub(super) fn poll_combined_http<S: Store>(
@@ -199,7 +200,7 @@ pub(crate) fn wait_for_tick<S: Store>(
         acceptor,
         runner,
         snapshots,
-        Instant::now,
+        std_instant,
     )
 }
 
@@ -229,7 +230,7 @@ pub(crate) fn wait_for_tick_with_clock<S: Store>(
         if runner.exit_wake_pending().swap(false, Ordering::AcqRel) {
             break;
         }
-        if coalesce_wakes(wake, wake_send, deadline) {
+        if coalesce_wakes_with_clock(wake, wake_send, deadline, &now) {
             if let Some(http) = http {
                 http.poll_bounded(coordinator)?;
             }
@@ -267,12 +268,21 @@ pub(crate) fn coalesce_wakes(
     wake_send: &mpsc::Sender<()>,
     deadline: Instant,
 ) -> bool {
+    coalesce_wakes_with_clock(wake, wake_send, deadline, Instant::now)
+}
+
+fn coalesce_wakes_with_clock(
+    wake: &mpsc::Receiver<()>,
+    wake_send: &mpsc::Sender<()>,
+    deadline: Instant,
+    now: impl Fn() -> Instant,
+) -> bool {
     for _ in 0..64 {
-        if wake.try_recv().is_err() || Instant::now() >= deadline {
+        if wake.try_recv().is_err() || now() >= deadline {
             break;
         }
     }
-    if Instant::now() >= deadline {
+    if now() >= deadline {
         let _sent = wake_send.send(());
         false
     } else {
@@ -282,23 +292,23 @@ pub(crate) fn coalesce_wakes(
 
 pub(crate) fn maintenance_due<S: Store>(
     upkeep: &mut Option<JoinHandle<Result<()>>>,
-    maintenance: &mut u64,
+    maintenance: &mut Instant,
     interval: Duration,
     retry: &mut crate::docker_retry::DockerRetry,
     coordinator: &mut Manager<S>,
 ) -> Result<bool> {
-    let at = Instant::now();
+    let at = std_instant();
     if let Some(task) = upkeep.take_if(|task| task.is_finished()) {
         let result = task
             .join()
             .map_err(|_panic| anyhow::anyhow!("maintenance panicked"))?;
         if retry.finish("maintenance", result, at)? {
             coordinator.retain_archives()?;
-            *maintenance = now();
+            *maintenance = std_instant();
         }
     }
     Ok(upkeep.is_some()
-        || (retry.due(at) && Duration::from_millis(now().saturating_sub(*maintenance)) >= interval))
+        || (retry.due(at) && std_instant().saturating_duration_since(*maintenance) >= interval))
 }
 
 /// The end of a drained service. A stop wins over a switch; a switch keeps the socket file and the
@@ -344,7 +354,7 @@ fn run_periodically(name: &str, runner: &Arc<Runner>, run: impl Fn(&Runner) + Se
         while let Some(runner) = runner.upgrade() {
             run(&runner);
             drop(runner);
-            thread::sleep(Duration::from_millis(POLL_EVERY_MS));
+            wrq_runner::clock::sleep_blocking(Duration::from_millis(wrq_runner::POLL_EVERY_MS));
         }
     });
 }
@@ -382,7 +392,7 @@ pub(crate) fn observe_cpu_loads<S: Store>(
 /// The last disk measurement and the thread taking the next one.
 #[derive(Default)]
 pub(crate) struct DiskWatch {
-    at: u64,
+    at: Option<Instant>,
     task: Option<JoinHandle<(Vec<wrq_core::DiskSpace>, Option<wrq_core::DiskWriteReading>)>>,
 }
 
@@ -401,11 +411,16 @@ fn measure_disk<S: Store>(
             coordinator.state.ledger.observe_disk_writes(None, now());
         }
     }
-    if watch.task.is_none() && now().saturating_sub(watch.at) >= 5000 {
+    let at = std_instant();
+    if watch.task.is_none()
+        && watch
+            .at
+            .is_none_or(|last| at.saturating_duration_since(last) >= Duration::from_secs(5))
+    {
         let runner = Arc::clone(runner);
         watch.task = Some(wrq_runner::spawn_named("disk-watch", move || {
             (runner.disk_space(), runner.disk_write_reading())
         }));
-        watch.at = now();
+        watch.at = Some(at);
     }
 }

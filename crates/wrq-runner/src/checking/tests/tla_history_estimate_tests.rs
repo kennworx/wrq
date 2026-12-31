@@ -126,6 +126,29 @@ fn the_estimate_shows_the_spread_over_the_runs_and_counts_them() {
 }
 
 #[test]
+fn history_eta_truncates_milliseconds_and_clamps_each_run_before_averaging() {
+    let now = [level(6, 6, 10, TLX)];
+    let previous = [level(6, 6, 3, TLX)];
+    assert_eq!(
+        eta(estimate_from_history(&now, &[earlier(&previous, 4)]))
+            .eta_ms
+            .mid,
+        3
+    );
+
+    let now = [level(6, 6, u64::MAX, TLX)];
+    let previous = [level(6, 6, 1, TLX)];
+    let runs = [earlier(&previous, u64::MAX), earlier(&previous, 1)];
+    assert_eq!(
+        eta(estimate_from_history(&now, &runs)).eta_ms,
+        Spread {
+            mid: u64::MAX / 2,
+            half: u64::MAX / 2 + 1,
+        }
+    );
+}
+
+#[test]
 fn no_comparable_complete_run_means_no_estimate() {
     let before = run(25, 10_000);
     let now = run(10, 10_000);

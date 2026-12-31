@@ -2,6 +2,23 @@
 //! Merges attempt facts, records settlement and schedules durable state saves.
 
 use super::{Attempt, Context, JobId, Manager, Outcome, Pause, PauseKind, Phase, Result, Store};
+use wrq_core::UnixMillis;
+
+// A supervisor that exits without facts has not delivered a checker verdict.
+// Preserve the failed attempt's exit status, but let the job retry its checkpoint.
+fn resume_failure(attempt: &Attempt) -> Option<Outcome> {
+    let reason = match attempt.outcome.as_ref()? {
+        Outcome::Error(reason) => format!("after resume failed: {reason}"),
+        Outcome::Timeout => "after resume failed: reached its time cap".into(),
+        Outcome::Failed(code) if attempt.facts.is_none() => {
+            format!(
+                "after resume failed: supervisor exited with status {code} without recording facts"
+            )
+        }
+        _ => return None,
+    };
+    Some(Outcome::Paused(Pause::new(PauseKind::ResumeFailed, reason)))
+}
 
 impl<S: Store> Manager<S> {
     pub(super) fn accept_observation(
@@ -147,19 +164,10 @@ impl<S: Store> Manager<S> {
                 }
                 if attempt.phase == Phase::Ended {
                     job.record_attempt_bytes(phase_before, &attempt);
-                    if matches!(attempt.outcome, Some(Outcome::Error(_) | Outcome::Timeout))
-                        && job.resume.is_some()
-                        && job.checkpoint.is_some()
-                    {
-                        let reason = if let Some(Outcome::Error(reason)) = &attempt.outcome {
-                            reason.as_str()
-                        } else {
-                            "reached its time cap"
-                        };
-                        job.outcome = Some(Outcome::Paused(Pause::new(
-                            PauseKind::ResumeFailed,
-                            format!("after resume failed: {reason}"),
-                        )));
+                    if job.resume.is_some() && job.checkpoint.is_some() {
+                        if let Some(paused) = resume_failure(&attempt) {
+                            job.outcome = Some(paused);
+                        }
                     }
                     if matches!(job.outcome, Some(Outcome::Paused(_)))
                         || (job.outcome == Some(Outcome::Oom) && job.checkpoint.is_some())
@@ -176,10 +184,15 @@ impl<S: Store> Manager<S> {
                     .then(|| job.stopping_ms.unwrap_or_else(crate::service::now));
                 let mut status: crate::AttemptStatus = (&attempt).into();
                 crate::level_facts::publish(&mut status, levels, job.attempt.as_mut());
-                let sampled_at = attempt.usage.cpu_sampled_at_ms;
-                if let Some(at) = sampled_at.filter(|at| *at > job.meter.used_at_ms) {
-                    job.meter
-                        .used(at, attempt.usage.cpu_millis, attempt.usage.memory);
+                let sampled_at = attempt.usage.cpu_sampled_at_ms.map(UnixMillis::from_millis);
+                if let Some(at) =
+                    sampled_at.filter(|&at| at > UnixMillis::from_millis(job.meter.used_at_ms))
+                {
+                    job.meter.used(
+                        at.as_millis(),
+                        attempt.usage.cpu_millis,
+                        attempt.usage.memory,
+                    );
                 }
                 status.record_usage(
                     job.attempt.as_mut(),
@@ -276,7 +289,7 @@ impl<S: Store> Manager<S> {
         let job = self.state.jobs.get(id).context("unknown observed job")?;
         let urgent =
             job.phase != before.0 || job.fault != before.1 || job.attempts.len() != before.2;
-        if urgent {
+        if urgent || !self.pending_history.is_empty() {
             self.save_now(crate::service::now(), "poll")
         } else {
             self.unsaved = true;

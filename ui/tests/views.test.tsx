@@ -9,7 +9,7 @@ import { Queue, StateBadge } from "../src/components/Queue";
 import { api, type Host, type Job, type JobDetail } from "../src/api/api";
 
 const job = (id: string, name: string, kind: Job["kind"], over: Partial<Job> = {}): Job => ({
-  id, name, kind, state: "running", outcome: null, priority: 50, source: { project: "wrq", worktree: "/w/one" }, host: "pve", cpus: 4, cpu_ids: [], mem_gib: 8,
+  id, name, kind, state: "running", outcome: null, priority: 50, source: { project: "wrq", worktree: "/w/one" }, host: "host", cpus: 4, cpu_ids: [], mem_gib: 8,
   queued_s_ago: 0, elapsed_s: 0, position: null, lines: 0, live: true, note: null, hold: null, pause_requested: false, ...over,
 });
 const LONG = "a".repeat(64);
@@ -20,7 +20,7 @@ const hosts = (host: Host, more: Job[] = []) => (
 );
 const cpus = (ids: number[], j: string | null, borrowed = false) => ids.map((id) => ({ id, job: j, borrowed }));
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
-const host = (over: Partial<Host>): Host => ({ host: "pve", tla_cpus: [], general_cpus: [0], free_memory_mib: 1024, cpus: cpus([0], null), waiting: [], ...over });
+const host = (over: Partial<Host>): Host => ({ host: "host", tla_cpus: [], general_cpus: [0], free_memory_mib: 1024, cpus: cpus([0], null), waiting: [], ...over });
 
 test("Hosts does not display forge status on runner host cards", () => {
   render(hosts(host({ forge_status: { cloud: "github: active" } })));
@@ -52,7 +52,7 @@ test("Hosts shows image counts and the sweep, with a marker only above the limit
 
 const JOBS = [
   job(LONG, "big-check", "tla", { size: "big", cpus: 16, mem_gib: 45, elapsed_s: 125 }),
-  job("b".repeat(64), "other", "container", { cpus: 4, mem_gib: 1.5, elapsed_s: 5, source: { project: "ruex", worktree: "/w/two" } }),
+  job("b".repeat(64), "other", "container", { cpus: 4, mem_gib: 1.5, elapsed_s: 5, source: { project: "demo", worktree: "/w/two" } }),
   job("c".repeat(64), "borrower", "quint", { size: "small", pause_requested: true, elapsed_s: 61 }),
   job("d".repeat(64), "queued-one", "quint", { state: "queued", size: "medium", cpus: 8, mem_gib: 12, queued_s_ago: 185 }),
   job("e".repeat(64), "sizeless", "tla", { state: "queued", queued_s_ago: 9 }),
@@ -105,6 +105,7 @@ test("hosts show server disk write text and warn styling", () => {
   expect(screen.getByText("not configured")).toBeTruthy();
 });
 
+// r[verify ui.host-allocation]
 test("shows CPU allocations in id order, grouped by job, with every datum of each job", async () => {
   // The host lists its TLA CPUs first, as its config does; the page orders by id.
   const h = host({
@@ -121,7 +122,7 @@ test("shows CPU allocations in id order, grouped by job, with every datum of eac
     ["8-11", "general", "wrq / borrower : w/one", "4 CPUs8.0 GiB", "pausing", "28m20s / 30m00s"],
     ["12-15", "general", "free · 8 CPUs of general · 2.0 GiB memory", "", "", ""],
     ["16-23", "tla", "wrq / big-check : w/one", "16 CPUs45.0 GiB", "", "12m05s / 1h00m"],
-    ["24-27", "tla", "ruex / other : w/two50", "4 CPUs1.5 GiB", "", "5s"],
+    ["24-27", "tla", "demo / other : w/two50", "4 CPUs1.5 GiB", "", "5s"],
     ["28-31", "tla", "free · 4 CPUs of tla · 2.0 GiB memory", "", "", ""],
   ]);
   expect(screen.getByText("big-check").getAttribute("title")).toBe(LONG);
@@ -216,7 +217,7 @@ test("a job's Hosts rows and its Running row share the job identity, for a spec'
     tla_cpus: [1], general_cpus: [0], cpus: [...cpus([0], container.id), ...cpus([1], tla.id)],
     waiting: [{ id: container.id, waiting_for: "CPUs" }, { id: tla.id, waiting_for: "memory" }],
   }), [container, tla]));
-  const region = screen.getByRole("region", { name: "pve" });
+  const region = screen.getByRole("region", { name: "host" });
   const running = [...region.querySelectorAll("tr.cpu-run")].map((tr) => tr.children[2]!.textContent);
   expect(running[0]).toBe("wrq / lease : wrq/w1321-270");
   expect(running[1]).toContain("big-check");
@@ -249,8 +250,9 @@ test("a job whose CPU ids are not consecutive gets a row per run, and waiting jo
   expect(screen.queryByText(/untouchable/)).toBeNull();
 });
 
+// r[verify ui.host-disk]
 test("a host shows the free space of its disk and says when it is under the floor", () => {
-  const disk = (free: number, short: boolean) => ({ filesystem: "/dev/mapper/pve-podman", free_bytes: free * 2 ** 30, total_bytes: 590 * 2 ** 30, floor_bytes: 59 * 2 ** 30, short });
+  const disk = (free: number, short: boolean) => ({ filesystem: "/dev/mapper/host-podman", free_bytes: free * 2 ** 30, total_bytes: 590 * 2 ** 30, floor_bytes: 59 * 2 ** 30, short });
   render(hosts(host({ disk: [disk(300, false)] })));
   expect(screen.getByText("300.0 GiB free of 590 GiB · floor 59 GiB")).toBeTruthy();
   expect(screen.queryByText(/below the .* floor/)).toBeNull();
@@ -298,6 +300,7 @@ test("the job page's state badge says stopping for a container job and pausing f
   expect(word(job("f".repeat(64), "check", "quint", { pause_requested: true }))).toBe("pausing");
 });
 
+// r[verify ui.host-allocation]
 test("a job split over several rows says what each row holds and, on its first row, what the whole job holds", async () => {
   // The Hosts page of 2026-11-21: one 8-CPU job in four pieces (6-9, 16, 19-20, 22), another in two (4-5, 10-15).
   const A = "a".repeat(64);

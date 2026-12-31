@@ -173,5 +173,5 @@ fn pool_load_age_does_not_rewind_brake_accounting() {
     let ledger = owner_ledger(&mut c);
     ledger.update_load_brake(10_000);
     assert_eq!(ledger.brake_totals().0 - before, 100);
-    assert!(ledger.cpu_loads.as_ref().unwrap().0 <= 9_100);
+    assert!(ledger.cpu_loads.as_ref().unwrap().0 <= wrq_core::UnixMillis::from_millis(9_100));
 }
