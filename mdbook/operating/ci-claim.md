@@ -39,11 +39,15 @@ Before starting a Gitea runner, wrq requires enough CPU and memory for every mat
 
 #### `ci.gitea-offer`
 
-The ephemeral Gitea runner offers the target job's labels, not a union of candidates. A larger reservation must not add size labels to the offer.
+The one-job Gitea runner offers the target job's labels, not a union of candidates. A larger reservation must not add size labels to the offer.
 
 #### `ci.gitea-registration`
 
-The Gitea runner registers through a temporary token file and removes it before starting the daemon. The registration token stays out of Compose.
+After admission, the manager rechecks the queued job. By default it reuses a runner registration for the same named Gitea forge, repository, images and exact labels. It checks the repository's runner API for the same ID, name and labels and requires an enabled, non-ephemeral runner that isn't busy. Concurrent jobs get separate registrations. If no suitable registration is available, the manager registers another runner for that repository. An inconclusive API check stops the launch.
+
+Every admission starts a **fresh container** running [`gitea-runner daemon --once`](https://docs.gitea.com/runner/reference/cli/#daemon) with capacity one. The daemon can claim one matching job in that repository, not necessarily the job that prompted the launch. The API token and repository registration token stay on the manager. Only the runner's `.runner` file goes to the selected host over the private start connection. No token appears in Compose.
+
+The [runner credential stays valid](https://docs.gitea.com/runner/registration/#ephemeral-runners) after `--once` exits. Use trusted hosts and runner images. Set `reuse_registration = false` under `[forges.<name>]` to register an ephemeral runner for each job instead. Gitea then revokes its credential on assignment. Changing this setting does not revoke earlier registrations; remove unused ones in Gitea's repository runner settings.
 
 #### `ci.gitea-claim`
 
@@ -113,7 +117,7 @@ When replaying a cleaned one-job attempt, the manager reports `error` if the tas
 
 #### `ci.gitea-result`
 
-A successful Gitea result attributed to a different runner cannot turn the local attempt into a success.
+The manager accepts a Gitea conclusion only when the repository job and numeric runner ID match the admission, even after Gitea has removed an ephemeral runner. For a reusable registration the run ID and runner name must also match. The manager makes that registration available again only after confirming the terminal result and local cleanup, or after proof the attempt never started. A lost start reply, missing identity or uncertain result leaves it reserved; the manager does not delete it or hand it to another job.
 
 #### `ci.attempt-failure`
 

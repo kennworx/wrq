@@ -84,12 +84,14 @@ may_borrow = false
 disk_cap = "150GiB"
 
 # GitHub Actions CI through wrq.
-# Store the API token as a Podman secret so it is mounted at `/run/secrets/<name>` with mode 0600:
+# Mount the API token on the manager only, with mode 0600.
 #   printf '%s' "$GITHUB_TOKEN" | podman secret create wrq-github-token -
-#   WRQ_RUNNER_SECRETS="wrq-github-token" just runner-up
+# GitHub uses JIT by default. To reuse a registration, set reuse_registration = true.
+# Each job still runs in a fresh container.
 #
 # [forges.github]
 # kind = "github"
+# reuse_registration = false
 # organization = "martynovs"   # or repositories = ["martynovs/wrq"]
 # token_file = "/run/secrets/wrq-github-token"
 # job_label = "wrq-ci"
@@ -104,10 +106,9 @@ disk_cap = "150GiB"
 # valid_volumes = ["cargo-registry", "sccache"]
 
 # GitLab CI through wrq.
-# Store the GitLab token (Personal, Group, or Project Access Token with `api` + `create_runner`)
-# as a Podman secret and mount it via `WRQ_RUNNER_SECRETS`:
+# Mount a mode-0600 project token with read_api, create_runner and manage_runner
+# on the manager only. The manager reuses registrations by project and exact tags.
 #   printf '%s' "$GITLAB_TOKEN" | podman secret create wrq-gitlab-token -
-#   WRQ_RUNNER_SECRETS="wrq-gitlab-token" just runner-up
 #
 # [forges.gitlab]
 # kind = "gitlab"
@@ -176,12 +177,14 @@ docker_socket = "/run/user/1000/podman/podman.sock"
 valid_volumes = ["cargo-registry", "sccache"]
 
 # Gitea Actions CI through wrq.
-# Store the Gitea admin API token as a Podman secret and mount it via `WRQ_RUNNER_SECRETS`:
+# Mount the Gitea admin API token on the manager only, with mode 0600.
 #   printf '%s' "$GITEA_TOKEN" | podman secret create wrq-gitea-token -
-#   WRQ_RUNNER_SECRETS="wrq-gitea-token" just runner-up
+# Gitea reuses registrations by default. Set reuse_registration = false for an
+# ephemeral registration per job. Each job still runs in a fresh container.
 #
 # [forges.gitea]
 # kind = "gitea"
+# reuse_registration = true
 # api_url = "https://gitea.example.com/api/v1"
 # token_file = "/run/secrets/wrq-gitea-token"
 # job_label = "wrq-ci"

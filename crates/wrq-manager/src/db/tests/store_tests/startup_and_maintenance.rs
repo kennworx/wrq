@@ -106,6 +106,109 @@ fn saved_load_settings_and_large_history_limit_survive_restart() {
     assert_eq!(reopened.ledger.config().admit_by_load, expected);
 }
 
+fn registration_config(reuse: bool) -> HostConfig {
+    HostConfig::parse(&format!(
+        "[cpus]
+         tla=[]
+         general=[0,1]
+         [memory]
+         total='2GiB'
+         reserve='1GiB'
+         [forges.gh]
+         kind='github'
+         repositories=['owner/repo']
+         token_file='/unused/github'
+         job_label='wrq'
+         image='runner'
+         reuse_registration={reuse}
+         [forges.gt]
+         kind='gitea'
+         api_url='https://gitea.invalid/api/v1'
+         token_file='/unused/gitea'
+         job_label='wrq'
+         image='runner'
+         job_image='job'
+         reuse_registration={reuse}"
+    ))
+    .unwrap()
+}
+
+fn remove_registration_columns(path: &Path) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let columns = db
+        .prepare(
+            "SELECT t.name, c.name FROM sqlite_schema t, pragma_table_info(t.name) c
+             WHERE t.type='table' AND c.name GLOB '*__reuse_registration'",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    for (table, column) in columns {
+        db.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
+            .unwrap();
+    }
+}
+
+pub(crate) fn registration_migration<S: Store>(path: &Path, open: impl Fn() -> S) {
+    use crate::{gitea::launch::GiteaCiRequest, github_launch::GithubCiRequest};
+
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut value = crate::fixtures::basic(dir.path()).unwrap().state;
+    let config = registration_config(true);
+    let mut gitea = value.jobs["job-1"].clone();
+    gitea.id = "job-2".into();
+    gitea.gitea_ci = Some(GiteaCiRequest::from_waiting(
+        config.forges["gt"].as_gitea().unwrap(),
+        "owner/repo",
+        2,
+        3,
+        vec!["wrq".into()],
+        1,
+        512,
+    ));
+    value.jobs.insert(gitea.id.clone(), gitea);
+    value.jobs.get_mut("job-1").unwrap().github_ci = Some(
+        GithubCiRequest::from_waiting(
+            config.forges["gh"].as_github().unwrap(),
+            "owner/repo",
+            1,
+            3,
+            vec!["wrq".into()],
+            1,
+            512,
+        )
+        .unwrap(),
+    );
+    value.ledger.reload(config);
+    let check = |saved: &State, reuse| {
+        assert_eq!(saved.ledger.config().forges, registration_config(reuse).forges);
+        let github = saved.jobs["job-1"].github_ci.as_ref().unwrap();
+        let gitea = saved.jobs["job-2"].gitea_ci.as_ref().unwrap();
+        assert_eq!(github.reuse_registration, reuse);
+        assert_eq!(gitea.config.reuse_registration, reuse);
+    };
+
+    open().save(&value).unwrap();
+    remove_registration_columns(path);
+    let mut upgraded = open();
+    let old = upgraded.load().unwrap().unwrap();
+    check(&old, false);
+    upgraded.save(&value).unwrap();
+    check(&upgraded.load().unwrap().unwrap(), true);
+    upgraded.save(&old).unwrap();
+    drop(upgraded);
+    check(&open().load().unwrap().unwrap(), false);
+}
+
+#[test]
+fn sqlite_preserves_registration_modes_across_upgrade_and_reopen() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("state.sqlite");
+    registration_migration(&path, || SqliteStore::open(&path).unwrap());
+}
+
 #[test]
 fn sqlite_unchanged_save_does_not_write() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();

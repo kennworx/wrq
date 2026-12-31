@@ -925,6 +925,11 @@ How wrq finds waiting CI jobs, assigns resources and controls their containers.
 : The result the forge reports for a particular workflow task. It is distinct
   from the CI runner's process exit code, which wrq keeps as evidence.
 
+**GitLab system ID**
+: The identity GitLab reports for the particular runner process that claimed
+  a job. Each wrq launch gets its own, even when concurrent jobs share a
+  **Runner registration**.
+
 **Main gate publisher**
 : The workflow that runs the gate through wrq for a commit pushed to `main`
   and publishes `gate/main` for that exact commit.
@@ -943,6 +948,11 @@ How wrq finds waiting CI jobs, assigns resources and controls their containers.
   admission; a poll reads the last sample.
 
   _Avoid_: Batch, tick
+
+**Registration lease**
+: One admitted attempt's exclusive use of a reusable **Runner registration**.
+  It ends only on proven non-start or after both local cleanup and confirmation
+  of the **Forge task conclusion**. Losing contact does not end it.
 
 **Registration reference**
 : The name of a runner registration in a forge's `registration_secret` setting, not a path or credential. The executing runner

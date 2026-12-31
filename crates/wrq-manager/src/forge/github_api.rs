@@ -1,4 +1,5 @@
 //! Conditional reads and rate limits scoped to one GitHub poller and credential.
+//! Registration and claim checks use fresh responses without shared page state.
 use anyhow::{Context, Result};
 use std::{
     collections::VecDeque,
@@ -284,6 +285,187 @@ fn api_url(base: &str, route: &str) -> Result<String> {
     Ok(base.join(route.trim_start_matches('/'))?.to_string())
 }
 
+fn registration_request(
+    base: &str,
+    token: &str,
+    route: &str,
+    method: &str,
+) -> Result<ureq::Response> {
+    let url = api_url(base, route)?;
+    match api_agent()
+        .request(method, &url)
+        .set("Accept", "application/vnd.github+json")
+        .set("X-GitHub-Api-Version", "2022-11-28")
+        .set("User-Agent", "wrq")
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+    {
+        Ok(response) | Err(ureq::Error::Status(_, response)) => Ok(response),
+        Err(ureq::Error::Transport(_)) => anyhow::bail!("GitHub runner request failed"),
+    }
+}
+
+fn registration_response<T: serde::de::DeserializeOwned>(
+    response: ureq::Response,
+    expected: u16,
+) -> Result<T> {
+    let status = response.status();
+    anyhow::ensure!(
+        status == expected,
+        "GitHub runner API returned HTTP {status}"
+    );
+    serde_json::from_slice(&read_body(response)?)
+        .map_err(|_decode| anyhow::anyhow!("invalid GitHub runner response"))
+}
+
+/// Request the short-lived credential for manager-side configuration only.
+pub(crate) fn registration_token(base: &str, token: &str, scope: &str) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        token: String,
+    }
+
+    let route = format!("{scope}/actions/runners/registration-token");
+    let reply: Reply =
+        registration_response(registration_request(base, token, &route, "POST")?, 201)?;
+    anyhow::ensure!(
+        !reply.token.is_empty() && reply.token.bytes().all(|b| b.is_ascii_graphic()),
+        "invalid GitHub runner registration token"
+    );
+    Ok(reply.token)
+}
+
+/// The listener takes a group name, not the REST group's numeric ID.
+pub(crate) fn runner_group_name(base: &str, token: &str, scope: &str, id: u64) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Group {
+        id: u64,
+        name: String,
+    }
+
+    let route = format!("{scope}/actions/runner-groups/{id}");
+    let group: Group =
+        registration_response(registration_request(base, token, &route, "GET")?, 200)?;
+    anyhow::ensure!(
+        group.id == id && !group.name.trim().is_empty(),
+        "unexpected GitHub runner group"
+    );
+    Ok(group.name)
+}
+
+#[derive(serde::Deserialize)]
+struct RunnerLabel {
+    name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RegisteredRunner {
+    id: u64,
+    name: String,
+    status: String,
+    busy: bool,
+    ephemeral: Option<bool>,
+    runner_group_id: Option<u64>,
+    labels: Vec<RunnerLabel>,
+}
+
+fn in_group(
+    ci: &crate::github_launch::GithubCiRequest,
+    token: &str,
+    runner: &RegisteredRunner,
+) -> Result<bool> {
+    #[derive(serde::Deserialize)]
+    struct Members {
+        runners: Vec<Member>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Member {
+        id: u64,
+        name: String,
+    }
+
+    if let Some(id) = runner.runner_group_id {
+        return Ok(id == ci.runner_group_id);
+    }
+    if ci.scope_prefix.starts_with("/repos/") {
+        return Ok(ci.runner_group_id == 1);
+    }
+    // Older servers omit runner_group_id. A missing page isn't evidence of removal.
+    let route = format!(
+        "{}/actions/runner-groups/{}/runners?per_page=100",
+        ci.scope_prefix, ci.runner_group_id
+    );
+    let members = Api::default().poll(&ci.api_url, token.to_owned())?.pages(
+        &route,
+        Some(&route),
+        |page: Members| page.runners,
+    )?;
+    anyhow::ensure!(
+        members
+            .iter()
+            .any(|m| m.id == runner.id && m.name == runner.name),
+        "cannot confirm GitHub runner group membership"
+    );
+    Ok(true)
+}
+
+/// A 404 may mask missing permissions. Require an authenticated scope read before retirement.
+fn confirm_absent(base: &str, token: &str, route: &str, name: &str) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Matches {
+        total_count: u64,
+        runners: Vec<serde::de::IgnoredAny>,
+    }
+
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("name", name)
+        .finish();
+    let response = registration_request(base, token, &format!("{route}?{query}"), "GET")?;
+    let found: Matches = registration_response(response, 200)?;
+    anyhow::ensure!(
+        found.total_count == 0 && found.runners.is_empty(),
+        "cannot confirm missing GitHub runner"
+    );
+    Ok(())
+}
+
+/// Verify the registration is still ours and no previous listener is online.
+pub(crate) fn runner_availability(
+    ci: &crate::github_launch::GithubCiRequest,
+    token: &str,
+    id: u64,
+    name: &str,
+) -> Result<crate::forge::registration::Availability> {
+    use crate::forge::registration::Availability;
+
+    let route = format!("{}/actions/runners", ci.scope_prefix);
+    let response = registration_request(&ci.api_url, token, &format!("{route}/{id}"), "GET")?;
+    if response.status() == 404 {
+        confirm_absent(&ci.api_url, token, &route, name)?;
+        return Ok(Availability::Retired);
+    }
+    let mut runner: RegisteredRunner = registration_response(response, 200)?;
+    anyhow::ensure!(
+        runner.id == id && runner.name == name,
+        "unexpected GitHub runner identity"
+    );
+    if runner.busy || runner.status == "online" {
+        return Ok(Availability::Busy);
+    }
+    anyhow::ensure!(runner.status == "offline", "unknown GitHub runner status");
+    let mut labels: Vec<_> = ci.labels.iter().collect();
+    labels.sort_unstable();
+    labels.dedup();
+    runner.labels.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    if runner.ephemeral == Some(true)
+        || !runner.labels.iter().map(|l| &l.name).eq(labels)
+        || !in_group(ci, token, &runner)?
+    {
+        return Ok(Availability::Retired);
+    }
+    Ok(Availability::Ready)
+}
+
 /// Create one capacity-one JIT runner registration via `POST .../actions/runners/generate-jitconfig`.
 pub(crate) fn generate_jitconfig(
     base: &str,
@@ -301,6 +483,7 @@ pub(crate) fn generate_jitconfig(
     #[derive(serde::Deserialize)]
     struct Reply {
         runner: RunnerRef,
+        #[serde(default)]
         encoded_jit_config: String,
     }
 
@@ -337,9 +520,13 @@ pub(crate) fn generate_jitconfig(
     let reply: Reply = serde_json::from_slice(&read_body(response)?)
         .map_err(|_decode| anyhow::anyhow!("invalid GitHub generate-jitconfig response"))?;
     anyhow::ensure!(
-        !reply.encoded_jit_config.is_empty(),
-        "GitHub returned empty encoded_jit_config"
+        reply.runner.id != 0 && reply.runner.name == runner_name,
+        "GitHub returned an unexpected JIT runner identity"
     );
+    if reply.encoded_jit_config.trim().is_empty() {
+        let _removed = delete_runner(base, token, scope_prefix, reply.runner.id);
+        anyhow::bail!("GitHub returned empty encoded_jit_config")
+    }
     Ok(JitConfig {
         runner_id: reply.runner.id,
         runner_name: reply.runner.name,

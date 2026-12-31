@@ -42,6 +42,12 @@ pub(crate) struct RunnerRequest {
     pub verb: String,
     pub id: String,
     pub job: Option<crate::Job>,
+    /// Private launch-only credential. Never part of a stored or public job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) forge_bootstrap: Option<crate::forgejo_job::SecretBytes>,
+    /// Separate field so an older daemon cannot start a persistent identity without `--once`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) leased_bootstrap: Option<crate::forgejo_job::SecretBytes>,
     pub archive: Option<String>,
     pub after: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,6 +217,8 @@ impl RunnerRequest {
                 id.into()
             },
             job: None,
+            forge_bootstrap: None,
+            leased_bootstrap: None,
             archive: None,
             after: 0,
             image_reservation: None,

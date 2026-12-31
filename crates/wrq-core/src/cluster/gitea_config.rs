@@ -52,6 +52,10 @@ pub struct GiteaConfig {
     /// Cumulative load-freeze cap in seconds per attempt.
     #[serde(rename = "freeze_cap", with = "crate::duration_text::nonzero_seconds")]
     pub freeze_cap_secs: NonZeroU32,
+    /// Reuse a runner registration across one-job containers (default on in host.toml).
+    /// Saved requests predating this field used ephemeral registrations.
+    #[serde(default)]
+    pub reuse_registration: bool,
     /// Seconds between Gitea Actions polls (default 5).
     #[serde(
         default = "default_gitea_poll_interval_secs",
@@ -227,6 +231,7 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GiteaConfig, Confi
         .take::<crate::duration_text::nonzero_seconds::Text>("freeze_cap")?
         .map(|value| value.0)
         .unwrap_or_else(default_ci_freeze_cap_secs);
+    let reuse_registration = raw.take("reuse_registration")?.unwrap_or(true);
     let poll_interval_secs = raw
         .take::<crate::duration_text::seconds::Text>("poll_interval")?
         .map(|value| value.0)
@@ -254,6 +259,7 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GiteaConfig, Confi
         ci_cap_secs,
         grace_secs,
         freeze_cap_secs,
+        reuse_registration,
         poll_interval_secs,
     })
 }

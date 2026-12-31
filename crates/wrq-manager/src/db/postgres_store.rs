@@ -177,6 +177,12 @@ impl<E: PgExecutor> PostgresStore<E> {
             for ddl in relational::STATE.ddl().chain(relational::JOBS.ddl()) {
                 exec.execute(&ddl, &[])?;
             }
+            for (table, column) in relational::registration_columns() {
+                exec.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} BIGINT"),
+                    &[],
+                )?;
+            }
             for ddl in POSTGRES_SCHEMA_SQL {
                 exec.execute(ddl, &[])?;
             }

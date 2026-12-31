@@ -1,12 +1,11 @@
-//! Isolated JIT runner launch and conclusion reading for GitHub Actions CI jobs.
-//! Generates a capacity-one JIT registration only after admission, delivers the bootstrap
-//! secret via a transient copied-in file (never in Compose, env, or args), enforces volume
-//! and capability policies on the filtered container API proxy, and cleans up unclaimed
-//! registrations on failure or exit.
+//! The manager acquires a GitHub Actions registration after admission and checks its
+//! identity at settlement. Each attempt starts one fresh, one-job runner container.
+
+#[path = "github_registration.rs"]
+mod persistent;
 
 use std::{
     fs,
-    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
@@ -20,18 +19,20 @@ use wrq_core::{Admission, GithubAuth, GithubConfig, GithubScope, JobId, JobKind,
 use wrq_runner::{Attempt, Outcome, Phase, RunRequest, Runner};
 
 use crate::{
+    forge::{bootstrap, registration},
     forge_adapter::StartFence,
-    forgejo_job::{ci_job_id, ci_priority, COMPOSE_FILE, DEFAULT_CI_PRIORITY, JOB_NAME},
+    forgejo_job::{
+        ci_job_id, ci_priority, SecretBytes, COMPOSE_FILE, DEFAULT_CI_PRIORITY, JOB_NAME,
+    },
     github::api as github_api,
     Job,
 };
 
 const FILTER_DIRECTORY: &str = "/run/wrq-ci";
 const JIT_CONFIG_TARGET: &str = "/tmp/wrq-jit-config";
-const JIT_RUNNER_ID_FILE: &str = "github-jit-runner-id";
 const CA_FILE_TARGET: &str = "/etc/home-lan-ca/ca.crt";
 const SERVICE: &str = "job";
-const BOOTSTRAP: &str = "cfg=\"$(cat /tmp/wrq-jit-config)\"\n\
+const JIT_BOOTSTRAP: &str = "cfg=\"$(cat /tmp/wrq-jit-config)\"\n\
     rm -f /tmp/wrq-jit-config\n\
     exec ./run.sh --jitconfig \"$cfg\"";
 const OUTCOME_ATTEMPTS: usize = 3;
@@ -40,15 +41,21 @@ const OUTCOME_RETRY_DELAY: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const OUTCOME_RETRY_DELAY: Duration = Duration::from_millis(5);
 
-/// Persisted, secret-free launch parameters for one GitHub Actions job.
+/// Launch parameters for one GitHub Actions job. Only the execution copy holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct GithubCiRequest {
     /// GitHub REST API base URL (no trailing slash).
     pub(crate) api_url: String,
-    /// Scope prefix (`/repos/{owner}/{repo}` or `/orgs/{org}`) for JIT runner registration.
+    /// Scope prefix (`/repos/{owner}/{repo}` or `/orgs/{org}`) for runner registration.
     pub(crate) scope_prefix: String,
-    /// Path to the GitHub API token file (never the secret contents).
+    /// Manager-local path to the GitHub API token file.
     pub(crate) token_file: PathBuf,
+    /// Use a leased persistent registration rather than a single-use JIT registration.
+    #[serde(default)]
+    pub(crate) reuse_registration: bool,
+    /// Runner configuration, carried separately on the private runner RPC.
+    #[serde(skip)]
+    pub(crate) bootstrap: Option<SecretBytes>,
     /// Named forge table in `HostConfig::forges`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) forge_name: Option<String>,
@@ -58,7 +65,7 @@ pub(crate) struct GithubCiRequest {
     pub(crate) job_id: u64,
     /// GitHub's numeric workflow run ID.
     pub(crate) run_id: u64,
-    /// Exact validated custom labels offered to GitHub's `generate-jitconfig`.
+    /// Exact validated custom labels offered to GitHub.
     pub(crate) labels: Vec<String>,
     /// Admitted whole CPUs.
     pub(crate) cpus: u32,
@@ -82,7 +89,7 @@ pub(crate) struct GithubCiRequest {
     pub(crate) ci_cap_secs: u64,
     /// Extra seconds after `ci_cap_secs` before wrq stops the runner container.
     pub(crate) grace_secs: u64,
-    /// GitHub runner group ID for JIT registration.
+    /// GitHub runner group ID for registration.
     #[serde(default = "default_runner_group_id")]
     pub(crate) runner_group_id: u64,
     /// Queue priority (`0` when `priority-low` is requested, else `50`).
@@ -114,6 +121,8 @@ impl GithubCiRequest {
             api_url: config.api_url.clone(),
             scope_prefix: scope_prefix(&config.scope, repository),
             token_file: token_file.clone(),
+            reuse_registration: config.reuse_registration,
+            bootstrap: None,
             forge_name: None,
             repository: repository.to_owned(),
             job_id,
@@ -138,7 +147,7 @@ impl GithubCiRequest {
         ci_job_id(&format!("github:{job_id}"))
     }
 
-    /// Render the Compose file for the isolated JIT runner container (never contains secrets).
+    /// Render the Compose file for the isolated runner container (never contains secrets).
     pub(crate) fn compose(&self, filter_dir: Option<&Path>) -> String {
         let mut env = Map::new();
         let mut volumes = Vec::new();
@@ -160,9 +169,14 @@ impl GithubCiRequest {
         }
         let mut service = Map::new();
         service.insert("image".into(), Value::String(self.image.clone()));
+        let command = if self.reuse_registration {
+            persistent::BOOTSTRAP
+        } else {
+            JIT_BOOTSTRAP
+        };
         service.insert(
             "command".into(),
-            json!(["sh", "-eu", "-c", BOOTSTRAP.replace('$', "$$")]),
+            json!(["sh", "-eu", "-c", command.replace('$', "$$")]),
         );
         if !env.is_empty() {
             service.insert("environment".into(), Value::Object(env));
@@ -217,10 +231,9 @@ impl GithubCiRequest {
         }
     }
 
-    /// GitHub launch reads a host-local `token_file`, so pool placement pins to the settings host.
+    /// Only the CA bind mount needs a file on the settings host.
     pub(crate) fn requires_settings_host(&self) -> bool {
-        let _ = self;
-        true
+        self.ca_file.is_some()
     }
 }
 
@@ -249,7 +262,7 @@ pub(crate) fn resolve_docker_socket_with(
         .context("GitHub CI runner requires a local container engine socket")
 }
 
-/// API scope prefix for JIT runner registration and deletion.
+/// API scope prefix for runner registration and deletion.
 pub(crate) fn scope_prefix(scope: &GithubScope, repository: &str) -> String {
     match scope {
         GithubScope::Repositories(_) => format!("/repos/{repository}"),
@@ -266,7 +279,51 @@ fn read_token_file(path: &Path) -> Result<String> {
     Ok(token)
 }
 
-/// Start one admitted GitHub Actions job in an isolated JIT runner container.
+/// Register once on the manager, never replaying a POST whose reply may have been lost.
+pub(crate) fn prepare(job: &mut Job) -> Result<()> {
+    let ci = job
+        .github_ci
+        .as_ref()
+        .context("missing GitHub CI launch request")?;
+    let token = read_token_file(&ci.token_file)?;
+    if ci.reuse_registration {
+        let install = std::env::var_os("WRQ_GITHUB_RUNNER_DIR").map(PathBuf::from);
+        let config = persistent::acquire(job, ci, &token, install.as_deref())?;
+        job.github_ci.as_mut().expect("GitHub request").bootstrap = Some(config);
+        return Ok(());
+    }
+    bootstrap::reserve(job)?;
+    let jit = github_api::generate_jitconfig(
+        &ci.api_url,
+        &token,
+        &ci.scope_prefix,
+        &format!("wrq-{}", job.id),
+        ci.runner_group_id,
+        &ci.labels,
+    )?;
+    if let Err(error) = bootstrap::record(job, &jit.runner_id) {
+        remove_runner(ci, &token, jit.runner_id, &bootstrap::path(job));
+        return Err(error);
+    }
+    job.github_ci.as_mut().expect("GitHub request").bootstrap =
+        Some(SecretBytes(jit.encoded_jit_config.into_bytes()));
+    Ok(())
+}
+
+/// Remove the manager's registration only on definitive non-start, not a lost start reply.
+pub(crate) fn cleanup_failed_start(job: &Job) {
+    let Some(ci) = job.github_ci.as_ref().filter(|ci| !ci.reuse_registration) else {
+        return;
+    };
+    let Some(id) = bootstrap::recorded(job) else {
+        return;
+    };
+    if let Ok(token) = read_token_file(&ci.token_file) {
+        remove_runner(ci, &token, id, &bootstrap::path(job));
+    }
+}
+
+/// Start one admitted GitHub Actions job in an isolated runner container.
 pub(crate) fn start(
     runner: &Runner,
     job: &Job,
@@ -278,48 +335,39 @@ pub(crate) fn start(
         .github_ci
         .as_ref()
         .context("missing GitHub CI launch request")?;
-    let token = read_token_file(&ci.token_file)?;
+    let config = ci
+        .bootstrap
+        .as_ref()
+        .filter(|secret| !secret.0.is_empty())
+        .context("missing GitHub runner configuration from manager")?;
     let cpuset = match &admission.tests_pool {
         Some(share) => &share.ids,
         None => &job.cpu_ids,
     };
     let docker_socket = resolve_docker_socket_with(|key| std::env::var(key).ok())?;
     let filter = runner.start_container_api_proxy(&job.id, &docker_socket, cpuset)?;
-    if let Err(error) =
-        runner.set_github_ci_policy(&job.id, ci.cpus, admission.memory_mib, &ci.valid_volumes)
-    {
-        runner.stop_container_api_proxy(&job.id);
-        return Err(error.into());
-    }
-    let runner_name = format!("wrq-{}", job.id);
-    let jit = match github_api::generate_jitconfig(
-        &ci.api_url,
-        &token,
-        &ci.scope_prefix,
-        &runner_name,
-        ci.runner_group_id,
-        &ci.labels,
-    ) {
-        Ok(jit) => jit,
-        Err(error) => {
-            runner.stop_container_api_proxy(&job.id);
-            return Err(error);
-        }
-    };
-    let _ = fs::write(job.tree.join(JIT_RUNNER_ID_FILE), jit.runner_id.to_string());
     let started = (|| -> Result<Attempt> {
-        let mut temp = tempfile::NamedTempFile::new_in(&job.tree)
-            .context("cannot create transient GitHub JIT config file")?;
-        // 0644 inside the isolated container so non-root `runner` (UID 1001) can read & unlink it.
-        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o644))?;
-        temp.write_all(jit.encoded_jit_config.as_bytes())?;
-        temp.as_file().sync_all()?;
+        runner.set_github_ci_policy(&job.id, ci.cpus, admission.memory_mib, &ci.valid_volumes)?;
+        // Docker copies the source mode. Keep the host directory private while allowing the
+        // non-root Actions runner to read the copied file inside its isolated container.
+        let temp = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&job.tree)
+            .context("cannot create private GitHub configuration directory")?;
+        let path = temp.path().join("runner-config");
+        fs::write(&path, &config.0)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
         fs::write(
             job.tree.join(&request.job.compose),
             ci.compose(Some(&filter)),
         )
-        .context("cannot write Compose file for GitHub JIT runner")?;
-        let files = [(temp.path().to_path_buf(), JIT_CONFIG_TARGET.to_owned())];
+        .context("cannot write Compose file for GitHub runner")?;
+        let target = if ci.reuse_registration {
+            persistent::TARGET
+        } else {
+            JIT_CONFIG_TARGET
+        };
+        let files = [(path, target.to_owned())];
         let attempt = if let Some((images, mark)) = fence {
             runner.start_fenced(request, Some(&files), images, mark)?
         } else {
@@ -330,8 +378,6 @@ pub(crate) fn start(
     })();
     if started.is_err() {
         runner.stop_container_api_proxy(&job.id);
-        let _ = github_api::delete_runner(&ci.api_url, &token, &ci.scope_prefix, jit.runner_id);
-        let _ = fs::remove_file(job.tree.join(JIT_RUNNER_ID_FILE));
     }
     started
 }
@@ -341,9 +387,14 @@ pub(crate) fn start(
 pub(crate) fn apply_conclusion(
     attempt: &mut Attempt,
     status: &github_api::GithubJobStatus,
+    job_id: u64,
+    runner_id: u64,
     expected_runner: &str,
 ) -> bool {
-    if status.runner_name.as_deref() != Some(expected_runner) {
+    if status.id != job_id
+        || status.runner_id != Some(runner_id)
+        || status.runner_name.as_deref() != Some(expected_runner)
+    {
         return false;
     }
     if status.status != "completed" {
@@ -371,31 +422,41 @@ pub(crate) fn apply_conclusion(
     true
 }
 
-fn cleanup_unclaimed_runner(tree: &Path, ci: &GithubCiRequest, token: &str) {
-    let id_path = tree.join(JIT_RUNNER_ID_FILE);
-    if let Some(runner_id) = fs::read_to_string(&id_path)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-    {
-        let _ = github_api::delete_runner(&ci.api_url, token, &ci.scope_prefix, runner_id);
-        let _ = fs::remove_file(id_path);
+fn remove_runner(ci: &GithubCiRequest, token: &str, runner_id: u64, record: &Path) {
+    if matches!(
+        github_api::delete_runner(&ci.api_url, token, &ci.scope_prefix, runner_id),
+        Ok(true)
+    ) {
+        let _removed = fs::remove_file(record);
     }
 }
 
 /// Read the GitHub Actions conclusion once the ephemeral runner container has ended and cleaned up.
 pub(crate) fn read_outcome(job: &Job, mut attempt: Attempt) -> thread::JoinHandle<Result<Attempt>> {
-    let ci = job.github_ci.clone();
-    let expected_runner = format!("wrq-{}", job.id);
-    let tree = job.tree.clone();
+    let Some(ci) = job
+        .github_ci
+        .as_ref()
+        .filter(|_| attempt.phase == Phase::Ended && attempt.cleaned)
+    else {
+        return wrq_runner::spawn_named("github-outcome", move || Ok(attempt));
+    };
+    let ci = ci.clone();
+    let lease = ci
+        .reuse_registration
+        .then(|| registration::receipt(job))
+        .flatten();
+    let identity = if ci.reuse_registration {
+        lease.as_ref().map(|r| (r.runner_id, r.name.clone()))
+    } else {
+        bootstrap::recorded::<u64>(job).map(|id| (id, format!("wrq-{}", job.id)))
+    };
+    let record = bootstrap::path(job);
     wrq_runner::spawn_named("github-outcome", move || {
-        if attempt.phase != Phase::Ended || !attempt.cleaned {
-            return Ok(attempt);
-        }
-        let Some(ci) = ci else {
-            return Ok(attempt);
-        };
-        let token = match read_token_file(&ci.token_file) {
-            Ok(token) => token,
+        let ((runner_id, expected_runner), token) = match identity
+            .context("missing GitHub runner identity")
+            .and_then(|id| Ok((id, read_token_file(&ci.token_file)?)))
+        {
+            Ok(credentials) => credentials,
             Err(error) => {
                 if attempt.outcome == Some(Outcome::Passed) {
                     attempt.outcome = Some(Outcome::Error(format!(
@@ -405,26 +466,36 @@ pub(crate) fn read_outcome(job: &Job, mut attempt: Attempt) -> thread::JoinHandl
                 return Ok(attempt);
             }
         };
-        let mut last_status = None;
+        let mut unclaimed = true;
         for attempt_idx in 0..OUTCOME_ATTEMPTS {
             if attempt_idx > 0 {
                 wrq_runner::clock::sleep_blocking(OUTCOME_RETRY_DELAY);
             }
-            if let Ok(status) = github_api::get_job(&ci.api_url, &token, &ci.repository, ci.job_id)
-            {
-                let claimed_and_done = apply_conclusion(&mut attempt, &status, &expected_runner);
-                last_status = Some(status);
-                if claimed_and_done {
-                    let _ = fs::remove_file(tree.join(JIT_RUNNER_ID_FILE));
-                    return Ok(attempt);
+            let Ok(status) = github_api::get_job(&ci.api_url, &token, &ci.repository, ci.job_id)
+            else {
+                unclaimed = false;
+                continue;
+            };
+            if apply_conclusion(
+                &mut attempt,
+                &status,
+                ci.job_id,
+                runner_id,
+                &expected_runner,
+            ) {
+                if let Some(lease) = &lease {
+                    lease.release()?;
                 }
+                // Keep the ID available if the manager restarts before saving the outcome.
+                return Ok(attempt);
             }
+            unclaimed &= status.id == ci.job_id
+                && status.status == "queued"
+                && status.runner_id.is_none()
+                && status.runner_name.is_none();
         }
-        let claimed = last_status
-            .as_ref()
-            .is_some_and(|s| s.runner_name.as_deref() == Some(expected_runner.as_str()));
-        if !claimed {
-            cleanup_unclaimed_runner(&tree, &ci, &token);
+        if unclaimed && !ci.reuse_registration {
+            remove_runner(&ci, &token, runner_id, &record);
         }
         if attempt.outcome == Some(Outcome::Passed) {
             attempt.outcome = Some(Outcome::Error(

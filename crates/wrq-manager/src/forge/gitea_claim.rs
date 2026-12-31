@@ -1,4 +1,5 @@
-//! Claim identity comes from the ephemeral daemon; demand comes from the claimed job.
+//! Claim identity comes from the one-job daemon.
+//! Demand comes from the claimed job, not the job that prompted the launch.
 use super::{
     agent, ci_job_id, folded_labels, profile_for_labels, Gitea, JobRecord, LaunchPlan, SERVICE,
 };

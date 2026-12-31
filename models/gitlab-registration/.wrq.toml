@@ -1,0 +1,34 @@
+[jobs.model-gitlab-registration]
+kind = "quint"
+model = "gitlab-registration.qnt"
+module = "gitlab_registration"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"
+
+[jobs.model-gitlab-registration-recovered-reuse]
+kind = "quint"
+model = "gitlab-registration.qnt"
+module = "gitlab_registration"
+init = "init"
+step = "step"
+invariants = ["inv_unreached_recovered_reuse"]
+must_fail = "inv_unreached_recovered_reuse"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-gitlab-registration-late-duplicate]
+kind = "quint"
+model = "gitlab-registration.qnt"
+module = "gitlab_registration"
+init = "init"
+step = "lateStep"
+invariants = ["inv_unreached_late_duplicate"]
+must_fail = "inv_unreached_late_duplicate"
+engine = "tlc"
+size = "small"
+timeout = "10m"

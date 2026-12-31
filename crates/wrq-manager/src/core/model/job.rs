@@ -277,13 +277,13 @@ pub struct Job as JobRecord : "Job" {
     #[serde(default)]
     ~[serde(with = "crate::db_records::optional")]
     pub ci: Option<crate::forgejo_job::CiJobRequest>,
-    /// GitHub Actions JIT runner launch request; stripped from public responses.
+    /// GitHub Actions runner launch request; stripped from public responses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) github_ci: Option<crate::github_launch::GithubCiRequest>,
-    /// GitLab CI ephemeral runner launch request; stripped from public responses.
+    /// GitLab CI listener launch request; stripped from public responses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) gitlab_ci: Option<crate::gitlab_launch::GitlabCiRequest>,
-    /// Gitea Actions ephemeral runner launch request; stripped from public responses.
+    /// Gitea Actions runner launch request; stripped from public responses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ~[serde(with = "crate::db_records::optional")]
     pub(crate) gitea_ci: Option<crate::gitea::launch::GiteaCiRequest>,

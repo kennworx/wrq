@@ -284,6 +284,7 @@ const GITHUB_CI: Shape = Object(&[
     ("ci_cap_secs", U64),
     ("grace_secs", U64),
     ("runner_group_id", U64),
+    ("reuse_registration", Bool),
     ("priority", I64),
 ]);
 
@@ -339,6 +340,7 @@ const GITEA_CI: Shape = Object(&[
             ("grace_secs", U64),
             ("freeze_cap_secs", U64),
             ("poll_interval_secs", U64),
+            ("reuse_registration", Bool),
         ]),
     ),
     ("priority", I64),

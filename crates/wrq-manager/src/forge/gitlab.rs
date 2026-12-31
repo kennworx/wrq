@@ -1,7 +1,7 @@
 //! GitLab CI job discovery, launch eligibility, and `ForgeAdapter` integration.
 //!
 //! Polls pending pipeline jobs across configured projects or groups using conditional GETs,
-//! filters them by runner tags and accept rules, and provisions ephemeral GitLab runner launches.
+//! filters them by runner tags and accept rules, and provisions one-job GitLab listeners.
 
 #[path = "gitlab_api.rs"]
 pub(crate) mod api;

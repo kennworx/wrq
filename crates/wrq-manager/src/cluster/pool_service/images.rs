@@ -25,6 +25,7 @@ pub(crate) fn image_probe(
     if request.images.is_none() {
         let mut execution = job.clone();
         execution.lease = None;
+        crate::forge::bootstrap::strip(&mut execution);
         // B1 requires both IDs to match for image checks. Keep the claim and
         // project keyed by the attempt, without changing the coordinator's job ID.
         execution.id.clone_from(&request.id);

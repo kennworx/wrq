@@ -46,7 +46,10 @@ pub struct GithubConfig {
     /// Cumulative load-freeze cap in seconds per attempt.
     #[serde(rename = "freeze_cap", with = "crate::duration_text::nonzero_seconds")]
     pub freeze_cap_secs: NonZeroU32,
-    /// GitHub runner group ID for JIT registrations (default 1).
+    /// Reuse a runner registration across one-job containers instead of using GitHub JIT.
+    #[serde(default)]
+    pub reuse_registration: bool,
+    /// GitHub runner group ID (default 1).
     #[serde(default = "default_github_runner_group_id")]
     pub runner_group_id: NonZeroU64,
     /// Seconds between GitHub Actions polls (default 5).
@@ -293,6 +296,7 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GithubConfig, Conf
         .take::<crate::duration_text::nonzero_seconds::Text>("freeze_cap")?
         .map(|value| value.0)
         .unwrap_or_else(default_ci_freeze_cap_secs);
+    let reuse_registration = raw.take("reuse_registration")?.unwrap_or(false);
     let runner_group_id = raw
         .take("runner_group_id")?
         .unwrap_or_else(default_github_runner_group_id);
@@ -323,6 +327,7 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GithubConfig, Conf
         ci_cap_secs,
         grace_secs,
         freeze_cap_secs,
+        reuse_registration,
         runner_group_id,
         poll_interval_secs,
         accept_actors,

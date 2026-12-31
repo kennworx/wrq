@@ -112,7 +112,9 @@ fn a_new_handle_is_queued_as_a_ci_container_job_in_the_ledger() {
         .collect();
     assert_eq!(names, ["compose.yml"]);
     let compose = std::fs::read_to_string(job.tree.join("compose.yml")).unwrap();
-    assert_eq!(compose, job.ci.as_ref().unwrap().compose());
+    let document = |text: &str| serde_norway::from_str::<serde_norway::Value>(text).unwrap();
+    assert_eq!(document(&compose), document(&job.ci.as_ref().unwrap().compose()));
+    assert_ne!(job.tree, coordinator.state.jobs[&ci_job_id("h-2")].tree);
     // A client never sees the request, only the queue's facts.
     assert!(job.public().ci.is_none());
 }

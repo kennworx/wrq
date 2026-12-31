@@ -457,6 +457,7 @@ const GITHUB: Shape = forge_config![
         Object(&[("repositories", TEXTS), ("organization", Text)])
     ),
     ("runner_group_id", U64),
+    ("reuse_registration", Bool),
     ("accept_actors", TEXTS),
     ("accept_branches", TEXTS),
 ];
@@ -468,7 +469,11 @@ const GITLAB: Shape = forge_config![
     ("accept_branches", TEXTS),
     ("accept_events", TEXTS),
 ];
-const GITEA: Shape = forge_config![("token_file", Text), ("job_image", Text)];
+const GITEA: Shape = forge_config![
+    ("token_file", Text),
+    ("job_image", Text),
+    ("reuse_registration", Bool),
+];
 const ENROLLED_FORGE: Shape = Either(&[
     Object(&[("github", GITHUB), ("gitlab", GITLAB), ("gitea", GITEA)]),
     FORGEJO,

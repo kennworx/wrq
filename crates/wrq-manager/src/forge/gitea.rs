@@ -1,4 +1,5 @@
-//! Gitea Actions discovery, `ForgeAdapter` integration, and ephemeral runner launch.
+//! Gitea Actions discovery and `ForgeAdapter` integration.
+//! Each admission starts a one-job runner with a repository registration.
 #[path = "gitea_launch.rs"]
 pub(crate) mod launch;
 use crate::forge_adapter::{ForgeAdapter, Pin, Provisioned, Waiting, WaitingJob};
@@ -174,14 +175,19 @@ impl Gitea {
         method: &str,
         route: &str,
     ) -> Result<ureq::Response> {
-        match agent
-            .request(method, &format!("{}{route}", self.api_url))
-            .set("Authorization", &format!("token {token}"))
-            .call()
-        {
-            Ok(response) | Err(ureq::Error::Status(_, response)) => Ok(response),
-            Err(ureq::Error::Transport(_)) => anyhow::bail!("Gitea API request failed"),
-        }
+        response(
+            agent
+                .request(method, &format!("{}{route}", self.api_url))
+                .set("Authorization", &format!("token {token}"))
+                .call(),
+        )
+    }
+}
+
+fn response(result: Result<ureq::Response, ureq::Error>) -> Result<ureq::Response> {
+    match result {
+        Ok(response) | Err(ureq::Error::Status(_, response)) => Ok(response),
+        Err(ureq::Error::Transport(_)) => anyhow::bail!("Gitea API request failed"),
     }
 }
 

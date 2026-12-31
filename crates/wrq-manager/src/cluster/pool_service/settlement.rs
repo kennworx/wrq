@@ -112,6 +112,21 @@ pub(super) fn settle_task_at<S: Store>(
         }
         return Ok(());
     }
+    // No runner call was attempted. This is neither a missing host nor an ambiguous start.
+    match result {
+        Err(error) if error.is::<crate::forge::bootstrap::NotSent>() => {
+            coordinator.receive_observation(id, Err(error), true)
+        }
+        reply => settle_runner_reply(coordinator, id, reply, now),
+    }
+}
+
+fn settle_runner_reply<S: Store>(
+    coordinator: &mut Manager<S>,
+    id: &str,
+    result: Result<RunnerReply>,
+    now: UnixMillis,
+) -> Result<()> {
     let ended_host_lost = coordinator.ended_host_lost(id);
     let dispatch_refused = result
         .as_ref()

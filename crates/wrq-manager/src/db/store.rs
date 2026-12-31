@@ -157,7 +157,8 @@ impl SqliteStore {
         if Self::fresh_schema(&tx)? {
             return Ok(crate::EnrolledHosts::default());
         }
-        let Some(fields) = relational::STATE.sqlite_read(&tx, "1")? else {
+        let missing = missing_registration_columns(&tx)?;
+        let Some(fields) = relational::STATE.sqlite_read_without(&tx, "1", &missing)? else {
             return Ok(crate::EnrolledHosts::default());
         };
         Ok(relational::decode_state(fields)?.enrolled_hosts)
@@ -233,7 +234,9 @@ impl SqliteStore {
         let mut connection = rusqlite::Connection::open(path)?;
         use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
         connection.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-        if Self::fresh_schema(&connection)? {
+        if Self::fresh_schema(&connection)?
+            || !missing_registration_columns(&connection)?.is_empty()
+        {
             // SQLite only honors this setting before the first write transaction.
             if new_database {
                 connection.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
@@ -250,6 +253,11 @@ impl SqliteStore {
                 crate::version_history::create_schema(&tx)?;
                 crate::ended_jobs::create_schema(&tx)?;
                 tx.pragma_update(None, "user_version", crate::LEDGER_SCHEMA)?;
+            } else {
+                // Recheck under the write lock: another opener may already have upgraded.
+                for (table, column) in missing_registration_columns(&tx)? {
+                    tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} BIGINT"))?;
+                }
             }
             tx.commit()?;
         }
@@ -267,6 +275,22 @@ impl SqliteStore {
             RefCell::new(BTreeMap::new()),
         ))
     }
+}
+
+// An absent or NULL column leaves the saved field unset, so serde preserves the old
+// per-job registration mode rather than applying the current host.toml default.
+fn missing_registration_columns(
+    db: &rusqlite::Connection,
+) -> Result<Vec<(&'static str, &'static str)>> {
+    let mut query =
+        db.prepare("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)")?;
+    let mut missing = Vec::new();
+    for (table, column) in relational::registration_columns() {
+        if query.query_row([table, column], |row| row.get::<_, bool>(0))? {
+            missing.push((table, column));
+        }
+    }
+    Ok(missing)
 }
 
 fn check_without_checkpoint<T>(

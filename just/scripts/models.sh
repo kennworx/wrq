@@ -50,10 +50,13 @@ check_one() {
         elastic-scale-in) traces=6 ;;
         placement-lease) traces=7 ;;
         forge-claim) traces=11 ;;
+        forge-registration) traces=34 ;;
+        gitlab-registration) traces=14 ;;
         lend-reclaim) traces=8 ;;
         ledger-ownership) traces=6 ;;
         peer-steal) traces=9 ;;
         pool-load-freeze) traces=1 ;;
+        registration-lease) traces=18 ;;
         runner-accept) traces=4 ;;
         switch-migration) traces=6 ;;
         tools-install-lock) traces=5 ;;

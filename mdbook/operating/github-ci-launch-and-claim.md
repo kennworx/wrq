@@ -1,6 +1,6 @@
 # GitHub CI: launch and claim
 
-wrq can admit a queued GitHub Actions job and start a single-use runner.
+wrq can admit a queued GitHub Actions job and start a fresh one-job runner container.
 GitHub decides which matching job that runner actually receives. The adapter
 checks below do not prove which jobs can reach the runner. If you cannot
 establish that boundary, use read-only discovery instead of registering one.
@@ -10,6 +10,59 @@ For example, to inspect the named `[forges.ci]` entry without launching a runner
 ```sh
 wrq github check --config host.toml --forge ci
 ```
+
+## Choosing between JIT and reusable registrations
+
+Leave `reuse_registration` unset or `false` for GitHub's single-use
+just-in-time (JIT) registration. This is the default and the safer choice for
+jobs that cannot be trusted with a persistent runner credential.
+
+To reuse the GitHub registration, set `reuse_registration = true` in the
+named `[forges.<name>]` GitHub table. This reuses **only the registration**.
+Each admission still gets its own container, work directory, resource limits
+and filtered socket. No listener runs between jobs.
+
+1. Install a trusted, unpacked [official Actions runner release][release] on
+   the manager, outside all job trees. Set `WRQ_GITHUB_RUNNER_DIR` in the
+   manager's environment to the absolute path containing `bin/Runner.Listener`
+   and `externals`. The installation must be protected against modification by
+   jobs. The manager needs the runner's runtime dependencies, executable private
+   temporary storage and access to GitHub and the Actions service.
+2. Use a matching runner image with a writable `/home/runner` working directory,
+   `tar`, and an unconfigured `./run.sh` supporting [`--once`][once]. Pin and
+   maintain compatible versions yourself: wrq disables automatic runner updates.
+   The Actions runner still supports `--once` but warns of future deprecation.
+   Switch to JIT before upgrading to a version without that option.
+3. For repository scope use the default `runner_group_id = 1`. For organization
+   scope grant read access to [runner groups][group-api] as well as registration
+   access and set the intended group ID. The manager resolves its name for
+   configuration and verifies membership. Use the standard REST base URL
+   (`https://api.github.com` or `https://HOST/api/v3` for GitHub Enterprise
+   Server); registration uses the corresponding repository or organization
+   **web** URL.
+4. Trust every workflow that can reach this runner and every execution host.
+   A job that can read the runner's files could copy its long-lived credential.
+   Fresh containers alone cannot protect that credential against malicious
+   workflow code. Protect the manager's private registration storage and backups.
+
+On first use the manager requests a scope-specific `registration-token`,
+runs [unattended configuration][configure] in a private directory with no
+default labels, and verifies the returned runner against GitHub. Neither
+the manager token nor the registration token goes to the execution host.
+The manager lends the saved runner files exclusively to one attempt. Reuse
+requires the same named forge, API URL, scope, group, repository, image and
+label set, plus a fresh check of the runner ID, name, effective labels, group
+and offline, non-busy status. A busy or still-online runner is skipped; a
+different registration may serve concurrent work.
+
+A proven non-start returns the registration without deleting it. After
+startup, only a verified terminal result for the expected job ID, runner ID
+and name **and** confirmed local end and cleanup return it for reuse.
+A lost reply, ambiguous assignment or missing cleanup leaves it unavailable,
+even across manager restart. Reconcile such attempts before retiring their
+credentials. Changing the setting back to JIT does not revoke existing
+registrations: stop admissions, verify listener shutdown and claim status,
+then remove retired runners at their original scope in GitHub.
 
 ## What the GitHub adapter checks
 
@@ -55,28 +108,30 @@ Even a successful paginated GitHub listing is advisory. Absence from the combine
 
 #### `ci.github-jit`
 
-For an admitted job, wrq requests a just-in-time registration at the configured repository or organization scope with the selected runner group. An empty or invalid configuration prevents startup.
+By default, after admission the manager requests one just-in-time registration at the configured repository or organization scope with the selected runner group. GitHub JIT registrations are single-use, not shared between jobs. The manager saves the numeric runner ID before launch. A missing configuration or unexpected runner identity prevents startup.
 
 #### `ci.github-bootstrap`
 
-The GitHub runner uses the attempt's filtered socket mounted read-only. Its Compose declaration excludes the polling token, and debug output redacts the encoded JIT configuration.
+The executing host gets the JIT configuration or leased runner files over the private runner connection, not the manager's API token or its file path. The GitHub runner uses the attempt's filtered socket mounted read-only. The configuration is copied into the container through a transient file, omitted from Compose and saved job records, and redacted in debug output. A `ca_file` bind mount still requires placement on the settings host.
 
 #### `ci.github-result`
 
-The adapter retries a pending job after the local attempt ends. It accepts a recognized terminal conclusion only for the expected runner name. An unconfirmed claim turns an otherwise successful local exit into `error`.
+The manager retries a pending job after the local attempt ends. It accepts a recognized terminal conclusion only for the expected GitHub job ID, saved numeric runner ID and runner name. An unconfirmed claim turns an otherwise successful local exit into `error`.
 
 #### `ci.github-cleanup`
 
-After a failed start following registration or an unconfirmed claim after retries, the adapter requests removal of the JIT runner by numeric ID.
+For JIT only, the manager requests removal by numeric ID after a definitive start failure or when every check after local cleanup reports the job queued without a runner. A lost registration reply does not authorize another registration. A lost start reply alone does not authorize removal. Reusable registrations are never deleted by these checks.
 
 ## Launch: admit first, then register
 
 **Production safety requirements, not implemented guarantees.** The rest of
 this chapter describes the stronger protocol needed for safe operation.
-In particular, checking a runner name at settlement does not verify the actual
-claim, and current cleanup does not establish that the runner never took work.
+In particular, checking the intended job at settlement does not identify a
+different job the runner may have taken. Current cleanup does not establish
+that the runner never took work.
 
-Use a single-use runner and hold its reservation until you verify the assignment.
+The following example uses the default JIT mode. Use a single-use runner
+container and hold its reservation until you verify the assignment.
 [Matching labels alone do not identify a job](ci-claim.md#when-a-runner-receives-a-different-job).
 The following rules apply to GitHub Actions.
 
@@ -174,7 +229,8 @@ repository and workflow that can use the group, not just those the manager polls
 
 **Launch and `wrq github check` also require `token_file`.** Use an absolute
 path in `[forges.<name>]` and a protected file (mode `0600`) readable by the
-process using it.
+manager and by the process running `wrq github check`. Do not distribute the
+file to pool runners.
 Prefer a fine-grained personal access token (PAT) over a classic PAT. Private
 [run][runs] and [job][jobs] reads also require **Actions: read**. Registration
 permission alone does not grant access to those endpoints.
@@ -394,6 +450,10 @@ afterward. Repeated observations alone cannot establish a routing guarantee.
   rather than exhausting live limits. Slow or disable launches if the budget
   cannot support safe reconciliation.
 
+[release]: https://github.com/actions/runner/releases
+[once]: https://github.com/actions/runner/blob/main/src/Runner.Listener/Runner.cs
+[configure]: https://github.com/actions/runner/blob/main/src/Runner.Listener/Configuration/ConfigurationManager.cs
+[group-api]: https://docs.github.com/en/rest/actions/self-hosted-runner-groups
 [repo-jit]: https://docs.github.com/en/rest/actions/self-hosted-runners#create-configuration-for-a-just-in-time-runner-for-a-repository
 [org-jit]: https://docs.github.com/en/rest/actions/self-hosted-runners#create-configuration-for-a-just-in-time-runner-for-an-organization
 [runners]: https://docs.github.com/en/rest/actions/self-hosted-runners

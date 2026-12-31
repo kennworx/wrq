@@ -62,7 +62,22 @@ impl SqlitePgAdapter {
 
 impl PgExecutor for SqlitePgAdapter {
     fn execute(&self, sql: &str, params: &[PgParam]) -> Result<u64> {
-        let translated = Self::translate_sql(sql);
+        let mut translated = Self::translate_sql(sql);
+        if let Some((table, definition)) = sql
+            .strip_prefix("ALTER TABLE ")
+            .and_then(|sql| sql.split_once(" ADD COLUMN IF NOT EXISTS "))
+        {
+            let column = definition.split_whitespace().next().unwrap();
+            let exists: bool = self.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                [table, column],
+                |row| row.get(0),
+            )?;
+            if exists {
+                return Ok(0);
+            }
+            translated = format!("ALTER TABLE {table} ADD COLUMN {definition}");
+        }
         let values = Self::bind(params);
         let count = self
             .0
@@ -571,6 +586,17 @@ fn postgres_failed_series_replacement_preserves_entry_and_original_levels() {
         assert_eq!(store.runs(&original.key).unwrap(), [original.clone()]);
         assert_eq!(store.run_series("r").unwrap(), Some(vec![level(1)]));
     }
+}
+
+#[test]
+fn postgres_preserves_registration_modes_across_upgrade_and_reopen() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("postgres.sqlite");
+    crate::store_tests::registration_migration(&path, || {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        PostgresStore::open(SqlitePgAdapter(db)).unwrap()
+    });
 }
 
 #[test]

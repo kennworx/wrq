@@ -114,7 +114,6 @@ fn gitea_launch_and_withdraw_use_the_admitted_grant_and_filtered_socket() {
     let image = "gitea/runner:6.2.0";
     let image_root = root.join("image");
     std::fs::create_dir_all(image_root.join("bin")).unwrap();
-    std::fs::copy("/bin/sh", image_root.join("bin/sh")).unwrap();
     let executable = image_root.join("bin/gitea-runner");
     std::fs::write(&executable, r#"#!/bin/sh
 set -eu
@@ -122,22 +121,21 @@ test "$1" = --config
 test -f "$2"
 test "$DOCKER_HOST" = unix:///run/wrq-ci/docker.sock
 test -S ../run/wrq-ci/docker.sock
-case "$3" in
-register)
-    test "$4" = --no-interactive && test "$5" = --ephemeral
-    test "$(cat "$7")" = registration-secret
-    grep -q -- '--cpus 4 --memory 8192m' "$2"
-    test "$#" -eq 13
-    printf 'registered: %s\n' "${13}"
-    ;;
-daemon)
-    test ! -e wrq-registration-token
-    while test ! -e withdrawn; do sleep 0.01; done
-    echo 'time="2026-12-07T06:11:22Z" level=error msg="server rejected the runner as unregistered, stopping poller" error="unknown: rpc error: code = Unauthenticated desc = unregistered runner"' >&2
-    exit 1
-    ;;
-*) exit 2 ;;
-esac
+test "$3" = daemon
+test "$#" -eq 3
+test ! -e wrq-registration-token
+grep -q -- '--cpus 4 --memory 8192m' "$2"
+grep -q '"token":"runner-secret"' .runner
+grep -q '"ephemeral":true' .runner
+grep -q '"id":55' .runner
+grep -q '/git"' .runner
+grep -q 'wrq-ci:docker://' .runner
+grep -q 'cpu-1:docker://' .runner
+grep -q 'mem-2:docker://' .runner
+if grep -q 'registration-secret\|secret-gitea-token\|cpu-2:' .runner; then exit 2; fi
+while test ! -e withdrawn; do sleep 0.01; done
+echo 'time="2026-12-07T06:11:22Z" level=error msg="server rejected the runner as unregistered, stopping poller" error="unknown: rpc error: code = Unauthenticated desc = unregistered runner"' >&2
+exit 1
 "#).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     fake.image(image, &image_root);
@@ -145,7 +143,7 @@ esac
     let _listener = UnixListener::bind(&upstream).unwrap();
     let runners = |ephemeral, busy| {
         (
-            "/admin/actions/runners/55".into(),
+            "/repos/team/demo/actions/runners/55".into(),
             "200 OK",
             serde_json::json!({"id": 55, "name": name, "ephemeral": ephemeral, "busy": busy})
                 .to_string(),
@@ -170,9 +168,17 @@ esac
         launch_page("pending", &[(6, &["wrq-ci"])]),
         queued,
         (
-            "POST /admin/actions/runners/registration-token".into(),
+            "POST /repos/team/demo/actions/runners/registration-token".into(),
             "200 OK",
             r#"{"token":"registration-secret"}"#.into(),
+        ),
+        (
+            "POST /actions/runner.v1.RunnerService/Register".into(),
+            "200 OK",
+            serde_json::json!({"runner": {
+                "id": "55", "uuid": "instance-55", "name": name, "token": "runner-secret",
+                "ephemeral": true, "labels": ["wrq-ci", "cpu-1", "mem-2"],
+            }}).to_string(),
         ),
         status("queued", 0),
         (
@@ -188,7 +194,6 @@ esac
         status("in_progress", 88),
         runners(false, false),
         status("in_progress", 55),
-        runners(true, false),
         status("in_progress", 88),
         runners(true, true),
         (
@@ -198,7 +203,7 @@ esac
         ),
         runners(true, false),
         (
-            "DELETE /admin/actions/runners/55".into(),
+            "DELETE /repos/team/demo/actions/runners/55".into(),
             "204 No Content",
             String::new(),
         ),
@@ -247,10 +252,8 @@ esac
         .start(&gitea, &config, &runner, request, &admission, None)
         .unwrap();
     let compose = std::fs::read_to_string(tree.join("compose.yml")).unwrap();
-    assert!(compose.contains("wrq-ci:docker://"));
-    assert!(compose.contains("cpu-1:docker://"));
-    assert!(compose.contains("mem-2:docker://"));
-    assert!(!compose.contains("cpu-2:docker://") && !compose.contains("registration-secret"));
+    assert!(!compose.contains("registration-secret") && !compose.contains("runner-secret"));
+    assert!(!compose.contains("secret-gitea-token") && !compose.contains("register"));
     assert!(compose.contains("/run/wrq-ci") && !compose.contains(upstream.to_str().unwrap()));
     let keep_unknown = super::Withdrawal::Retained("Gitea runner retained, claim unknown");
     let before = fake.calls();
@@ -299,12 +302,6 @@ esac
         wrq_runner::clock::sleep_blocking(std::time::Duration::from_millis(10));
     };
     let logs = runner.logs(&attempt.id).unwrap();
-    let job_image = &config.job_image;
-    let registration = format!("registered: wrq-ci:docker://{job_image},cpu-1:docker://{job_image},mem-2:docker://{job_image}");
-    assert!(
-        logs.iter().any(|line| line.text == registration),
-        "{logs:?}"
-    );
     let outcome = ended.outcome.unwrap();
     assert!(super::idle_withdrawal(&outcome, &logs), "{logs:?}");
     let mut logs = logs;

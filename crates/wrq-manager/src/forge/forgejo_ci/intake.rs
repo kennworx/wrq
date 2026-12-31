@@ -293,6 +293,9 @@ impl<S: Store> Manager<S> {
             if self.state.pool.is_none() {
                 crate::image_fence::intake(self, true)?;
             }
+            // The archive is content-addressed. Concurrent launches must not share a
+            // writable Compose file, socket mount or runner claim record.
+            let compose = format!("# {id}\n{compose}");
             let tree = store_archive(&self.root, &tree_archive(&compose)?, self.limits)?;
             let snapshot = match &mut launch {
                 Some(launch) => launch.freeze_registration(&self.root)?,

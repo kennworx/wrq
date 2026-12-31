@@ -1,6 +1,6 @@
 use super::{Gitea, MAX_PAGES};
 use crate::forge_adapter::ForgeAdapter;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 
@@ -20,13 +20,39 @@ fn fake_api(
             let mut request = String::new();
             reader.read_line(&mut request).unwrap();
             let (method, route) = route.split_once(' ').unwrap_or(("GET", route.as_str()));
-            assert_eq!(request, format!("{method} /git/api/v1{route} HTTP/1.1\r\n"));
-            let authorized = reader
+            let register = route == "/actions/runner.v1.RunnerService/Register";
+            let prefix = if register { "/git/api" } else { "/git/api/v1" };
+            assert_eq!(request, format!("{method} {prefix}{route} HTTP/1.1\r\n"));
+            let headers: Vec<_> = reader
+                .by_ref()
                 .lines()
                 .map(Result::unwrap)
                 .take_while(|line| !line.is_empty())
-                .any(|line| line.eq_ignore_ascii_case("authorization: token secret-gitea-token"));
-            assert!(authorized);
+                .map(|line| line.to_ascii_lowercase())
+                .collect();
+            if register {
+                assert!(!headers.iter().any(|h| h.starts_with("authorization:")));
+                assert!(headers.iter().any(|h| h == "connect-protocol-version: 1"));
+                let length = headers
+                    .iter()
+                    .find_map(|h| h.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(payload["token"], "registration-secret");
+                assert_eq!(payload["ephemeral"], true);
+                assert_eq!(
+                    payload["labels"],
+                    serde_json::json!(["wrq-ci", "cpu-1", "mem-2"])
+                );
+            } else {
+                assert!(headers
+                    .iter()
+                    .any(|h| h == "authorization: token secret-gitea-token"));
+            }
             write!(
                 stream,
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

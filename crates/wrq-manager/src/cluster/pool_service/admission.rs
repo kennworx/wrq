@@ -465,18 +465,35 @@ pub(crate) fn tick_at<S: Store>(
         tasks.insert(
             id,
             wrq_runner::spawn_named("pool-start", move || {
-                if let Some(job) = &mut request.job {
-                    if let Some(ci) = &mut job.ci {
-                        ci.load_registration_for_runner(&job.tree)?;
-                    }
+                use crate::forge::bootstrap;
+                let execution = request.job.as_mut().expect("start carries execution");
+                if let Some(ci) = &mut execution.ci {
+                    ci.load_registration_for_runner(&execution.tree)
+                        .map_err(bootstrap::NotSent)?;
                 }
+                bootstrap::prepare(execution).map_err(bootstrap::NotSent)?;
+                let manager_path = bootstrap::attach(&mut request);
                 crate::start_confirmation::bind_start(
                     &mut request,
                     owner,
                     deadline,
                     crate::service::now(),
                 );
-                let mut reply = call_start(remote.as_ref(), &request)?;
+                let result = call_start(remote.as_ref(), &request);
+                if let Some(job) = &mut request.job {
+                    if result.as_ref().is_err_and(|error| {
+                        super::proves_absence(
+                            job,
+                            error,
+                            job.start_confirmation_instance.as_deref(),
+                            false,
+                        )
+                    }) {
+                        bootstrap::restore(job, manager_path, None);
+                        bootstrap::failed_start(job);
+                    }
+                }
+                let mut reply = result?;
                 // Only this one-shot call can prove its own refusal. Recovery never replays it.
                 reply.model_dispatch_refused = request.verb == crate::runner_transport::MODEL_START
                     && reply.not_accepted

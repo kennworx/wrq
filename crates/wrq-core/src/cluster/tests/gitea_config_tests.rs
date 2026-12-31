@@ -38,6 +38,7 @@ fn gitea_config_parses_projects_to_forgejo_and_roundtrips_ledger() {
 
     let gt = config.forges["gt"].as_gitea().unwrap();
     assert_eq!(gt.api_url, "https://gitea.example.invalid/api/v1");
+    assert!(gt.reuse_registration);
     assert_eq!(gt.job_image, "wrq-job:current");
     assert_eq!(gt.freeze_cap_secs.get(), 80);
     assert_eq!(gt.poll_interval_secs, 7);
@@ -80,6 +81,10 @@ fn gitea_config_rejects_invalid_fields() {
             .to_string()
     };
     for (tail, expected) in [
+        (
+            "\n[forges.g]\nkind='gitea'\nreuse_registration='false'\n",
+            "`reuse_registration` has an invalid type or value",
+        ),
         (
             "\n[forges.g]\nkind='gitea'\nci_cap='0s'\n",
             "`ci_cap` must be above zero",

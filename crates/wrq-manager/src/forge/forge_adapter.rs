@@ -48,7 +48,7 @@ pub(crate) struct Provisioned {
     pub(crate) launch: Option<CiJobRequest>,
     /// Secret-free GitHub Actions JIT runner launch parameters.
     pub(crate) github_launch: Option<crate::github_launch::GithubCiRequest>,
-    /// Secret-free GitLab CI ephemeral runner launch parameters.
+    /// Secret-free GitLab CI listener launch parameters.
     pub(crate) gitlab_launch: Option<crate::gitlab_launch::GitlabCiRequest>,
     /// Secret-free Gitea Actions ephemeral runner launch parameters.
     pub(crate) gitea_launch: Option<crate::gitea::launch::GiteaCiRequest>,

@@ -1,3 +1,4 @@
+pub(crate) mod bootstrap;
 pub(crate) mod forge_adapter;
 #[cfg(test)]
 #[path = "tests/forge_adapter_tests.rs"]
@@ -41,3 +42,12 @@ pub(crate) mod gitlab_launch;
 #[cfg(test)]
 #[path = "tests/gitlab_launch_tests.rs"]
 pub(crate) mod gitlab_launch_tests;
+pub(crate) mod gitlab_registry;
+#[cfg(test)]
+#[path = "tests/gitlab_registry_tests.rs"]
+pub(crate) mod gitlab_registry_tests;
+pub(crate) mod registration;
+mod registration_store;
+#[cfg(test)]
+#[path = "tests/registration_tests.rs"]
+mod registration_tests;

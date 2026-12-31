@@ -48,6 +48,7 @@ fn github_forge_retains_two_named_configs_without_masking_forgejo() {
         panic!("expected GitHub settings");
     };
     assert_eq!(cloud.api_url, "https://api.github.com");
+    assert!(!cloud.reuse_registration);
     assert_eq!(cloud.default_cpus.get(), 4);
     assert_eq!(cloud.default_memory_gib.get(), 8);
     assert_eq!(cloud.ci_cap_secs, 10800);
@@ -170,6 +171,7 @@ fn github_forge_refuses_invalid_values_without_printing_them() {
         }
     };
     for (section, key) in [
+        (config("reuse_registration", "'REDACT-ME'"), "reuse_registration"),
         (config("api_url", "'not a URL REDACT-ME'"), "api_url"),
         (
             config("api_url", "'https://user:REDACT-ME@api.example.invalid/'"),

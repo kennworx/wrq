@@ -384,8 +384,7 @@ pub(super) fn start(
         (matches!(request.verb.as_str(), FENCED_START | FENCED_CLAIMED_START)).then_some(&no_build)
     });
     crate::service::observe_start_images(runner, &job, admission, request.size.as_ref(), images);
-    // Remote starts still accept only the Forgejo launch payload. The coordinator's
-    // in-process binding is not sent over the runner protocol.
+    crate::forge::bootstrap::receive(&mut job, request);
     let forge = &crate::forge_adapter::Forgejo;
     if claimed || bound || prepare_claim {
         let mut mark_start = mark_start;

@@ -1,0 +1,58 @@
+[jobs.model-registration-lease]
+kind = "quint"
+model = "registration-lease.qnt"
+module = "registration_lease"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"
+
+[jobs.model-registration-lease-crash]
+kind = "quint"
+model = "registration-lease.qnt"
+module = "registration_lease"
+init = "oneIdle"
+step = "step"
+invariants = ["inv_unreached_crash"]
+must_fail = "inv_unreached_crash"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-registration-lease-late]
+kind = "quint"
+model = "registration-lease.qnt"
+module = "registration_lease"
+init = "emptyPool"
+step = "step"
+invariants = ["inv_unreached_late"]
+must_fail = "inv_unreached_late"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-registration-lease-rotation]
+kind = "quint"
+model = "registration-lease.qnt"
+module = "registration_lease"
+init = "oneIdle"
+step = "step"
+invariants = ["inv_unreached_rotation"]
+must_fail = "inv_unreached_rotation"
+engine = "tlc"
+size = "small"
+timeout = "10m"
+
+[jobs.model-registration-lease-stale]
+kind = "quint"
+model = "registration-lease.qnt"
+module = "registration_lease"
+init = "oneIdle"
+step = "step"
+invariants = ["inv_unreached_stale"]
+must_fail = "inv_unreached_stale"
+engine = "tlc"
+size = "small"
+timeout = "10m"

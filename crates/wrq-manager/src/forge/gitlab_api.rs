@@ -1,5 +1,5 @@
-//! GitLab REST API v4 client for conditional polling, ephemeral runner creation, job status
-//! reads, and runner cleanup.
+//! GitLab REST API v4 client for conditional polling, project runner registration,
+//! credential verification and job status reads.
 //!
 //! Uses `PRIVATE-TOKEN` authentication, `ETag` caching, RFC 5988 `Link` pagination with
 //! same-origin guards, and `Retry-After` / `RateLimit-Reset` rate-limit backoff.
@@ -231,12 +231,12 @@ fn next_link(base: &Url, current: &Url, headers: &[&str]) -> Result<Option<Url>>
     Ok(None)
 }
 
-/// Ephemeral GitLab runner authentication token returned by `POST /user/runners`.
+/// GitLab project runner authentication token returned by creation or reset.
 /// Never prints the runner token in `Debug` output.
 pub(crate) struct GitlabRunnerToken {
     /// GitLab's numeric runner ID, used for verification and cleanup.
     pub(crate) runner_id: u64,
-    /// Ephemeral `glrt-...` runner authentication token.
+    /// `glrt-...` runner authentication token.
     pub(crate) token: String,
 }
 
@@ -256,6 +256,13 @@ pub(crate) struct GitlabJobRunner {
     pub(crate) id: u64,
 }
 
+/// Runner manager that claimed a job under a shared project registration.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct GitlabJobManager {
+    /// GitLab Runner's system identifier for the claiming process.
+    pub(crate) system_id: String,
+}
+
 /// Observed status of one GitLab CI job.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub(crate) struct GitlabJobStatus {
@@ -265,6 +272,8 @@ pub(crate) struct GitlabJobStatus {
     pub(crate) status: String,
     /// Runner that claimed the job, if assigned.
     pub(crate) runner: Option<GitlabJobRunner>,
+    /// Identifies the individual claim even when two attempts use the same runner ID.
+    pub(crate) runner_manager: Option<GitlabJobManager>,
 }
 
 fn api_agent() -> ureq::Agent {
@@ -280,7 +289,7 @@ fn api_url(base: &str, route: &str) -> Result<String> {
     Ok(base.join(route.trim_start_matches('/'))?.to_string())
 }
 
-/// Create one ephemeral project runner via `POST /api/v4/user/runners`.
+/// Create one locked project runner via `POST /api/v4/user/runners`.
 pub(crate) fn create_runner(
     base: &str,
     token: &str,
@@ -321,14 +330,180 @@ pub(crate) fn create_runner(
     anyhow::ensure!(status == 201, "GitLab create runner returned HTTP {status}");
     let reply: Reply = serde_json::from_slice(&read_body(response)?)
         .map_err(|_decode| anyhow::anyhow!("invalid GitLab create runner response"))?;
+    runner_token(reply.id, reply.token)
+}
+
+fn runner_token(runner_id: u64, token: String) -> Result<GitlabRunnerToken> {
     anyhow::ensure!(
-        !reply.token.is_empty(),
-        "GitLab returned empty runner token"
+        runner_id != 0 && !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()),
+        "invalid GitLab runner credentials"
     );
-    Ok(GitlabRunnerToken {
-        runner_id: reply.id,
-        token: reply.token,
-    })
+    Ok(GitlabRunnerToken { runner_id, token })
+}
+
+/// Find a registration whose creation response may have been lost. The project list
+/// does not include credentials; only the full, unique intent description identifies it.
+pub(crate) fn find_runner(
+    base: &str,
+    token: &str,
+    project_id: u64,
+    description: &str,
+) -> Result<Option<u64>> {
+    #[derive(serde::Deserialize)]
+    struct Summary {
+        id: u64,
+        description: Option<String>,
+    }
+    let runners: Vec<Summary> = Api::default()
+        .poll(base, token.to_owned())?
+        .pages(&format!(
+            "projects/{project_id}/runners?type=project_type&per_page=100"
+        ))?;
+    let mut matching = runners
+        .into_iter()
+        .filter(|r| r.description.as_deref() == Some(description));
+    let found = matching.next().map(|r| r.id);
+    anyhow::ensure!(matching.next().is_none(), "ambiguous GitLab runner intent");
+    Ok(found)
+}
+
+/// One connection pool for the scope and credential checks on a registration.
+pub(crate) struct RunnerApi<'a> {
+    base: &'a str,
+    token: &'a str,
+    agent: ureq::Agent,
+}
+
+impl<'a> RunnerApi<'a> {
+    /// Bind manager credentials to this GitLab API.
+    pub(crate) fn new(base: &'a str, token: &'a str) -> Self {
+        Self {
+            base,
+            token,
+            agent: api_agent(),
+        }
+    }
+
+    /// Check that the runner is still locked to this project and exact tag set.
+    /// Only a missing registration permits replacement; refuse policy drift.
+    pub(crate) fn check_scope(
+        &self,
+        id: u64,
+        description: &str,
+        project_id: u64,
+        tags: &[String],
+    ) -> Result<bool> {
+        #[derive(serde::Deserialize)]
+        struct Project {
+            id: u64,
+        }
+        #[derive(serde::Deserialize)]
+        struct Details {
+            id: u64,
+            description: String,
+            runner_type: String,
+            projects: Vec<Project>,
+            locked: bool,
+            paused: bool,
+            run_untagged: bool,
+            tag_list: Vec<String>,
+        }
+        let url = api_url(self.base, &format!("runners/{id}"))?;
+        let response = match self.agent.get(&url).set("PRIVATE-TOKEN", self.token).call() {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Err(ureq::Error::Transport(_)) => anyhow::bail!("GitLab runner lookup failed"),
+        };
+        let status = response.status();
+        if status == 404 {
+            return Ok(false);
+        }
+        anyhow::ensure!(status == 200, "GitLab runner lookup returned HTTP {status}");
+        let mut runner: Details = serde_json::from_slice(&read_body(response)?)
+            .map_err(|_decode| anyhow::anyhow!("invalid GitLab runner details"))?;
+        runner.tag_list.sort_unstable();
+        runner.tag_list.dedup();
+        anyhow::ensure!(
+            runner.id == id
+                && runner.description == description
+                && runner.runner_type == "project_type"
+                && matches!(runner.projects.as_slice(), [project] if project.id == project_id)
+                && runner.locked
+                && !runner.paused
+                && !runner.run_untagged
+                && runner.tag_list == tags,
+            "GitLab runner {id} no longer matches its registration"
+        );
+        Ok(true)
+    }
+
+    /// Check a runner token without sending the manager's API token. GitLab checks
+    /// expiry and revocation; an unavailable API must not trigger token rotation.
+    pub(crate) fn verify(&self, id: u64, token: &str, system_id: &str) -> Result<bool> {
+        #[derive(serde::Serialize)]
+        struct Verify<'a> {
+            token: &'a str,
+            system_id: &'a str,
+        }
+        #[derive(serde::Deserialize)]
+        struct Verified {
+            id: u64,
+        }
+        let url = api_url(self.base, "runners/verify")?;
+        let payload = serde_json::to_vec(&Verify { token, system_id })?;
+        let response = match self
+            .agent
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_bytes(&payload)
+        {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Err(ureq::Error::Transport(_)) => anyhow::bail!("GitLab runner verification failed"),
+        };
+        let status = response.status();
+        if status == 403 {
+            return Ok(false);
+        }
+        anyhow::ensure!(
+            status == 200,
+            "GitLab runner verification returned HTTP {status}"
+        );
+        let verified: Verified = serde_json::from_slice(&read_body(response)?)
+            .map_err(|_decode| anyhow::anyhow!("invalid GitLab runner verification"))?;
+        anyhow::ensure!(
+            verified.id == id,
+            "GitLab runner token belongs to another runner"
+        );
+        Ok(true)
+    }
+
+    /// Recover a lost, revoked or expired runner credential without creating another runner.
+    pub(crate) fn reset(&self, id: u64) -> Result<GitlabRunnerToken> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            token: String,
+        }
+        let url = api_url(
+            self.base,
+            &format!("runners/{id}/reset_authentication_token"),
+        )?;
+        let response = match self
+            .agent
+            .post(&url)
+            .set("PRIVATE-TOKEN", self.token)
+            .call()
+        {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Err(ureq::Error::Transport(_)) => anyhow::bail!("GitLab runner token reset failed"),
+        };
+        let status = response.status();
+        anyhow::ensure!(
+            matches!(status, 200 | 201),
+            "GitLab runner token reset returned HTTP {status}"
+        );
+        let reply: Reply = serde_json::from_slice(&read_body(response)?)
+            .map_err(|_decode| anyhow::anyhow!("invalid GitLab runner token reset response"))?;
+        runner_token(id, reply.token)
+    }
 }
 
 /// Read one GitLab CI job's status via `GET /projects/{encoded_project}/jobs/{job_id}`.
@@ -356,7 +531,7 @@ pub(crate) fn get_job(
         .map_err(|_decode| anyhow::anyhow!("invalid GitLab job status response"))
 }
 
-/// Remove an ephemeral runner via `DELETE /runners/{runner_id}`.
+/// Roll back a runner creation via `DELETE /runners/{runner_id}`.
 /// Returns `Ok(true)` when removed or already gone (`200`/`204`/`404`), `Ok(false)` on conflict (`409`/`422`).
 pub(crate) fn delete_runner(base: &str, token: &str, runner_id: u64) -> Result<bool> {
     let url = api_url(base, &format!("/runners/{runner_id}"))?;

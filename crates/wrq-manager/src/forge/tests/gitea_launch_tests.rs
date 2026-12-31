@@ -11,6 +11,7 @@ use wrq_core::{HostConfig, JobFile, JobId, Pool, PoolHost};
 use wrq_runner::{Outcome, Phase, RunRequest, Runner, RunnerConfig};
 
 use crate::{
+    forge::{bootstrap, registration},
     forge_adapter::{ForgeAdapter, ForgeLifecycle, ForgePolling, Forgejo, WaitingJob},
     forgejo_ci::NamedPollers,
     gitea::{
@@ -67,12 +68,14 @@ fn serve_http_sequence(
 ) -> thread::JoinHandle<Vec<String>> {
     thread::spawn(move || {
         let mut seen = Vec::new();
+        let mut runner_name = String::new();
         for (status, body) in replies {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut req_line = String::new();
             reader.read_line(&mut req_line).unwrap();
             let mut len = 0_usize;
+            let mut authorized = false;
             loop {
                 let mut hdr = String::new();
                 reader.read_line(&mut hdr).unwrap();
@@ -83,12 +86,26 @@ fn serve_http_sequence(
                     if n.eq_ignore_ascii_case("content-length") {
                         len = v.trim().parse().unwrap_or(0);
                     }
+                    if n.eq_ignore_ascii_case("authorization") {
+                        assert_eq!(v.trim(), "token gitea-admin-token");
+                        authorized = true;
+                    }
                 }
             }
+            assert_eq!(authorized, !req_line.contains("RunnerService/Register"));
             let mut req_body = vec![0_u8; len];
             if len > 0 {
                 reader.read_exact(&mut req_body).unwrap();
             }
+            if req_line.contains("RunnerService/Register") {
+                let request: serde_json::Value = serde_json::from_slice(&req_body).unwrap();
+                request["name"]
+                    .as_str()
+                    .unwrap()
+                    .clone_into(&mut runner_name);
+                assert!(!runner_name.is_empty());
+            }
+            let body = body.replace("$runner_name", &runner_name);
             seen.push(format!(
                 "{}{}",
                 req_line,
@@ -116,7 +133,7 @@ fn gitea_ci_request_and_status_mapping() {
     assert!(opt_imgs.iter().any(|img| img == "gitea/act_runner:latest"));
     assert!(opt_imgs.iter().any(|img| img == "wrq-job:current"));
 
-    let req = GiteaCiRequest::from_waiting(
+    let mut req = GiteaCiRequest::from_waiting(
         cfg,
         "org/repo",
         100,
@@ -127,6 +144,8 @@ fn gitea_ci_request_and_status_mapping() {
     );
     assert_eq!(req.priority, 0);
     assert!(req.requires_settings_host());
+    req.config.ca_file = None;
+    assert!(!req.requires_settings_host());
     assert!(req.compose().contains("gitea/act_runner:latest"));
     let job_file = req.named_job_file("gate");
     assert!(JobFile::parse(&job_file).unwrap().job("gate").is_ok());
@@ -161,9 +180,25 @@ fn gitea_ci_request_and_status_mapping() {
 // r[verify ci.private-launch]
 #[test]
 fn gitea_launch_start_read_outcome_and_views_end_to_end() {
-    let _engine = wrq_runner::MockEngine::install();
+    let engine = wrq_runner::MockEngine::install();
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let token = write_token(dir.path());
+    let image = dir.path().join("image");
+    fs::create_dir_all(image.join("bin")).unwrap();
+    let executable = image.join("bin/gitea-runner");
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+set -eu
+test "$3" = daemon
+test "$4" = --once
+grep -q '"token":"one-job-token"' .runner
+grep -q '"ephemeral":false' .runner
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    engine.image("gitea/act_runner:latest", &fs::canonicalize(image).unwrap());
     let sock_path = dir.path().join("engine.sock");
     let engine_listener = UnixListener::bind(&sock_path).unwrap();
     let _engine_accept = thread::spawn(move || {
@@ -314,42 +349,41 @@ fn gitea_launch_start_read_outcome_and_views_end_to_end() {
             // 1-2. plan_launch: queued + pending pages
             ("200 OK", queued_page.clone()),
             ("200 OK", r#"{"total_count":0,"jobs":[]}"#.into()),
-            // 3-4. plan.start: head + registration-token
+            // The manager rechecks the head, then exchanges the repository token.
             ("200 OK", queued_page),
             ("200 OK", r#"{"token":"gitea-reg-tok"}"#.into()),
-            // 5-8. read_outcome: running (retry) -> runner lookup 404 -> success -> runner lookup 404
             (
                 "200 OK",
-                r#"{"id":555,"status":"running","runner_id":1}"#.into(),
+                serde_json::json!({"runner": {
+                    "id": "1", "uuid": "uuid-1", "token": "one-job-token",
+                    "name": "$runner_name",
+                    "labels": ["wrq-ci", "cpu-2", "mem-4"],
+                }})
+                .to_string(),
             ),
-            ("404 Not Found", r#"{"message":"not found"}"#.into()),
             (
                 "200 OK",
-                r#"{"id":555,"status":"success","runner_id":1}"#.into(),
+                r#"{"id":555,"run_id":99,"status":"running","runner_id":1,"runner_name":"$runner_name"}"#.into(),
             ),
-            ("404 Not Found", r#"{"message":"not found"}"#.into()),
-            // 9-10. read_outcome claimed by a different runner (breaks immediately without retrying)
+            (
+                "200 OK",
+                r#"{"id":555,"run_id":99,"status":"completed","conclusion":"success","runner_id":1,"runner_name":"$runner_name"}"#.into(),
+            ),
+            // A different runner's ID fails immediately without another lookup.
             (
                 "200 OK",
                 r#"{"id":555,"status":"success","runner_id":99}"#.into(),
             ),
+            // Even a terminal success cannot settle without a matching runner ID.
             (
                 "200 OK",
-                r#"{"id":99,"name":"other-runner","busy":false,"ephemeral":true}"#.into(),
-            ),
-            // 11-13. read_outcome unconfirmed (3x queued)
-            (
-                "200 OK",
-                r#"{"id":555,"status":"queued","runner_id":null}"#.into(),
+                r#"{"id":555,"status":"success","runner_id":null}"#.into(),
             ),
             (
                 "200 OK",
-                r#"{"id":555,"status":"queued","runner_id":null}"#.into(),
+                r#"{"id":555,"status":"success","runner_id":0}"#.into(),
             ),
-            (
-                "200 OK",
-                r#"{"id":555,"status":"queued","runner_id":null}"#.into(),
-            ),
+            ("200 OK", r#"{"id":555,"status":"success"}"#.into()),
         ],
     );
 
@@ -372,9 +406,50 @@ fn gitea_launch_start_read_outcome_and_views_end_to_end() {
         owner: None,
     };
 
-    let attempt = Forgejo
+    let missing = Forgejo
         .start(&runner, &job, make_req(), &admitted, None)
+        .unwrap_err();
+    assert!(missing.to_string().contains("missing manager-provisioned"));
+    let mut execution = job.clone();
+    bootstrap::prepare(&mut execution).unwrap();
+    let receipt = registration::receipt(&job).unwrap();
+    assert_eq!(receipt.runner_id, 1);
+    let ci = execution.gitea_ci.as_mut().unwrap();
+    let file = std::str::from_utf8(&ci.bootstrap.as_ref().unwrap().0).unwrap();
+    assert!(!file.contains("gitea-admin-token") && !file.contains("gitea-reg-tok"));
+    let registration: serde_json::Value = serde_json::from_str(file).unwrap();
+    assert_eq!(registration["id"], 1);
+    assert_eq!(registration["name"], receipt.name);
+    assert_eq!(registration["ephemeral"], false);
+    assert_eq!(registration["token"], "one-job-token");
+    assert_eq!(registration["uuid"], "uuid-1");
+    assert_eq!(
+        registration["address"],
+        api_url.strip_suffix("/api/v1").unwrap()
+    );
+    assert_eq!(
+        registration["labels"],
+        serde_json::json!([
+            "wrq-ci:docker://wrq-job:current",
+            "cpu-2:docker://wrq-job:current",
+            "mem-4:docker://wrq-job:current",
+        ])
+    );
+    assert!(!format!("{ci:?}").contains("one-job-token"));
+    assert_eq!(
+        serde_json::to_value(&execution).unwrap(),
+        serde_json::to_value(&job).unwrap()
+    );
+
+    // The executing host has neither the API token nor a usable path to it.
+    fs::remove_file(&token).unwrap();
+    let ci = execution.gitea_ci.as_mut().unwrap();
+    ci.token_file.clear();
+    ci.config.token_file.clear();
+    let attempt = Forgejo
+        .start(&runner, &execution, make_req(), &admitted, None)
         .unwrap();
+    write_token(dir.path());
     runner.stop_container_api_proxy(&job.id);
     let compose_text = fs::read_to_string(job.tree.join(&declared.compose)).unwrap();
     assert!(
@@ -390,6 +465,21 @@ fn gitea_launch_start_read_outcome_and_views_end_to_end() {
         "{compose_text}"
     );
     assert!(compose_text.contains("SSL_CERT_DIR"), "{compose_text}");
+    let compose: serde_json::Value = serde_json::from_str(&compose_text).unwrap();
+    assert_eq!(
+        compose["services"]["job"]["command"],
+        serde_json::json!([
+            "gitea-runner",
+            "--config",
+            "wrq-gitea.json",
+            "daemon",
+            "--once"
+        ])
+    );
+    assert!(!compose_text.contains("register"));
+    for secret in ["gitea-admin-token", "gitea-reg-tok", "one-job-token"] {
+        assert!(!compose_text.contains(secret));
+    }
 
     let mut finished = attempt;
     finished.phase = Phase::Ended;
@@ -452,8 +542,137 @@ fn gitea_launch_start_read_outcome_and_views_end_to_end() {
     );
 
     let seen = server.join().unwrap();
-    assert_eq!(seen.len(), 13);
+    assert_eq!(seen.len(), 11);
+    assert!(seen[3].starts_with("POST /api/v1/repos/org/repo/actions/runners/registration-token "));
+    assert!(seen[4].starts_with("POST /api/actions/runner.v1.RunnerService/Register "));
+    let (_, body) = seen[4].split_once("\r\n").unwrap();
+    let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(payload["token"], "gitea-reg-tok");
+    assert_eq!(payload["ephemeral"], false);
+    assert_eq!(
+        payload["labels"],
+        serde_json::json!(["wrq-ci", "cpu-2", "mem-4"])
+    );
+    assert_eq!(payload["name"], registration["name"]);
 }
+
+// r[verify ci.gitea-head]
+// r[verify ci.gitea-registration]
+// r[verify ci.gitea-result]
+#[test]
+fn gitea_prepare_fails_closed_and_only_removes_an_idle_owned_registration() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let token = write_token(dir.path());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_url = format!("http://{}/api/v1", listener.local_addr().unwrap());
+    let host = HostConfig::parse(&format!(
+        "{}reuse_registration = false\n",
+        gitea_host_toml(&api_url, &token)
+    ))
+    .unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut manager = Manager::open(store, dir.path().to_path_buf(), host, 30_000).unwrap();
+    let waiting = WaitingJob {
+        handle: "12".into(),
+        labels: vec!["wrq-ci".into()],
+        repo_id: 1,
+        run_id: 7,
+        name: "gate".into(),
+        head_sha: Some("a".repeat(40)),
+        metadata: None,
+    };
+    manager
+        .apply_named_ci_poll::<Gitea>(
+            Some("gitea"),
+            &[("org/repo".to_owned(), waiting)],
+            false,
+            wrq_core::UnixMillis::from_millis(1_000),
+            crate::forge_adapter::FORGET_AFTER,
+        )
+        .unwrap();
+    manager.state.ledger.admit_next().unwrap();
+    let mut job = manager.state.jobs.values().next().unwrap().clone();
+    let queued = serde_json::json!({"total_count":1,"jobs":[{
+        "id":12,"run_id":7,"name":"gate","head_sha":"a".repeat(40),"labels":["wrq-ci"],
+        "url":format!("{api_url}/repos/org/repo/actions/jobs/12"),
+    }]})
+    .to_string();
+    let pending = r#"{"total_count":0,"jobs":[]}"#;
+    let name = format!("wrq-2-{}", job.id);
+    let registration = |attempt, ephemeral| {
+        serde_json::json!({"runner":{
+            "id":"65","uuid":"uuid-65","token":"private-runner-token","ephemeral":ephemeral,
+            "name":format!("wrq-{attempt}-{}", job.id),"labels":["wrq-ci"],
+        }})
+        .to_string()
+    };
+    let server = serve_http_sequence(
+        listener,
+        vec![
+            // A changed queue head must stop before any credential exchange.
+            ("200 OK", queued.clone()),
+            ("200 OK", pending.into()),
+            ("200 OK", queued.replace("org/repo", "org/changed")),
+            // Never hand the host a registration if the server ignored --ephemeral.
+            ("200 OK", queued.clone()),
+            ("200 OK", pending.into()),
+            ("200 OK", queued.clone()),
+            ("200 OK", r#"{"token":"register-only"}"#.into()),
+            ("200 OK", registration(1, false)),
+            ("200 OK", queued.clone()),
+            ("200 OK", pending.into()),
+            ("200 OK", queued),
+            ("200 OK", r#"{"token":"register-only"}"#.into()),
+            ("200 OK", registration(2, true)),
+            (
+                "200 OK",
+                serde_json::json!({"id":65,"name":name,"busy":true,"ephemeral":true}).to_string(),
+            ),
+            (
+                "200 OK",
+                serde_json::json!({"id":65,"name":name,"busy":false,"ephemeral":true}).to_string(),
+            ),
+            ("204 No Content", String::new()),
+        ],
+    );
+    let error = gitea_launch::prepare(&mut job).unwrap_err();
+    assert!(error.to_string().contains("changed since admission"));
+    job.attempt_number = 1;
+    let error = gitea_launch::prepare(&mut job).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("invalid Gitea runner registration"));
+    assert!(!format!("{error:#}").contains("private-runner-token"));
+    assert!(job.gitea_ci.as_ref().unwrap().bootstrap.is_none());
+    let mut attempt = crate::pool_service_tests::ended_attempt();
+    attempt.phase = Phase::Ended;
+    attempt.cleaned = true;
+    attempt.outcome = Some(Outcome::Passed);
+    let result = gitea_launch::read_outcome(&job, attempt)
+        .join()
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(result.outcome, Some(Outcome::Error(error)) if error.contains("missing Gitea runner ID"))
+    );
+    job.attempt_number = 2;
+    gitea_launch::prepare(&mut job).unwrap();
+    assert_eq!(bootstrap::recorded::<u64>(&job), Some(65));
+    bootstrap::failed_start(&job);
+    bootstrap::failed_start(&job);
+    let requests = server.join().unwrap();
+    assert!(requests[..3].iter().all(|r| r.starts_with("GET ")));
+    let (_, body) = requests[12].split_once("\r\n").unwrap();
+    let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(payload["ephemeral"], true);
+    assert_eq!(payload["name"], name);
+    assert!(requests[13].starts_with("GET /api/v1/repos/org/repo/actions/runners/65 "));
+    assert_eq!(requests[13], requests[14]);
+    assert!(requests[15].starts_with("DELETE /api/v1/repos/org/repo/actions/runners/65 "));
+}
+
+#[path = "gitea_reuse_tests.rs"]
+mod reuse;
 
 // r[verify ci.named-pollers]
 #[test]

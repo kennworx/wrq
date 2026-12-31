@@ -1,13 +1,9 @@
-//! Isolated ephemeral runner launch and conclusion reading for GitLab CI jobs.
-//!
-//! Creates a locked single-job runner via `POST /user/runners` only after admission, delivers
-//! its `glrt-` token via a transient copied-in file (never in Compose, env, or args), enforces
-//! container API proxy policies, verifies job outcome, and deletes the ephemeral runner on exit.
+//! The manager reuses a project registration and records a distinct system ID per launch.
+//! Each isolated listener gets a private GitLab Runner config and handles at most one build.
 
 use std::{
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -20,6 +16,7 @@ use wrq_core::{Admission, GitlabConfig, JobId, JobKind, JobRequest};
 use wrq_runner::{Attempt, Outcome, Phase, RunRequest, Runner};
 
 use crate::{
+    forge::{bootstrap, gitlab_registry},
     forge_adapter::StartFence,
     forgejo_job::{ci_job_id, ci_priority, COMPOSE_FILE, DEFAULT_CI_PRIORITY, JOB_NAME},
     github_launch::resolve_docker_socket_with,
@@ -28,20 +25,12 @@ use crate::{
 };
 
 const FILTER_DIRECTORY: &str = "/run/wrq-ci";
-const TOKEN_TARGET: &str = "/tmp/wrq-gitlab-token";
-const RUNNER_ID_FILE: &str = "gitlab-runner-id";
+const CONFIG_TARGET: &str = "/tmp/wrq-gitlab.toml";
+const SYSTEM_ID_TARGET: &str = "/tmp/.runner_system_id";
 const CA_FILE_TARGET: &str = "/etc/home-lan-ca/ca.crt";
 const SERVICE: &str = "job";
-const BOOTSTRAP: &str = "token=\"$(cat /tmp/wrq-gitlab-token)\"\n\
-    rm -f /tmp/wrq-gitlab-token\n\
-    export CI_SERVER_TOKEN=\"$token\"\n\
-    exec gitlab-runner run-single \
-      --url \"$WRQ_GITLAB_URL\" \
-      --executor docker \
-      --docker-image \"$WRQ_GITLAB_JOB_IMAGE\" \
-      --docker-host \"unix:///run/wrq-ci/docker.sock\" \
-      --wait-timeout 60 \
-      --max-builds 1";
+const BOOTSTRAP: &str = "exec gitlab-runner run-single \
+    --config /tmp/wrq-gitlab.toml --runner wrq --wait-timeout 60 --max-builds 1";
 const OUTCOME_ATTEMPTS: usize = 3;
 #[cfg(not(test))]
 const OUTCOME_RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -55,6 +44,9 @@ pub(crate) struct GitlabCiRequest {
     pub(crate) api_url: String,
     /// Path to the GitLab API token file (never the secret contents).
     pub(crate) token_file: PathBuf,
+    /// Only populated on the execution copy, never in the ledger.
+    #[serde(skip)]
+    pub(crate) bootstrap: Option<crate::forgejo_job::SecretBytes>,
     /// Named forge table in `HostConfig::forges`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) forge_name: Option<String>,
@@ -114,6 +106,7 @@ impl GitlabCiRequest {
         Ok(Self {
             api_url: config.api_url.clone(),
             token_file: config.token_file.clone(),
+            bootstrap: None,
             forge_name: None,
             project: project.to_owned(),
             project_id,
@@ -148,14 +141,6 @@ impl GitlabCiRequest {
     /// Render the Compose file for the isolated GitLab runner container (never contains secrets).
     pub(crate) fn compose(&self, filter_dir: Option<&Path>) -> String {
         let mut env = Map::new();
-        env.insert(
-            "WRQ_GITLAB_URL".into(),
-            Value::String(self.instance_url().to_owned()),
-        );
-        env.insert(
-            "WRQ_GITLAB_JOB_IMAGE".into(),
-            Value::String(self.default_job_image.clone()),
-        );
         let mut volumes = Vec::new();
         if let Some(dir) = filter_dir {
             env.insert(
@@ -175,10 +160,9 @@ impl GitlabCiRequest {
         }
         let mut service = Map::new();
         service.insert("image".into(), Value::String(self.image.clone()));
-        // Override the official gitlab-runner ENTRYPOINT ["/usr/bin/dumb-init", "/entrypoint"]
-        // so the bootstrap script reads and removes the transient token file directly.
+        // The runner reads its credentials from the private copy-in, never from arguments.
         service.insert("entrypoint".into(), json!(["sh", "-eu", "-c"]));
-        service.insert("command".into(), json!([BOOTSTRAP.replace('$', "$$")]));
+        service.insert("command".into(), json!([BOOTSTRAP]));
         service.insert("environment".into(), Value::Object(env));
         if !volumes.is_empty() {
             service.insert("volumes".into(), Value::Array(volumes));
@@ -230,10 +214,9 @@ impl GitlabCiRequest {
         }
     }
 
-    /// GitLab launch reads a host-local `token_file`, so pool placement pins to the settings host.
+    /// A bind-mounted CA or an external network is a host-local dependency.
     pub(crate) fn requires_settings_host(&self) -> bool {
-        let _ = self;
-        true
+        self.ca_file.is_some() || self.network.is_some()
     }
 }
 
@@ -244,6 +227,52 @@ fn read_token_file(path: &Path) -> Result<String> {
         "invalid GitLab token"
     );
     Ok(token)
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Claim {
+    pub(crate) runner_id: u64,
+    pub(crate) system_id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Listener {
+    system_id: String,
+    config: String,
+}
+
+/// GitLab Runner reads `.runner_system_id` beside the named configuration file.
+/// The registration is shared; the system ID must identify this particular process.
+pub(crate) fn prepare(job: &mut Job) -> Result<()> {
+    let ci = job.gitlab_ci.as_ref().context("missing GitLab request")?;
+    let root = job
+        .tree
+        .parent()
+        .and_then(Path::parent)
+        .context("missing manager root")?;
+    let token = read_token_file(&ci.token_file)?;
+    let registration = gitlab_registry::acquire(root, ci, &token)?;
+    let claim = Claim {
+        runner_id: registration.runner_id,
+        system_id: format!("r_{:.12}", uuid::Uuid::new_v4().simple().to_string()),
+    };
+    let config = toml::to_string(&json!({
+        "runners": [{
+            "name": "wrq", "url": ci.instance_url(), "executor": "docker",
+            "token": registration.token,
+            "docker": {"image": ci.default_job_image, "host": "unix:///run/wrq-ci/docker.sock"}
+        }]
+    }))
+    .context("cannot encode GitLab runner configuration")?;
+    bootstrap::record(job, &claim)?;
+    let listener = Listener {
+        system_id: claim.system_id,
+        config,
+    };
+    job.gitlab_ci.as_mut().expect("GitLab request").bootstrap = Some(
+        crate::forgejo_job::SecretBytes(serde_json::to_vec(&listener)?),
+    );
+    Ok(())
 }
 
 /// Start one admitted GitLab CI job in an isolated ephemeral runner container.
@@ -258,7 +287,12 @@ pub(crate) fn start(
         .gitlab_ci
         .as_ref()
         .context("missing GitLab CI launch request")?;
-    let token = read_token_file(&ci.token_file)?;
+    let bytes = ci
+        .bootstrap
+        .as_ref()
+        .context("missing manager GitLab bootstrap")?;
+    let listener: Listener = serde_json::from_slice(&bytes.0)
+        .map_err(|_decode| anyhow::anyhow!("invalid GitLab bootstrap"))?;
     let cpuset = match &admission.tests_pool {
         Some(share) => &share.ids,
         None => &job.cpu_ids,
@@ -275,60 +309,47 @@ pub(crate) fn start(
         runner.stop_container_api_proxy(&job.id);
         return Err(error.into());
     }
-    let description = format!("wrq-{}", job.id);
-    let created = match gitlab_api::create_runner(
-        &ci.api_url,
-        &token,
-        ci.project_id,
-        &description,
-        &ci.labels,
-        Duration::from_secs(ci.ci_cap_secs),
-    ) {
-        Ok(created) => created,
-        Err(error) => {
-            runner.stop_container_api_proxy(&job.id);
-            return Err(error);
-        }
-    };
     let started = (|| -> Result<Attempt> {
-        fs::write(job.tree.join(RUNNER_ID_FILE), created.runner_id.to_string())
-            .context("cannot persist GitLab runner ID")?;
-        let mut temp = tempfile::NamedTempFile::new_in(&job.tree)
-            .context("cannot create transient GitLab runner token file")?;
-        // 0644 inside the isolated container so non-root gitlab-runner user can read & unlink it.
-        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o644))?;
-        temp.write_all(created.token.as_bytes())?;
-        temp.as_file().sync_all()?;
+        let mut config = tempfile::NamedTempFile::new_in(&job.tree)?;
+        config.write_all(listener.config.as_bytes())?;
+        let mut identity = tempfile::NamedTempFile::new_in(&job.tree)?;
+        identity.write_all(listener.system_id.as_bytes())?;
         fs::write(
             job.tree.join(&request.job.compose),
             ci.compose(Some(&filter)),
         )
         .context("cannot write Compose file for GitLab runner")?;
-        let files = [(temp.path().to_path_buf(), TOKEN_TARGET.to_owned())];
-        let attempt = if let Some((images, mark)) = fence {
+        let files = [
+            (config.path().to_path_buf(), CONFIG_TARGET.to_owned()),
+            (identity.path().to_path_buf(), SYSTEM_ID_TARGET.to_owned()),
+        ];
+        Ok(if let Some((images, mark)) = fence {
             runner.start_fenced(request, Some(&files), images, mark)?
         } else {
             runner.start_forgejo_with_files(request, &files)?
-        };
-        drop(temp);
-        Ok(attempt)
+        })
     })();
     if started.is_err() {
         runner.stop_container_api_proxy(&job.id);
-        let _ = gitlab_api::delete_runner(&ci.api_url, &token, created.runner_id);
-        let _ = fs::remove_file(job.tree.join(RUNNER_ID_FILE));
     }
     started
 }
 
 /// Apply a verified GitLab CI job status to the finished runner attempt.
-/// Returns `true` when this attempt's ephemeral runner claimed and completed the job.
+/// A shared registration alone is not proof that this listener took the job.
 pub(crate) fn apply_conclusion(
     attempt: &mut Attempt,
     status: &gitlab_api::GitlabJobStatus,
-    expected_runner_id: u64,
+    expected_job: u64,
+    claim: &Claim,
 ) -> bool {
-    if status.runner.as_ref().map(|r| r.id) != Some(expected_runner_id) {
+    if status.id != expected_job
+        || status.runner.as_ref().map(|r| r.id) != Some(claim.runner_id)
+        || status
+            .runner_manager
+            .as_ref()
+            .is_none_or(|m| m.system_id != claim.system_id)
+    {
         return false;
     }
     match status.status.as_str() {
@@ -354,21 +375,10 @@ pub(crate) fn apply_conclusion(
     }
 }
 
-fn read_and_cleanup_runner_id(tree: &Path, ci: &GitlabCiRequest, token: &str) {
-    let id_path = tree.join(RUNNER_ID_FILE);
-    if let Some(runner_id) = fs::read_to_string(&id_path)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-    {
-        let _ = gitlab_api::delete_runner(&ci.api_url, token, runner_id);
-        let _ = fs::remove_file(id_path);
-    }
-}
-
-/// Read the GitLab CI conclusion once the ephemeral runner container has ended, and delete the runner.
+/// Verify the terminal result against the manager's durable claim evidence.
 pub(crate) fn read_outcome(job: &Job, mut attempt: Attempt) -> thread::JoinHandle<Result<Attempt>> {
     let ci = job.gitlab_ci.clone();
-    let tree = job.tree.clone();
+    let claim = bootstrap::recorded::<Claim>(job);
     wrq_runner::spawn_named("gitlab-outcome", move || {
         if attempt.phase != Phase::Ended || !attempt.cleaned {
             return Ok(attempt);
@@ -387,26 +397,21 @@ pub(crate) fn read_outcome(job: &Job, mut attempt: Attempt) -> thread::JoinHandl
                 return Ok(attempt);
             }
         };
-        let expected_runner_id = fs::read_to_string(tree.join(RUNNER_ID_FILE))
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u64>().ok());
         let mut confirmed = false;
-        if let Some(runner_id) = expected_runner_id {
+        if let Some(claim) = claim {
             for attempt_idx in 0..OUTCOME_ATTEMPTS {
                 if attempt_idx > 0 {
                     wrq_runner::clock::sleep_blocking(OUTCOME_RETRY_DELAY);
                 }
                 if let Ok(status) = gitlab_api::get_job(&ci.api_url, &token, &ci.project, ci.job_id)
                 {
-                    if apply_conclusion(&mut attempt, &status, runner_id) {
+                    if apply_conclusion(&mut attempt, &status, ci.job_id, &claim) {
                         confirmed = true;
                         break;
                     }
                 }
             }
         }
-        // GitLab project runners persist until explicitly deleted.
-        read_and_cleanup_runner_id(&tree, &ci, &token);
         if !confirmed && attempt.outcome == Some(Outcome::Passed) {
             attempt.outcome = Some(Outcome::Error(
                 "GitLab CI job conclusion was not confirmed for this runner".into(),

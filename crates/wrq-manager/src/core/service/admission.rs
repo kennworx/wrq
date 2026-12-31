@@ -261,7 +261,9 @@ pub(crate) fn tick_with_load<S: Store>(
             id,
             wrq_runner::spawn_named("job-start", move || {
                 let _dispatched = dispatched;
-                start_local_job(
+                let mut job = job;
+                crate::forge::bootstrap::prepare(&mut job)?;
+                let result = start_local_job(
                     forge,
                     &runner,
                     &job,
@@ -270,8 +272,18 @@ pub(crate) fn tick_with_load<S: Store>(
                     images,
                     &lock,
                     deadline,
-                )
-                .map_err(|error| match unstarted {
+                );
+                if result.is_err()
+                    && (job.github_ci.is_some() || job.gitea_ci.is_some())
+                    && matches!(runner.has_attempt(&job.attempt_id()), Ok(false))
+                    && matches!(runner.lent_create_pending(&job.attempt_id()), Ok(false))
+                    && runner
+                        .resources(&job.attempt_id())
+                        .is_ok_and(|ids| ids.is_empty())
+                {
+                    crate::forge::bootstrap::failed_start(&job);
+                }
+                result.map_err(|error| match unstarted {
                     Some(entry)
                         if matches!(
                             error.downcast_ref(),

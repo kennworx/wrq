@@ -11,6 +11,7 @@ use wrq_core::{HostConfig, JobFile, JobId, Pool, PoolAccept, PoolHost};
 use wrq_runner::{Outcome, Phase, RunRequest, Runner, RunnerConfig};
 
 use crate::{
+    forge::bootstrap,
     forge_adapter::{ForgeAdapter, ForgeLifecycle, ForgePolling, Forgejo, WaitingJob},
     forgejo_ci::NamedPollers,
     gitlab::{api as gitlab_api, Gitlab},
@@ -157,16 +158,18 @@ fn gitlab_ci_request_compose_job_file_and_conclusion_mapping() {
     let compose = req.compose(Some(&filter));
     assert!(compose.contains("entrypoint:"));
     assert!(compose.contains("--wait-timeout 60"));
-    assert!(compose.contains("WRQ_GITLAB_URL"));
-    assert!(compose.contains("https://gitlab.example"));
-    assert!(compose.contains("WRQ_GITLAB_JOB_IMAGE"));
-    assert!(compose.contains("rust:1.99"));
+    assert!(compose.contains("--config /tmp/wrq-gitlab.toml --runner wrq"));
+    assert!(req.requires_settings_host());
+    let mut portable = req.clone();
+    portable.ca_file = None;
+    portable.network = None;
+    assert!(!portable.requires_settings_host());
     assert!(compose.contains("/run/wrq-ci:ro"));
     assert!(compose.contains("/etc/ssl/ca.crt:/etc/home-lan-ca/ca.crt:ro"));
     assert!(compose.contains("CI_SERVER_TLS_CA_FILE"));
     assert!(compose.contains("ci-net"));
     assert!(compose.contains("gitlab.local:10.0.0.5"));
-    assert!(compose.contains("$$token"));
+    assert!(!compose.contains("CI_SERVER_TOKEN"));
     assert!(!compose.contains("glpat-test-token"));
 
     let job_file = req.named_job_file("gate");
@@ -179,54 +182,48 @@ fn gitlab_ci_request_compose_job_file_and_conclusion_mapping() {
     // Conclusion mapping + runner ID verification.
     let mut attempt = crate::pool_service_tests::ended_attempt();
     attempt.outcome = Some(Outcome::Passed);
-    let wrong_runner = gitlab_api::GitlabJobStatus {
+    let claim = gitlab_launch::Claim {
+        runner_id: 88,
+        system_id: "r_123456789abc".into(),
+    };
+    let mut status = gitlab_api::GitlabJobStatus {
         id: 100,
         status: "success".into(),
         runner: Some(gitlab_api::GitlabJobRunner { id: 999 }),
+        runner_manager: Some(gitlab_api::GitlabJobManager {
+            system_id: claim.system_id.clone(),
+        }),
     };
-    assert!(!apply_conclusion(&mut attempt, &wrong_runner, 88));
-
-    let running = gitlab_api::GitlabJobStatus {
-        id: 100,
-        status: "running".into(),
-        runner: Some(gitlab_api::GitlabJobRunner { id: 88 }),
+    let apply = |attempt: &mut wrq_runner::Attempt, status: &gitlab_api::GitlabJobStatus| {
+        apply_conclusion(attempt, status, 100, &claim)
     };
-    assert!(!apply_conclusion(&mut attempt, &running, 88));
-
-    let skipped = gitlab_api::GitlabJobStatus {
-        id: 100,
-        status: "skipped".into(),
-        runner: Some(gitlab_api::GitlabJobRunner { id: 88 }),
-    };
-    assert!(apply_conclusion(&mut attempt, &skipped, 88));
-    assert_eq!(attempt.outcome, Some(Outcome::Passed));
-
-    let canceled = gitlab_api::GitlabJobStatus {
-        id: 100,
-        status: "canceled".into(),
-        runner: Some(gitlab_api::GitlabJobRunner { id: 88 }),
-    };
-    assert!(apply_conclusion(&mut attempt, &canceled, 88));
-    assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
-
-    let failed = gitlab_api::GitlabJobStatus {
-        id: 100,
-        status: "failed".into(),
-        runner: Some(gitlab_api::GitlabJobRunner { id: 88 }),
-    };
-    attempt.outcome = Some(Outcome::Failed(42));
-    assert!(apply_conclusion(&mut attempt, &failed, 88));
-    assert_eq!(attempt.outcome, Some(Outcome::Failed(42)));
-    attempt.outcome = Some(Outcome::Passed);
-    assert!(apply_conclusion(&mut attempt, &failed, 88));
-    assert_eq!(attempt.outcome, Some(Outcome::Failed(1)));
-    // Preserve OOM and Timeout outcomes when GitLab reports failed.
-    attempt.outcome = Some(Outcome::Oom);
-    assert!(apply_conclusion(&mut attempt, &failed, 88));
-    assert_eq!(attempt.outcome, Some(Outcome::Oom));
-    attempt.outcome = Some(Outcome::Timeout);
-    assert!(apply_conclusion(&mut attempt, &failed, 88));
-    assert_eq!(attempt.outcome, Some(Outcome::Timeout));
+    assert!(!apply(&mut attempt, &status));
+    status.runner = Some(gitlab_api::GitlabJobRunner { id: 88 });
+    status.id = 101;
+    assert!(!apply(&mut attempt, &status));
+    status.id = 100;
+    let manager = status.runner_manager.take();
+    assert!(!apply(&mut attempt, &status));
+    status.runner_manager = Some(gitlab_api::GitlabJobManager {
+        system_id: "r_another12345".into(),
+    });
+    assert!(!apply(&mut attempt, &status));
+    status.runner_manager = manager;
+    status.status = "running".into();
+    assert!(!apply(&mut attempt, &status));
+    for (state, before, expected) in [
+        ("skipped", Outcome::Failed(1), Outcome::Passed),
+        ("canceled", Outcome::Passed, Outcome::Cancelled),
+        ("failed", Outcome::Failed(42), Outcome::Failed(42)),
+        ("failed", Outcome::Passed, Outcome::Failed(1)),
+        ("failed", Outcome::Oom, Outcome::Oom),
+        ("failed", Outcome::Timeout, Outcome::Timeout),
+    ] {
+        status.status = state.into();
+        attempt.outcome = Some(before);
+        assert!(apply(&mut attempt, &status));
+        assert_eq!(attempt.outcome, Some(expected));
+    }
 }
 
 struct EnvGuard(&'static str);
@@ -355,50 +352,72 @@ fn gitlab_launch_start_read_outcome_and_views_end_to_end() {
         "{lost}"
     );
 
+    let runner = Runner::open(dir.path().join("attempts"), RunnerConfig::default()).unwrap();
+    let admitted = coordinator.state.ledger.admit_next().unwrap();
+    let creation = serve_http_sequence(
+        api_listener.try_clone().unwrap(),
+        vec![(
+            "201 Created",
+            r#"{"id":88,"token":"glrt-persistent"}"#.into(),
+        )],
+    );
+    let mut execution = job.clone();
+    bootstrap::prepare(&mut execution).unwrap();
+    let requests = creation.join().unwrap();
+    assert!(requests[0].contains("\"project_id\":42"));
+    let claim = bootstrap::recorded::<gitlab_launch::Claim>(&job).unwrap();
+    assert_eq!(claim.runner_id, 88);
+    assert_eq!(claim.system_id.len(), 14);
+    let status = |state: &str, system: &str| {
+        (
+            "200 OK",
+            serde_json::json!({
+                "id": 555, "status": state, "runner": {"id": 88},
+                "runner_manager": {"system_id": system}
+            })
+            .to_string(),
+        )
+    };
     let server = serve_http_sequence(
         api_listener,
         vec![
-            // 1. create_runner succeeds
-            (
-                "201 Created",
-                r#"{"id":88,"token":"glrt-ephemeral"}"#.into(),
-            ),
-            // 2. First get_job returns running (triggers retry)
-            (
-                "200 OK",
-                r#"{"id":555,"status":"running","runner":{"id":88}}"#.into(),
-            ),
-            // 3. Second get_job returns success
-            (
-                "200 OK",
-                r#"{"id":555,"status":"success","runner":{"id":88}}"#.into(),
-            ),
-            // 4. delete_runner cleanup after outcome
-            ("204 No Content", String::new()),
-            // 5-7. Unclaimed read_outcome (3 retries with wrong runner) + delete_runner
-            (
-                "200 OK",
-                r#"{"id":555,"status":"pending","runner":null}"#.into(),
-            ),
-            (
-                "200 OK",
-                r#"{"id":555,"status":"pending","runner":null}"#.into(),
-            ),
-            (
-                "200 OK",
-                r#"{"id":555,"status":"pending","runner":null}"#.into(),
-            ),
-            ("204 No Content", String::new()),
-            // 8. create_runner fails with 500
-            ("500 Internal Server Error", String::new()),
-            // 9-10. create_runner succeeds, post-create start fails -> delete_runner cleanup
-            ("201 Created", r#"{"id":89,"token":"glrt-cleanup"}"#.into()),
-            ("204 No Content", String::new()),
+            status("running", &claim.system_id),
+            status("success", &claim.system_id),
+            status("success", "r_wrongmanager"),
+            status("success", "r_wrongmanager"),
+            status("success", "r_wrongmanager"),
         ],
     );
 
-    let runner = Runner::open(dir.path().join("attempts"), RunnerConfig::default()).unwrap();
-    let admitted = coordinator.state.ledger.admit_next().unwrap();
+    // Only the private RPC carries the listener configuration.
+    let mut request = crate::runner_transport::RunnerRequest::new("runner-start", &job.id);
+    let (_, credential) = bootstrap::strip(&mut execution);
+    request.forge_bootstrap = credential;
+    request.job = Some(execution);
+    assert!(!format!("{request:?}").contains("glrt-persistent"));
+    let wire = serde_json::to_vec(&request).unwrap();
+    let mut received: crate::runner_transport::RunnerRequest =
+        serde_json::from_slice(&wire).unwrap();
+    let mut execution = received.job.take().unwrap();
+    assert!(execution
+        .gitlab_ci
+        .as_ref()
+        .unwrap()
+        .token_file
+        .as_os_str()
+        .is_empty());
+    let secret = received.forge_bootstrap.take().unwrap();
+    let listener: serde_json::Value = serde_json::from_slice(&secret.0).unwrap();
+    assert_eq!(listener["system_id"], claim.system_id);
+    let config: toml::Table = toml::from_str(listener["config"].as_str().unwrap()).unwrap();
+    let entry = &config["runners"].as_array().unwrap()[0];
+    assert_eq!(entry["token"].as_str(), Some("glrt-persistent"));
+    assert_eq!(entry["docker"]["image"].as_str(), Some("rust:1.99"));
+    bootstrap::restore(&mut execution, Default::default(), Some(secret));
+    assert!(!crate::db_records::to_value(&execution)
+        .unwrap()
+        .to_string()
+        .contains("glrt-persistent"));
     let declared = JobFile::parse_saved(&job.job_file)
         .unwrap()
         .job(&job.name)
@@ -416,14 +435,11 @@ fn gitlab_launch_start_read_outcome_and_views_end_to_end() {
         owner: None,
     };
 
-    // Start via ForgeLifecycle (Forgejo delegates gitlab_ci to gitlab_launch::start).
+    // The host has no API token path. Only the manager can settle the claim.
     let attempt = Forgejo
-        .start(&runner, &job, make_req(), &admitted, None)
+        .start(&runner, &execution, make_req(), &admitted, None)
         .unwrap();
     runner.stop_container_api_proxy(&job.id);
-    assert!(job.tree.join("gitlab-runner-id").exists());
-
-    // read_outcome retries running -> success and deletes the ephemeral runner.
     let mut finished = attempt;
     finished.phase = Phase::Ended;
     finished.cleaned = true;
@@ -434,10 +450,7 @@ fn gitlab_launch_start_read_outcome_and_views_end_to_end() {
         .unwrap()
         .unwrap();
     assert_eq!(outcome_attempt.outcome, Some(Outcome::Passed));
-    assert!(!job.tree.join("gitlab-runner-id").exists());
-
-    // Unclaimed job turns exit-0 Passed into Error and cleans up runner.
-    fs::write(job.tree.join("gitlab-runner-id"), "88").unwrap();
+    // A concurrent listener under the very same registration is not this attempt.
     let mut unclaimed = crate::pool_service_tests::ended_attempt();
     unclaimed.phase = Phase::Ended;
     unclaimed.cleaned = true;
@@ -447,18 +460,12 @@ fn gitlab_launch_start_read_outcome_and_views_end_to_end() {
         .unwrap()
         .unwrap();
     assert!(matches!(unclaimed_res.outcome, Some(Outcome::Error(_))));
-    assert!(!job.tree.join("gitlab-runner-id").exists());
-
-    // create_runner failure cleans up proxy and returns Err.
     assert!(gitlab_launch::start(&runner, &job, make_req(), &admitted, None).is_err());
-
-    // Post-create failure (missing tree) deletes the runner and stops proxy.
-    let mut bad_tree_job = job.clone();
+    let mut bad_tree_job = execution.clone();
     bad_tree_job.tree = dir.path().join("no-such-tree");
     assert!(gitlab_launch::start(&runner, &bad_tree_job, make_req(), &admitted, None).is_err());
 
-    // Invalid CPU limit fails set_github_ci_policy and stops proxy cleanly.
-    let mut bad_cpu_job = job.clone();
+    let mut bad_cpu_job = execution;
     bad_cpu_job.gitlab_ci.as_mut().unwrap().cpus = 0;
     assert!(gitlab_launch::start(&runner, &bad_cpu_job, make_req(), &admitted, None).is_err());
 
@@ -491,8 +498,121 @@ fn gitlab_launch_start_read_outcome_and_views_end_to_end() {
     );
 
     let seen = server.join().unwrap();
-    assert_eq!(seen.len(), 11);
-    assert!(seen[0].contains("\"project_id\":42"));
+    assert!(seen
+        .iter()
+        .all(|request| request.starts_with("GET /api/v4/projects/martynovs%2Fwrq/jobs/555 ")));
+}
+
+// r[verify ci.private-launch]
+// r[verify ci.gitlab-launch]
+#[test]
+fn pooled_gitlab_bootstrap_is_manager_only_and_failure_never_contacts_the_host() {
+    use crate::runner_transport::{RunnerClient, RunnerReply, RunnerRequest};
+    use std::sync::Arc;
+
+    struct ExecutionHost;
+    impl RunnerClient for ExecutionHost {
+        fn call(&self, request: &RunnerRequest) -> anyhow::Result<RunnerReply> {
+            assert_eq!(request.verb, "runner-start");
+            let job = request.job.as_ref().unwrap();
+            assert_eq!(job.host.as_deref(), Some("1"));
+            assert!(job
+                .gitlab_ci
+                .as_ref()
+                .unwrap()
+                .token_file
+                .as_os_str()
+                .is_empty());
+            let secret = request.forge_bootstrap.as_ref().unwrap();
+            let listener: serde_json::Value = serde_json::from_slice(&secret.0)?;
+            assert!(listener["config"]
+                .as_str()
+                .unwrap()
+                .contains("glrt-for-host"));
+            Ok(RunnerReply {
+                host: Some("1".into()),
+                ..RunnerReply::default()
+            })
+        }
+    }
+
+    for missing in [true, false] {
+        let dir = tempfile::tempdir_in("../../tmp").unwrap();
+        let token = write_token(dir.path());
+        let api = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/v4", api.local_addr().unwrap());
+        let settings = gitlab_host_toml(&url, &token)
+            .replace("network = 'ci-net'", "")
+            .replace("ca_file = '/etc/ssl/ca.crt'", "");
+        let mut pool = crate::pool_config_tests::pool(&["linux/amd64", "linux/amd64"]);
+        let origin = pool.hosts.get_mut("0").unwrap();
+        origin.ledger.reload(HostConfig::parse(&settings).unwrap());
+        origin.accept = Some(PoolAccept {
+            kinds: Some(vec![]),
+            ..PoolAccept::default()
+        });
+        let execution = pool.hosts.get_mut("1").unwrap();
+        execution.ledger.reload(
+            HostConfig::parse(
+                "[cpus]\ngeneral=[0,1]\ntla=[2]\n[memory]\ntotal='16GiB'\nreserve='2GiB'\n",
+            )
+            .unwrap(),
+        );
+        let store = SqliteStore::open(&dir.path().join("pool.sqlite")).unwrap();
+        let mut manager = Manager::open_pool(store, dir.path().into(), pool, 30_000).unwrap();
+        let pending = |handle: &str| {
+            (
+                "martynovs/wrq".to_owned(),
+                WaitingJob {
+                    handle: handle.to_owned(),
+                    labels: vec!["wrq-ci".into()],
+                    repo_id: 42,
+                    run_id: 5,
+                    name: "gate".into(),
+                    head_sha: None,
+                    metadata: None,
+                },
+            )
+        };
+        assert!(manager
+            .apply_named_ci_poll::<Gitlab>(
+                Some("gitlab"),
+                &[pending("123"), pending("124")],
+                false,
+                wrq_core::UnixMillis::from_millis(1),
+                crate::forge_adapter::FORGET_AFTER,
+            )
+            .unwrap()
+            .is_none());
+        {
+            let mut jobs = manager.state.jobs.values();
+            assert_ne!(jobs.next().unwrap().tree, jobs.next().unwrap().tree);
+        }
+        let server = if missing {
+            fs::remove_file(token).unwrap();
+            None
+        } else {
+            Some(serve_http_sequence(
+                api,
+                vec![("201 Created", r#"{"id":11,"token":"glrt-for-host"}"#.into())],
+            ))
+        };
+        manager.runners.insert("1".into(), Arc::new(ExecutionHost));
+        let remotes = manager.runners.clone();
+        let mut tasks = crate::pool_service::Tasks::new();
+        crate::pool_service::tick(&mut manager, &remotes, &mut tasks, 2).unwrap();
+        let (id, task) = tasks.pop_first().unwrap();
+        let result = task.join().unwrap();
+        if let Some(server) = server {
+            assert_eq!(result.unwrap().host.as_deref(), Some("1"));
+            assert!(server.join().unwrap()[0].starts_with("POST /api/v4/user/runners "));
+        } else {
+            assert!(result.as_ref().unwrap_err().is::<bootstrap::NotSent>());
+            crate::pool_service::settle_task(&mut manager, &id, result, 3).unwrap();
+            assert_eq!(manager.state.jobs[&id].phase, Phase::Ended);
+            assert!(manager.state.pool.as_ref().unwrap().hosts["1"].available);
+        }
+    }
 }
 
 // r[verify ci.named-pollers]
