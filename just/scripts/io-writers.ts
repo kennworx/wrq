@@ -13,9 +13,10 @@ export type RateRow = [job: string, command: string, pid: string, mbPerSec: numb
 export function sample(proc: string): Map<string, SampleEntry> {
   const result = new Map<string, SampleEntry>();
   let denied = 0;
-  for (const entry of fs.readdirSync(proc, { withFileTypes: true })) {
-    if (!/^\d+$/.test(entry.name)) continue;
-    const dir = path.join(proc, entry.name);
+  // Dirent lookup can lstat an exited PID before the per-process error handler runs.
+  for (const pid of fs.readdirSync(proc)) {
+    if (!/^\d+$/.test(pid)) continue;
+    const dir = path.join(proc, pid);
     try {
       const statRaw = fs.readFileSync(path.join(dir, "stat"), "utf8");
       const paren = statRaw.lastIndexOf(")");
@@ -33,7 +34,7 @@ export function sample(proc: string): Map<string, SampleEntry> {
       const cgroup = fs.readFileSync(path.join(dir, "cgroup"), "utf8");
       const match = CONTAINER.exec(cgroup);
       const comm = fs.readFileSync(path.join(dir, "comm"), "utf8").trim();
-      result.set(entry.name, [stat[19], writeBytes, comm, match ? match[1] : null]);
+      result.set(pid, [stat[19], writeBytes, comm, match ? match[1] : null]);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === "EACCES" || code === "EPERM") {
