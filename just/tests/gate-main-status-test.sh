@@ -64,6 +64,7 @@ posted() { grep '^{.*}$' "$scratch/args" | jq -e --arg state "$1" '.context == "
 (
     mkdir "$scratch/work"
     cd "$scratch/work"
+    export GIT_CONFIG_GLOBAL="$scratch/gitconfig" GIT_CONFIG_NOSYSTEM=1
     bash -e ../pending.sh
     posted pending
     if env -u GITHUB_TOKEN LC_ALL=C CHECKOUT_TOKEN=fake GITHUB_SERVER_URL="file://$scratch/missing" \

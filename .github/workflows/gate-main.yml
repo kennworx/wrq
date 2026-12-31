@@ -72,9 +72,9 @@ jobs:
           CHECKOUT_TOKEN: ${{ github.token }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
-          config_count=${GIT_CONFIG_COUNT:-0}
-          export "GIT_CONFIG_KEY_${config_count}=safe.directory" "GIT_CONFIG_VALUE_${config_count}=$GITHUB_WORKSPACE"
-          export GIT_CONFIG_COUNT=$((config_count + 1))
+          # The disposable listener's home is private to this job. Don't export
+          # checkout settings into every subprocess the gate starts.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           # No remote action to prepare before pending. Bound checkout and the
           # gate separately so a timeout still leaves time to report failure.
           timeout --kill-after=15s 5m bash -euo pipefail <<'CHECKOUT'

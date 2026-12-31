@@ -78,6 +78,7 @@ set -euo pipefail
 [[ $1 == gate && ! -v CHECKOUT_TOKEN ]]
 [[ $(git config --get-all safe.directory) == "$(printf '%s\n%s' "$CAPTURE/example/project.git/.git" "$GITHUB_WORKSPACE")" ]]
 [[ $(git config --get fetch.prune) == false ]]
+[[ $GIT_CONFIG_COUNT == 1 && ! -v GIT_CONFIG_VALUE_1 ]]
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 if git symbolic-ref -q HEAD || git config --local --get-regexp '^http\..*\.extraheader$'; then exit 1; fi
 printf '%s\n' "$GITHUB_SHA" >"$CAPTURE/gated"
