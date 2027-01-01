@@ -56,8 +56,11 @@ pub(crate) fn short(full: &str) -> String {
 const HOST_LIMIT: usize = 8;
 pub(crate) const RESPONSE_LIMIT: usize = 1_000_000;
 
-pub(crate) fn hosts_omitted(pool: Option<&wrq_core::Pool>) -> bool {
-    pool.is_some_and(|pool| pool.hosts.len() > HOST_LIMIT)
+pub(crate) fn hosts_omitted(
+    pool: Option<&wrq_core::Pool>,
+    records: &[crate::ClientWaiting],
+) -> bool {
+    records.len() == HOST_LIMIT && pool.is_some_and(|pool| pool.hosts.len() > HOST_LIMIT)
 }
 
 /// Attach whole explanations while keeping the reply within its waiting-detail byte budget.
@@ -67,7 +70,6 @@ pub(crate) fn attach(
     pool: Option<&wrq_core::Pool>,
     mut remaining: usize,
 ) -> anyhow::Result<()> {
-    let omitted = hosts_omitted(pool);
     for job in &mut response.jobs {
         if job.phase != wrq_runner::Phase::Queued {
             continue;
@@ -76,7 +78,7 @@ pub(crate) fn attach(
             let cost = serde_json::to_vec(waiting)?.len() + 48;
             if cost < remaining {
                 job.waiting = Some(waiting.clone());
-                job.waiting_truncated = omitted;
+                job.waiting_truncated = hosts_omitted(pool, waiting);
                 remaining -= cost;
             } else {
                 job.waiting_truncated = true;
@@ -141,7 +143,12 @@ pub(crate) fn capture(
     );
     let mut records = BTreeMap::new();
     for (index, id) in waiting.iter().enumerate() {
-        let entries = hosts
+        let key = id.to_string();
+        let job = state.jobs.get(&key);
+        let assigned = job.and_then(crate::Job::image_host);
+        let entries = assigned
+            .as_ref()
+            .map_or(hosts.as_slice(), std::slice::from_ref)
             .iter()
             .map(|host| {
                 let mut numbers = pool_view.as_ref().map_or_else(
@@ -155,10 +162,7 @@ pub(crate) fn capture(
                 let service = state.service_waits.get(id).and_then(|reason| {
                     if reason == crate::pool_service::SUCCESSOR_WAIT {
                         let held = state.queue_hold().is_some()
-                            || state
-                                .jobs
-                                .get(&id.to_string())
-                                .is_some_and(|job| job.held.is_some());
+                            || job.is_some_and(|job| job.held.is_some());
                         return (!held).then_some(reason.as_str());
                     }
                     let ledger_reason = state.pool.as_ref().map_or_else(
@@ -234,7 +238,7 @@ pub(crate) fn capture(
                 }
             })
             .collect();
-        records.insert(id.to_string(), entries);
+        records.insert(key, entries);
     }
     records
 }

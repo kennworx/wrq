@@ -3,7 +3,7 @@ fn image_fence_defers_forgejo_handle_without_marking_it_seen() {
     let dir = root();
     let engine = root();
     std::env::set_var("WRQ_IMAGE_FENCE_DIR", engine.path());
-    std::fs::write(engine.path().join("batch-prune"), r#"{"state":"ambiguous","versions":["localhost/tool:old"],"epoch":1,"owner":"test","at_ms":0}"#).unwrap();
+    crate::image_fence::Fence::seed_batch("prune", "localhost/tool:old", "ambiguous");
     let mut coordinator = open(dir.path(), host("http://unused", "/t", "/cfg"));
     coordinator.local_host = Some("local".into());
     let handles = waiting(&["h"]);

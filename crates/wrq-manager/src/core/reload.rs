@@ -51,9 +51,12 @@ impl<S: Store> Manager<S> {
                 runner.check_image_reload()?;
             }
         }
+        let revoked = crate::github::revoked_kvm_jobs(&self.state, |_| Some((&config, None)));
         self.state.ledger.reload(config);
         self.state.assign_legacy_ci();
-        self.state.ledger.record_overbooking(crate::service::now());
+        let now = crate::service::now_unix();
+        self.state.ledger.record_overbooking(now.as_millis());
+        self.withdraw_revoked_kvm_jobs(revoked, now)?;
         Ok(())
     }
 
@@ -129,7 +132,14 @@ impl<S: Store> Manager<S> {
     ) -> Result<()> {
         match request.verb.as_str() {
             "version" | "versions" => {
-                answer_version(&self.root, request.verb == "versions", reply)?;
+                let idle = self.list_snapshots.as_ref().and_then(|snapshots| {
+                    snapshots
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .idle
+                        .latest()
+                });
+                answer_version(&self.root, request.verb == "versions", reply, idle)?;
                 reply.image_reports = crate::model::image_reports(
                     &self.state.ledger,
                     self.state.pool.as_ref(),
@@ -324,6 +334,7 @@ pub(crate) fn answer_version(
     root: &std::path::Path,
     all: bool,
     reply: &mut crate::Response,
+    idle: Option<std::sync::Arc<wrq_api::types::RunnerUsageMinute>>,
 ) -> Result<()> {
     let version = crate::switch::running_version();
     if let Some(step) =
@@ -341,8 +352,18 @@ pub(crate) fn answer_version(
     )
     .ok()
     .flatten();
-    reply.runner_sha256 = crate::download::checksum(root);
-    reply.runner_client_path = crate::download::selected_path(root);
+    if let Some(minute) = idle.filter(|m| {
+        reply
+            .runner_usage_minute
+            .as_ref()
+            .is_none_or(|stored| m.sampled_at > stored.sampled_at)
+    }) {
+        reply.runner_usage_minute = Some((*minute).clone());
+    }
+    if let Ok((path, sum)) = crate::download::checksum(root) {
+        reply.runner_sha256 = Some(sum);
+        reply.runner_client_path = path.into_os_string().into_string().ok();
+    }
     if all {
         reply.runner_versions = Some(crate::version_inventory::list(root)?);
         if crate::version_inventory::launcher_protocol().is_none() {

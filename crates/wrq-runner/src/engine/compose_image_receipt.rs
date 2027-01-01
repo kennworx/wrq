@@ -2,24 +2,80 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    path::Path,
     time::Duration,
 };
 
-use crate::{docker, runner::Result, Attempt, ImageUseCoverage, ImageUseScope, Runner};
+use crate::{
+    docker, runner::Result, snapshot_db, Attempt, ImageUseCoverage, ImageUseScope, Runner,
+};
 use wrq_core::UnixMillis;
 
-const ROSTER: &str = "compose-image-roster.json";
+const ROSTER: &str = "compose-image-roster.sqlite";
 const LOOKUP_BOUND: Duration = Duration::from_secs(2);
 
-type Roster = BTreeMap<String, String>; // container ID -> immutable image ID
+struct ServiceImage {
+    service: String,
+    image: String,
+}
+
+type Roster = BTreeMap<String, ServiceImage>; // keyed by container ID
 pub(crate) type UseScope<'a> = (&'a ImageUseCoverage, ImageUseScope);
 
-#[derive(serde::Deserialize, serde::Serialize)]
 struct CreateReceipt {
     used_ms: UnixMillis,
-    services: BTreeSet<String>,
     roster: Roster,
+}
+
+impl CreateReceipt {
+    fn save(&self, dir: &Path) -> Result<()> {
+        snapshot_db::publish_noclobber(&dir.join(ROSTER), |db| {
+            db.execute_batch(
+                "CREATE TABLE compose_create (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), used_ms INTEGER NOT NULL
+                 ) STRICT;
+                 CREATE TABLE compose_roster (
+                    container_id TEXT PRIMARY KEY, service TEXT NOT NULL UNIQUE, image_id TEXT NOT NULL
+                 ) STRICT;",
+            )?;
+            db.execute(
+                "INSERT INTO compose_create VALUES(1,?1)",
+                [self.used_ms.as_millis().cast_signed()],
+            )?;
+            let mut insert = db.prepare("INSERT INTO compose_roster VALUES(?1,?2,?3)")?;
+            for (id, entry) in &self.roster {
+                insert.execute(rusqlite::params![id, entry.service, entry.image])?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn load(dir: &Path) -> Result<Self> {
+        let db = snapshot_db::open(&dir.join(ROSTER))?;
+        let used_ms = db.query_row(
+            "SELECT used_ms FROM compose_create WHERE singleton=1",
+            [],
+            |row| {
+                Ok(UnixMillis::from_millis(
+                    row.get::<_, i64>(0)?.cast_unsigned(),
+                ))
+            },
+        )?;
+        let mut stmt = db.prepare("SELECT container_id, service, image_id FROM compose_roster")?;
+        let roster = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    ServiceImage {
+                        service: row.get(1)?,
+                        image: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<Roster>>()?;
+        Ok(Self { used_ms, roster })
+    }
 }
 
 impl Runner {
@@ -41,16 +97,10 @@ impl Runner {
             .filter(|receipt| project_matches(attempt, &receipt.roster));
         let Some(receipt) = receipt else { return };
         let result = (|| {
-            let dir = self.directory(&attempt.id);
-            let file = tempfile::NamedTempFile::new_in(&dir)?;
-            serde_json::to_writer(file.as_file(), &receipt)?;
-            file.as_file().sync_all()?;
-            file.persist_noclobber(dir.join(ROSTER))
-                .map_err(|error| error.error)?;
-            fs::File::open(dir)?.sync_all()?;
+            receipt.save(&self.directory(&attempt.id))?;
             journal.record_compose(
                 scope,
-                receipt.roster.values().map(String::as_str),
+                receipt.roster.values().map(|entry| entry.image.as_str()),
                 receipt.used_ms.as_millis(),
             )
         })();
@@ -60,8 +110,7 @@ impl Runner {
     // Reload the durable create evidence even for an immediate launch; a saved roster alone
     // cannot show which containers the engine can still select or whether they have started.
     pub(crate) fn prepare_launch_image_use(&self, attempt: &Attempt) -> Option<LaunchEvidence> {
-        let bytes = fs::read(self.directory(&attempt.id).join(ROSTER)).ok()?;
-        let receipt: CreateReceipt = serde_json::from_slice(&bytes).ok()?;
+        let receipt = CreateReceipt::load(&self.directory(&attempt.id)).ok()?;
         let saved_ids: BTreeSet<_> = attempt
             .container_identities
             .as_ref()?
@@ -122,19 +171,29 @@ impl Runner {
         args.extend(receipt.roster.keys().cloned());
         let reply = docker::text_within(LOOKUP_BOUND, &args).ok()?;
         let containers: Vec<docker::Container> = serde_json::from_str(&reply).ok()?;
-        let owned = containers.iter().all(|container| {
+        if containers.len() != receipt.roster.len() {
+            return None;
+        }
+        let mut seen = BTreeSet::new();
+        for container in &containers {
+            let entry = receipt.roster.get(&container.id)?;
             let labels = &container.config.labels;
-            [
-                ("wrq.runner", self.instance()),
-                ("wrq.host", self.config().host.as_str()),
-                ("wrq.job", attempt.id.as_str()),
-                ("com.docker.compose.project", attempt.project_name.as_str()),
-            ]
-            .into_iter()
-            .all(|(key, value)| labels.get(key).is_some_and(|label| label == value))
-        });
-        let current = create_roster(&receipt.services, &containers, receipt.used_ms)?;
-        (owned && current.roster == receipt.roster).then_some(containers)
+            if !seen.insert(&container.id)
+                || entry.image != container.image
+                || entry.service != container_service(container)?
+                || ![
+                    ("wrq.runner", self.instance()),
+                    ("wrq.host", self.config().host.as_str()),
+                    ("wrq.job", attempt.id.as_str()),
+                    ("com.docker.compose.project", attempt.project_name.as_str()),
+                ]
+                .into_iter()
+                .all(|(key, value)| labels.get(key).is_some_and(|label| label == value))
+            {
+                return None;
+            }
+        }
+        Some(containers)
     }
 }
 
@@ -148,25 +207,28 @@ fn create_roster(
     let mut missing = expected.clone();
     let mut roster = Roster::new();
     for container in containers {
-        let labels = &container.config.labels;
-        let service = labels.get("com.docker.compose.service")?;
-        if labels
-            .get("com.docker.compose.oneoff")
-            .is_some_and(|value| !value.eq_ignore_ascii_case("false"))
-            || !missing.remove(service)
-            || !immutable_image(&container.image)
-            || roster
-                .insert(container.id.clone(), container.image.clone())
-                .is_some()
-        {
+        let service = missing.take(container_service(container)?)?;
+        let entry = ServiceImage {
+            service,
+            image: container.image.clone(),
+        };
+        if roster.insert(container.id.clone(), entry).is_some() {
             return None;
         }
     }
-    (!roster.is_empty() && missing.is_empty()).then(|| CreateReceipt {
-        used_ms,
-        services: expected.clone(),
-        roster,
-    })
+    (!roster.is_empty() && missing.is_empty()).then_some(CreateReceipt { used_ms, roster })
+}
+
+fn container_service(container: &docker::Container) -> Option<&str> {
+    let labels = &container.config.labels;
+    if labels
+        .get("com.docker.compose.oneoff")
+        .is_some_and(|value| !value.eq_ignore_ascii_case("false"))
+        || !immutable_image(&container.image)
+    {
+        return None;
+    }
+    labels.get("com.docker.compose.service").map(String::as_str)
 }
 
 fn immutable_image(image: &str) -> bool {

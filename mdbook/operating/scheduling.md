@@ -222,9 +222,21 @@ A tests-only wait can show target, busy CPUs, ramp and staged borrower reservati
 
 ### Telemetry and disk space
 
-The runner reads container cgroups once a second. Each ten-second sample includes mean and maximum CPU and memory, `memory.peak` when available and the throttled counter. A final sample covers the partial interval before exit. Totals and rollups weight samples by duration.
+The runner reads active container cgroups once a second. Each ten-second sample includes mean and maximum CPU and memory, `memory.peak` when available and the throttled counter. A final sample covers the partial interval before exit. Totals and rollups weight samples by duration.
+
+After an empty container listing with no known work, the runner checks again after ten seconds or half the engine stall limit, whichever is shorter. If the limit is disabled, it checks after ten seconds. A new launch or a failed listing restores the one-second cadence. Host CPU sampling continues throughout.
+
+A connected runner samples CPU load every second. When the pool is idle and
+load stays low and steady, the manager can let it report every other sample.
+The runner reports a change into or out of exact idle immediately. The manager
+checks for a replacement reading before the five-second freshness limit. A
+missing report never extends the lifetime of the last one.
 
 The manager's **metric store** is a separate SQLite file beside its main store. It uses OpenTelemetry names behind a `SampleStore` interface. The manager host's default retention is 14 days for raw samples and one year for one-minute rollups.
+
+The manager samples host and pool allocations every five seconds. It saves readings while jobs are waiting, running or frozen, plus the first idle reading after work ends. It also saves manager CPU, thread and HTTP usage for minutes that included work.
+
+Stats includes idle readings from memory. They count toward the averages until they age out or the manager restarts. A restart loses those idle readings, not the saved job history. Retention can still write to disk when older data expires.
 
 At settlement, **run figures** include CPU mean, median, p90 and peak, memory peak, throttled time and frozen time. Memory peak sums each container's highest `memory.peak` (or sampled peak if unavailable), with the highest sampled aggregate as a floor. Pool and host figures include use, overcommit ratio, throttled and frozen time, reclaims and freezes.
 

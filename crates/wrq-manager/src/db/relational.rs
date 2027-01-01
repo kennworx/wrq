@@ -123,18 +123,6 @@ pub(crate) static JOBS: LazyLock<Record> =
 pub(crate) static STATE: LazyLock<Record> =
     LazyLock::new(|| Record::new("ledger_state", crate::state_columns::STATE));
 
-// Schema 22 predates registration reuse. Use the compiled names here, since the same
-// forge settings appear in the ledger, pool hosts and enrollment under different paths.
-pub(super) fn registration_columns() -> impl Iterator<Item = (&'static str, &'static str)> {
-    STATE.tables.iter().chain(&JOBS.tables).flat_map(|table| {
-        table
-            .columns
-            .iter()
-            .filter(|(name, _)| name.ends_with("__reuse_registration"))
-            .map(move |(name, _)| (table.name.as_str(), name.as_str()))
-    })
-}
-
 pub(crate) fn job_rows(job: &crate::Job) -> Result<Rows> {
     JOBS.encode(crate::db_records::to_value(job)?)
         .with_context(|| format!("encode job {}", job.id))
@@ -242,18 +230,8 @@ impl Record {
         db: &rusqlite::Connection,
         key: &str,
     ) -> Result<Option<Value>> {
-        self.sqlite_read_without(db, key, &[])
-    }
-
-    /// The read-only enrollment preflight can run before the first writable open.
-    pub(super) fn sqlite_read_without(
-        &self,
-        db: &rusqlite::Connection,
-        key: &str,
-        missing: &[(&str, &str)],
-    ) -> Result<Option<Value>> {
         self.decode(|table| {
-            let sql = table.select("?1", missing);
+            let sql = table.select("?1");
             let mut query = db.prepare_cached(&sql)?;
             let rows = query.query_map([key], |row| {
                 (0..table.columns.len())
@@ -299,7 +277,7 @@ impl Record {
 
     pub(crate) fn pg_read(&self, db: &impl PgExecutor, key: &str) -> Result<Option<Value>> {
         self.decode(|table| {
-            let rows = db.query(&table.select("$1", &[]), &[PgParam::text(key)])?;
+            let rows = db.query(&table.select("$1"), &[PgParam::text(key)])?;
             rows.into_iter()
                 .map(|row| {
                     row.into_iter()
@@ -349,17 +327,13 @@ impl Record {
 }
 
 impl Table {
-    fn select(&self, key: &str, missing: &[(&str, &str)]) -> String {
+    fn select(&self, key: &str) -> String {
         let mut sql = String::from("SELECT ");
         for (index, (name, _)) in self.columns.iter().enumerate() {
             if index != 0 {
                 sql.push(',');
             }
-            if missing.contains(&(self.name.as_str(), name.as_str())) {
-                sql.push_str("NULL");
-            } else {
-                sql.push_str(name);
-            }
+            sql.push_str(name);
         }
         write!(sql, " FROM {} WHERE record_id={key}", self.name)
             .expect("String write is infallible");

@@ -10,6 +10,12 @@ use wrq_core::{Ledger, ReclaimPlan};
 #[derive(Default)]
 pub(crate) struct Reclaims(BTreeMap<String, Pending>);
 
+impl Reclaims {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[cfg(test)]
 impl Reclaims {
     pub(crate) fn join_all(&mut self) {

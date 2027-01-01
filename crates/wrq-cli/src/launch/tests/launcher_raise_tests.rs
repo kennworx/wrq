@@ -46,15 +46,7 @@ exit 44
         .replace("HANDOVER", handover)
         .as_str(),
     );
-    candidate(
-        root,
-        "1.0.0",
-        3,
-        r#"#!/bin/sh
-printf '{"pid":%s,"token":"%s","version":"%s","step":"service up","since":"1970-01-01T00:00:00.000Z"}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" > "$1/startup.json"
-exit 17
-"#,
-    );
+    candidate(root, "1.0.0", 3, FALLBACK);
     assert_eq!(
         select(root, &[root.into()], &Arc::default()).unwrap(),
         Some(17)
@@ -96,10 +88,11 @@ exit 0
     assert!(!root.join("backup-pre-schema-1").exists());
 }
 
-const FALLBACK: &str = r#"#!/bin/sh
-printf '{"pid":%s,"token":"%s","version":"%s","step":"service up","since":"1970-01-01T00:00:00.000Z"}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" > "$1/startup.json"
-exit 17
-"#;
+const FALLBACK: &str = concat!(
+    "#!/bin/sh\n",
+    include_str!("../../../tests/launcher/reports.sh"),
+    "\nexport WRQ_ROOT=\"$1\"\nready\nexit 17\n"
+);
 
 const COOPERATIVE: &str = r"#!/usr/bin/env python3
 import json, os, sqlite3, sys, time
@@ -111,12 +104,16 @@ root, mode = Path(sys.argv[1]), sys.argv[2]
 original = root / 'state.sqlite'
 work = os.environ.get('WRQ_WORKING_LEDGER')
 def report(step, count=None, **overrides):
-    fields = dict(pid=os.getpid(), token=os.environ['WRQ_STARTUP_TOKEN'],
-                  version=os.environ['WRQ_VERSION'], step=step, since='1970-01-01T00:00:00.000Z', count=count)
+    fields = dict(pid=os.getpid(), token=os.environ['WRQ_STARTUP_TOKEN'], handover_id=None,
+                  version=os.environ['WRQ_VERSION'], step=step, count=count)
     fields.update(overrides)
     temporary = root / 'fake-startup.tmp'
-    temporary.write_text(json.dumps(fields))
-    temporary.rename(root / 'startup.json')
+    db = sqlite3.connect(temporary)
+    db.execute('CREATE TABLE startup(id INTEGER PRIMARY KEY, pid INTEGER, token TEXT, handover_id TEXT, version TEXT, step TEXT, completed INTEGER, since_ms INTEGER, image_recording TEXT)')
+    db.execute('INSERT INTO startup VALUES(1,:pid,:token,:handover_id,:version,:step,:count,0,NULL)', fields)
+    db.commit()
+    db.close()
+    temporary.rename(root / 'startup.sqlite')
 assert work is not None
 pid = os.fork()
 if pid == 0:

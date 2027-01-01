@@ -97,7 +97,7 @@ fn managed_runner_does_not_create_event_log_in_an_owned_directory() {
         wrq_runner::RunnerConfig::default(),
         crate::ArchiveLimits::default(),
         Some(managed_options()),
-        &AtomicBool::new(true),
+        crate::ServiceShutdown::flag_only(&AtomicBool::new(true)),
     )
     .unwrap_err();
     assert!(error.to_string().contains("owns this state directory"));
@@ -121,7 +121,7 @@ fn runner_checks_both_stores_before_creating_event_log_or_socket() {
                 wrq_runner::RunnerConfig::default(),
                 crate::ArchiveLimits::default(),
                 quic,
-                &AtomicBool::new(true),
+                crate::ServiceShutdown::flag_only(&AtomicBool::new(true)),
             )
             .unwrap_err();
             assert!(format!("{error:#}").contains(legacy), "{error:#}");
@@ -142,7 +142,7 @@ fn managed_runner_startup_reports_legacy_event_log_without_modifying_file() {
         wrq_runner::RunnerConfig::default(),
         crate::ArchiveLimits::default(),
         Some(managed_options()),
-        &AtomicBool::new(true),
+        crate::ServiceShutdown::flag_only(&AtomicBool::new(true)),
     )
     .unwrap_err()
     .to_string();

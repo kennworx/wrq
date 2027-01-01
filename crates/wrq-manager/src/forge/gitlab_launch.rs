@@ -229,10 +229,48 @@ fn read_token_file(path: &Path) -> Result<String> {
     Ok(token)
 }
 
-#[derive(Serialize, Deserialize)]
 pub(crate) struct Claim {
     pub(crate) runner_id: u64,
     pub(crate) system_id: String,
+}
+
+impl Claim {
+    fn record(&self, job: &Job) -> Result<()> {
+        wrq_runner::snapshot_db::publish_noclobber(&bootstrap::path(job), |db| {
+            db.execute_batch(
+                "CREATE TABLE gitlab_claim (
+                    attempt TEXT PRIMARY KEY, runner_id INTEGER NOT NULL CHECK (runner_id <> 0),
+                    system_id TEXT NOT NULL CHECK (length(system_id) = 14)
+                ) STRICT;",
+            )?;
+            db.execute(
+                "INSERT INTO gitlab_claim VALUES (?,?,?)",
+                rusqlite::params![
+                    job.attempt_id(),
+                    self.runner_id.cast_signed(),
+                    self.system_id
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn recorded(job: &Job) -> Option<Self> {
+        wrq_runner::snapshot_db::load(&bootstrap::path(job), |db| {
+            db.query_row(
+                "SELECT runner_id,system_id FROM gitlab_claim WHERE attempt=? AND runner_id <> 0",
+                [job.attempt_id()],
+                |row| {
+                    Ok(Self {
+                        runner_id: row.get::<_, i64>(0)?.cast_unsigned(),
+                        system_id: row.get(1)?,
+                    })
+                },
+            )
+        })
+        .ok()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -264,7 +302,7 @@ pub(crate) fn prepare(job: &mut Job) -> Result<()> {
         }]
     }))
     .context("cannot encode GitLab runner configuration")?;
-    bootstrap::record(job, &claim)?;
+    claim.record(job)?;
     let listener = Listener {
         system_id: claim.system_id,
         config,
@@ -378,7 +416,7 @@ pub(crate) fn apply_conclusion(
 /// Verify the terminal result against the manager's durable claim evidence.
 pub(crate) fn read_outcome(job: &Job, mut attempt: Attempt) -> thread::JoinHandle<Result<Attempt>> {
     let ci = job.gitlab_ci.clone();
-    let claim = bootstrap::recorded::<Claim>(job);
+    let claim = Claim::recorded(job);
     wrq_runner::spawn_named("gitlab-outcome", move || {
         if attempt.phase != Phase::Ended || !attempt.cleaned {
             return Ok(attempt);

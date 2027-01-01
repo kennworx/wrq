@@ -228,7 +228,7 @@ impl Ledger {
     fn reservable_pool_size(&self, head: &Waiting, cpus: u32, lent: bool) -> Option<u32> {
         let lent_ids;
         let ids = if lent {
-            if !self.config.lend_tla_as_pool || self.excludes_from_lent(head) {
+            if !self.config.lend_tla_as_pool || self.excludes_from_lent(head.ci) {
                 return None;
             }
             lent_ids = self.lent_pool_ids();

@@ -2,10 +2,10 @@
 //! Serves published reads directly and forwards mutations to the manager loop.
 
 use super::{
-    mpsc, now, thread, Arc, AtomicBool, BufRead, BufReader, Context, Duration, Instant, JoinHandle,
-    Manager, Ordering, Path, Read, Request, Response, Result, Shutdown, Store, UnixListener,
-    UnixStream, Write,
+    mpsc, now, Arc, BufRead, BufReader, Context, Duration, Instant, JoinHandle, Manager, Path,
+    Read, Request, Response, Result, Shutdown, Store, UnixListener, UnixStream, Write,
 };
+use tokio::sync::Notify;
 
 /// Proxy one JSON line to the local coordinator. The verb argument must match the JSON verb.
 pub fn proxy(
@@ -67,8 +67,8 @@ pub(crate) struct SocketAcceptor {
     pub(crate) receive: mpsc::Receiver<(UnixStream, Request)>,
     #[cfg(test)]
     pub(crate) parsed_count: Arc<std::sync::atomic::AtomicUsize>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<UnixListener>>,
+    stop: Arc<Notify>,
+    thread: Option<JoinHandle<Result<UnixListener>>>,
 }
 
 impl SocketAcceptor {
@@ -82,6 +82,7 @@ impl SocketAcceptor {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn with_snapshots(
         listener: UnixListener,
         cap: u64,
@@ -106,90 +107,88 @@ impl SocketAcceptor {
                 .snapshot,
         );
         let (send, receive) = mpsc::sync_channel(32);
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(Notify::new());
         let stopped = Arc::clone(&stop);
         #[cfg(test)]
         let parsed_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         #[cfg(test)]
         let parsed = Arc::clone(&parsed_count);
         let thread = wrq_runner::spawn_named("client-socket", move || {
-            while !stopped.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((mut socket, _)) => {
-                        let mut peer_version = wrq_core::PROTOCOL_VERSION;
-                        let result = (|| -> Result<Request> {
-                            // macOS inherits the listener's nonblocking mode. Peer I/O uses deadlines.
-                            socket.set_nonblocking(false)?;
-                            socket.set_read_timeout(Some(timeout))?;
-                            socket.set_write_timeout(Some(timeout))?;
-                            let mut input = BufReader::new(DeadlineReader {
-                                socket: &socket,
-                                deadline: Instant::now() + timeout,
-                            });
-                            let verb = read_line(&mut input, 128)?;
-                            let request: Request = serde_json::from_str(&read_line(input, cap)?)?;
-                            if wrq_core::accepts(request.version) {
-                                peer_version = request.version;
-                            }
-                            anyhow::ensure!(
-                                request.verb == verb.trim_end(),
-                                "vm verb does not match request"
-                            );
-                            Ok(request)
-                        })();
-                        match result {
-                            Ok(request) => {
-                                #[cfg(test)]
-                                parsed.fetch_add(1, Ordering::Release);
-                                if matches!(
-                                    request.verb.as_str(),
-                                    "queue-status" | "ls" | "ls-active"
-                                ) {
-                                    let result = crate::manager::check_protocol(request.version)
-                                        .and_then(|()| {
-                                            let snapshot = snapshot
-                                                .load_full()
-                                                .context("job snapshot not yet available")?;
-                                            let mut response = if request.verb != "queue-status" {
-                                                crate::manager::snapshot_ls(&snapshot, &request)?
-                                            } else {
-                                                crate::drain_view::queue_status_from_snapshot(
-                                                    &snapshot,
-                                                    &request,
-                                                    now(),
-                                                )?
-                                            };
-                                            response.recovering = snapshot.recovering;
-                                            response.recovery_checked = snapshot.recovery_checked;
-                                            Ok(response)
-                                        });
-                                    let response = result.unwrap_or_else(|error| {
-                                        error_response(&error, peer_version)
+            // Only the listener needs readiness. Peer I/O and backpressure stay on this thread.
+            wrq_runner::block_on_io(async move {
+                let listener = tokio::net::UnixListener::from_std(listener)?;
+                loop {
+                    let (socket, _) = tokio::select! {
+                        biased;
+                        () = stopped.notified() => break,
+                        result = listener.accept() => result?,
+                    };
+                    let mut socket = socket.into_std()?;
+                    let mut peer_version = wrq_core::PROTOCOL_VERSION;
+                    let result = (|| -> Result<Request> {
+                        socket.set_nonblocking(false)?;
+                        socket.set_read_timeout(Some(timeout))?;
+                        socket.set_write_timeout(Some(timeout))?;
+                        let mut input = BufReader::new(DeadlineReader {
+                            socket: &socket,
+                            deadline: Instant::now() + timeout,
+                        });
+                        let verb = read_line(&mut input, 128)?;
+                        let request: Request = serde_json::from_str(&read_line(input, cap)?)?;
+                        if wrq_core::accepts(request.version) {
+                            peer_version = request.version;
+                        }
+                        anyhow::ensure!(
+                            request.verb == verb.trim_end(),
+                            "vm verb does not match request"
+                        );
+                        Ok(request)
+                    })();
+                    match result {
+                        Ok(request) => {
+                            #[cfg(test)]
+                            parsed.fetch_add(1, std::sync::atomic::Ordering::Release);
+                            if matches!(request.verb.as_str(), "queue-status" | "ls" | "ls-active")
+                            {
+                                let result = crate::manager::check_protocol(request.version)
+                                    .and_then(|()| {
+                                        let snapshot = snapshot
+                                            .load_full()
+                                            .context("job snapshot not yet available")?;
+                                        let mut response = if request.verb == "queue-status" {
+                                            crate::drain_view::queue_status_from_snapshot(
+                                                &snapshot,
+                                                &request,
+                                                now(),
+                                            )?
+                                        } else {
+                                            crate::manager::snapshot_ls(&snapshot, &request)?
+                                        };
+                                        response.recovering = snapshot.recovering;
+                                        response.recovery_checked = snapshot.recovery_checked;
+                                        Ok(response)
                                     });
-                                    let _reply = serde_json::to_writer(&socket, &response);
-                                    let _newline = socket.write_all(b"\n");
-                                    let _closed = socket.shutdown(Shutdown::Both);
-                                } else {
-                                    if send.send((socket, request)).is_err() {
-                                        break;
-                                    }
-                                    let _sent = wake.send(());
-                                }
-                            }
-                            Err(error) => {
-                                let response = error_response(&error, peer_version);
+                                let response = result
+                                    .unwrap_or_else(|error| error_response(&error, peer_version));
                                 let _reply = serde_json::to_writer(&socket, &response);
                                 let _newline = socket.write_all(b"\n");
+                                let _closed = socket.shutdown(Shutdown::Both);
+                            } else {
+                                if send.send((socket, request)).is_err() {
+                                    break;
+                                }
+                                let _sent = wake.send(());
                             }
                         }
+                        Err(error) => {
+                            let response = error_response(&error, peer_version);
+                            let _reply = serde_json::to_writer(&socket, &response);
+                            let _newline = socket.write_all(b"\n");
+                        }
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => break,
                 }
-            }
-            listener
+                Ok(listener.into_std()?)
+            })
         });
         Self {
             receive,
@@ -204,7 +203,7 @@ impl SocketAcceptor {
         mut self,
         mut pending: impl FnMut(UnixStream, Request),
     ) -> Result<UnixListener> {
-        self.stop.store(true, Ordering::Release);
+        self.stop.notify_one();
         while let Ok((socket, request)) = self.receive.recv() {
             pending(socket, request);
         }
@@ -212,13 +211,13 @@ impl SocketAcceptor {
             .take()
             .context("socket acceptor already stopped")?
             .join()
-            .map_err(|_panic| anyhow::anyhow!("socket acceptor panicked"))
+            .map_err(|_panic| anyhow::anyhow!("socket acceptor panicked"))?
     }
 }
 
 impl Drop for SocketAcceptor {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.notify_one();
         if let Some(thread) = self.thread.take() {
             let (_, empty) = mpsc::channel();
             drop(std::mem::replace(&mut self.receive, empty));

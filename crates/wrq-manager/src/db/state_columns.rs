@@ -458,6 +458,7 @@ const GITHUB: Shape = forge_config![
     ),
     ("runner_group_id", U64),
     ("reuse_registration", Bool),
+    ("kvm_image", Text),
     ("accept_actors", TEXTS),
     ("accept_branches", TEXTS),
 ];

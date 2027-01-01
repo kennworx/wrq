@@ -4,7 +4,7 @@ use std::cell::Cell;
 #[test]
 fn cached_roots_skip_the_loader_and_invalid_cache_falls_back() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("roots.json");
+    let path = dir.path().join("roots.sqlite");
     let calls = Cell::new(0);
     let load = || {
         calls.set(calls.get() + 1);
@@ -28,10 +28,10 @@ fn cached_roots_skip_the_loader_and_invalid_cache_falls_back() {
     let recovered = load_roots(Some(&path), load);
     assert_eq!(recovered.roots, first.roots);
     assert_eq!(calls.get(), 2);
-    let mut cache: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    cache["anchors"][0]["subject"] = "broken".into();
-    std::fs::write(&path, serde_json::to_vec(&cache).unwrap()).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE anchors SET subject=x'1234'", [])
+        .unwrap();
     assert_eq!(load_roots(Some(&path), load).roots, first.roots);
     assert_eq!(calls.get(), 3);
     let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
@@ -41,11 +41,11 @@ fn cached_roots_skip_the_loader_and_invalid_cache_falls_back() {
     assert_eq!(calls.get(), 4);
     assert_eq!(load_roots(None, load).roots, first.roots);
     assert_eq!(calls.get(), 5);
-    let invalid_path = dir.path().join("missing").join("roots.json");
+    let invalid_path = dir.path().join("missing").join("roots.sqlite");
     std::fs::write(dir.path().join("missing"), "not a directory").unwrap();
     assert_eq!(load_roots(Some(&invalid_path), load).roots, first.roots);
     assert_eq!(calls.get(), 6);
-    let empty = dir.path().join("empty.json");
+    let empty = dir.path().join("empty.sqlite");
     assert!(load_roots(Some(&empty), rustls::RootCertStore::empty).is_empty());
     assert!(!empty.exists());
 }
@@ -56,7 +56,7 @@ fn explicit_certificate_store_disables_the_cache() {
     std::env::set_var("XDG_CACHE_HOME", dir.path());
     std::env::remove_var("SSL_CERT_FILE");
     std::env::remove_var("SSL_CERT_DIR");
-    assert_eq!(cache_path(), Some(dir.path().join("wrq/tls-roots-v1.json")));
+    assert_eq!(cache_path(), Some(dir.path().join("wrq/tls-roots.sqlite")));
     std::env::set_var("SSL_CERT_FILE", "custom.pem");
     assert_eq!(cache_path(), None);
     std::env::remove_var("SSL_CERT_FILE");
@@ -66,9 +66,9 @@ fn explicit_certificate_store_disables_the_cache() {
     std::env::set_var("XDG_CACHE_HOME", "relative");
     std::env::set_var("HOME", dir.path());
     #[cfg(target_os = "macos")]
-    let expected = dir.path().join("Library/Caches/wrq/tls-roots-v1.json");
+    let expected = dir.path().join("Library/Caches/wrq/tls-roots.sqlite");
     #[cfg(not(target_os = "macos"))]
-    let expected = dir.path().join(".cache/wrq/tls-roots-v1.json");
+    let expected = dir.path().join(".cache/wrq/tls-roots.sqlite");
     assert_eq!(cache_path(), Some(expected));
     std::env::remove_var("HOME");
     assert_eq!(cache_path(), None);

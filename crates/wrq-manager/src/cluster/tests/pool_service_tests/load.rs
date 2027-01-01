@@ -43,7 +43,7 @@ fn read_fake_loads(
         coordinator,
         &remotes,
         &mut tasks,
-        &mut UnixMillis::default(),
+        &mut crate::pool_service::LoadPoll::default(),
         UnixMillis::from_millis(now),
     );
     assert_eq!(tasks.len(), 2);
@@ -145,6 +145,83 @@ fn confirm_fake_start(
 }
 
 #[test]
+fn pushed_load_expires_without_a_new_sample_and_rejects_delayed_delivery() {
+    use crate::runner_quic::load::{Inbox, Reading};
+    use crate::runner_transport::{RunnerClient, RunnerReply, RunnerRequest, Runners};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    struct Push(Inbox);
+    impl RunnerClient for Push {
+        fn call(&self, _: &RunnerRequest) -> anyhow::Result<RunnerReply> {
+            anyhow::bail!("unexpected load RPC")
+        }
+
+        fn load_stream(&self) -> Option<Inbox> {
+            Some(Arc::clone(&self.0))
+        }
+    }
+
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = load_aware_pool(root.path());
+    let inbox = Inbox::default();
+    let remotes = Runners::from([(
+        "0".into(),
+        Arc::new(Push(Arc::clone(&inbox))) as Arc<dyn RunnerClient>,
+    )]);
+    let mut tasks = crate::pool_service::Tasks::new();
+    let mut last = crate::pool_service::LoadPoll::default();
+    let mut refresh = |at, delay: Option<Duration>| {
+        if let Some(delay) = delay {
+            inbox.lock().unwrap().reading = Some(Reading {
+                loads: (0..4).map(|cpu| (cpu, [20.0, 40.0])).collect(),
+                age: Duration::from_secs(1),
+                requested: Instant::now().checked_sub(delay).unwrap(),
+            });
+        }
+        crate::pool_service::refresh_cpu_load(
+            &mut coordinator,
+            &remotes,
+            &mut tasks,
+            &mut last,
+            UnixMillis::from_millis(at),
+        );
+        assert!(
+            tasks.is_empty(),
+            "a connected stream must not trigger polling"
+        );
+        crate::allocation_snapshot::capture(&coordinator.state, "0", at)[0]
+            .host
+            .pool_loads
+            .as_ref()
+            .and_then(|load| load.tests)
+            .map(|load| load.avg10)
+    };
+    assert_eq!(refresh(10_000, Some(Duration::ZERO)), Some(20.0));
+    assert_eq!(refresh(11_000, None), Some(20.0));
+    assert_eq!(refresh(15_500, None), None);
+    assert_eq!(refresh(17_000, Some(Duration::from_secs(5))), None);
+    assert_eq!(refresh(18_000, Some(Duration::ZERO)), Some(20.0));
+    assert!(inbox.lock().unwrap().quiet);
+    crate::fixtures::submit(
+        &mut coordinator,
+        crate::fixtures::container_submission("new-job").unwrap(),
+        18_001,
+    )
+    .unwrap();
+    crate::pool_service::refresh_cpu_load(
+        &mut coordinator,
+        &remotes,
+        &mut tasks,
+        &mut last,
+        UnixMillis::from_millis(19_000),
+    );
+    assert!(!inbox.lock().unwrap().quiet);
+}
+
+#[test]
 fn remote_pool_load_refreshes_while_inventory_is_delayed() {
     use crate::runner_transport::{RunnerClient, RunnerReply, RunnerRequest, Runners};
     use std::sync::{mpsc, Arc, Mutex};
@@ -190,7 +267,7 @@ fn remote_pool_load_refreshes_while_inventory_is_delayed() {
     let mut tasks = crate::pool_service::Tasks::new();
     crate::pool_service::refresh(&mut coordinator, &remotes, &mut tasks).unwrap();
     let started = crate::service::now();
-    let mut last_load_poll = UnixMillis::default();
+    let mut last_load_poll = crate::pool_service::LoadPoll::default();
     let capture = |coordinator: &crate::Manager<crate::SqliteStore>, at| {
         crate::allocation_snapshot::capture(&coordinator.state, "0", at)[0]
             .host
@@ -205,7 +282,7 @@ fn remote_pool_load_refreshes_while_inventory_is_delayed() {
     });
     for at in [started, started + 4_000] {
         crate::pool_service::refresh_cpu_load(
-            &coordinator,
+            &mut coordinator,
             &remotes,
             &mut tasks,
             &mut last_load_poll,
@@ -218,9 +295,11 @@ fn remote_pool_load_refreshes_while_inventory_is_delayed() {
             .unwrap();
         crate::pool_service::settle_task(&mut coordinator, "%load:0", sample, at).unwrap();
         assert!(!tasks["@0"].is_finished());
-        for before_due in [at - 1, at + 999] {
+        // An early stream deadline in a mixed pool cannot pull exec RPCs forward.
+        last_load_poll.next = UnixMillis::from_millis(at + 350);
+        for before_due in [at - 1, at + 350, at + 999] {
             crate::pool_service::refresh_cpu_load(
-                &coordinator,
+                &mut coordinator,
                 &remotes,
                 &mut tasks,
                 &mut last_load_poll,

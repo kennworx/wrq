@@ -2,8 +2,8 @@
 //! Checks current attempt and resource identities before removing anything from the engine.
 
 use super::{
-    covered, docker, fs, lock, millis, orphan, read_set, write, Attempt, BTreeMap, BTreeSet,
-    Docker, Duration, IoContext, Phase, Result, Runner, UnixMillis, VolumeRemoval, Write,
+    docker, fs, lock, millis, orphan, write, Attempt, BTreeMap, BTreeSet, Docker, Duration,
+    IoContext, Phase, Result, Runner, UnixMillis, VolumeRemoval, Write,
 };
 
 impl Runner {
@@ -19,8 +19,9 @@ impl Runner {
         projects: &BTreeSet<String>,
         mut stage: impl FnMut(&'static str),
     ) -> Result<()> {
-        let retired = read_set(&self.root, "retired-attempts.json")?;
-        let mut active = self.sweep_active(attempts, &retired)?;
+        let retention = self.retention_store()?.retention_state()?;
+        let retired = &retention.retired;
+        let mut active = self.sweep_active(attempts, &retention)?;
         active.extend(projects.iter().cloned());
         let mut live_logs = active.clone();
         live_logs.extend(attempts.iter().filter(|a| !a.cleaned).map(|a| a.id.clone()));
@@ -153,7 +154,7 @@ impl Runner {
                 !attempt.built_images.contains(id) || objects.iter().any(|(owned, _)| owned == id)
             });
             if current.built_images.len() != before {
-                self.save(&current)?;
+                self.save_facts(&current)?;
             }
         }
         Ok(())
@@ -176,7 +177,7 @@ impl Runner {
             }
             attempt.diagnostics.push(format!("removed image {id}"));
             attempt.built_images.retain(|image| image != id);
-            self.save(attempt)?;
+            self.save_facts(attempt)?;
             return Ok(true);
         }
         let message = format!("image {id} for job {job}: ambiguous, left in place");
@@ -193,7 +194,7 @@ impl Runner {
         .at("write sweep log", &path)?;
         if let Some(mut attempt) = attempt.filter(|a| !a.diagnostics.contains(&message)) {
             attempt.diagnostics.push(message);
-            self.save(&attempt)?;
+            self.save_facts(&attempt)?;
         }
         Ok(false)
     }
@@ -256,34 +257,37 @@ impl Runner {
                 )));
             }
         }
-        self.attempt(id)
+        self.attempt_facts(id)
     }
 
-    pub(super) fn sweep_active(
+    fn sweep_active(
         &self,
         attempts: &[Attempt],
-        retired: &BTreeSet<String>,
+        state: &crate::RetentionState,
     ) -> Result<BTreeSet<String>> {
         let mut active: BTreeSet<String> = attempts
             .iter()
             .filter(|a| a.phase != Phase::Ended)
             .map(|a| a.id.clone())
             .collect();
-        let live = read_set(&self.root, "live-attempts.json")?;
-        let mut accepted = read_set(&self.root, "accepted-attempts.json")?;
-        // An accepted start the snapshot covers but does not list, with no state of its own, is
-        // an unknown job like any other: only the orphan grace period then decides its resources.
-        let listed = read_set(&self.root, "checkpoint-references.json")?;
-        let unknown = covered(&self.root, &self.instance)?;
-        accepted.retain(|id| {
-            !(unknown.contains(id)
-                && !live.contains(id)
-                && !listed.contains(id)
-                && !self.has_attempt(id).unwrap_or(false))
-        });
-        active.extend(live);
-        active.extend(accepted);
-        active.retain(|id| !retired.contains(id));
+        active.extend(state.live.iter().cloned());
+        let coverage = state
+            .coverage
+            .as_ref()
+            .filter(|c| c.instance == self.instance);
+        // Only a covered, unlisted start with no local state may lose its protection.
+        for (id, number) in &state.accepted {
+            if coverage.is_none_or(|c| *number > c.number)
+                || state
+                    .checkpoint_refs
+                    .as_ref()
+                    .is_some_and(|refs| refs.contains(id))
+                || (!active.contains(id) && self.has_attempt(id)?)
+            {
+                active.insert(id.clone());
+            }
+        }
+        active.retain(|id| !state.retired.contains(id));
         Ok(active)
     }
 }

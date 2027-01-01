@@ -114,11 +114,17 @@ fn allocation_write_is_atomic_and_rejects_invalid_values() {
         cpu_waiting: 0,
         memory_waiting: 0,
     };
-    store.record_allocation(&snapshot).unwrap_err();
-    assert_eq!(store.read_allocations(0, 2).unwrap(), []);
+    let mut invalid_host = snapshot.clone();
+    invalid_host.host_name = "other".into();
     snapshot.pool = None;
-    store.record_allocation(&snapshot).unwrap();
-    store.record_allocation(&snapshot).unwrap_err();
+    store
+        .record_allocation(&[snapshot.clone(), invalid_host])
+        .unwrap_err();
+    assert_eq!(store.read_allocations(0, 2).unwrap(), []);
+    store
+        .record_allocation(std::slice::from_ref(&snapshot))
+        .unwrap();
+    store.record_allocation(&[snapshot]).unwrap_err();
     for column in [
         "ts_ms",
         "declared_cpus",
@@ -164,7 +170,9 @@ fn allocation_retention_uses_the_raw_window() {
     };
     for timestamp in [59_999, 60_000, 180_000] {
         snapshot.ts_ms = timestamp;
-        store.record_allocation(&snapshot).unwrap();
+        store
+            .record_allocation(std::slice::from_ref(&snapshot))
+            .unwrap();
     }
     // The raw window begins at 120 seconds, independent of rollup retention.
     store.retain(180_000, 60_000, 120_000).unwrap();
@@ -248,11 +256,10 @@ fn allocation_records_round_trip_and_filter() {
         cpu_waiting: 2,
         memory_waiting: 1,
     };
-    store.record_allocation(&snapshot).unwrap();
     let mut later = snapshot.clone();
     later.ts_ms = 200;
     later.pool = None;
-    store.record_allocation(&later).unwrap();
+    store.record_allocation(&[snapshot, later]).unwrap();
     let records = store.read_allocations(100, 100).unwrap();
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].figures, figures);

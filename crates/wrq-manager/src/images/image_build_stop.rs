@@ -21,12 +21,7 @@ impl Target {
     fn select<S: Store>(coordinator: &Manager<S>, request: &Request) -> Result<Self> {
         if let Some(pool) = &coordinator.state.pool {
             let name = crate::manager::image_pool_host(pool, request)?;
-            let host = pool.hosts.get(name).context("pool host disappeared")?;
-            let client = coordinator
-                .runners
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| Arc::new(runner_transport::Remote::from(host)));
+            let client = coordinator.runner_client(name)?.clone();
             return Ok(Self::Pool(name.into(), client));
         }
         ensure!(

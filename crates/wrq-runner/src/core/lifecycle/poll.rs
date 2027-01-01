@@ -2,7 +2,7 @@
 //! Uses retained exit notes and inventory to capture running state or begin settlement.
 
 use super::{
-    boot_id, cap_stop_due, decide, detailed_mark, detailed_poll_enabled, docker, fs, is_main, logs,
+    boot_id, cap_stop_due, decide, detailed_mark, detailed_poll_enabled, docker, is_main, logs,
     now, phase_mark, stats, Attempt, Container, Duration, ExitTrace, IoContext, Outcome, Pause,
     PauseKind, Phase, PollMark, Result, Round, Runner, RUNNING_CAPTURE_BOUND,
     RUNNING_FACTS_COPY_BOUND,
@@ -291,8 +291,8 @@ impl Runner {
                 .iter()
                 .find(|c| is_main(attempt, c) && c.state.running)
             {
-                let reports = self.directory(&attempt.id).join("series.facts.jsonl");
-                let source = format!("{}:/job/state/series.facts.jsonl", main.id);
+                let reports = self.directory(&attempt.id).join("series.sqlite");
+                let source = format!("{}:/job/state/series.sqlite", main.id);
                 if docker::command_within(
                     RUNNING_FACTS_COPY_BOUND,
                     &docker::words(&["cp", &source, &reports.to_string_lossy()]),
@@ -334,10 +334,9 @@ impl Runner {
         if attempt.started_ms == 0 {
             return Ok(None);
         }
-        let path = self.directory(&attempt.id).join("exec.json");
-        let exec: crate::ExecRequest =
-            serde_json::from_slice(&fs::read(&path).at("read attempt execution", &path)?)?;
-        let grace = if exec.engine == wrq_core::Engine::Tlx && exec.quint.is_none() {
+        let path = self.directory(&attempt.id).join("exec.sqlite");
+        let exec = crate::ExecRequest::timing(&path).at("read attempt execution", &path)?;
+        let grace = if exec.engine == wrq_core::Engine::Tlx && !exec.quint {
             crate::supervisor::checkpoint_grace(Duration::from_secs(exec.cap_secs))
         } else {
             Duration::ZERO
@@ -345,7 +344,7 @@ impl Runner {
         // Keep the millisecond counters' saturation limit when adding durations.
         let elapsed =
             (elapsed + Duration::from_millis(exec.prior_running_ms)).min(MAX_ATTEMPT_DURATION);
-        let due = if exec.quint.is_some() {
+        let due = if exec.quint {
             cap_stop_due(elapsed, cap, self.config.stop_grace)
         } else {
             elapsed >= (cap + grace + Duration::from_mins(1)).min(MAX_ATTEMPT_DURATION)

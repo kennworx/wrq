@@ -163,20 +163,16 @@ fn version_images_require_the_launcher_owner_and_readable_rollback_protection() 
     fs::create_dir_all(root.join("versions/1.0.0")).unwrap();
     fs::write(root.join("versions/notes"), "ignored").unwrap();
     assert!(policy().unwrap().is_some());
-    fs::write(
-        root.join("update-switch.json"),
-        r#"{"previous":"3.0.0","target":"4.0.0","schema":1,"admitted":[]}"#,
-    )
-    .unwrap();
+    crate::update_apply::tests::write_intent(root, "3.0.0", "4.0.0", 1, &[]);
     assert!(policy().unwrap().is_none());
-    fs::write(root.join("update-switch.json"), "invalid").unwrap();
+    fs::write(root.join("update-switch.sqlite"), "invalid").unwrap();
     assert!(policy().is_err());
     let _fake = MockEngine::install();
     let runner = Arc::new(Runner::open(root.join("attempts"), RunnerConfig::default()).unwrap());
     let mut sweep = ImageSweep::default();
     sweep.tick_with_root(&runner, root, UnixMillis::from_millis(100), None, None);
     sweep.task.take().unwrap().join().unwrap();
-    fs::remove_file(root.join("update-switch.json")).unwrap();
+    fs::remove_file(root.join("update-switch.sqlite")).unwrap();
     fs::remove_dir_all(root.join("versions")).unwrap();
     fs::write(root.join("versions"), "not a directory").unwrap();
     assert!(policy().is_err());
@@ -261,7 +257,7 @@ fn image_sweep_keeps_serving_after_a_failed_pass() {
     let root = dir.path();
     let attempts = root.join("attempts");
     let runner = Arc::new(Runner::open(attempts.clone(), RunnerConfig::default()).unwrap());
-    fs::write(attempts.join("image-claims.json"), "broken").unwrap();
+    fs::write(attempts.join("image-claims.sqlite"), "broken").unwrap();
     let mut sweep = ImageSweep::default();
     sweep.tick_with_root(&runner, root, UnixMillis::from_millis(10), None, None);
     wait_for(|| {
@@ -270,7 +266,7 @@ fn image_sweep_keeps_serving_after_a_failed_pass() {
             .as_ref()
             .is_some_and(thread::JoinHandle::is_finished)
     });
-    fs::remove_file(attempts.join("image-claims.json")).unwrap();
+    fs::remove_file(attempts.join("image-claims.sqlite")).unwrap();
     sweep.tick_with_root(&runner, root, UnixMillis::from_millis(600_010), None, None);
     wait_for(|| {
         sweep

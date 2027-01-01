@@ -211,11 +211,12 @@ fn docker_ci_orphan_without_created_label_is_swept_only_after_grace_and_for_its_
         },
     )
     .unwrap();
-    fs::write(
-        dir.path().join("attempts/live-attempts.json"),
-        "[\"ci-active\"]",
-    )
-    .unwrap();
+    let empty = std::collections::BTreeSet::new();
+    runner
+        .retention_store()
+        .unwrap()
+        .save_retention(&empty, &["ci-active".into()].into(), &empty, None)
+        .unwrap();
     let instance = format!("wrq.runner={}", runner.instance());
     for (name, job, owner, host) in [
         (

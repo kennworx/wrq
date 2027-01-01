@@ -204,7 +204,8 @@ impl SqliteSampleStore {
     pub(crate) fn runner_usage_stats(
         &self,
         now: u64,
+        idle: &crate::telemetry::idle::History,
     ) -> rusqlite::Result<Option<wrq_api::types::StatsRunnerUsage>> {
-        crate::runner_usage_read::stats(&self.0, now)
+        crate::runner_usage_read::stats(&self.0, now, idle)
     }
 }

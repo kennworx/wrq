@@ -135,7 +135,7 @@ fn unpinned_image_checks_fallback_across_hosts_and_release_per_host() {
 }
 
 #[test]
-fn refresh_images_clears_legacy_direct_container_pins_and_progress() {
+fn refresh_images_preserves_a_build_assignment_until_the_selected_host_drains() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let pool = crate::pool_config_tests::pool(&["linux/amd64", "linux/amd64"]);
@@ -154,30 +154,10 @@ fn refresh_images_clears_legacy_direct_container_pins_and_progress() {
     request.submission = Some(submission);
     assert!(coordinator.handle(&request, 0).unwrap().error.is_none());
 
-    // Replace the pool queue entry with a legacy direct-container pin and stale build progress.
     let pool = coordinator.state.pool.as_mut().unwrap();
-    assert!(pool.withdraw(&job_id));
-    pool.submit(wrq_core::PoolJob {
-        request: wrq_core::JobRequest {
-            id: job_id.clone(),
-            kind: wrq_core::JobKind::Container,
-            size: None,
-            cpus: Some(1),
-            memory_mib: Some(512),
-            priority: None,
-        },
-        name: Some("test".into()),
-        source: None,
-        platforms: Some(vec!["linux/amd64".into()]),
-        volumes: std::collections::BTreeSet::new(),
-        pinned: Some("0".into()),
-        requires_privileged: false,
-        tmpfs_mib: 0,
-        log_reserve_mib: 0,
-        ci: false,
-    })
-    .unwrap();
+    assert!(pool.admit_selected(|_, _| false).is_none());
     assert_eq!(pool.pinned_host(&job_id), Some("0"));
+    coordinator.state.jobs.get_mut(&id).unwrap().host = Some("0".into());
     // Hold the queue so tick runs refresh_images without needing a remote runner to start the job.
     pool.hold_queue(wrq_core::QueueHold {
         reason: "test".into(),
@@ -190,6 +170,13 @@ fn refresh_images_clears_legacy_direct_container_pins_and_progress() {
     let remotes = std::collections::BTreeMap::new();
     let mut tasks = std::collections::BTreeMap::new();
     crate::pool_service::tick(&mut coordinator, &remotes, &mut tasks, 1).unwrap();
+    assert_eq!(
+        coordinator.state.jobs[&id].host.as_deref(),
+        Some("0")
+    );
+    assert!(coordinator.state.jobs[&id].progress.is_some());
+    coordinator.start_drain_host(None, "0").unwrap();
+    assert!(coordinator.state.jobs[&id].host.is_none());
     assert_eq!(
         coordinator
             .state

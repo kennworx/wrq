@@ -46,7 +46,7 @@ fn one_job_native_git_matches_the_ca_against_the_original_remote_url() {
     config.image = "data.forgejo.org/forgejo/runner:13.2.0".to_owned();
     let request = ci_job_request("h", "o/r", CiProfile::DEFAULT, &config).unwrap();
     let compose: serde_json::Value =
-        serde_json::from_str(&request.compose_with_filter(None, Some(&registration))).unwrap();
+        serde_norway::from_str(&request.compose_with_filter(None, Some(&registration))).unwrap();
     let command: Vec<String> =
         serde_json::from_value(compose["services"]["job"]["command"].clone()).unwrap();
     assert!(command.ends_with(&request.command));
@@ -102,7 +102,7 @@ fn one_job_native_git_matches_the_ca_against_the_original_remote_url() {
     config.ca_file = None;
     let plain = ci_job_request("h", "o/r", CiProfile::DEFAULT, &config).unwrap();
     let compose: serde_json::Value =
-        serde_json::from_str(&plain.compose_with_filter(None, Some(&registration))).unwrap();
+        serde_norway::from_str(&plain.compose_with_filter(None, Some(&registration))).unwrap();
     assert_eq!(
         compose["services"]["job"]["command"],
         serde_json::json!(plain.command)

@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Duration;
 use wrq_core::{COMPONENT_CI_TASK, LABEL_COMPONENT, LABEL_JOB, LABEL_MANAGED};
 
@@ -221,15 +222,30 @@ pub fn new_jobs<S: std::hash::BuildHasher>(
     response: &str,
     seen: &HashSet<String, S>,
 ) -> Result<Vec<WaitingJob>> {
+    Ok(decode_jobs(response, seen)?.0)
+}
+
+fn decode_jobs<S: std::hash::BuildHasher>(
+    response: &str,
+    seen: &HashSet<String, S>,
+) -> Result<(Vec<WaitingJob>, bool)> {
+    const MAX_WAITING_RESPONSE: usize = 50;
     // Forgejo returns JSON null when the Go slice of results is nil.
-    let records: Option<Vec<Record>> =
-        serde_json::from_str(response).context("invalid Forgejo waiting jobs response")?;
-    let mut known: HashSet<String> = seen.iter().cloned().collect();
-    Ok(records
-        .unwrap_or_default()
+    let records = serde_json::from_str::<Option<Vec<Record>>>(response)
+        .context("invalid Forgejo waiting jobs response")?
+        .unwrap_or_default();
+    // Forgejo 16.0.6 (1aa13944143b): both routes call shared.GetActionRunJobs,
+    // whose FindTaskOptions has no page size; db.Find limits only positive page sizes.
+    // A large response is still usable for placement, but not proof of completeness.
+    let complete = records.len() < MAX_WAITING_RESPONSE;
+    let mut known = HashSet::new();
+    let jobs = records
         .into_iter()
         .filter_map(|record| {
-            if record.status == "waiting" && known.insert(record.handle.clone()) {
+            if record.status == "waiting"
+                && !seen.contains(&record.handle)
+                && known.insert(record.handle.clone())
+            {
                 Some(WaitingJob {
                     handle: record.handle,
                     labels: record.runs_on,
@@ -243,7 +259,8 @@ pub fn new_jobs<S: std::hash::BuildHasher>(
                 None
             }
         })
-        .collect())
+        .collect();
+    Ok((jobs, complete))
 }
 
 /// A repository metadata request was refused for lack of the repository scope.
@@ -258,16 +275,19 @@ impl std::fmt::Display for MissingRepositoryScope {
 
 impl std::error::Error for MissingRepositoryScope {}
 
-/// Ask a metadata route with a short timeout; never include credentials in errors.
-pub(crate) fn metadata(url: &str, token_file: &Path) -> Result<serde_json::Value> {
-    let token = read_token(token_file)?;
-    let agent = crate::http_tls::agent_builder()
+static METADATA_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    super::poll_http::agent_builder()
         .timeout(Duration::from_secs(3))
         .timeout_connect(Duration::from_secs(1))
         .timeout_read(Duration::from_secs(1))
         .timeout_write(Duration::from_secs(1))
-        .build();
-    let response = agent
+        .build()
+});
+
+/// Ask a metadata route with a short timeout; never include credentials in errors.
+pub(crate) fn metadata(url: &str, token_file: &Path) -> Result<serde_json::Value> {
+    let token = read_token(token_file)?;
+    let response = METADATA_AGENT
         .get(url)
         .set("Authorization", &format!("token {token}"))
         .call()
@@ -336,13 +356,13 @@ pub fn waiting_jobs<S: std::hash::BuildHasher>(
     token_file: &Path,
     seen: &HashSet<String, S>,
 ) -> Result<Vec<WaitingJob>> {
-    Ok(waiting_jobs_polled(base, repository, token_file, seen)?.0)
+    Ok(waiting_jobs_polled(base, repository, &read_token(token_file)?, seen)?.0)
 }
 
 pub(crate) fn waiting_jobs_polled<S: std::hash::BuildHasher>(
     base: &str,
     repository: &str,
-    token_file: &Path,
+    token: &str,
     seen: &HashSet<String, S>,
 ) -> Result<(Vec<WaitingJob>, bool)> {
     let (owner, name) = repository
@@ -354,7 +374,7 @@ pub(crate) fn waiting_jobs_polled<S: std::hash::BuildHasher>(
     );
     fetch(
         &format!("{base}/repos/{owner}/{name}/actions/runners/jobs"),
-        token_file,
+        token,
         seen,
     )
 }
@@ -366,35 +386,32 @@ pub fn instance_jobs<S: std::hash::BuildHasher>(
     token_file: &Path,
     seen: &HashSet<String, S>,
 ) -> Result<Vec<WaitingJob>> {
-    Ok(instance_jobs_polled(base, token_file, seen)?.0)
+    Ok(instance_jobs_polled(base, &read_token(token_file)?, seen)?.0)
 }
 
 pub(crate) fn instance_jobs_polled<S: std::hash::BuildHasher>(
     base: &str,
-    token_file: &Path,
+    token: &str,
     seen: &HashSet<String, S>,
 ) -> Result<(Vec<WaitingJob>, bool)> {
-    fetch(
-        &format!("{base}/admin/actions/runners/jobs"),
-        token_file,
-        seen,
-    )
+    fetch(&format!("{base}/admin/actions/runners/jobs"), token, seen)
 }
+
+static WAITING_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    super::poll_http::agent_builder()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(5))
+        .timeout_write(Duration::from_secs(5))
+        .build()
+});
 
 /// Ask one waiting-jobs route and filter the answer.
 fn fetch<S: std::hash::BuildHasher>(
     url: &str,
-    token_file: &Path,
+    token: &str,
     seen: &HashSet<String, S>,
 ) -> Result<(Vec<WaitingJob>, bool)> {
-    const MAX_WAITING_RESPONSE: usize = 50;
-    let token = read_token(token_file)?;
-    let agent = crate::http_tls::agent_builder()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(5))
-        .timeout_write(Duration::from_secs(5))
-        .build();
-    let response = agent
+    let response = WAITING_AGENT
         .get(url)
         .set("Authorization", &format!("token {token}"))
         .call()
@@ -410,15 +427,7 @@ fn fetch<S: std::hash::BuildHasher>(
     let body = response
         .into_string()
         .context("cannot read Forgejo waiting jobs response")?;
-    // Forgejo 16.0.6 (1aa13944143b): both routes call shared.GetActionRunJobs,
-    // whose FindTaskOptions has no page size; db.Find limits only positive page sizes.
-    // A large response is still usable for placement, but not proof of completeness.
-    let records: Option<Vec<serde_json::Value>> =
-        serde_json::from_str(&body).context("invalid Forgejo waiting jobs response")?;
-    let complete = records
-        .as_ref()
-        .is_none_or(|r| r.len() < MAX_WAITING_RESPONSE);
-    Ok((new_jobs(&body, seen)?, complete))
+    decode_jobs(&body, seen)
 }
 
 /// Ask the admin waiting-jobs route once with the token and say what Forgejo answers: nothing when
@@ -453,17 +462,20 @@ pub fn probe_instance(base: &str, token: &str) -> Result<()> {
 }
 
 /// Poll the configured repositories once, leaving the caller's seen set unchanged on error. This is
-/// the `repositories` scope only (what the coordinator runs is `forgejo_ci::poll_all`, which also
-/// polls the instance); under `scope = "instance"` the list is empty and so is the result.
+/// the `repositories` scope only; under `scope = "instance"` the list is empty and so is the result.
 pub fn poll<S: std::hash::BuildHasher>(
     base: &str,
     config: &wrq_core::ForgejoConfig,
     seen: &HashSet<String, S>,
 ) -> Result<Vec<WaitingJob>> {
+    if config.repositories.is_empty() {
+        return Ok(Vec::new());
+    }
+    let token = read_token(Path::new(&config.token_file))?;
     let mut known: HashSet<String> = seen.iter().cloned().collect();
     let mut jobs = Vec::new();
     for repository in &config.repositories {
-        for job in waiting_jobs(base, repository, Path::new(&config.token_file), &known)? {
+        for job in waiting_jobs_polled(base, repository, &token, &known)?.0 {
             if config
                 .job_label
                 .as_ref()

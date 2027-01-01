@@ -2,9 +2,10 @@
 //! Registration and claim checks use fresh responses without shared page state.
 use anyhow::{Context, Result};
 use std::{
+    any::Any,
     collections::VecDeque,
     io::Read,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
@@ -13,54 +14,77 @@ const MAX_PAGES: usize = 500;
 const MAX_BODY: u64 = 2 * 1024 * 1024;
 const LIMIT_FALLBACK: Duration = Duration::from_secs(60);
 
+static POLL_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    crate::forge::poll_http::agent_builder()
+        .timeout(Duration::from_secs(3))
+        .redirects(0)
+        .build()
+});
+
 #[derive(Default)]
 pub(super) struct Api {
     token: String,
     pages: VecDeque<(Url, Page)>,
-    backoff: Option<(tokio::time::Instant, Duration)>,
+    backoff: Option<Backoff>,
 }
 
-#[derive(Clone)]
+struct Backoff {
+    received: tokio::time::Instant,
+    delay: Duration,
+    status: u16,
+}
+
+impl Backoff {
+    fn check(&self) -> Result<()> {
+        let remaining = self.delay.saturating_sub(self.received.elapsed());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        // Keep the original poll problem visible without logging a new countdown each poll.
+        anyhow::ensure!(self.status != 401, "GitHub API HTTP 401");
+        anyhow::bail!(
+            "GitHub API rate limited (retry in {:.1}s)",
+            remaining.as_secs_f64()
+        )
+    }
+}
+
 struct Page {
-    etag: Option<String>,
-    body: Arc<[u8]>,
+    etag: String,
+    // All response types share one eviction limit. A validator is usable only
+    // for the type that decoded the page, even if a Link reuses another URL.
+    data: Arc<dyn Any + Send + Sync>,
     next: Option<Url>,
 }
 
 pub(super) struct Poll<'a> {
     api: &'a mut Api,
     base: Url,
-    agent: ureq::Agent,
     requests: usize,
 }
 
 impl Api {
-    pub(super) fn poll(&mut self, base: &str, token: String) -> Result<Poll<'_>> {
+    pub(super) fn poll(&mut self, base: &str, token: &str) -> Result<Poll<'_>> {
         if token != self.token {
             *self = Self {
-                token,
+                token: token.to_owned(),
                 ..Self::default()
             };
         }
         Ok(Poll {
             api: self,
             base: Url::parse(&format!("{base}/")).context("invalid GitHub API URL")?,
-            agent: crate::http_tls::agent_builder()
-                .timeout(Duration::from_secs(3))
-                .redirects(0)
-                .build(),
             requests: 0,
         })
     }
 }
 
 impl Poll<'_> {
-    pub(super) fn pages<T: serde::de::DeserializeOwned, R>(
+    pub(super) fn pages<T: serde::de::DeserializeOwned + Send + Sync + 'static>(
         &mut self,
         route: &str,
         attempt_alias: Option<&str>,
-        entries: impl Fn(T) -> Vec<R>,
-    ) -> Result<Vec<R>> {
+    ) -> Result<Vec<Arc<T>>> {
         let first = self.base.join(route.trim_start_matches('/'))?;
         let alias = attempt_alias
             .map(|alias| self.base.join(alias.trim_start_matches('/')))
@@ -75,51 +99,77 @@ impl Poll<'_> {
                     .is_none_or(|alias| url.path() == first.path() || url.path() == alias.path()),
                 "GitHub job pagination link leaves the observed attempt"
             );
-            let page = self.page(&url)?;
-            let decoded = serde_json::from_slice(&page.body)
-                .map_err(|_decode| anyhow::anyhow!("invalid GitHub response"))?;
-            result.extend(entries(decoded));
-            next.clone_from(&page.next);
-            // Commit only decoded pages, even when a later page fails.
-            let cache = &mut self.api.pages;
-            cache.retain(|(key, _)| *key != url);
-            if page.etag.is_some() {
-                if cache.len() == MAX_PAGES {
-                    drop(cache.pop_front());
-                }
-                cache.push_back((url, page));
-            }
+            let (data, following) = self.page(url)?;
+            result.push(data);
+            next = following;
         }
         Ok(result)
     }
 
-    fn page(&mut self, url: &Url) -> Result<Page> {
-        if let Some((received, delay)) = self.api.backoff {
-            let remaining = delay.saturating_sub(received.elapsed());
-            anyhow::ensure!(
-                remaining.is_zero(),
-                "GitHub API rate limited (retry in {:.1}s)",
-                remaining.as_secs_f64()
-            );
+    fn page<T: serde::de::DeserializeOwned + Send + Sync + 'static>(
+        &mut self,
+        url: Url,
+    ) -> Result<(Arc<T>, Option<Url>)> {
+        let cached = self
+            .api
+            .pages
+            .iter()
+            .position(|(key, page)| *key == url && page.data.is::<T>());
+        let (response, mut next) = self.request(&url, cached)?;
+        let cache = &mut self.api.pages;
+        let (data, etag) = if response.status() == 304 {
+            let (data, etag, following) = cached
+                .and_then(|index| cache.remove(index))
+                .and_then(|(_, page)| Some((page.data.downcast::<T>().ok()?, page.etag, page.next)))
+                .context("GitHub returned 304 without a cached page")?;
+            if response.header("Link").is_none() {
+                next = following;
+            }
+            (data, Some(etag))
+        } else {
+            let etag = response.header("ETag").map(str::to_owned);
+            let data = serde_json::from_slice(&read_body(response)?)
+                .map_err(|_decode| anyhow::anyhow!("invalid GitHub response"))?;
+            // Replace the previous page only after decoding succeeds.
+            if let Some(index) = cached {
+                drop(cache.remove(index));
+            }
+            (Arc::new(data), etag)
+        };
+        if let Some(etag) = etag {
+            if cache.len() == MAX_PAGES {
+                drop(cache.pop_front());
+            }
+            let page = Page {
+                etag,
+                data: data.clone(),
+                next: next.clone(),
+            };
+            cache.push_back((url, page));
+        }
+        Ok((data, next))
+    }
+
+    fn request(
+        &mut self,
+        url: &Url,
+        cached: Option<usize>,
+    ) -> Result<(ureq::Response, Option<Url>)> {
+        if let Some(backoff) = &self.api.backoff {
+            backoff.check()?;
         }
         anyhow::ensure!(
             self.requests < MAX_PAGES,
             "GitHub poll exceeded {MAX_PAGES} pages"
         );
         self.requests += 1;
-        let cached = self
-            .api
-            .pages
-            .iter()
-            .find_map(|(key, page)| (key == url).then_some(page));
-        let mut request = self
-            .agent
+        let mut request = POLL_AGENT
             .get(url.as_str())
             .set("Accept", "application/vnd.github+json")
             .set("User-Agent", "wrq")
             .set("Authorization", &format!("Bearer {}", self.api.token));
-        if let Some(etag) = cached.and_then(|page| page.etag.as_deref()) {
-            request = request.set("If-None-Match", etag);
+        if let Some((_, page)) = cached.and_then(|index| self.api.pages.get(index)) {
+            request = request.set("If-None-Match", &page.etag);
         }
         let response = match request.call() {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
@@ -127,31 +177,44 @@ impl Poll<'_> {
         };
         let status = response.status();
         let delay = retry_delay(&response);
-        self.api.backoff = delay.map(|delay| (wrq_runner::clock::instant(), delay));
-        if status == 403 && delay.is_none() {
-            if secondary_limit(response) {
-                self.api.backoff = Some((wrq_runner::clock::instant(), LIMIT_FALLBACK));
+        let backoff = |delay| Backoff {
+            received: wrq_runner::clock::instant(),
+            delay,
+            status,
+        };
+        self.api.backoff = delay.map(backoff);
+        if !matches!(status, 200 | 304) {
+            if status == 403 && delay.is_none() {
+                if secondary_limit(response) {
+                    self.api.backoff = Some(backoff(LIMIT_FALLBACK));
+                }
+            } else {
+                discard_body(response);
             }
             anyhow::bail!("GitHub API HTTP {status}");
         }
-        let next = next_link(&response, &self.base, url)?;
-        if status == 304 {
-            let mut page = cached
-                .cloned()
-                .context("GitHub returned 304 without a cached page")?;
-            if response.header("Link").is_some() {
-                page.next = next;
+        let next = match next_link(&response, &self.base, url) {
+            Ok(next) => next,
+            Err(error) => {
+                discard_body(response);
+                return Err(error);
             }
-            return Ok(page);
-        }
-        anyhow::ensure!(status == 200, "GitHub API HTTP {status}");
-        let etag = response.header("ETag").map(str::to_owned);
-        Ok(Page {
-            etag,
-            body: read_body(response)?.into(),
-            next,
-        })
+        };
+        Ok((response, next))
     }
+}
+
+// ureq pools bodyless 304s immediately, but streamed errors only after EOF. Keep
+// the original HTTP or pagination error if draining fails or reaches the cap.
+fn discard_body(response: ureq::Response) {
+    if response
+        .header("Connection")
+        .is_some_and(|value| value.eq_ignore_ascii_case("close"))
+    {
+        return;
+    }
+    let mut body = response.into_reader().take(MAX_BODY + 1);
+    let _drained = std::io::copy(&mut body, &mut std::io::sink());
 }
 
 fn read_body(response: ureq::Response) -> Result<Vec<u8>> {
@@ -200,7 +263,10 @@ fn retry_delay(response: &ureq::Response) -> Option<Duration> {
     let secondary = number("Retry-After")
         .map(Duration::from_secs)
         .or_else(|| (response.status() == 429 && primary.is_none()).then_some(LIMIT_FALLBACK));
-    primary.max(secondary)
+    // A rejected credential is unlikely to work on the next poll. Api::poll
+    // discards this delay on rotation, just like the credential's validators.
+    let rejected = (response.status() == 401).then_some(LIMIT_FALLBACK);
+    primary.max(secondary).max(rejected)
 }
 
 fn next_link(response: &ureq::Response, base: &Url, current: &Url) -> Result<Option<Url>> {
@@ -395,14 +461,13 @@ fn in_group(
         "{}/actions/runner-groups/{}/runners?per_page=100",
         ci.scope_prefix, ci.runner_group_id
     );
-    let members = Api::default().poll(&ci.api_url, token.to_owned())?.pages(
-        &route,
-        Some(&route),
-        |page: Members| page.runners,
-    )?;
+    let members = Api::default()
+        .poll(&ci.api_url, token)?
+        .pages::<Members>(&route, Some(&route))?;
     anyhow::ensure!(
         members
             .iter()
+            .flat_map(|page| &page.runners)
             .any(|m| m.id == runner.id && m.name == runner.name),
         "cannot confirm GitHub runner group membership"
     );

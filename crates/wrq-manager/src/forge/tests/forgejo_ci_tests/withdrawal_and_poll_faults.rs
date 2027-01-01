@@ -39,6 +39,38 @@ fn poller_discards_failed_and_stale_polls() {
 }
 
 #[test]
+fn rotated_registration_cannot_withdraw_a_job_from_a_completed_listing() {
+    let dir = root();
+    let fake = FakeForgejo::start(&[]);
+    let registration = dir.path().join("registration");
+    std::fs::write(&registration, "before").unwrap();
+    let mut config = host(&fake.url, &token_file(dir.path()), "/cfg");
+    config.forgejo_mut("forgejo").unwrap().registration_file =
+        registration.to_string_lossy().into_owned();
+    let mut coordinator = open(dir.path(), config);
+    coordinator
+        .place_ci_jobs(&waiting(&["old"]), 1, FORGET_AFTER_MS)
+        .unwrap();
+    let mut poller = CiPoller::default();
+    poll_at(&mut poller, &mut coordinator, 10);
+    wait_for_poll(&poller);
+    std::fs::write(&registration, "after").unwrap();
+    poll_at(&mut poller, &mut coordinator, 10);
+    assert_eq!(
+        coordinator.state.jobs[&ci_job_id("old")].phase,
+        Phase::Queued
+    );
+    poll_at(&mut poller, &mut coordinator, 1010);
+    wait_for_poll(&poller);
+    poll_at(&mut poller, &mut coordinator, 1010);
+    assert_eq!(
+        coordinator.state.jobs[&ci_job_id("old")].phase,
+        Phase::Ended
+    );
+    poller.finish();
+}
+
+#[test]
 fn token_change_during_poll_is_incomplete() {
     let dir = root();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

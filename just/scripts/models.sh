@@ -52,6 +52,7 @@ check_one() {
         forge-claim) traces=11 ;;
         forge-registration) traces=34 ;;
         gitlab-registration) traces=14 ;;
+        history-refresh) traces=24 ;;
         lend-reclaim) traces=8 ;;
         ledger-ownership) traces=6 ;;
         peer-steal) traces=9 ;;
@@ -60,6 +61,7 @@ check_one() {
         runner-accept) traces=4 ;;
         switch-migration) traces=6 ;;
         tools-install-lock) traces=5 ;;
+        watchdog-readiness) traces=22 ;;
     esac
     if (( traces > 0 )); then
         printf 'Checking directed traces in %s\n' "$model"

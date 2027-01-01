@@ -29,6 +29,16 @@ fn run(
 }
 
 #[test]
+fn incomplete_placement_cannot_confirm_a_remote_sample_pool() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    crate::cpuset::save_applied_placement(dir.path(), 3, &[9, 8], true).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("placement.sqlite")).unwrap();
+    db.execute("DELETE FROM placement_cpus WHERE position=1", [])
+        .unwrap();
+    assert!(crate::Runner::remote_sample_pool(dir.path()).is_err());
+}
+
+#[test]
 fn every_container_is_moved() {
     let (result, moved) = run(&["a", "b"], &[], Ok(None));
     assert!(result.is_ok());

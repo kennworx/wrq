@@ -1,15 +1,17 @@
 #[test]
 fn accepted_attempt_protection_accumulates_across_starts() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    fs::create_dir_all(root.path().join("attempts")).unwrap();
-    crate::runner_service::protect_attempt(root.path(), "attempt-1").unwrap();
-    crate::runner_service::protect_attempt(root.path(), "attempt-2").unwrap();
+    let runner = wrq_runner::Runner::open(
+        root.path().join("attempts"),
+        wrq_runner::RunnerConfig::default(),
+    )
+    .unwrap();
+    let store = runner.retention_store().unwrap();
+    store.number_start("attempt-1").unwrap();
+    store.number_start("attempt-2").unwrap();
     assert_eq!(
-        serde_json::from_slice::<std::collections::BTreeSet<String>>(
-            &fs::read(root.path().join("attempts/accepted-attempts.json")).unwrap()
-        )
-        .unwrap(),
-        std::collections::BTreeSet::from(["attempt-1".into(), "attempt-2".into()])
+        store.retention_state().unwrap().accepted,
+        [("attempt-1".into(), 1), ("attempt-2".into(), 2)].into()
     );
 }
 
@@ -46,7 +48,7 @@ fn the_prune_never_runs_while_the_same_image_is_being_admitted() {
         .unwrap_err();
     assert!(format!("{error:#}").contains("2 failures"));
     assert_eq!(fake.calls(), before);
-    assert!(!root.path().join("versions/image-prune-schedule").exists());
+    assert!(!root.path().join("versions/image-prune-schedule.sqlite").exists());
     drop(admission);
 }
 
@@ -251,13 +253,12 @@ fn docker_runner_pruning_drops_the_checkpoint_of_an_ended_attempt_the_coordinato
     crate::runner_service::retain_archives(&root, &runner).unwrap();
     assert!(snapshot.is_dir());
     // The coordinator names none: the job ended, so nobody keeps this checkpoint on purpose.
-    crate::runner_service::save_checkpoint_references(&root, &std::collections::BTreeSet::new())
+    let empty = std::collections::BTreeSet::new();
+    runner
+        .retention_store()
+        .unwrap()
+        .save_retention(&empty, &empty, &[attempt.id.clone()].into(), None)
         .unwrap();
-    crate::runner_service::retire_attempts(
-        &root,
-        &std::collections::BTreeSet::from([attempt.id.clone()]),
-    )
-    .unwrap();
     crate::runner_service::retain_archives(&root, &runner).unwrap();
     assert!(!snapshot.exists(), "an ended job's checkpoint is removed");
     assert!(

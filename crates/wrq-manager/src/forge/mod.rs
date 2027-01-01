@@ -46,6 +46,10 @@ pub(crate) mod gitlab_registry;
 #[cfg(test)]
 #[path = "tests/gitlab_registry_tests.rs"]
 pub(crate) mod gitlab_registry_tests;
+mod poll_http;
+#[cfg(test)]
+#[path = "tests/poll_http_tests.rs"]
+mod poll_http_tests;
 pub(crate) mod registration;
 mod registration_store;
 #[cfg(test)]

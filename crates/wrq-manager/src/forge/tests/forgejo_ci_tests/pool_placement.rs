@@ -278,7 +278,9 @@ fn pooled_forgejo_registration_survives_restart_without_inline_ledger_data() {
             assert_eq!(job.host.as_deref(), Some("1"));
             let wire = serde_json::to_value(request)?;
             let ci = &wire["job"]["ci"];
-            assert_eq!(ci["registration_bytes"], serde_json::json!(self.0));
+            let bytes: Vec<u8> = serde_json::from_value(ci["registration_bytes"].clone())?;
+            assert!(serde_json::from_slice::<serde_json::Value>(&bytes)?
+                == serde_json::from_slice::<serde_json::Value>(&self.0)?);
             assert!(ci.get("registration_snapshot").is_none());
             let ledger = crate::db_records::to_value(job)?;
             assert!(ledger["ci"].get("registration_bytes").is_none());
@@ -291,11 +293,7 @@ fn pooled_forgejo_registration_survives_restart_without_inline_ledger_data() {
 
     let dir = root();
     let source = dir.path().join("registration");
-    let json = runner_json();
-    let frozen = format!(
-        "  {{\n \"future_extension\": {{ \"kept\": [true, null] }},\n{}\n",
-        json.trim().strip_prefix('{').unwrap()
-    );
+    let frozen = format!("  {}\n", runner_json());
     private_file(&source, 0o600, &frozen);
 
     let mut pool = pool_with_ci(&["linux/amd64", "linux/amd64"], &[("0", "runner:a")]);
@@ -325,8 +323,15 @@ fn pooled_forgejo_registration_survives_restart_without_inline_ledger_data() {
     assert_eq!(mode(&snapshot), 0o600);
     let mut local = ci.clone();
     crate::forgejo_ci::resolve_registration(&mut local, &job.tree).unwrap();
-    assert_eq!(local.registration_file, snapshot);
-    assert_eq!(std::fs::read(&snapshot).unwrap(), frozen.as_bytes());
+    assert_ne!(local.registration_file, snapshot);
+    assert_eq!(mode(&local.registration_file), 0o600);
+    assert!(Registration::read(&local.registration_file).unwrap() == Registration::parse(&frozen).unwrap());
+    let db = wrq_runner::snapshot_db::open(&snapshot).unwrap();
+    let saved = db.query_row(
+        "SELECT runner_id,runner_name FROM forgejo_registration",
+        [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+    ).unwrap();
+    assert_eq!(saved, (7, "wrq-host1".into()));
 
     let hosts = &mut coordinator.state.pool.as_mut().unwrap().hosts;
     hosts.get_mut("0").unwrap().accept = Some(wrq_core::PoolAccept {

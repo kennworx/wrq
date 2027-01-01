@@ -133,7 +133,7 @@ impl PoolHost {
         if let Some(reason) = self.accept_exclusion(job) {
             return Some(reason);
         }
-        if let Err(error) = job.submit_to(&mut self.ledger.empty_for_capacity(), false, false) {
+        if let Err(error) = job.check_capacity(&self.ledger) {
             return Some(match error {
                 SubmitError::NeverFits { field, .. } => field.into(),
                 other => other.to_string(),
@@ -147,10 +147,7 @@ impl PoolHost {
 
     /// Structural fit for submission, independent of accept lists and runner contact.
     fn suits(&self, job: &PoolJob) -> bool {
-        self.matches_host(job)
-            && job
-                .submit_to(&mut self.ledger.empty_for_capacity(), false, false)
-                .is_ok()
+        self.matches_host(job) && job.check_capacity(&self.ledger).is_ok()
     }
 }
 
@@ -196,7 +193,7 @@ pub struct PoolForgeSource {
 }
 
 /// A waiting job: its ledger `request`, optional supported `platforms`, source/key `volumes`,
-/// and an optional `pinned` host for a previous model checkpoint or host-local forge job.
+/// and an optional `pinned` host for image preparation, a checkpoint or a host-local forge job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PoolJob {
     pub request: JobRequest,
@@ -223,20 +220,26 @@ pub struct PoolJob {
 }
 
 impl PoolJob {
+    fn queue_policy(&self) -> crate::ledger::QueuePolicy<'_> {
+        crate::ledger::QueuePolicy {
+            name: self.name.as_deref(),
+            ci: self.ci,
+            tmpfs_mib: self.tmpfs_mib,
+            log_reserve_mib: self.log_reserve_mib,
+        }
+    }
+
+    fn check_capacity(&self, ledger: &Ledger) -> Result<(), SubmitError> {
+        ledger.check_capacity(&self.request, self.queue_policy())
+    }
+
     fn submit_to(
         &self,
         ledger: &mut Ledger,
         first: bool,
         critical: bool,
     ) -> Result<(), SubmitError> {
-        ledger.submit_inner(
-            self.request.clone(),
-            self.name.as_deref(),
-            first,
-            self.ci,
-            self.tmpfs_mib,
-            self.log_reserve_mib,
-        )?;
+        ledger.submit_inner(self.request.clone(), self.queue_policy(), first)?;
         if critical {
             ledger.mark_critical(&self.request.id);
         }
@@ -334,9 +337,9 @@ pub struct Pool {
     /// answering, while running attempts continue to completion.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     draining: BTreeSet<String>,
-    /// Rotating cursor for breaking equal-score placement ties across hosts.
+    /// Equal scores rotate from the host after the last choice in name order.
     #[serde(skip)]
-    tie_break: usize,
+    last_selected_host: String,
     /// Optional fleet update policy from `pool.toml`'s `[update]` section.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<crate::UpdateConfig>,
@@ -512,7 +515,7 @@ impl Pool {
             deploy_hold: None,
             contacts: BTreeMap::new(),
             draining: BTreeSet::new(),
-            tie_break: 0,
+            last_selected_host: String::new(),
             update: None,
             runner_versions: BTreeMap::new(),
         })
@@ -536,7 +539,7 @@ impl Pool {
             deploy_hold: None,
             contacts: BTreeMap::new(),
             draining: BTreeSet::new(),
-            tie_break: 0,
+            last_selected_host: String::new(),
             update: None,
             runner_versions: BTreeMap::new(),
         }

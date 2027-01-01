@@ -1,6 +1,5 @@
 //! Publish a log-confirmed TLC checkpoint independently of engine scratch.
 use crate::supervisor_snapshot::Snapshot;
-const POINTER: &str = "tlc-snapshot.json";
 use std::{
     collections::BTreeMap,
     fs,
@@ -13,6 +12,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+pub(crate) const POINTER: &str = "tlc-snapshot.sqlite";
+const STAGED_POINTER: &str = "tlc-snapshot.sqlite.new.";
 
 /// A completion line's ending offset and the scratch directory it confirms.
 #[derive(Clone)]
@@ -175,7 +177,7 @@ fn publish_fenced(
     }
     let paths = Staging {
         directory: state.join(format!("tlc-snapshot.new.{generation}")),
-        pointer: state.join(format!("tlc-snapshot.json.new.{generation}")),
+        pointer: state.join(format!("{STAGED_POINTER}{generation}")),
     };
     let staging = &paths.directory;
     copy_files(&source, staging, &before)?;
@@ -185,9 +187,9 @@ fn publish_fenced(
     }
     sync_directories(staging)?;
     let pointer_path = &paths.pointer;
-    let pointer = fs::File::create(pointer_path)?;
-    serde_json::to_writer(&pointer, &Snapshot::new(generation, elapsed))?;
-    pointer.sync_all()?;
+    // Prepare the complete database before entering the fence so a blocked write
+    // can still be revoked. Only a current generation can rename it into place.
+    Snapshot::publish(pointer_path, Some(Snapshot::new(generation, elapsed)))?;
     let _guard = fence
         .commit
         .lock()
@@ -391,11 +393,16 @@ impl TlcSnapshots {
 }
 
 pub(crate) fn read_snapshot(state: &Path) -> io::Result<Option<Snapshot>> {
-    match fs::read(state.join(POINTER)) {
-        Ok(bytes) => Snapshot::decode(&bytes),
+    match load_snapshot(state) {
+        Ok(snapshot) => Ok(Some(snapshot)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+pub(crate) fn load_snapshot(state: &Path) -> io::Result<Snapshot> {
+    Snapshot::load(&state.join(POINTER))?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "empty TLC checkpoint pointer"))
 }
 
 fn cleanup_staging(state: &Path, generation: u64) -> io::Result<()> {
@@ -411,7 +418,7 @@ fn cleanup_staging(state: &Path, generation: u64) -> io::Result<()> {
                 let _removed = fs::remove_dir_all(entry.path());
             }
         } else if let Some(n) = name
-            .strip_prefix("tlc-snapshot.json.new.")
+            .strip_prefix(STAGED_POINTER)
             .and_then(|s| s.parse::<u64>().ok())
         {
             if n < generation {
@@ -431,7 +438,7 @@ fn next_generation(state: &Path) -> io::Result<u64> {
             .and_then(|s| {
                 s.strip_prefix("snapshot-")
                     .or_else(|| s.strip_prefix("tlc-snapshot.new."))
-                    .or_else(|| s.strip_prefix("tlc-snapshot.json.new."))
+                    .or_else(|| s.strip_prefix(STAGED_POINTER))
             })
             .and_then(|s| s.parse::<u64>().ok())
         {

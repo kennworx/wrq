@@ -15,7 +15,7 @@ use std::{
 };
 
 /// The relational ledger (`state.sqlite`) schema this build reads and writes.
-pub const LEDGER_SCHEMA: u32 = 22;
+pub const LEDGER_SCHEMA: u32 = 23;
 
 /// How long a binary has to answer `version --check`.
 pub(crate) const ANSWER: Duration = Duration::from_secs(10);

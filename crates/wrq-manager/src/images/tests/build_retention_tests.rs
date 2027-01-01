@@ -79,10 +79,10 @@ fn an_unrecognized_entry_is_kept() {
 fn image_records_are_never_removed_by_the_builds_prune() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     builds(dir.path(), &["1.0.0", "2.0.0"]);
-    fs::write(dir.path().join("versions/1.0.0.json"), "record").unwrap();
+    fs::write(dir.path().join("versions/1.0.0.sqlite"), "record").unwrap();
     prune(dir.path(), "2.0.0", Some("2.0.0"), 1);
     assert_eq!(
-        fs::read(dir.path().join("versions/1.0.0.json")).unwrap(),
+        fs::read(dir.path().join("versions/1.0.0.sqlite")).unwrap(),
         b"record"
     );
 }
@@ -176,10 +176,12 @@ fn known_good_pins_survive_build_pruning() {
     let facts = crate::Facts::of_this_build();
     pins.enroll("1.0.0", &facts);
     pins.enroll("2.0.0", &facts);
-    fs::write(
-        root.join(crate::STARTUP_FALLBACK_FILE),
-        serde_json::json!({"good": pins, "count": 1}).to_string(),
-    )
+    crate::FallbackHistory {
+        good: pins,
+        count: 1,
+        ..Default::default()
+    }
+    .save(root)
     .unwrap();
     prune(root, "6.0.0", Some("6.0.0"), 3);
     assert!(root.join("versions/1.0.0/wrq").is_file());
@@ -193,7 +195,7 @@ fn unreadable_known_good_pins_prevent_build_deletion() {
     let root = dir.path();
     builds(root, &["1.0.0", "2.0.0"]);
     let history = root.join(crate::STARTUP_FALLBACK_FILE);
-    fs::write(&history, "{truncated").unwrap();
+    fs::write(&history, "truncated").unwrap();
     let log = prune(root, "2.0.0", Some("2.0.0"), 1);
     assert!(log.contains("cannot read launcher pins"), "{log}");
     assert!(root.join("versions/1.0.0/wrq").is_file());
@@ -211,19 +213,27 @@ fn a_present_history_requires_an_explicit_good_list() {
     let root = dir.path();
     builds(root, &["1.0.0", "2.0.0", "3.0.0"]);
     let history = root.join(crate::STARTUP_FALLBACK_FILE);
-    for malformed in [
-        r#"{"goood":["2.0.0","1.0.0"]}"#,
-        r#"{"good":{}}"#,
-        r#"{"good":["2.0.0","1.0.0"],"good":[]}"#,
-        "[[]]",
+    let mut pins = crate::FallbackHistory::default();
+    for version in ["1.0.0", "2.0.0"] {
+        pins.good.enroll(version, &crate::Facts::of_this_build());
+    }
+    for damage in [
+        "DROP TABLE pins",
+        "DELETE FROM history",
+        "DELETE FROM pins WHERE position=0",
+        "DELETE FROM pins WHERE position=1",
     ] {
-        fs::write(&history, malformed).unwrap();
+        pins.save(root).unwrap();
+        rusqlite::Connection::open(&history)
+            .unwrap()
+            .execute(damage, [])
+            .unwrap();
         let log = prune(root, "3.0.0", Some("3.0.0"), 1);
         assert!(root.join("versions/1.0.0/wrq").is_file());
         assert!(root.join("versions/2.0.0/wrq").is_file());
         assert!(log.contains("cannot read launcher pins"), "{log}");
     }
-    fs::write(&history, r#"{"good":[]}"#).unwrap();
+    crate::FallbackHistory::default().save(root).unwrap();
     prune(root, "3.0.0", Some("3.0.0"), 1);
     assert!(!root.join("versions/1.0.0").exists());
     assert!(!root.join("versions/2.0.0").exists());

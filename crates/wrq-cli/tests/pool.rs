@@ -14,6 +14,9 @@ use std::{
 };
 use wrq_manager::{Job, Request, Response, SqliteStore, Store};
 
+#[path = "support/build_feed.rs"]
+mod build_feed;
+
 include!("pool/fixture.rs");
 include!("pool/restart_resume.rs");
 include!("pool/image_admission.rs");

@@ -94,24 +94,27 @@ fn tla_facts_cases(cases: &[&str]) {
             "tlc-checkpoint" | "tlc-partial" => Some("scratch/tlc".into()),
             _ => None,
         };
-        let payload = if case == "corrupt" {
-            "bad".into()
-        } else {
-            serde_json::to_string(&envelope).unwrap()
-        };
         let script = match case {
             "missing" => "mkdir -p state; touch state/other; exit 0".into(),
             "preparation-failed" => "mkdir -p state; touch state/other; echo 'Error [QNT200]: bad model at model.qnt:1'; echo 'error: typechecking failed'; echo 'wrq: Quint preparation failed: exit status: 1'; exit 1".into(),
             "early-exit" => "mkdir -p state; touch state/other; echo 'supervisor stopped'; exit 23".into(),
             "signal-exit" => "mkdir -p state; touch state/other; echo 'stopped'; exit 143".into(),
-            "failed-state-copy" => format!("mkdir -p state; printf '%s' '{payload}' > state/facts.json; echo 'checker stopped'; exit 23"),
+            "failed-state-copy" => "mkdir -p state; cp report.sqlite state/facts.sqlite; echo 'checker stopped'; exit 23".into(),
             // The test kills the `oom` case for memory, as the kernel would, and cancels the other.
             "oom" | "oom-series" | "cancel" => "mkdir -p state; while :; do sleep 1; done".into(),
-            "cap" | "copy-fault" | "engine-fault" => format!("mkdir -p state/scratch/checkpoint; touch state/scratch/checkpoint/MANIFEST; printf '%s' '{payload}' > state/facts.json"),
-            "tlc-checkpoint" | "tlc-partial" => format!("mkdir -p state/scratch/tlc; touch state/scratch/tlc/queue.chkpt; printf '%s' '{payload}' > state/facts.json; printf 'Running check with fp 19 and seed 0\\n{}\\n' > state/engine.log", if case == "tlc-checkpoint" { "Checkpointing completed." } else { "Checkpointing of run" }),
-            _ => format!("mkdir -p state; printf '%s' '{payload}' > state/facts.json"),
+            "cap" | "copy-fault" | "engine-fault" => "mkdir -p state/scratch/checkpoint; touch state/scratch/checkpoint/MANIFEST; cp report.sqlite state/facts.sqlite".into(),
+            "tlc-checkpoint" | "tlc-partial" => format!("mkdir -p state/scratch/tlc; touch state/scratch/tlc/queue.chkpt; cp report.sqlite state/facts.sqlite; printf 'Running check with fp 19 and seed 0\\n{}\\n' > state/engine.log", if case == "tlc-checkpoint" { "Checkpointing completed." } else { "Checkpointing of run" }),
+            _ => "mkdir -p state; cp report.sqlite state/facts.sqlite".into(),
         };
         let (dir, runner, mut job) = fixture(&script);
+        let report = dir.path().join("tree/report.sqlite");
+        envelope.publish(&report).unwrap();
+        if case == "corrupt" {
+            rusqlite::Connection::open(report)
+                .unwrap()
+                .execute("DELETE FROM errors", [])
+                .unwrap();
+        }
         job.timeout = Duration::from_secs(30);
         // The real TLA image has /job/state; make it in the fake container too,
         // before a recovery copy into the stopped container.
@@ -202,21 +205,13 @@ fn tla_facts_cases(cases: &[&str]) {
                     sequence: 2,
                     record: level,
                 };
-                let source = dir.path().join("committed-series");
-                fs::write(
-                    &source,
-                    format!(
-                        "{}\n{}\n",
-                        serde_json::to_string(&heartbeat).unwrap(),
-                        serde_json::to_string(&level).unwrap()
-                    ),
-                )
-                .unwrap();
+                let source = dir.path().join("series.sqlite");
+                wrq_runner::RunnerFact::write_series_fixture(&source, &[heartbeat, level]).unwrap();
                 assert_eq!(
                     fake.docker(&[
                         "cp",
                         source.to_str().unwrap(),
-                        &format!("{container}:/job/state/series.facts.jsonl")
+                        &format!("{container}:/job/state/series.sqlite")
                     ])
                     .code,
                     0
@@ -246,9 +241,9 @@ fn tla_facts_cases(cases: &[&str]) {
         if matches!(case, "retry-once" | "retry-fail" | "retry-optional") {
             let failures = if case == "retry-once" { 1 } else { 3 };
             let file = if case == "retry-optional" {
-                "snapshot.json"
+                "snapshot.sqlite"
             } else {
-                "facts.json"
+                "facts.sqlite"
             };
             let suffix = format!(":/job/state/{file}");
             let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -264,7 +259,7 @@ fn tla_facts_cases(cases: &[&str]) {
         }
         if case == "malformed-optional" {
             fake.on_copy(|_engine, _c, path| {
-                if path == "/job/state/snapshot.json" {
+                if path == "/job/state/snapshot.sqlite" {
                     return Some(Ok(b"x".to_vec()));
                 }
                 None
@@ -272,7 +267,7 @@ fn tla_facts_cases(cases: &[&str]) {
         }
         if case == "delayed-missing" {
             fake.on_call(|_engine, op| {
-                if op.starts_with("cp ") && op.ends_with(":/job/state/snapshot.json") {
+                if op.starts_with("cp ") && op.ends_with(":/job/state/snapshot.sqlite") {
                     return Some(Err(std::io::Error::other("no such file or directory")));
                 }
                 None
@@ -298,8 +293,8 @@ fn tla_facts_cases(cases: &[&str]) {
         let copied_state = fake.calls()[calls_before_finish..].iter().any(|call| {
             call.starts_with("cp ")
                 && (call.ends_with(":/job/state")
-                    || call.ends_with(":/job/state/snapshot.json")
-                    || call.ends_with(":/job/state/facts.json"))
+                    || call.ends_with(":/job/state/snapshot.sqlite")
+                    || call.ends_with(":/job/state/facts.sqlite"))
         });
         fake.clear_hook();
         fake.clear_copy_hook();
@@ -333,17 +328,17 @@ fn tla_facts_cases(cases: &[&str]) {
                 assert!(attempt
                     .diagnostics
                     .iter()
-                    .any(|note| note.contains("snapshot.json exited 1 after 3 attempts")));
+                    .any(|note| note.contains("snapshot.sqlite exited 1 after 3 attempts")));
                 let calls = fake.calls();
                 let first = calls[calls_before_finish..]
                     .iter()
                     .find(|line| {
                         line.starts_with("cp ")
                             && line.contains(":/job/state/")
-                            && !line.ends_with("/series.facts.jsonl")
+                            && !line.ends_with("/series.sqlite")
                     })
                     .unwrap();
-                assert!(first.contains("/facts.json"), "{first}");
+                assert!(first.contains("/facts.sqlite"), "{first}");
             }
             "malformed-optional" => assert!(
                 matches!(attempt.outcome, Some(Outcome::Error(_))),
@@ -351,7 +346,7 @@ fn tla_facts_cases(cases: &[&str]) {
                 attempt.outcome
             ),
             "retry-fail" => assert!(
-                matches!(&attempt.outcome, Some(Outcome::Error(note)) if note.contains("/job/state/facts.json exited 1 after 3 attempts: no output")),
+                matches!(&attempt.outcome, Some(Outcome::Error(note)) if note.contains("/job/state/facts.sqlite exited 1 after 3 attempts: no output")),
                 "{:?}",
                 attempt.outcome
             ),
@@ -381,7 +376,7 @@ fn tla_facts_cases(cases: &[&str]) {
             }
             "missing" => {
                 assert!(
-                    matches!(&attempt.outcome, Some(Outcome::Error(note)) if note.contains("cannot read supervisor facts") && note.contains("/job/state/facts.json exited 1 after 1 attempt:")),
+                    matches!(&attempt.outcome, Some(Outcome::Error(note)) if note.contains("cannot read supervisor facts") && note.contains("/job/state/facts.sqlite exited 1 after 1 attempt:")),
                     "{:?}",
                     attempt.outcome
                 );

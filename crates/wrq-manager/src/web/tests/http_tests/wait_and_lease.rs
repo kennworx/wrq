@@ -239,11 +239,10 @@ fn client_wait_and_replay_report_log_errors() {
     }
     let path = "/api/v1/client/replay?id=job-1&seq=1&offset=0";
     assert_eq!(fixture.get(path).0, 500);
-    let expired = fixture.root.path().join("attempts/expired/job-1");
-    std::fs::create_dir_all(expired.parent().unwrap()).unwrap();
-    std::fs::write(&expired, "").unwrap();
+    let attempts = fixture.root.path().join("attempts");
+    wrq_runner::expired::save(&attempts, &crate::pool_service_tests::ended_attempt()).unwrap();
     assert_eq!(fixture.get(path).0, 410);
-    std::fs::remove_file(expired).unwrap();
+    std::fs::remove_file(attempts.join("expired.sqlite")).unwrap();
     log(&fixture, &[(1, "Stdout", "€", false)], false);
     assert_eq!(
         fixture
@@ -312,9 +311,11 @@ fn client_ended_verdict_is_bounded_and_checks_log_retention() {
     let (status, reply) = lookup();
     assert_eq!(status, 500);
     assert_eq!(reply["code"], 70);
-    let expired = fixture.root.path().join("attempts/expired/job-1");
-    std::fs::create_dir_all(expired.parent().unwrap()).unwrap();
-    std::fs::write(expired, "").unwrap();
+    wrq_runner::expired::save(
+        &fixture.root.path().join("attempts"),
+        &crate::pool_service_tests::ended_attempt(),
+    )
+    .unwrap();
     log(&fixture, &[(1, "Stdout", "not replayed", true)], true);
     let (status, reply) = lookup();
     assert_eq!(status, 200);

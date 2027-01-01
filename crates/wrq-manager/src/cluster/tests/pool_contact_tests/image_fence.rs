@@ -113,12 +113,12 @@ fn base_image_prune_pool_lost_report_keeps_only_its_batch_fenced() {
             .collect::<Vec<_>>(),
         [SELECT, APPLY, ACK, SELECT, APPLY]
     );
+    let db = rusqlite::Connection::open(engine.path().join("image-fence.sqlite")).unwrap();
     for (id, state) in [("prune-1", "released"), ("prune-2", "ambiguous")] {
-        let bytes = std::fs::read(engine.path().join(format!("batch-{id}"))).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["state"],
-            state
-        );
+        let saved: String = db
+            .query_row("SELECT state FROM prune_batch WHERE id=?1", [id], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved, state);
     }
     let mut restarted = crate::Manager::open(
         crate::SqliteStore::open(&fresh.path().join("state.sqlite")).unwrap(),

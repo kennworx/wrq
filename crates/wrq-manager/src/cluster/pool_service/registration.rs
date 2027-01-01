@@ -76,14 +76,12 @@ pub(crate) fn build_remotes(
     pool.hosts
         .iter()
         .map(|(name, host)| {
-            let remote = Remote::from(host);
             let client: Arc<dyn RunnerClient> = match hub {
                 Some(hub) => Arc::new(crate::runner_transport::QuicRemote {
                     host: name.clone(),
                     hub: Arc::clone(hub),
-                    fallback: remote,
                 }),
-                None => Arc::new(remote),
+                None => Arc::new(Remote::from(host)),
             };
             (name.clone(), client)
         })
@@ -154,12 +152,8 @@ pub(crate) fn sync_registered_runners<S: Store>(
         }
         remotes.entry(host_name.clone()).or_insert_with(|| {
             Arc::new(crate::runner_transport::QuicRemote {
-                host: host_name.clone(),
+                host: host_name,
                 hub: Arc::clone(hub),
-                fallback: Remote {
-                    context: host_name,
-                    container: "wrq-runner".to_owned(),
-                },
             })
         });
         synced += 1;
@@ -389,7 +383,7 @@ impl<S: Store> Manager<S> {
             .as_mut()
             .context("cannot drain host without a pool")?;
         let _ = pool.start_drain(host);
-        let released = pool.clear_direct_container_pins();
+        let released = pool.release_ineligible_image_pins();
         clear_host_image_checks(self, host, &released);
         self.store.save_as(&self.state, "host_drain")?;
         self.unsaved = false;
@@ -475,7 +469,7 @@ impl<S: Store> Manager<S> {
                 entry.available = false;
             }
             let _ = pool.start_drain(host);
-            released = pool.clear_direct_container_pins();
+            released = pool.release_ineligible_image_pins();
         }
         clear_host_image_checks(self, host, &released);
         self.store.save_as(&self.state, "host_lost")?;

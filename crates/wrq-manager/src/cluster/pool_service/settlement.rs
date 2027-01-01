@@ -138,6 +138,33 @@ fn settle_runner_reply<S: Store>(
     }
     let mut cleanup_host = None;
     if let Some((host, answered)) = crate::pool_contact::answer_of(coordinator, id, &result) {
+        if id.starts_with('@') {
+            let superseded = answered
+                && result.as_ref().is_ok_and(|reply| {
+                    coordinator
+                        .model_info_contact
+                        .remove(&host)
+                        .is_some_and(|seen| {
+                            seen.iter().any(|id| reply.instance.as_ref() != Some(id))
+                        })
+                });
+            if let Some(info) = coordinator.inventory.get_mut(&host) {
+                if answered
+                    && !superseded
+                    && result
+                        .as_ref()
+                        .is_ok_and(|reply| reply.volumes_error.is_none())
+                {
+                    info.deferred = false;
+                } else {
+                    // Retry at the ordinary interval; do not spin on a waiting job.
+                    info.reusable = false;
+                }
+            }
+            if superseded {
+                return Ok(());
+            }
+        }
         if answered {
             let instance = match &result {
                 Ok(reply) => reply.instance.as_ref(),
@@ -145,13 +172,7 @@ fn settle_runner_reply<S: Store>(
                     .downcast_ref::<RunnerFault>()
                     .and_then(|fault| fault.instance.as_ref()),
             };
-            if id.starts_with('@') {
-                let contact = coordinator.model_info_contact.remove(&host);
-                if matches!((&result, contact.as_ref()), (Ok(_), Some(seen)) if seen.iter().any(|seen| instance != Some(seen)))
-                {
-                    return Ok(());
-                }
-            } else if let Some(instance) = instance {
+            if let Some(instance) = instance.filter(|_| !id.starts_with('@')) {
                 if coordinator
                     .start_fence_runners
                     .get(&host)
@@ -262,17 +283,14 @@ fn retry_prepared_start<S: Store>(
         eprintln!("wrq: job {id}: {reason}");
         return coordinator.receive_observation(id, Err(anyhow::anyhow!(reason)), true);
     }
+    let pool = coordinator.state.pool.as_mut().context("missing pool")?;
+    let key = wrq_core::JobId::new(id);
     anyhow::ensure!(
-        coordinator
-            .state
-            .pool
-            .as_mut()
-            .context("missing pool")?
-            .retry_refused_start(&wrq_core::JobId::new(id)),
+        pool.retry_refused_start(&key),
         "missing pending pool start for {id}"
     );
     job.phase = Phase::Queued;
-    job.host = None;
+    job.sync_queued_host(Some(pool), &key);
     job.admitted = None;
     job.admitted_ms = None;
     job.cpu_ids.clear();

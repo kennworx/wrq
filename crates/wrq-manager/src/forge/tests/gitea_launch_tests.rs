@@ -230,8 +230,8 @@ grep -q '"ephemeral":false' .runner
         std::time::Duration::from_secs(2)
     );
     assert_eq!(
-        Gitea::poll_credentials(&settings).as_deref(),
-        Some("gitea-admin-token")
+        Gitea::poll_credentials(&settings).unwrap(),
+        "gitea-admin-token"
     );
 
     let waiting = WaitingJob {
@@ -452,9 +452,10 @@ grep -q '"ephemeral":false' .runner
     write_token(dir.path());
     runner.stop_container_api_proxy(&job.id);
     let compose_text = fs::read_to_string(job.tree.join(&declared.compose)).unwrap();
-    assert!(
-        compose_text.contains(r#"["default","gitea-net"]"#),
-        "{compose_text}"
+    let compose: serde_json::Value = serde_norway::from_str(&compose_text).unwrap();
+    assert_eq!(
+        compose["services"]["job"]["networks"],
+        serde_json::json!(["default", "gitea-net"])
     );
     assert!(
         compose_text.contains("gitea.local:10.0.0.5"),
@@ -465,13 +466,12 @@ grep -q '"ephemeral":false' .runner
         "{compose_text}"
     );
     assert!(compose_text.contains("SSL_CERT_DIR"), "{compose_text}");
-    let compose: serde_json::Value = serde_json::from_str(&compose_text).unwrap();
     assert_eq!(
         compose["services"]["job"]["command"],
         serde_json::json!([
             "gitea-runner",
             "--config",
-            "wrq-gitea.json",
+            "wrq-gitea.yaml",
             "daemon",
             "--once"
         ])
@@ -657,7 +657,7 @@ fn gitea_prepare_fails_closed_and_only_removes_an_idle_owned_registration() {
     );
     job.attempt_number = 2;
     gitea_launch::prepare(&mut job).unwrap();
-    assert_eq!(bootstrap::recorded::<u64>(&job), Some(65));
+    assert_eq!(bootstrap::recorded(&job), Some(65));
     bootstrap::failed_start(&job);
     bootstrap::failed_start(&job);
     let requests = server.join().unwrap();

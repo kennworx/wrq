@@ -298,7 +298,7 @@ fn image_build_maintenance_skips_sweep_for_an_unreadable_attempt() {
     assert!(attempt.symlink_metadata().unwrap().file_type().is_symlink());
     fs::remove_file(attempt).unwrap();
     let attempt = runner.directory("unreadable-attempt");
-    fs::create_dir_all(attempt.join("unreadable-error.json")).unwrap();
+    fs::create_dir_all(attempt.join("unreadable-error.sqlite")).unwrap();
     runner.maintain().unwrap();
     assert!(attempt.is_dir());
 }

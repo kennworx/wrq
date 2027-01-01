@@ -135,10 +135,8 @@ fn a_restarted_runner_keeps_the_attempts_original_start() {
     let runner = Runner::new(dir.path().join("attempts"), runner.config().clone()).unwrap();
     let recovered = runner.attempt("acceptance").unwrap();
     assert_eq!(recovered.started_ms, original);
-    let restored: wrq_runner::ExecRequest = serde_json::from_slice(
-        &fs::read(runner.directory("acceptance").join("exec.json")).unwrap(),
-    )
-    .unwrap();
+    let restored =
+        wrq_runner::ExecRequest::load(&runner.directory("acceptance").join("exec.sqlite")).unwrap();
     assert_eq!(restored.prior_running_ms, 3_600_000);
     runner.cancel("acceptance").unwrap();
 }

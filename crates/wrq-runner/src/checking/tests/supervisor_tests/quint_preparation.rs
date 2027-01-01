@@ -101,13 +101,13 @@ fn quint_supervisor_refuses_identity_mismatch_and_prepare_failure() {
         temporal: None,
         constraint: None,
     });
-    fs::write(job.join("exec.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    request.publish(&job.join("exec.sqlite")).unwrap();
     assert!(crate::exec(&job, &engines)
         .unwrap_err()
         .to_string()
         .contains("identity"));
     request.identity = "tlx abc; quint revision; apalache version".into();
-    fs::write(job.join("exec.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    request.publish(&job.join("exec.sqlite")).unwrap();
     assert!(crate::exec(&job, &engines)
         .unwrap_err()
         .to_string()
@@ -150,13 +150,13 @@ fn capped_quint_preparation(prior_running_ms: u64) -> crate::ExecFacts {
     });
     request.cap_secs = 1;
     request.prior_running_ms = prior_running_ms;
-    fs::write(job.join("exec.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    request.publish(&job.join("exec.sqlite")).unwrap();
     crate::exec(&job, &engines).unwrap();
     if prior_running_ms < 1_000 {
         assert!(job.join("state/prepare-started").exists());
     }
     assert!(!job.join("state/checker-started").exists());
-    serde_json::from_slice(&fs::read(job.join("state/facts.json")).unwrap()).unwrap()
+    crate::ExecFacts::load(&job.join("state/facts.sqlite")).unwrap()
 }
 
 #[test]
@@ -234,7 +234,7 @@ fn quint_preparation_inside_its_cap_is_not_stopped() {
         temporal: None,
         constraint: None,
     });
-    fs::write(job.join("exec.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    request.publish(&job.join("exec.sqlite")).unwrap();
     crate::exec(&job, &engines).unwrap();
     crate::exec(&job, &engines).unwrap();
     assert_eq!(
@@ -245,11 +245,9 @@ fn quint_preparation_inside_its_cap_is_not_stopped() {
         fs::read_to_string(job.join("state/emit/holder_Quint.cfg")).unwrap(),
         "INIT q_init\nINVARIANT q_inv_Safe\n"
     );
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(job.join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&job.join("state/facts.sqlite")).unwrap();
     assert_eq!(facts.exit_status, Some(0));
-    let _series = crate::series::Series::open(&job.join("state/series"), 1000).unwrap();
-    let records: Vec<_> = crate::series::read_facts(&job.join("state/series.facts.jsonl"))
+    let records: Vec<_> = crate::series::read_facts(&job.join("state/series.sqlite"))
         .unwrap()
         .into_iter()
         .map(|f| match f {

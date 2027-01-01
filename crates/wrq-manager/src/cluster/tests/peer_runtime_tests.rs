@@ -545,7 +545,7 @@ fn serve_pool_with_options_runs_peer_runtime_and_rejects_iroh_conflict() {
             auth_token: "tok".into(),
         }),
         Some(peer_cfg.clone()),
-        &AtomicBool::new(true),
+        crate::ServiceShutdown::flag_only(&AtomicBool::new(true)),
     );
     let err = conflict.expect_err("iroh runner + peer runtime must fail");
     assert!(err.to_string().contains("iroh runner hub"), "err: {err}");
@@ -589,7 +589,7 @@ fn serve_pool_with_options_runs_peer_runtime_and_rejects_iroh_conflict() {
             auth_token: "tok".into(),
         }),
         Some(peer_cfg),
-        &shutdown,
+        crate::ServiceShutdown::flag_only(&shutdown),
     );
 }
 

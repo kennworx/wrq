@@ -103,7 +103,7 @@ fn attempt_db_appends_compacts_queries_and_deletes() {
     )
     .unwrap();
     assert!(db.attempt_exists("a1").unwrap());
-    assert!(!db.is_ended_and_cleaned("a1"));
+    assert_eq!(db.poll_ids().unwrap(), ["a1"]);
     assert_eq!(db.list_attempt_ids().unwrap(), ["a1"]);
     assert_eq!(attempt_version_readonly(dir.path(), "a1"), Some((2000, 2)));
 
@@ -180,7 +180,7 @@ fn attempt_db_appends_compacts_queries_and_deletes() {
         &attempt.log,
     )
     .unwrap();
-    assert!(db.is_ended_and_cleaned("a1"));
+    assert!(db.poll_ids().unwrap().is_empty());
 
     let all = db.read_logs("a1").unwrap().unwrap();
     assert_eq!(all.len(), 2);
@@ -202,8 +202,90 @@ fn attempt_db_appends_compacts_queries_and_deletes() {
     db.delete_logs("a1").unwrap();
     db.delete_attempt("a1").unwrap();
     assert!(!db.attempt_exists("a1").unwrap());
-    assert!(!db.is_ended_and_cleaned("a1"));
+    assert!(db.poll_ids().unwrap().is_empty());
     assert!(db.read_logs("a1").unwrap().is_none());
+}
+
+#[test]
+fn version_checks_detect_same_millisecond_replacement_and_missing_attempts() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let changed = || {
+        crate::changed_attempts(
+            dir.path(),
+            [("done", Some((123, 1))), ("gone", Some((123, 1)))].into_iter(),
+        )
+        .unwrap()
+    };
+    assert_eq!(changed(), ["done", "gone"]);
+    let db = SqliteAttemptDb::open(dir.path()).unwrap();
+    let mut attempt = sample_attempt("done", Phase::Ended, true);
+    attempt.log = vec![line(1, Stream::Stdout, "first")];
+    attempt.next_log_sequence = 1;
+    db.save_attempt_with_logs(&attempt, 123).unwrap();
+    assert_eq!(changed(), ["gone"]);
+    attempt.diagnostics.push("late update".into());
+    db.save_attempt_with_logs(&attempt, 123).unwrap();
+    assert_eq!(changed(), ["done", "gone"]);
+}
+
+// r[verify storage.retention-refresh]
+#[test]
+fn missing_history_probe_checks_expiry_without_a_database_and_reports_storage_errors() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let changed =
+        || crate::changed_attempts(dir.path(), [("gone", None), ("expired", None)].into_iter());
+    assert_eq!(changed().unwrap(), Vec::<String>::new());
+    crate::expired::save(dir.path(), &sample_attempt("expired", Phase::Ended, true)).unwrap();
+    assert_eq!(changed().unwrap(), ["expired"]);
+    let path = dir.path().join("attempts.sqlite");
+    assert!(!path.exists());
+    std::fs::create_dir(&path).unwrap();
+    changed().unwrap_err();
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(path, b"not a database").unwrap();
+    changed().unwrap_err();
+}
+
+#[test]
+fn idle_scans_separate_cleanup_from_checkpoint_retention_and_skip_log_replay() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner = crate::Runner::open(dir.path().into(), crate::RunnerConfig::default()).unwrap();
+    for (id, phase, cleaned) in [
+        ("active", Phase::Running, false),
+        ("cleanup", Phase::Ended, false),
+        ("done", Phase::Ended, true),
+        ("paused", Phase::Paused, true),
+        ("resume", Phase::Ended, true),
+    ] {
+        let mut attempt = sample_attempt(id, phase, cleaned);
+        attempt.checkpoint = (id == "resume").then(|| crate::Checkpoint {
+            attempt: id.into(),
+            recovery: crate::Recovery {
+                cpus: 1,
+                fingerprint: None,
+            },
+        });
+        attempt.log = vec![line(1, Stream::Stdout, "retained output")];
+        attempt.next_log_sequence = 1;
+        runner.save_attempt(&attempt).unwrap();
+    }
+    assert_eq!(runner.poll_ids().unwrap(), ["active", "cleanup", "paused"]);
+    assert_eq!(
+        runner.archive_ids().unwrap(),
+        ["active", "paused", "resume"]
+    );
+    assert!(runner.recover_facts("resume").unwrap().log.is_empty());
+    assert_eq!(
+        runner.poll_snapshot("active").unwrap().log[0].text,
+        "retained output"
+    );
+    assert_eq!(runner.logs("resume").unwrap()[0].text, "retained output");
+
+    let db = rusqlite::Connection::open(dir.path().join("attempts.sqlite")).unwrap();
+    db.execute("DELETE FROM attempt_facts WHERE attempt_id = 'done'", [])
+        .unwrap();
+    assert!(runner.archive_ids().unwrap().iter().any(|id| id == "done"));
+    assert!(runner.attempt_facts("done").is_err());
 }
 
 #[test]
@@ -285,7 +367,12 @@ fn attempt_db_checks_phases_readonly_fallbacks_and_runner_with_store() {
 // r[verify storage.runner-preflight]
 #[test]
 fn attempt_db_rejects_legacy_schema_without_mutating_it() {
-    for record in ["", ", record TEXT NOT NULL DEFAULT '{}'"] {
+    for (version, record) in [
+        (0, ""),
+        (0, ", record TEXT NOT NULL DEFAULT '{}'"),
+        (1, ""),
+        (2, ""),
+    ] {
         let dir = tempfile::tempdir_in("../../tmp").unwrap();
         let db_path = dir.path().join("attempts.sqlite");
         let wal = dir.path().join("attempts.sqlite-wal");
@@ -298,6 +385,7 @@ fn attempt_db_rejects_legacy_schema_without_mutating_it() {
             .unwrap();
             conn.execute_batch(&format!(
                 "PRAGMA journal_mode=WAL;
+                 PRAGMA user_version={version};
                  CREATE TABLE attempts (id TEXT PRIMARY KEY{record});
                  INSERT INTO attempts (id) VALUES ('old-attempt');"
             ))
@@ -538,7 +626,7 @@ fn runner_save_rolls_back_facts_and_replay_positions_on_log_failure() {
     let error = runner.save_attempt(&ended).unwrap_err();
     assert!(error.to_string().contains("tail rejected"), "{error}");
 
-    assert!(!runner.is_ended_and_cleaned(&saved.id));
+    assert_eq!(runner.poll_ids().unwrap(), [saved.id.as_str()]);
     assert_eq!(runner.attempt(&saved.id).unwrap(), saved);
     let page = runner.log_page(&saved.id, 1).unwrap();
     assert_eq!(page.cursor, 2);

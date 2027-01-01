@@ -111,7 +111,7 @@ impl SqliteSampleStore {
 
     pub(super) fn record_allocation_rows(
         &self,
-        snapshot: &crate::allocation_snapshot::AllocationSnapshot,
+        snapshots: &[crate::allocation_snapshot::AllocationSnapshot],
     ) -> Result<(), StoreError> {
         let transaction = self.0.unchecked_transaction()?;
         {
@@ -131,54 +131,56 @@ impl SqliteSampleStore {
             let mut insert_member = transaction.prepare_cached(
                 "INSERT INTO allocation_pool_members VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
-            let timestamp = i64::try_from(snapshot.ts_ms)?;
-            for (scope, figures, waiting) in std::iter::once((
-                "host",
-                &snapshot.host,
-                Some((snapshot.cpu_waiting, snapshot.memory_waiting)),
-            ))
-            .chain(snapshot.pool.iter().map(|pool| ("pool", pool, None)))
-            {
-                let loads = figures.pool_loads.as_ref();
-                let tests = loads.and_then(|loads| loads.tests);
-                let lent = loads.and_then(|loads| loads.lent);
-                insert.execute(params![
-                    timestamp,
-                    snapshot.host_name,
-                    scope,
-                    i64::try_from(figures.declared_cpus)?,
-                    i64::try_from(figures.declared_memory_mib)?,
-                    i64::try_from(figures.used_cpu_millis)?,
-                    i64::try_from(figures.used_memory)?,
-                    figures.ratio,
-                    i64::try_from(figures.frozen_usec)?,
-                    i64::try_from(figures.reclaims)?,
-                    i64::try_from(figures.freezes)?,
-                    waiting.map(|v| i64::try_from(v.0)).transpose()?,
-                    waiting.map(|v| i64::try_from(v.1)).transpose()?,
-                    i64::try_from(figures.failed_reclaims)?,
-                    i64::try_from(figures.brake_held_ms)?,
-                    i64::try_from(figures.brake_held_admissions)?,
-                    i64::try_from(figures.overbooked_ms)?,
-                    i64::try_from(figures.overbooked_admissions)?,
-                    loads.is_some(),
-                    tests.map(|load| load.avg10),
-                    tests.map(|load| load.avg60),
-                    tests.map(|load| load.max_cpu_avg10),
-                    lent.map(|load| load.avg10),
-                    lent.map(|load| load.avg60),
-                    lent.map(|load| load.max_cpu_avg10),
-                ])?;
-                if let Some(loads) = loads {
-                    for (id, member) in &loads.members {
-                        insert_member.execute(params![
-                            snapshot.host_name,
-                            scope,
-                            timestamp,
-                            id,
-                            member.lent,
-                            member.since_ms.cast_signed(),
-                        ])?;
+            for snapshot in snapshots {
+                let timestamp = i64::try_from(snapshot.ts_ms)?;
+                for (scope, figures, waiting) in std::iter::once((
+                    "host",
+                    &snapshot.host,
+                    Some((snapshot.cpu_waiting, snapshot.memory_waiting)),
+                ))
+                .chain(snapshot.pool.iter().map(|pool| ("pool", pool, None)))
+                {
+                    let loads = figures.pool_loads.as_ref();
+                    let tests = loads.and_then(|loads| loads.tests);
+                    let lent = loads.and_then(|loads| loads.lent);
+                    insert.execute(params![
+                        timestamp,
+                        snapshot.host_name,
+                        scope,
+                        i64::try_from(figures.declared_cpus)?,
+                        i64::try_from(figures.declared_memory_mib)?,
+                        i64::try_from(figures.used_cpu_millis)?,
+                        i64::try_from(figures.used_memory)?,
+                        figures.ratio,
+                        i64::try_from(figures.frozen_usec)?,
+                        i64::try_from(figures.reclaims)?,
+                        i64::try_from(figures.freezes)?,
+                        waiting.map(|v| i64::try_from(v.0)).transpose()?,
+                        waiting.map(|v| i64::try_from(v.1)).transpose()?,
+                        i64::try_from(figures.failed_reclaims)?,
+                        i64::try_from(figures.brake_held_ms)?,
+                        i64::try_from(figures.brake_held_admissions)?,
+                        i64::try_from(figures.overbooked_ms)?,
+                        i64::try_from(figures.overbooked_admissions)?,
+                        loads.is_some(),
+                        tests.map(|load| load.avg10),
+                        tests.map(|load| load.avg60),
+                        tests.map(|load| load.max_cpu_avg10),
+                        lent.map(|load| load.avg10),
+                        lent.map(|load| load.avg60),
+                        lent.map(|load| load.max_cpu_avg10),
+                    ])?;
+                    if let Some(loads) = loads {
+                        for (id, member) in &loads.members {
+                            insert_member.execute(params![
+                                snapshot.host_name,
+                                scope,
+                                timestamp,
+                                id,
+                                member.lent,
+                                member.since_ms.cast_signed(),
+                            ])?;
+                        }
                     }
                 }
             }

@@ -2,23 +2,42 @@
 //! Reconnects, replays telemetry and forwards manager commands to the local socket.
 
 use super::{
-    ensure, thread, Arc, AtomicBool, Context, Duration, Ordering, Path, QuicRunnerOptions, Result,
-    Shutdown, UnixStream, Write,
+    ensure, Arc, Context, Duration, Path, QuicRunnerOptions, Result, Shutdown, UnixStream, Write,
 };
 use crate::runner_events::{RunnerEventLog, TelemetryPayloadV1};
+use crate::runner_quic::{load, CAP_INVENTORY};
+use tokio::sync::watch;
 
 pub(crate) fn run_quic_bridge(
     sock_path: &Path,
     host: &str,
     opts: &QuicRunnerOptions,
-    stop: &Arc<AtomicBool>,
-    mut event_log: RunnerEventLog,
+    stop: tokio::sync::oneshot::Receiver<()>,
+    event_log: RunnerEventLog,
+    samples: Option<load::Samples>,
+    changes: watch::Receiver<()>,
 ) {
-    let runtime = wrq_runner::io_runtime();
+    wrq_runner::io_runtime().block_on(async {
+        tokio::select! {
+            biased;
+            _ = stop => {}
+            () = sessions(sock_path, host, opts, event_log, samples, changes) => {}
+        }
+    });
+}
+
+async fn sessions(
+    sock_path: &Path,
+    host: &str,
+    opts: &QuicRunnerOptions,
+    mut event_log: RunnerEventLog,
+    mut samples: Option<load::Samples>,
+    mut changes: watch::Receiver<()>,
+) {
     let mut backoff = Duration::from_millis(500);
-    while !stop.load(Ordering::Relaxed) {
+    loop {
         if !sock_path.exists() {
-            thread::sleep(Duration::from_millis(100));
+            tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         }
         let host_config_json = opts
@@ -27,7 +46,10 @@ pub(crate) fn run_quic_bridge(
             .and_then(|cfg| serde_json::to_vec(cfg).ok());
         let hello = crate::runner_quic::Hello {
             protocol_version: crate::runner_quic::PROTOCOL_VERSION,
-            capabilities: crate::runner_quic::CAP_EXEC_V1 | crate::runner_quic::CAP_TELEMETRY_V1,
+            capabilities: crate::runner_quic::CAP_EXEC_V1
+                | crate::runner_quic::CAP_TELEMETRY_V1
+                | CAP_INVENTORY
+                | if samples.is_some() { load::CAP_LOAD } else { 0 },
             host: host.to_owned(),
             instance: host.to_owned(),
             runner_version: crate::switch::running_version(),
@@ -40,26 +62,39 @@ pub(crate) fn run_quic_bridge(
                 .as_ref()
                 .and_then(|iroh| iroh.enrollment_credential.clone()),
         };
-        let connected = connect_bridge_client(runtime, opts, hello);
-        match connected {
-            Ok((client, welcome, target_desc)) => {
+        match connect_bridge_client(opts, hello).await {
+            Ok((mut client, welcome, target_desc)) => {
                 backoff = Duration::from_millis(500);
                 eprintln!(
                     "wrq: connected to manager `{}` at {target_desc}",
                     welcome.manager_id
                 );
-                replay_runner_heartbeat(runtime, &mut event_log, &client, welcome.ack_event_seq);
+                replay_runner_heartbeat(&mut event_log, &client, welcome.ack_event_seq).await;
                 let sock = sock_path.to_path_buf();
                 let handler = Arc::new(move |bytes: Vec<u8>| forward_to_runner_sock(&sock, &bytes));
-                let _ = runtime.block_on(client.serve_loop(handler, Arc::clone(stop)));
-                client.close();
+                let stream = match &mut client {
+                    BridgeClient::Noq(c) => c.load.take(),
+                    BridgeClient::Iroh(c) => c.load.take(),
+                };
+                let load = async {
+                    if let Some((stream, samples)) = stream.zip(samples.as_mut()) {
+                        load::publish(stream, samples).await
+                    } else {
+                        std::future::pending().await
+                    }
+                };
+                tokio::select! {
+                    _ = client.serve_loop(handler) => {}
+                    _ = load => {}
+                    _ = client.notify_inventory(&mut changes), if welcome.capabilities & CAP_INVENTORY != 0 => {}
+                }
             }
             Err((error, target_desc)) => {
                 eprintln!(
                     "wrq: manager connect to {target_desc} failed: {error:#}; retrying in {}ms",
                     backoff.as_millis()
                 );
-                thread::sleep(backoff);
+                tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(Duration::from_secs(5));
             }
         }
@@ -72,6 +107,17 @@ enum BridgeClient {
 }
 
 impl BridgeClient {
+    async fn notify_inventory(&self, changes: &mut watch::Receiver<()>) -> Result<()> {
+        let mut send = match self {
+            Self::Noq(client) => client.connection.open_uni().await?,
+            Self::Iroh(client) => client.connection.open_uni().await?,
+        };
+        loop {
+            changes.changed().await?;
+            send.write_all(&[1]).await?;
+        }
+    }
+
     async fn replay_and_ack(&self, log: &mut RunnerEventLog, after_seq: u64) -> Result<u64> {
         match self {
             Self::Noq(client) => client.replay_and_ack(log, after_seq).await,
@@ -79,17 +125,19 @@ impl BridgeClient {
         }
     }
 
-    async fn serve_loop<F>(&self, handler: Arc<F>, stop: Arc<AtomicBool>) -> Result<()>
+    async fn serve_loop<F>(&self, handler: Arc<F>) -> Result<()>
     where
         F: Fn(Vec<u8>) -> Result<Vec<u8>> + Send + Sync + 'static,
     {
         match self {
-            Self::Noq(client) => client.serve_loop(handler, stop).await,
-            Self::Iroh(client) => client.serve_loop(handler, stop).await,
+            Self::Noq(client) => client.serve_loop(handler).await,
+            Self::Iroh(client) => client.serve_loop(handler).await,
         }
     }
+}
 
-    fn close(&self) {
+impl Drop for BridgeClient {
+    fn drop(&mut self) {
         match self {
             Self::Noq(client) => client.close(),
             Self::Iroh(client) => client.close(),
@@ -97,30 +145,29 @@ impl BridgeClient {
     }
 }
 
-fn connect_bridge_client(
-    runtime: &tokio::runtime::Handle,
+async fn connect_bridge_client(
     opts: &QuicRunnerOptions,
     hello: crate::runner_quic::Hello,
 ) -> std::result::Result<(BridgeClient, crate::runner_quic::Welcome, String), (anyhow::Error, String)>
 {
     if let Some(iroh) = &opts.iroh {
         let target = format!("iroh {}", iroh.manager_addr.id);
-        match runtime.block_on(crate::runner_iroh::IrohRunnerClient::connect(
+        match crate::runner_iroh::IrohRunnerClient::connect(
             iroh.secret_key.clone(),
             iroh.relay.clone(),
             iroh.manager_addr.clone(),
             hello,
-        )) {
+        )
+        .await
+        {
             Ok((client, welcome)) => Ok((BridgeClient::Iroh(client), welcome, target)),
             Err(error) => Err((error, target)),
         }
     } else if let Some(addr) = opts.manager_addr {
         let target = format!("{addr} over QUIC");
-        match runtime.block_on(crate::runner_quic::QuicRunnerClient::connect(
-            addr,
-            hello,
-            opts.expected_cert_sha256,
-        )) {
+        match crate::runner_quic::QuicRunnerClient::connect(addr, hello, opts.expected_cert_sha256)
+            .await
+        {
             Ok((client, welcome)) => Ok((BridgeClient::Noq(client), welcome, target)),
             Err(error) => Err((error, target)),
         }
@@ -132,8 +179,7 @@ fn connect_bridge_client(
     }
 }
 
-fn replay_runner_heartbeat(
-    runtime: &tokio::runtime::Handle,
+async fn replay_runner_heartbeat(
     event_log: &mut RunnerEventLog,
     client: &BridgeClient,
     ack_event_seq: u64,
@@ -144,7 +190,7 @@ fn replay_runner_heartbeat(
             .map_or(0, |d| d.as_millis()),
     )
     .unwrap_or(u64::MAX);
-    let _ = event_log.append(
+    let _recorded = event_log.append(
         ts_ms,
         &TelemetryPayloadV1::Heartbeat {
             active_attempts: 0,
@@ -152,7 +198,7 @@ fn replay_runner_heartbeat(
             load_lent_tenths: 0,
         },
     );
-    let _ = runtime.block_on(client.replay_and_ack(event_log, ack_event_seq));
+    let _acknowledged = client.replay_and_ack(event_log, ack_event_seq).await;
 }
 
 pub(crate) fn forward_to_runner_sock(sock_path: &Path, request_bytes: &[u8]) -> Result<Vec<u8>> {

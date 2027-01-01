@@ -19,6 +19,7 @@ const EXITED: &str = "exited";
 pub(crate) struct Recorder {
     path: PathBuf,
     snapshots: Arc<ArcSwapOption<crate::jobs::ListSnapshot>>,
+    idle: Arc<crate::telemetry::idle::History>,
     build: String,
     seen_bucket: Option<i64>,
     baseline: Option<Boundary>,
@@ -29,6 +30,7 @@ struct Boundary {
     wall_ms: i64,
     report: ThreadCpuReport,
     routes: http_route_costs::Snapshot,
+    busy: bool,
 }
 
 impl Boundary {
@@ -50,6 +52,7 @@ impl Recorder {
         Self {
             path: root.join(crate::sample_store::FILE),
             snapshots: Arc::clone(&snapshots.snapshot),
+            idle: Arc::clone(&snapshots.idle),
             build: crate::switch::running_version(),
             seen_bucket: None,
             baseline: None,
@@ -71,11 +74,17 @@ impl Recorder {
         if self.seen_bucket.replace(bucket(ts)).is_none() {
             return Ok(());
         }
+        let activity = self.idle.take_activity();
         let boundary = Boundary {
             at,
             wall_ms: ts,
             report: report.clone(),
             routes: http_route_costs::snapshot(),
+            busy: self
+                .snapshots
+                .load()
+                .as_ref()
+                .is_none_or(|snapshot| snapshot.has_work()),
         };
         let previous = self.baseline.replace(boundary);
         let (Some(previous), Some(current)) = (previous, &self.baseline) else {
@@ -85,17 +94,21 @@ impl Recorder {
             return Ok(());
         }
         let (process_cpu_ms, rows) = reconcile(&previous.report, report, counts);
-        crate::sample_store::persist_runner_usage(
-            &self.path,
-            &UsageMinute {
-                ts_ms: bucket(previous.wall_ms),
-                build: &self.build,
-                process_cpu_ms,
-                gauges: Gauges::read(counts.values().sum(), &self.snapshots),
-                threads: &rows,
-                paths: &http_route_costs::minute_rows(&previous.routes, &current.routes),
-            },
-        )
+        let paths = http_route_costs::minute_rows(&previous.routes, &current.routes);
+        let minute = UsageMinute {
+            ts_ms: bucket(previous.wall_ms),
+            build: &self.build,
+            process_cpu_ms,
+            gauges: Gauges::read(counts.values().sum(), &self.snapshots),
+            threads: &rows,
+            paths: &paths,
+        };
+        if activity || previous.busy || current.busy {
+            crate::sample_store::persist_runner_usage(&self.path, &minute)
+        } else {
+            self.idle.minute(minute.ts_ms, minute.live()?);
+            Ok(())
+        }
     }
 }
 
@@ -106,6 +119,42 @@ pub(crate) struct UsageMinute<'a> {
     pub(crate) gauges: Gauges,
     pub(crate) threads: &'a Rows,
     pub(crate) paths: &'a [wrq_api::types::HttpRouteCost],
+}
+
+impl UsageMinute<'_> {
+    fn live(&self) -> anyhow::Result<wrq_api::types::RunnerUsageMinute> {
+        use wrq_api::types::{RunnerThreadMinute, RunnerUsageMinute};
+        let mut thread_groups: Vec<_> = self
+            .threads
+            .iter()
+            .map(|(name, &(cpu_ms, threads))| RunnerThreadMinute {
+                thread: name.clone(),
+                cpu_ms,
+                threads: threads as u64,
+            })
+            .collect();
+        thread_groups.sort_by(|a, b| b.cpu_ms.cmp(&a.cpu_ms).then(a.thread.cmp(&b.thread)));
+        let mut paths = self.paths.to_vec();
+        paths.sort_by(|a, b| {
+            b.cpu_us
+                .cmp(&a.cpu_us)
+                .then(a.route.cmp(&b.route))
+                .then(a.status_class.cmp(&b.status_class))
+        });
+        Ok(RunnerUsageMinute {
+            sampled_at: wrq_core::format_utc_millis(self.ts_ms)
+                .ok_or_else(|| anyhow::anyhow!("usage minute outside the UTC range"))?,
+            build: self.build.to_owned(),
+            process_cpu_ms: self.process_cpu_ms,
+            rss_mib: self.gauges.rss_mib,
+            threads: self.gauges.threads as u64,
+            open_connections: self.gauges.open_connections.map(|n| n as u64),
+            queue_waiting: self.gauges.queue_waiting.map(|n| n as u64),
+            queue_running: self.gauges.queue_running.map(|n| n as u64),
+            thread_groups,
+            paths,
+        })
+    }
 }
 
 #[derive(Default)]

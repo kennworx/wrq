@@ -1,4 +1,5 @@
 //! Bounded copies of selected model-check state from a stopped container.
+use crate::{supervisor_snapshot, supervisor_tlc_snapshot, ExecFacts};
 use std::{
     collections::BTreeSet,
     fs,
@@ -141,9 +142,9 @@ fn fetch_with_delays(
                 *left -= count;
                 return Ok(true);
             }
-            // A definite missing path is final, including legacy facts: only silent faults retry.
+            // A definite missing path is final: only silent faults retry.
             Err(error) if missing(&error) => {
-                if relative == "facts.json" {
+                if relative == "facts.sqlite" {
                     let text = error.to_string();
                     let (prefix, detail) = text.split_once(": ").unwrap_or((&text, "no output"));
                     fs::write(
@@ -241,7 +242,7 @@ fn discovery_candidate(path: &str) -> Option<(u8, PathBuf)> {
     }
 }
 
-/// Copy selected state, discovering legacy checkpoints when records are absent.
+/// Copy selected state, discovering checkpoints when records are absent.
 /// If none is recoverable, publish the small files before reporting that fact; all other copy
 /// errors leave the staged files unpublished (unless an unreaped process still holds them).
 #[cfg(test)]
@@ -273,13 +274,16 @@ pub(crate) fn copy_with_delays(
     if let Err(error) = &result {
         if unreaped(error) {
             let _kept = staging.keep();
-        } else if let Ok(bytes) = fs::read(staging.path().join("state/facts.json")) {
-            if serde_json::from_slice::<crate::ExecFacts>(&bytes).is_ok() {
-                ensure_unchanged(source, deadline, &before)?;
-                let state = output.join("state");
-                fs::create_dir_all(&state)?;
-                fs::write(state.join("facts.json"), bytes)?;
-            }
+        } else if confirmed(&staging.path().join("state")).is_ok() {
+            // Keep only valid supervisor facts. Move the complete, closed database
+            // from the private staging tree without publishing a partial copy.
+            ensure_unchanged(source, deadline, &before)?;
+            let state = output.join("state");
+            fs::create_dir_all(&state)?;
+            fs::rename(
+                staging.path().join("state/facts.sqlite"),
+                state.join("facts.sqlite"),
+            )?;
         }
     }
     result
@@ -374,10 +378,12 @@ fn copy_staged(
     let mut chosen = BTreeSet::<PathBuf>::new();
     chosen.extend(discovered);
     if has_tlc_pointer {
-        chosen.extend(published(&state, "tlc-snapshot.json")?);
+        chosen.insert(supervisor_tlc_snapshot::load_snapshot(&state)?.directory());
     } else {
         if has_pointer {
-            chosen.extend(published(&state, "snapshot.json")?);
+            let snapshot =
+                supervisor_snapshot::Snapshot::load(&state.join(supervisor_snapshot::POINTER))?;
+            chosen.extend(snapshot.map(|snapshot| snapshot.directory()));
         }
         if has_facts {
             chosen.extend(confirmed(&state)?);
@@ -404,28 +410,30 @@ fn fetch_records(
     left: &mut u64,
     delays: [Duration; 2],
 ) -> io::Result<(bool, bool, bool)> {
-    let facts = fetch_with_delays(source, state, "facts.json", deadline, left, delays)?;
-    let pointer = fetch_with_delays(source, state, "snapshot.json", deadline, left, delays)?;
-    let tlc_pointer =
-        fetch_with_delays(source, state, "tlc-snapshot.json", deadline, left, delays)?;
+    let facts = fetch_with_delays(source, state, "facts.sqlite", deadline, left, delays)?;
+    let pointer = fetch_with_delays(
+        source,
+        state,
+        supervisor_snapshot::POINTER,
+        deadline,
+        left,
+        delays,
+    )?;
+    let tlc_pointer = fetch_with_delays(
+        source,
+        state,
+        supervisor_tlc_snapshot::POINTER,
+        deadline,
+        left,
+        delays,
+    )?;
     Ok((pointer, tlc_pointer, facts))
 }
 
-fn published(state: &Path, pointer: &str) -> io::Result<Option<PathBuf>> {
-    let bytes = fs::read(state.join(pointer))?;
-    Ok(crate::supervisor_snapshot::Snapshot::decode(&bytes)?.map(|snapshot| snapshot.directory()))
-}
-
 fn confirmed(state: &Path) -> io::Result<Option<PathBuf>> {
-    let value: serde_json::Value = serde_json::from_slice(&fs::read(state.join("facts.json"))?)?;
-    let Some(path) = value
-        .get("tla")
-        .and_then(|v| v.get("checkpoint"))
-        .and_then(serde_json::Value::as_str)
-    else {
+    let Some(path) = ExecFacts::load(&state.join("facts.sqlite"))?.tla.checkpoint else {
         return Ok(None);
     };
-    let path = PathBuf::from(path);
     if path
         .components()
         .any(|c| !matches!(c, Component::Normal(_)))
@@ -453,7 +461,7 @@ fn transfer(
     left: &mut u64,
     delays: [Duration; 2],
 ) -> io::Result<()> {
-    for name in ["engine.log", "prepare.log", "series.facts.jsonl", "emit"] {
+    for name in ["engine.log", "prepare.log", "series.sqlite", "emit"] {
         fetch_with_delays(source, state, name, deadline, left, delays)?;
     }
     for path in chosen {

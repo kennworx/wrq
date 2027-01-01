@@ -52,7 +52,7 @@ fn pool_cache_expiration_is_repeatable_and_preserves_logs_if_publication_fails()
     attempt.ended_ms = Some(2_345);
     crate::pool_service::cache(root.path(), &attempt, false).unwrap();
     let attempts = root.path().join("attempts");
-    let expired = attempts.join("expired/job-1");
+    let expired = attempts.join("expired.sqlite");
     std::fs::create_dir_all(&expired).unwrap();
     crate::pool_service::cache(root.path(), &attempt, true).unwrap_err();
     assert!(
@@ -63,9 +63,6 @@ fn pool_cache_expiration_is_repeatable_and_preserves_logs_if_publication_fails()
     crate::pool_service::cache(root.path(), &attempt, true).unwrap();
     crate::pool_service::cache(root.path(), &attempt, true).unwrap();
     assert!(wrq_runner::attempt_version_readonly(&attempts, "job-1").is_none());
-    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(expired).unwrap()).unwrap();
-    assert_eq!(json["started_ms"], 1_234);
-    assert_eq!(json["ended_ms"], 2_345);
     let runner = wrq_runner::Runner::open(attempts, wrq_runner::RunnerConfig::default()).unwrap();
     let saved = runner.recover_attempt("job-1").unwrap();
     assert_eq!((saved.started_ms, saved.ended_ms), (1_234, Some(2_345)));
@@ -112,7 +109,7 @@ fn pool_retention_refresh_cannot_undo_paused_job_cancellation_after_restart() {
     attempt.outcome = Some(wrq_runner::Outcome::Paused("at cap".into()));
     attempt.checkpoint = checkpoint;
     crate::pool_service::observe_retention(
-        &coordinator,
+        &mut coordinator,
         &id,
         Ok(crate::runner_transport::RunnerReply {
             attempt: Some(attempt),
@@ -120,7 +117,7 @@ fn pool_retention_refresh_cannot_undo_paused_job_cancellation_after_restart() {
             ..Default::default()
         }),
     );
-    assert!(root.path().join("attempts/expired").join(&id).is_file());
+    assert!(wrq_runner::expired::contains(&root.path().join("attempts"), &id).unwrap());
     drop(coordinator);
 
     let reopened = crate::Manager::open_pool(
@@ -136,6 +133,416 @@ fn pool_retention_refresh_cannot_undo_paused_job_cancellation_after_restart() {
         Some(wrq_runner::Outcome::Cancelled)
     );
     assert!(reopened.state.jobs[&id].checkpoint.is_none());
+}
+
+struct HistoryPeer(tempfile::TempDir, wrq_runner::Runner);
+
+impl crate::runner_transport::RunnerClient for HistoryPeer {
+    fn call(
+        &self,
+        request: &crate::runner_transport::RunnerRequest,
+    ) -> anyhow::Result<crate::runner_transport::RunnerReply> {
+        if request.verb == "runner-info" {
+            return Ok(crate::runner_transport::RunnerReply::default());
+        }
+        let reply = crate::runner_service_tests::placement_wire_call(
+            self.0.path(),
+            &self.1,
+            &request.verb,
+            serde_json::to_value(request)?,
+        );
+        anyhow::ensure!(reply["error"].is_null(), "{reply}");
+        Ok(serde_json::from_value(reply)?)
+    }
+}
+
+impl HistoryPeer {
+    fn new() -> std::sync::Arc<Self> {
+        let remote = tempfile::tempdir_in("../../tmp").unwrap();
+        let attempts = remote.path().join("attempts");
+        let runner = wrq_runner::Runner::open(
+            attempts.clone(),
+            wrq_runner::RunnerConfig {
+                host: "0".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        wrq_runner::SqliteAttemptDb::open(&attempts).unwrap();
+        std::sync::Arc::new(Self(remote, runner))
+    }
+
+    fn cycle(
+        self: &std::sync::Arc<Self>,
+        coordinator: &mut crate::Manager<crate::SqliteStore>,
+    ) -> bool {
+        use crate::{
+            pool_service::{refresh, settle_task, Tasks},
+            runner_transport::{RunnerClient, Runners},
+        };
+        let remote: std::sync::Arc<dyn RunnerClient> = self.clone();
+        let remotes = Runners::from([("0".into(), remote)]);
+        let mut tasks = Tasks::new();
+        refresh(coordinator, &remotes, &mut tasks).unwrap();
+        let recovered = tasks.contains_key("~job-1");
+        for (key, task) in tasks {
+            let reply = task.join().unwrap().unwrap();
+            if !key.starts_with('@') {
+                settle_task(coordinator, &key, Ok(reply), 1).unwrap();
+            }
+        }
+        recovered
+    }
+}
+
+fn cached_history(
+    root: &std::path::Path,
+    attempt: &wrq_runner::Attempt,
+) -> crate::Manager<crate::SqliteStore> {
+    use crate::Store as _;
+    let mut coordinator = crate::fixtures::basic(root).unwrap();
+    let job = coordinator.state.jobs.get_mut("job-1").unwrap();
+    job.host = Some("0".into());
+    job.phase = attempt.phase;
+    job.attempt = Some(attempt.into());
+    coordinator.store.save(&coordinator.state).unwrap();
+    crate::pool_service::cache(root, attempt, false).unwrap();
+    coordinator
+}
+
+// r[verify storage.retention-refresh]
+#[test]
+fn idle_retention_retries_late_local_history_and_changed_runner_versions() {
+    use crate::{pool_service::settle_task, runner_transport::RunnerReply};
+
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let peer = HistoryPeer::new();
+    let mut attempt = ended_attempt();
+    attempt.cleaned = true;
+    peer.1.save_attempt(&attempt).unwrap();
+    let mut coordinator = cached_history(root.path(), &attempt);
+    coordinator.state.pool = Some(crate::pool_config_tests::pool(&["linux/amd64"]));
+    wrq_runner::delete_attempt_from_db(&root.path().join("attempts"), "job-1").unwrap();
+    assert!(!peer.cycle(&mut coordinator));
+    assert!(!peer.cycle(&mut coordinator));
+    crate::pool_service::cache(root.path(), &attempt, false).unwrap();
+    assert!(
+        peer.cycle(&mut coordinator),
+        "late local snapshot was missed"
+    );
+    assert!(!peer.cycle(&mut coordinator));
+    assert!(!peer.cycle(&mut coordinator));
+
+    let changed = RunnerReply {
+        coverage: coordinator.coverage.get("0").cloned(),
+        changed_attempts: vec!["job-1".into()],
+        ..Default::default()
+    };
+    settle_task(&mut coordinator, "$0", Ok(changed), 2).unwrap();
+    assert!(
+        peer.cycle(&mut coordinator),
+        "stale version suppressed recovery"
+    );
+}
+
+#[test]
+fn idle_retention_protects_changes_during_delivery_and_prunes_late_versions() {
+    use crate::{
+        pool_service::{refresh, Tasks},
+        runner_transport::{AttemptVersion, Runners},
+    };
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = cached_history(root.path(), &ended_attempt());
+    coordinator.state.pool = Some(crate::pool_config_tests::pool(&["linux/amd64"]));
+    coordinator
+        .model_runners
+        .insert("0".into(), (Some("runner".into()), true));
+    coordinator.coverage.insert(
+        "0".into(),
+        wrq_runner::Coverage {
+            instance: "runner".into(),
+            number: 7,
+        },
+    );
+    let version = AttemptVersion {
+        instance: "runner".into(),
+        stamp: None,
+    };
+    coordinator
+        .cached_attempts
+        .entry("0".into())
+        .or_default()
+        .insert("job-1".into(), version.clone());
+    let remotes = Runners::from([("0".into(), HistoryPeer::new() as _)]);
+    let mut tasks = Tasks::new();
+    let finish = |tasks: &mut Tasks| {
+        for task in std::mem::take(tasks).into_values() {
+            task.join().unwrap().unwrap();
+        }
+    };
+    refresh(&mut coordinator, &remotes, &mut tasks).unwrap();
+    assert!(tasks.contains_key("$0"));
+    let job = coordinator.state.jobs.get_mut("job-1").unwrap();
+    job.phase = wrq_runner::Phase::Paused;
+    job.checkpoint = Some(wrq_runner::Checkpoint {
+        attempt: job.attempt_id(),
+        recovery: wrq_runner::Recovery {
+            cpus: 1,
+            fingerprint: None,
+        },
+    });
+    refresh(&mut coordinator, &remotes, &mut tasks).unwrap();
+    finish(&mut tasks);
+    refresh(&mut coordinator, &remotes, &mut tasks).unwrap();
+    assert!(
+        tasks.contains_key("$0"),
+        "old in-flight request covered a new checkpoint"
+    );
+    let snapshot = &coordinator.last_retention["0"].1;
+    assert!(snapshot.checkpoint_refs.contains("job-1"));
+    assert!(!snapshot.retired_attempts.contains("job-1"));
+    finish(&mut tasks);
+    refresh(&mut coordinator, &remotes, &mut tasks).unwrap();
+    assert!(!tasks.contains_key("$0"));
+    finish(&mut tasks);
+
+    // A reply arriving after eviction must not put an obsolete attempt back on the wire.
+    coordinator
+        .cached_attempts
+        .get_mut("0")
+        .unwrap()
+        .insert("evicted".into(), version);
+    refresh(&mut coordinator, &remotes, &mut tasks).unwrap();
+    assert!(!coordinator.cached_attempts["0"].contains_key("evicted"));
+    assert!(!tasks.contains_key("$0"));
+    finish(&mut tasks);
+}
+
+// r[verify storage.retention-refresh]
+#[test]
+fn unchanged_completed_history_skips_recovery_until_the_runner_snapshot_changes() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let peer = HistoryPeer::new();
+    let mut attempt = ended_attempt();
+    attempt.cleaned = true;
+    let mut coordinator = cached_history(root.path(), &attempt);
+    peer.1.save_attempt(&attempt).unwrap();
+    let mut cycle = || peer.cycle(&mut coordinator);
+    assert!(cycle());
+    assert!(!cycle(), "unchanged history fetched twice");
+    let attempts = root.path().join("attempts");
+    let before = wrq_runner::attempt_version_readonly(&attempts, "job-1");
+    assert!(!cycle());
+    assert_eq!(
+        wrq_runner::attempt_version_readonly(&attempts, "job-1"),
+        before
+    );
+
+    let remote_attempts = peer.0.path().join("attempts");
+    attempt.diagnostics.push("final diagnostic".into());
+    peer.1.save_attempt(&attempt).unwrap();
+    assert!(!cycle());
+    assert!(cycle(), "changed runner record was not recovered");
+    let saved = wrq_runner::read_attempt_readonly(&attempts, "job-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.diagnostics, attempt.diagnostics);
+    assert!(!cycle());
+
+    // A crash can leave the row behind after the expiration marker was published.
+    wrq_runner::expired::save(&remote_attempts, &attempt).unwrap();
+    assert!(!cycle());
+    assert!(cycle());
+    assert!(wrq_runner::expired::contains(&attempts, "job-1").unwrap());
+    assert!(wrq_runner::attempt_version_readonly(&attempts, "job-1").is_none());
+    assert!(!cycle());
+}
+
+// r[verify storage.retention-refresh]
+#[test]
+fn missing_history_keeps_cached_logs_and_detects_a_return_with_the_same_stamp() {
+    use wrq_runner::AttemptStore as _;
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let peer = HistoryPeer::new();
+    let attempts = root.path().join("attempts");
+    let remote = peer.0.path().join("attempts");
+    let db = wrq_runner::SqliteAttemptDb::open(&remote).unwrap();
+    let snapshot = |text: &str| {
+        let mut value = serde_json::to_value(ended_attempt()).unwrap();
+        value["cleaned"] = true.into();
+        value["log"] = serde_json::json!([{
+            "sequence": 1, "newline": true, "timestamp": "1970-01-01T00:00:01.000Z",
+            "stream": "Stdout", "service": "job", "text": text
+        }]);
+        serde_json::from_value(value).unwrap()
+    };
+    let mut coordinator = cached_history(root.path(), &snapshot("cached output"));
+    let mut cycle = || peer.cycle(&mut coordinator);
+    let local = wrq_runner::SqliteAttemptDb::open(&attempts).unwrap();
+    let saved = || local.load_attempt_with_logs("job-1").unwrap().unwrap();
+    assert!(cycle(), "cold cache needs one lookup");
+    assert!(!cycle());
+    assert_eq!(saved().log_lines()[0].text, "cached output");
+
+    db.save_attempt_with_logs(&snapshot("first return"), 123)
+        .unwrap();
+    assert!(!cycle(), "presence is checked in the retain batch");
+    assert!(cycle());
+    assert_eq!(saved().log_lines()[0].text, "first return");
+    let stamp = wrq_runner::attempt_version_readonly(&remote, "job-1").unwrap();
+    wrq_runner::delete_attempt_from_db(&remote, "job-1").unwrap();
+    assert!(!cycle());
+    assert!(cycle(), "loss of a warm row invalidates its old version");
+    assert!(!cycle());
+    assert!(!cycle());
+    assert_eq!(saved().log_lines()[0].text, "first return");
+    assert!(!wrq_runner::expired::contains(&attempts, "job-1").unwrap());
+
+    db.save_attempt_with_logs(&snapshot("restored output"), 123)
+        .unwrap();
+    assert_eq!(
+        wrq_runner::attempt_version_readonly(&remote, "job-1"),
+        Some(stamp)
+    );
+    assert!(!cycle());
+    assert!(cycle());
+    assert_eq!(saved().log_lines()[0].text, "restored output");
+    assert!(!cycle());
+}
+
+// r[verify storage.retention-refresh]
+#[test]
+fn missing_paused_history_rechecks_a_replacement_runner_and_published_expiry() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut attempt = ended_attempt();
+    attempt.phase = wrq_runner::Phase::Paused;
+    attempt.outcome = Some(wrq_runner::Outcome::Paused("at cap".into()));
+    attempt.cleaned = true;
+    let mut coordinator = cached_history(root.path(), &attempt);
+    let first = HistoryPeer::new();
+    assert!(first.cycle(&mut coordinator));
+    assert!(!first.cycle(&mut coordinator));
+    let replacement = HistoryPeer::new();
+    assert!(!replacement.cycle(&mut coordinator));
+    assert!(replacement.cycle(&mut coordinator));
+    assert!(!replacement.cycle(&mut coordinator));
+    wrq_runner::expired::save(&replacement.0.path().join("attempts"), &attempt).unwrap();
+    assert!(!replacement.cycle(&mut coordinator));
+    assert!(replacement.cycle(&mut coordinator));
+    let attempts = root.path().join("attempts");
+    assert!(wrq_runner::expired::contains(&attempts, "job-1").unwrap());
+    assert!(wrq_runner::attempt_version_readonly(&attempts, "job-1").is_none());
+    assert_eq!(
+        coordinator.state.jobs["job-1"].phase,
+        wrq_runner::Phase::Paused
+    );
+    assert!(!replacement.cycle(&mut coordinator));
+}
+
+// r[verify storage.retention-refresh]
+#[test]
+fn missing_settled_history_needs_no_proof_from_the_old_placement_owner() {
+    use crate::Store as _;
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let peer = HistoryPeer::new();
+    let mut attempt = ended_attempt();
+    attempt.cleaned = true;
+    let mut coordinator = cached_history(root.path(), &attempt);
+    let job = coordinator.state.jobs.get_mut("job-1").unwrap();
+    job.placement_lease = Some(crate::pool_placement_lease::Issued::new(
+        "old".into(),
+        wrq_core::PlacementLeasePolicy::default(),
+        0,
+    ));
+    coordinator.store.save(&coordinator.state).unwrap();
+    assert!(peer.cycle(&mut coordinator));
+    assert!(!peer.cycle(&mut coordinator));
+    assert!(coordinator.state.jobs["job-1"].placement_lease.is_some());
+
+    // An absence hint from the replacement does not authorize its snapshots.
+    attempt.diagnostics.push("wrong owner".into());
+    peer.1.save_attempt(&attempt).unwrap();
+    assert!(!peer.cycle(&mut coordinator));
+    assert!(peer.cycle(&mut coordinator));
+    wrq_runner::expired::save(&peer.0.path().join("attempts"), &attempt).unwrap();
+    assert!(peer.cycle(&mut coordinator));
+    let attempts = root.path().join("attempts");
+    let local = wrq_runner::read_attempt_readonly(&attempts, "job-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.diagnostics, Vec::<String>::new());
+    assert!(!wrq_runner::expired::contains(&attempts, "job-1").unwrap());
+}
+
+// r[verify storage.retention-refresh]
+#[test]
+fn history_retries_unreadable_storage_and_refreshes_unclean_snapshots() {
+    use crate::{
+        pool_service::{observe_retention, retention_targets},
+        runner_transport::{RunnerClient as _, RunnerRequest},
+    };
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let peer = HistoryPeer::new();
+    let mut attempt = ended_attempt();
+    let mut coordinator = cached_history(root.path(), &attempt);
+    attempt.diagnostics.push("cleanup pending".into());
+    peer.1.save_attempt(&attempt).unwrap();
+    let db = rusqlite::Connection::open(peer.0.path().join("attempts/attempts.sqlite")).unwrap();
+    db.execute("UPDATE attempts SET updated_ms = 'bad stamp'", [])
+        .unwrap();
+    let mut request = RunnerRequest::new("runner-recover", "job-1");
+    request.retention_refresh = true;
+    let result = peer.call(&request);
+    assert!(result.is_err());
+    observe_retention(&mut coordinator, "job-1", result);
+    assert_eq!(retention_targets(&coordinator), ["job-1"]);
+    db.execute("UPDATE attempts SET updated_ms = 42", [])
+        .unwrap();
+    assert!(peer.cycle(&mut coordinator));
+    let local = wrq_runner::read_attempt_readonly(&root.path().join("attempts"), "job-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.diagnostics, attempt.diagnostics);
+    assert!(peer.cycle(&mut coordinator), "cleanup is still pending");
+    attempt.cleaned = true;
+    peer.1.save_attempt(&attempt).unwrap();
+    assert!(peer.cycle(&mut coordinator));
+    assert!(!peer.cycle(&mut coordinator));
+}
+
+// r[verify storage.retention-refresh]
+#[test]
+fn stale_missing_history_replies_do_not_hide_the_current_attempt() {
+    use crate::{
+        pool_service::{observe_retention, retention_targets},
+        runner_transport::RunnerReply,
+    };
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = cached_history(root.path(), &ended_attempt());
+    let missing = |id: &str, host: &str| {
+        Ok(RunnerReply {
+            host: Some(host.into()),
+            instance: Some("runner".into()),
+            missing_attempt: Some(id.into()),
+            ..Default::default()
+        })
+    };
+    observe_retention(&mut coordinator, "job-1", missing("other", "0"));
+    observe_retention(&mut coordinator, "job-1", missing("job-1", "other"));
+    assert_eq!(retention_targets(&coordinator), ["job-1"]);
+    let job = coordinator.state.jobs.get_mut("job-1").unwrap();
+    job.host_lost_cpu_hold = true;
+    observe_retention(&mut coordinator, "job-1", missing("job-1", "0"));
+    coordinator
+        .state
+        .jobs
+        .get_mut("job-1")
+        .unwrap()
+        .host_lost_cpu_hold = false;
+    assert_eq!(retention_targets(&coordinator), ["job-1"]);
+    coordinator.state.jobs.remove("job-1").unwrap();
+    observe_retention(&mut coordinator, "job-1", missing("job-1", "0"));
+    assert!(coordinator.cached_attempts.is_empty());
 }
 
 #[test]
@@ -199,10 +606,10 @@ fn pool_retention_refresh_bounds_keyed_reads_and_skips_a_corrupt_row() {
     for (id, task) in std::mem::take(&mut tasks) {
         let reply = task.join().unwrap();
         if let Some(id) = id.strip_prefix('~') {
-            observe_retention(&coordinator, id, reply);
+            observe_retention(&mut coordinator, id, reply);
         }
     }
-    assert!(root.path().join("attempts/expired/retained-01").is_file());
+    assert!(wrq_runner::expired::contains(&root.path().join("attempts"), "retained-01").unwrap());
 
     refresh(&mut coordinator, &remotes, &mut tasks).unwrap();
     assert!(tasks.contains_key("~retained-33"));
@@ -248,7 +655,7 @@ fn pool_retention_refresh_schedules_paused_log_snapshots() {
         ["job-1"]
     );
     crate::pool_service::observe_retention(
-        &coordinator,
+        &mut coordinator,
         "job-1",
         Err(anyhow::anyhow!("runner unavailable")),
     );
@@ -259,7 +666,7 @@ fn pool_retention_refresh_schedules_paused_log_snapshots() {
     );
     coordinator.state.jobs.get_mut("job-1").unwrap().phase = wrq_runner::Phase::Paused;
     crate::pool_service::observe_retention(
-        &coordinator,
+        &mut coordinator,
         "job-1",
         Ok(crate::runner_transport::RunnerReply {
             attempt: Some(attempt),

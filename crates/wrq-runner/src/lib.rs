@@ -641,11 +641,12 @@ pub(crate) use storage::volume_reservations;
 
 pub use stats::{log_sample_copy, LiveReading};
 
-pub use accepted::{highest_number, number_start, save_coverage, Coverage};
+pub use accepted::{Coverage, RetentionState, RetentionStore};
 pub use attempt_db::{
-    attempt_version_readonly, delete_attempt_from_db, encode_attempt_record, read_attempt_readonly,
-    save_attempt_to_db, save_attempt_with_logs_to_db, try_attempt_version_readonly,
-    visit_logs_readonly, AttemptLogMeta, AttemptLogStore, AttemptStore, SqliteAttemptDb,
+    attempt_version_readonly, changed_attempts, delete_attempt_from_db, expired,
+    read_attempt_readonly, save_attempt_to_db, save_attempt_with_logs_to_db,
+    try_attempt_version_readonly, visit_logs_readonly, AttemptLogMeta, AttemptLogStore,
+    AttemptStore, SqliteAttemptDb,
 };
 pub use base_prune::{
     base_image_versions, check_intake_quiescence, preview_base_images, remove_base_image_versions,
@@ -711,9 +712,12 @@ pub use runtime::test_http;
 pub use scratch_dirs::ScratchDirs;
 pub use scratch_override::scratch_override;
 pub use series::{Fact as RunnerFact, Record as LevelRecord, Resources as LevelResources};
+pub use storage::snapshot_db;
 #[cfg(feature = "test-fixture")]
 pub use supervisor::exec_with_tlc_interval;
 pub use supervisor::{engine_command, exec, ExecFacts, ExecRequest, QuintPrepare, Recovery};
+#[cfg(feature = "test-fixture")]
+pub use supervisor_snapshot::publish_test_snapshot;
 pub use thread_name::spawn_named;
 pub use tla_estimate::{
     estimate_levels, estimate_tla, Confidence, Estimate, Sample as LevelSample, Withheld,

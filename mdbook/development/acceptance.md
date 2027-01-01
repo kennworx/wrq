@@ -56,10 +56,15 @@ result is not a pass. Real-engine tests need a separate run.
 ## What blocks a main build
 
 The [main workflow](https://github.com/martynovs/wrq/blob/main/.github/workflows/gate-main.yml)
-runs the ordinary gate and `wrq run --no-cache e2e -- ci` in parallel.
-The manager admits the VM job separately at priority `200`. The `gate/main`
-status requires both jobs to pass. A missing, failed or skipped job cannot
-publish success.
+runs the ordinary gate and E2E in parallel. The manager admits E2E once,
+with 8 CPUs, 8 GiB and priority `200`. The [KVM runner](../operating/github-ci-launch-and-claim.md#running-the-e2e-vm)
+boots the guest directly. Its job shows the VM's CPU, memory and result.
+The `gate/main` status requires both jobs to pass.
+
+When qualifying a listener image, check its masked log bridge in both JIT
+and reusable registration modes. Look for `e2e: selected` in the running
+job's log and again in `wrq wait --replay <id>` after the runner exits.
+Listener startup messages alone do not prove that step output reached wrq.
 
 The extended job compares the Linux gate's exclusions with `just/deps/e2e-tests`.
 It runs the outage, memory, latency and replay checks before booting the guest.
@@ -69,6 +74,7 @@ separate cloud project and credentials and is **not** counted as a CI pass.
 
 ## Tests on a real engine
 
+Use `wrq run --no-cache e2e -- ci` to reproduce the extended checks.
 Run `wrq run e2e` to boot a disposable Linux VM with cgroup v2. The job
 builds the tests before boot. Inside the VM, rootless Podman runs the shared
 CPU quota test. Docker runs the disk-write, kernel OOM, privileged Compose
@@ -82,6 +88,13 @@ test starts a privileged container, and it does so inside the guest.
 The job requests 8 CPUs and 8 GiB on Linux AMD64. The guest uses 6.5 GiB
 of RAM and a sparse 160 GiB disk. It enables swap only for the gate, after
 the kernel OOM test.
+
+`--no-cache` bypasses saved job results, not build caches. On the same
+host the outer build reuses `wrq-tools`, the Cargo registry and sccache.
+A separate sparse disk in `e2e-gate-cache` holds only the nested gate's
+tools, Cargo registry, sccache and pnpm store. It grows as needed up to
+96 GiB. If another VM is using it, the concurrent gate runs cold.
+Neither the checkout nor `target/` persists.
 
 Give the runner account read and write access to `/dev/kvm` for hardware
 acceleration. On hosts without that device, use `wrq run e2e-tcg -- oom`

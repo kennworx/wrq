@@ -103,7 +103,7 @@ fn local_image_build_wait_streams_before_admission_on_both_transports() {
         assert!(child.wait().unwrap().success());
     }
     let saved = build_log(&fixture, &id);
-    let digest = saved["lines"][61]["text"].as_str().unwrap();
+    let digest = &saved.lines[61].text;
     let expected = expected_build_log("starting-image") + &format!("build: {digest}\nran\n");
     for (_, path, stderr) in &waits {
         assert_eq!(fs::read_to_string(path).unwrap(), expected);
@@ -156,8 +156,8 @@ fn local_image_build_shares_failure_without_reservations() {
             assert!(listed.contains(&format!("line-{line}")), "{listed}");
         }
         let saved = build_log(&fixture, id);
-        assert_eq!(saved["lines"][0]["text"], "starting-image");
-        assert_eq!(saved["lines"][0]["service"], "build:");
+        assert_eq!(saved.lines[0].text, "starting-image");
+        assert_eq!(saved.lines[0].service, "build:");
         assert!(log.ends_with("line-60\n"), "{log}");
     }
     for (id, config) in ids.iter().zip([None, Some(http.as_path())]) {
@@ -170,7 +170,8 @@ fn local_image_build_shares_failure_without_reservations() {
             modern.stdout,
             expected_build_log("starting-image").as_bytes()
         );
-        fs::remove_file(root.join(format!("state/attempts/image-builds/{id}.job-build"))).unwrap();
+        fs::remove_file(root.join(format!("state/attempts/image-builds/{id}.job-build.sqlite")))
+            .unwrap();
         let legacy = wait_on(&fixture, id, config)
             .arg("--replay")
             .output()
@@ -295,11 +296,11 @@ fn local_image_build_survives_cancellation_and_does_not_spend_job_timeout() {
     );
 }
 
-fn build_log(fixture: &Fixture, id: &str) -> serde_json::Value {
+fn build_log(fixture: &Fixture, id: &str) -> build_feed::Feed {
     let path = fixture
         .root()
-        .join(format!("state/attempts/image-builds/{id}.job-build"));
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+        .join(format!("state/attempts/image-builds/{id}.job-build.sqlite"));
+    build_feed::read(&path)
 }
 
 #[test]
@@ -311,15 +312,15 @@ fn admitted_image_build_log_survives_restart() {
     // Attempt completion is the event: the image probe must publish the log before admission.
     passed(&fixture, &id);
     let saved = build_log(&fixture, &id);
-    let lines = saved["lines"].as_array().unwrap();
+    let lines = &saved.lines;
     assert!(lines.len() >= 61);
     for (index, line) in lines.iter().enumerate() {
-        assert_eq!(line["sequence"], index + 1);
-        assert_eq!(line["service"], "build:");
+        assert_eq!(line.sequence, index + 1);
+        assert_eq!(line.service, "build:");
     }
-    assert_eq!(lines[0]["text"], "starting-image");
-    assert_eq!(lines[60]["text"], "line-60");
-    assert_eq!(saved["cursors"].as_object().unwrap().len(), 1);
+    assert_eq!(lines[0].text, "starting-image");
+    assert_eq!(lines[60].text, "line-60");
+    assert_eq!(saved.cursors.len(), 1);
     fixture.restart();
     assert_eq!(build_log(&fixture, &id), saved);
 }
@@ -385,8 +386,12 @@ fn local_image_build_revalidates_ready_after_publication_retry() {
     queued(&fixture, &id);
     let root = fixture.root();
     let dir = root.join("state/attempts/image-builds");
-    let staging = dir.join(format!("{id}.job-build-new"));
-    fs::create_dir(&staging).unwrap();
+    let blocked = dir.join(format!("{id}.job-build.sqlite"));
+    let backup = dir.join(format!("{id}.test-backup"));
+    if blocked.exists() {
+        fs::rename(&blocked, &backup).unwrap();
+    }
+    fs::create_dir(&blocked).unwrap();
     fs::write(root.join("state/release"), "").unwrap();
     let started = Instant::now();
     let fake = fixture.docker.as_ref().unwrap();
@@ -409,7 +414,10 @@ fn local_image_build_revalidates_ready_after_publication_retry() {
         wrq_runner::clock::sleep_blocking(Duration::from_millis(10));
     };
     assert_eq!(fake.docker(&["image", "rm", &image]).code, 0);
-    fs::remove_dir(staging).unwrap();
+    fs::remove_dir(&blocked).unwrap();
+    if backup.exists() {
+        fs::rename(backup, &blocked).unwrap();
+    }
     passed(&fixture, &id);
     assert_eq!(
         fs::read_to_string(root.join("state/builds")).unwrap(),
@@ -449,9 +457,8 @@ fn local_image_build_retries_an_unreadable_build_log() {
     let output = fixture.cmd(&["wait", &id]).output().unwrap();
     assert_eq!(output.status.code(), Some(70), "{output:?}");
     let saved = build_log(&fixture, &id);
-    let lines = saved["lines"].as_array().unwrap();
-    assert_eq!(lines.first().unwrap()["text"], "starting-image");
-    assert_eq!(lines.last().unwrap()["text"], "line-60");
+    assert_eq!(saved.lines.first().unwrap().text, "starting-image");
+    assert_eq!(saved.lines.last().unwrap().text, "line-60");
 }
 
 fn wait_for_build_log_event(path: &Path, event: &str, deadline: Instant) {
@@ -476,7 +483,7 @@ fn local_image_build_tail_fault_does_not_stop_service() {
     let id = fixture.submit();
     queued(&fixture, &id);
     let root = fixture.root();
-    fs::create_dir(root.join(format!("state/attempts/image-builds/{id}.job-tail-new"))).unwrap();
+    fs::create_dir(root.join(format!("state/attempts/image-builds/{id}.job-tail.sqlite"))).unwrap();
     fs::write(root.join("state/release"), "").unwrap();
     let output = fixture.cmd(&["wait", &id]).output().unwrap();
     assert_eq!(output.status.code(), Some(70), "{output:?}");

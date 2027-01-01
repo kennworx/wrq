@@ -24,7 +24,7 @@ fn insert_runner_container(engine: &MockEngine, id: &str, name: &str, image: &st
     engine.insert_container(id, serde_json::to_vec(&inspect).unwrap(), 0);
 }
 
-fn run(image: &str, container: bool, supplied: bool) -> (serde_json::Value, tempfile::TempDir) {
+fn run(image: &str, container: bool, supplied: bool) -> (Option<String>, tempfile::TempDir) {
     let engine = MockEngine::install();
     let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
     let id = if container {
@@ -38,7 +38,7 @@ fn run(image: &str, container: bool, supplied: bool) -> (serde_json::Value, temp
     for name in &names {
         engine.image(name, root.path());
     }
-    let path = root.path().join(format!("versions/{VERSION}.json"));
+    let path = root.path().join(format!("versions/{VERSION}.sqlite"));
     if container && supplied {
         record_with_identity(&Local, root.path(), VERSION, &names, None, None, None).unwrap_err();
         assert!(!path.exists());
@@ -52,20 +52,29 @@ fn run(image: &str, container: bool, supplied: bool) -> (serde_json::Value, temp
         supplied.then(|| format!("0::/docker/{id}\n")).as_deref(),
         None,
     );
-    let json = if result.is_ok() {
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+    let launcher = if result.is_ok() {
+        Some(
+            crate::snapshot_db::load(&path, |db| {
+                db.query_row(
+                    "SELECT launcher_id FROM version_record WHERE version=?",
+                    [VERSION],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap(),
+        )
     } else {
         assert!(!path.exists());
-        serde_json::Value::Null
+        None
     };
-    (json, root)
+    (launcher, root)
 }
 
 #[test]
 fn the_launcher_identity_is_the_image_id_of_the_runners_own_container() {
     let image = format!("sha256:{}", "a".repeat(64));
     let (record, root) = run(&image, true, true);
-    assert_eq!(record["needed"]["wrq-launcher"], image);
+    assert_eq!(record, Some(image));
     let (needed, _) = crate::retention_records(root.path(), &[VERSION.into()]).unwrap();
     assert_eq!(needed.by_version[VERSION].len(), 4);
 }
@@ -164,7 +173,7 @@ fn another_containers_hostname_is_not_self_identity() {
         .unwrap_err();
         assert!(!root
             .path()
-            .join(format!("versions/{version}.json"))
+            .join(format!("versions/{version}.sqlite"))
             .exists());
     }
 }
@@ -216,34 +225,24 @@ fn self_identity_requires_exact_runtime_evidence() {
 
 #[test]
 fn a_runner_outside_a_container_records_no_launcher() {
-    assert!(run("unused", false, false).0["needed"]["wrq-launcher"].is_null());
+    assert!(run("unused", false, false).0.is_none());
 }
 #[test]
 fn a_failed_self_inspect_records_no_launcher() {
-    assert!(run("unused", false, true).0["needed"]["wrq-launcher"].is_null());
+    assert!(run("unused", false, true).0.is_none());
 }
 #[test]
 fn a_noncanonical_image_id_is_refused_as_a_launcher_identity() {
-    assert!(run("sha256:abc", true, true).0["needed"]["wrq-launcher"].is_null());
+    assert!(run("sha256:abc", true, true).0.is_none());
 }
 #[test]
 fn a_record_with_a_launcher_passes_the_fail_closed_lookup() {
     let image = format!("sha256:{}", "a".repeat(64));
-    let (mut json, root) = run(&image, true, true);
+    let (_, root) = run(&image, true, true);
     let names: Vec<String> = ["wrq-job:current", "wrq-tla:1", "wrq-quint:1"]
         .into_iter()
         .map(str::to_owned)
         .collect();
-    for name in &names {
-        json["needed"][name] = image.clone().into();
-    }
-    json["expected"] = serde_json::json!(names);
-    assert_eq!(json["version"], VERSION);
-    std::fs::write(
-        root.path().join(format!("versions/{VERSION}.json")),
-        json.to_string(),
-    )
-    .unwrap();
     let needed = needed_for_versions(root.path(), &[VERSION.into()], &names).unwrap();
     let entry = wrq_core::ImageInfo {
         id: image.clone(),

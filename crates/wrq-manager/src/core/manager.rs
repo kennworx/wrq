@@ -94,8 +94,7 @@ pub struct Manager<S> {
     pub(crate) deferred_intake: Option<crate::pool_image_fence::Deferred<S>>,
     /// Limits enforced independently of the submitting client.
     pub limits: ArchiveLimits,
-    /// The pool's runner clients, for the calls a request makes itself; a host without one is
-    /// reached through its Docker context.
+    /// Pool runner clients shared by operator requests and the scheduling loop.
     pub(crate) runners: crate::runner_transport::Runners,
     /// Excludes combined-service admission from image removal and maintenance.
     pub(crate) admission_lock: std::sync::Arc<std::sync::RwLock<()>>,
@@ -107,6 +106,10 @@ pub struct Manager<S> {
     pub(crate) switch_backup_guard: Option<std::fs::File>,
     pub(crate) image_checks: crate::image_admission::Checks,
     pub(crate) last_sample_refresh_ms: Option<UnixMillis>,
+    pub(crate) background_wake: Option<std::sync::mpsc::Sender<()>>,
+    /// Authenticated delivery hints, never job data or authority to start a job.
+    pub(crate) forge_wakes: std::collections::BTreeSet<String>,
+    pub(crate) inventory: BTreeMap<String, crate::pool_service::Inventory>,
     pub(crate) queued_image_epoch: std::sync::Arc<std::sync::Mutex<u64>>,
     /// Host served by the combined service, when configured.
     pub(crate) local_host: Option<String>,
@@ -116,6 +119,18 @@ pub struct Manager<S> {
     /// Per host, the last `runner-retain` reply's coverage. Kept in memory only: after a restart
     /// the first snapshot of each host carries none.
     pub(crate) coverage: BTreeMap<String, wrq_runner::Coverage>,
+    last_archive_sweep: Option<retention::IdleSweep>,
+    /// Jobs version of a complete idle retention pass and whether every candidate
+    /// had a cached version. Only reusable while the dispatched snapshots still match.
+    pub(crate) retention_scan: Option<(u64, bool)>,
+    /// Last dispatched retention snapshot per host, invalidated on failed delivery.
+    pub(crate) last_retention: BTreeMap<
+        String,
+        (
+            std::time::Instant,
+            std::sync::Arc<crate::runner_transport::RunnerRequest>,
+        ),
+    >,
     /// Instance and model fence support from the host's last valid info reply.
     pub(crate) model_runners: BTreeMap<String, (Option<String>, bool)>,
     /// Lease-capable instance and fenced successor support from the last valid info reply.
@@ -127,6 +142,9 @@ pub struct Manager<S> {
     pub(crate) model_info_contact: BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Most recently verified policies, discarded on a failed contact or restart.
     pub(crate) retention_policies: BTreeMap<String, crate::historical_log::RetentionPolicy>,
+    /// Runner versions or observed absence by host and cached attempt, rebuilt after restart.
+    pub(crate) cached_attempts:
+        BTreeMap<String, BTreeMap<String, crate::runner_transport::AttemptVersion>>,
     /// Last job id considered in the rotating pool retention batch.
     pub(crate) retention_after: Option<String>,
     /// The host config file a `reload` reads again; none when the service has no single one.
@@ -172,6 +190,15 @@ pub struct Manager<S> {
 pub(crate) const SAVE_POLLS_EVERY: Duration = Duration::from_secs(60);
 
 impl<S: Store> Manager<S> {
+    pub(crate) fn runner_client(
+        &self,
+        host: &str,
+    ) -> Result<&std::sync::Arc<dyn crate::runner_transport::RunnerClient>> {
+        self.runners
+            .get(host)
+            .with_context(|| format!("no runner registered for host {host}"))
+    }
+
     /// Last verified policy for a reachable host, or unknown for older or unreachable runners.
     #[cfg(test)]
     pub(crate) fn retention_policy(
@@ -249,6 +276,11 @@ impl<S: Store> Manager<S> {
             },
             |()| state.ledger.config() != &config,
         );
+        let revoked = if state.pool.is_none() && config_changed {
+            crate::github::revoked_kvm_jobs(&state, |_| Some((&config, None)))
+        } else {
+            Vec::new()
+        };
         if config_changed {
             state.ledger.reload(config);
             state.assign_legacy_ci();
@@ -320,7 +352,7 @@ impl<S: Store> Manager<S> {
             }
         }
         let samples = open_samples(&root);
-        Ok(Self {
+        let mut manager = Self {
             state,
             store: crate::store_metrics::SaveMetrics::new(store),
             samples,
@@ -352,12 +384,19 @@ impl<S: Store> Manager<S> {
             local_host: None,
             answered: Vec::new(),
             coverage: BTreeMap::new(),
+            last_archive_sweep: None,
+            retention_scan: None,
+            last_retention: BTreeMap::new(),
+            background_wake: None,
+            forge_wakes: std::collections::BTreeSet::new(),
+            inventory: BTreeMap::new(),
             model_runners: BTreeMap::new(),
             lease_runners: BTreeMap::new(),
             start_fence_runners: BTreeMap::new(),
             start_proofs: BTreeMap::new(),
             model_info_contact: BTreeMap::new(),
             retention_policies: BTreeMap::new(),
+            cached_attempts: BTreeMap::new(),
             retention_after: None,
             config_path: None,
             recovering: None,
@@ -375,7 +414,9 @@ impl<S: Store> Manager<S> {
             urgent_unsaved: forgot || config_changed || changed_sizes,
             saved_ms: UnixMillis::default(),
             revision: 0,
-        })
+        };
+        manager.withdraw_revoked_kvm_jobs(revoked, now)?;
+        Ok(manager)
     }
 
     /// Save the state now.

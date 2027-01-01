@@ -224,7 +224,7 @@ fn public_update_apply_and_manual_rollback_keep_running_jobs() {
     }
     OpenApply::activate(root, OLD, NEW).unwrap();
     let (result, ()) = serve(root, NEW, true, |url| {
-        wait(|| !root.join("update-switch.json").exists());
+        wait(|| !root.join("update-switch.sqlite").exists());
         assert_eq!(running(root), ids);
         let applied = db.runner_version(NEW).unwrap().unwrap();
         assert!(matches!(
@@ -341,7 +341,7 @@ fn public_update_health_failure_starts_predecessor_and_records_reason() {
             .trim(),
         reason
     );
-    assert!(!root.join("update-switch.json").exists());
+    assert!(!root.join("update-switch.sqlite").exists());
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn public_update_refuses_during_prune_apply() {
                 reply.to_string().contains("image prune apply is in flight"),
                 "{reply}"
             );
-            assert!(!root.join("update-switch.json").exists());
+            assert!(!root.join("update-switch.sqlite").exists());
         });
     });
     assert!(result.unwrap().is_none());
@@ -407,7 +407,7 @@ fn public_update_refuses_during_image_build() {
             reply.to_string().contains("image build is in flight"),
             "{reply}"
         );
-        assert!(!root.join("update-switch.json").exists());
+        assert!(!root.join("update-switch.sqlite").exists());
     });
     assert!(result.unwrap().is_none());
     let images = fake.docker(&["image", "ls", "--quiet", "--no-trunc"]);
@@ -443,7 +443,7 @@ fn public_update_schema_confirmation_and_restart() {
         assert!(reply.to_string().contains("no recorded predecessor"));
     });
     assert!(result.unwrap().is_none());
-    assert!(!root.join("update-switch.json").exists());
+    assert!(!root.join("update-switch.sqlite").exists());
     assert!(
         matches!(db.runner_version(NEW).unwrap().unwrap().applied_outcome,
         crate::AppliedOutcome::RolledBack(reason) if reason.contains("restarted before the switch completed"))
@@ -468,7 +468,7 @@ fn public_update_rollback_requires_capable_launcher() {
         assert_eq!(code, 400, "{reply}");
         assert!(reply.to_string().contains("restart the unit"), "{reply}");
         assert!(!root.join("ledger-backups").exists());
-        assert!(!root.join("update-rollback.json").exists());
+        assert!(!root.join("update-rollback.sqlite").exists());
     });
     assert!(result.unwrap().is_none());
     assert!(matches!(
@@ -511,7 +511,7 @@ fn public_update_rollback_checks_committed_schema() {
                 "{error}"
             );
             assert!(!root.join("ledger-backups").exists());
-            assert!(!root.join("update-rollback.json").exists());
+            assert!(!root.join("update-rollback.sqlite").exists());
         }
         tests::install(root, OLD, crate::LEDGER_SCHEMA, false);
         // Model the next runner committing its migration; do not run the old binary on it.
@@ -524,7 +524,7 @@ fn public_update_rollback_checks_committed_schema() {
         assert!(error.contains("rollback refused: ledger schema"), "{error}");
         assert!(!error.contains("fresh database"), "{error}");
         assert!(!root.join("ledger-backups").exists());
-        assert!(!root.join("update-rollback.json").exists());
+        assert!(!root.join("update-rollback.sqlite").exists());
         db.version_build_db()
             .pragma_update(None, "user_version", crate::LEDGER_SCHEMA)
             .unwrap();

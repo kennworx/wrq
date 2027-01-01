@@ -9,6 +9,10 @@ fn docker_retry_backs_off_resets_and_reports_the_last_failure_at_the_limit() {
     assert!(retry.due(start));
     assert!(!retry.finish("maintenance", fail(), start).unwrap());
     assert!(!retry.due(start));
+    assert_eq!(
+        retry.delay(start + Duration::from_millis(980)),
+        Duration::from_millis(20)
+    );
     assert!(retry.due(start + Duration::from_secs(1)));
     assert!(!retry
         .finish("maintenance", fail(), start + Duration::from_secs(1))

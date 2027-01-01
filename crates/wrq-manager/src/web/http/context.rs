@@ -158,7 +158,7 @@ impl ContextData {
             recovering: self.recovering.load(Ordering::Relaxed).checked_sub(1),
             ..Reply::default()
         };
-        crate::reload::answer_version(&self.root, all, &mut reply)?;
+        crate::reload::answer_version(&self.root, all, &mut reply, self.idle.latest())?;
         if let Some(snapshot) = self.host_snapshot.load_full() {
             reply.image_reports =
                 crate::model::image_reports(&snapshot.ledger, snapshot.pool.as_ref(), &self.host);

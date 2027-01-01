@@ -105,6 +105,13 @@ model RunnerInfoReply {
 
 // --- Job lifecycle & control ---
 
+@doc("Runner-local history probe. The timestamp and count are both absent for a missing row. Changing runner instance invalidates either observation.")
+model AttemptVersion {
+  instance: string;
+  @format("date-time") updated_at?: string;
+  log_count?: uint64;
+}
+
 model JobControlRequest {
   ...RequestHeader;
   after?: uint64;
@@ -112,6 +119,11 @@ model JobControlRequest {
   placement_move?: PlacementMove;
   retired_attempts?: string[];
   live_attempts?: string[];
+  cached_attempts?: Record<AttemptVersion>;
+  @doc("Read only settled history, without requesting launch or cleanup proof.")
+  settled_history?: boolean;
+  @doc("During a history refresh, report a missing attempt separately from a recovery failure.")
+  retention_refresh?: boolean;
   checkpoint_refs?: string[];
   model_dispatch_instance?: string;
   start_confirmation_instance?: string;
@@ -120,6 +132,10 @@ model JobControlRequest {
 
 model JobControlReply {
   ...ReplyHeader;
+  attempt_version?: AttemptVersion;
+  @doc("The requested settled attempt has neither a row nor an expiry marker. Not evidence of cleanup or non-start.")
+  missing_attempt?: string;
+  changed_attempts?: string[];
   attempt: unknown;
   safe_to_release: boolean;
   not_accepted?: boolean;

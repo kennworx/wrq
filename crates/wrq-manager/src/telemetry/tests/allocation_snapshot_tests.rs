@@ -1,3 +1,4 @@
+use crate::allocation_recorder::Writer;
 use crate::allocation_snapshot::capture;
 use std::collections::BTreeSet;
 use wrq_core::{HostConfig, JobId, JobKind, JobRequest, Ledger, Pool, PoolHost, PoolJob};
@@ -26,20 +27,29 @@ fn slow_recording_does_not_hold_snapshot_publication() {
     };
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
+    coordinator.state.ledger = Ledger::new(config());
     let snapshots = crate::http::ListSnapshots::shared("host");
     crate::http::publish_list_snapshot(&snapshots, &mut coordinator);
     let (entered, ready) = mpsc::channel();
     let (release, blocked) = mpsc::channel();
-    let published = Arc::clone(&snapshots.lock().unwrap().snapshot);
+    let mut published = Some(Arc::clone(&snapshots.lock().unwrap().snapshot));
+    let path = dir.path().join("shutdown.sqlite");
+    let idle = Arc::clone(&snapshots.lock().unwrap().idle);
+    let mut writer = Writer::new(path.clone(), Arc::clone(&idle));
     let recorder = crate::allocation_recorder::spawn(Duration::ZERO, move || {
-        let _snapshot = published.load_full();
-        entered.send(()).unwrap();
-        blocked.recv().unwrap();
+        if let Some(published) = published.take() {
+            writer.tick(&published.load_full().unwrap(), "host", 5_000);
+            entered.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
     });
     ready.recv_timeout(Duration::from_secs(1)).unwrap();
     crate::http::publish_list_snapshot(&snapshots, &mut coordinator);
-    drop(recorder);
+    assert!(!path.exists());
     release.send(()).unwrap();
+    drop(recorder);
+    assert!(!path.exists(), "shutdown must not flush idle readings");
+    assert_eq!(idle.allocations(5_000, 5_000).1.len(), 2);
 }
 
 #[test]
@@ -53,15 +63,23 @@ fn recording_thread_reads_published_snapshot() {
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
     coordinator.state.ledger = Ledger::new(config());
     let snapshots = crate::http::ListSnapshots::shared("host");
+    coordinator
+        .state
+        .ledger
+        .submit(request("queued", 1))
+        .unwrap();
     crate::http::publish_list_snapshot(&snapshots, &mut coordinator);
     let path = dir.path().join("thread.sqlite");
     let store = crate::sample_store::SqliteSampleStore::open(&path).unwrap();
+    let locked = snapshots.lock().unwrap();
     let recorder = crate::allocation_recorder::start_with_interval(
         path,
         "host".into(),
-        Arc::clone(&snapshots.lock().unwrap().snapshot),
+        Arc::clone(&locked.snapshot),
+        Arc::clone(&locked.idle),
         Duration::from_millis(10),
     );
+    drop(locked);
     let (_send, wait) = mpsc::channel::<()>();
     let mut rows = Vec::new();
     for _ in 0..50 {
@@ -81,32 +99,80 @@ fn recording_thread_reads_published_snapshot() {
 }
 
 #[test]
-fn recorder_handles_missing_snapshot_and_failed_open() {
+fn recorder_recovers_after_failed_open_and_duplicate_sample() {
+    use crate::sample_store::SampleStore;
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
-    let snapshots = crate::http::ListSnapshots::shared("host");
-    let published = std::sync::Arc::clone(&snapshots.lock().unwrap().snapshot);
-    crate::allocation_recorder::record_latest(dir.path(), "host", &published);
-    crate::http::publish_list_snapshot(&snapshots, &mut coordinator);
-    crate::allocation_recorder::record_latest(dir.path(), "host", &published);
-}
-
-#[test]
-fn recorder_reports_a_failed_write() {
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
+    coordinator.state.ledger.admit_all();
     let snapshot = crate::jobs::ListViewCache::default().publish(&mut coordinator.state, "host");
-    let path = dir.path().join("broken.sqlite");
+    let path = dir.path().join("missing/metrics.sqlite");
+    let mut writer = Writer::new(path.clone(), std::sync::Arc::default());
+    writer.tick(&snapshot, "host", 5_000);
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    for time in [10_000, 10_000, 15_000] {
+        writer.tick(&snapshot, "host", time);
+    }
     let store = crate::sample_store::SqliteSampleStore::open(&path).unwrap();
-    rusqlite::Connection::open(path)
-        .unwrap()
-        .execute("DROP TABLE allocation_samples", [])
-        .unwrap();
-    assert!(crate::allocation_recorder::record_tick(&store, &snapshot, "host", 5_000).is_err());
+    let rows = store.read_allocations(0, 15_000).unwrap();
+    let times: Vec<_> = rows
+        .iter()
+        .filter(|r| r.scope == "host")
+        .map(|r| r.ts_ms)
+        .collect();
+    assert_eq!(times, [10_000, 15_000]);
 }
 
 #[test]
-fn recorder_writes_each_host_and_pool_per_tick() {
+fn queued_running_and_frozen_jobs_and_the_first_idle_tick_are_durable() {
+    use crate::sample_store::{SampleStore, SqliteSampleStore};
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut c = crate::fixtures::basic(dir.path()).unwrap();
+    c.state.ledger = Ledger::new(config());
+    let path = dir.path().join("active.sqlite");
+    let store = SqliteSampleStore::open(&path).unwrap();
+    let idle = std::sync::Arc::<super::idle::History>::default();
+    let mut writer = Writer::new(path, idle.clone());
+    let mut cache = crate::jobs::ListViewCache::default();
+    writer.tick(&cache.publish(&mut c.state, "host"), "host", 5_000);
+    assert_eq!(store.read_allocations(0, 5_000).unwrap(), []);
+
+    c.state.ledger.submit(request("job-1", 1)).unwrap();
+    writer.tick(&cache.publish(&mut c.state, "host"), "host", 10_000);
+    assert_eq!(store.read_allocations(0, 10_000).unwrap().len(), 2);
+    c.state.ledger.admit_all();
+    writer.tick(&cache.publish(&mut c.state, "host"), "host", 15_000);
+    let running = store.read_allocations(15_000, 15_000).unwrap();
+    assert_eq!(running[0].figures.declared_cpus, 1);
+    assert!(c.state.ledger.freeze(&JobId::new("job-1")));
+    writer.tick(&cache.publish(&mut c.state, "host"), "host", 20_000);
+    let frozen = store.read_allocations(20_000, 20_000).unwrap();
+    assert_eq!(frozen[0].figures.declared_cpus, 0);
+    assert_eq!(frozen[0].figures.declared_memory_mib, 512);
+
+    c.state.ledger = Ledger::new(config());
+    let empty = cache.publish(&mut c.state, "host");
+    for tick in 5..=18 {
+        writer.tick(&empty, "host", tick * 5_000);
+    }
+    let saved = store.read_allocations(25_000, 90_000).unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].ts_ms, 25_000);
+    assert_eq!(saved[0].figures.declared_memory_mib, 0);
+    let stats = |history| {
+        let mut result = serde_json::json!({});
+        crate::stats_metrics::apply(&store, history, &mut result, 0, 90_000).unwrap();
+        result["metrics"].clone()
+    };
+    let live = stats(&idle);
+    assert_eq!(live["allocations"][0]["declared_cpus"]["mean"], 1.0 / 18.0);
+    assert_eq!(live["allocations_since"], "1970-01-01T00:00:05.000Z");
+    let restarted = stats(&super::idle::History::default());
+    assert_eq!(restarted["allocations"][0]["declared_cpus"]["mean"], 0.25);
+    assert_eq!(restarted["allocations_since"], "1970-01-01T00:00:10.000Z");
+}
+
+#[test]
+fn idle_stats_preserve_each_host_and_pool_without_periodic_commits() {
     use crate::sample_store::SampleStore;
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
@@ -123,27 +189,42 @@ fn recorder_writes_each_host_and_pool_per_tick() {
     };
     coordinator.state.pool = Some(Pool::new(vec![host("a"), host("b")], 0).unwrap());
     let snapshot = crate::jobs::ListViewCache::default().publish(&mut coordinator.state, "local");
-    let store = crate::sample_store::SqliteSampleStore::open(&dir.path().join("allocation.sqlite"))
-        .unwrap();
-    for time in [5_000, 10_000] {
-        crate::allocation_recorder::record_tick(&store, &snapshot, "local", time).unwrap();
-    }
-    let rows = store.read_allocations(0, 10_000).unwrap();
-    assert_eq!(rows.len(), 8);
-    for time in [5_000, 10_000] {
-        for host in ["a", "b"] {
-            for scope in ["host", "pool"] {
-                assert_eq!(
-                    rows.iter()
-                        .filter(|row| row.ts_ms == time
-                            && row.host_name == host
-                            && row.scope == scope)
-                        .count(),
-                    1
-                );
-            }
+    let path = dir.path().join("allocation.sqlite");
+    let store = crate::sample_store::SqliteSampleStore::open(&path).unwrap();
+    let observer = rusqlite::Connection::open(&path).unwrap();
+    let version = || {
+        observer
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    let idle = std::sync::Arc::<super::idle::History>::default();
+    let mut writer = Writer::new(path, idle.clone());
+    for tick in 1..=36 {
+        writer.tick(&snapshot, "local", tick * 5_000);
+        if tick % 12 == 0 {
+            store
+                .retain(i64::try_from(tick * 5_000).unwrap(), 60_000, 120_000)
+                .unwrap();
         }
     }
+    assert_eq!(version(), before);
+    assert_eq!(store.read_allocations(0, 180_000).unwrap(), []);
+    let (since, rows) = idle.allocations(5_001, 60_000);
+    assert_eq!(since, Some(5_000));
+    assert_eq!(rows.len(), 4);
+    for host in ["a", "b"] {
+        for scope in ["host", "pool"] {
+            let (row, count) = rows
+                .iter()
+                .find(|(row, _)| row.host_name == host && row.scope == scope)
+                .unwrap();
+            assert_eq!((row.ts_ms, *count), (10_000, 11));
+        }
+    }
+    let later = 180_000 + 14 * 86_400_000;
+    writer.tick(&snapshot, "local", later);
+    assert_eq!(idle.allocations(0, later).0, Some(180_000));
 }
 
 #[test]
@@ -453,12 +534,13 @@ fn waiting_candidates_are_per_host_not_pool() {
     let snaps = std::sync::Arc::new(arc_swap::ArcSwapOption::new(Some(std::sync::Arc::new(
         published,
     ))));
-    let stop = crate::allocation_recorder::start_with_interval(
+    let recorder = crate::allocation_recorder::start_with_interval(
         dir.path().to_path_buf(),
         "local".into(),
         snaps,
+        std::sync::Arc::default(),
         std::time::Duration::from_millis(10),
     );
     wrq_runner::clock::sleep_blocking(std::time::Duration::from_millis(40));
-    let _ = stop.send(());
+    drop(recorder);
 }

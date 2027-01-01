@@ -249,12 +249,9 @@ fn recorded_prune_fixture(fake: &MockEngine, root: &Path) -> String {
     let versions = root.join("versions");
     fs::create_dir(&versions).unwrap();
     for (version, id) in [("1.0.0", &old_id), ("2.0.0", &current_id)] {
-        let record = serde_json::json!({
-            "format": 2, "expected": [PRUNE_CURRENT, "wrq-tla:1", "wrq-quint:1"],
-            "version": version, "recorded_at": 1,
-            "needed": {(PRUNE_CURRENT): id, "wrq-tla:1": id, "wrq-quint:1": id, "wrq-launcher": id},
-        });
-        fs::write(versions.join(format!("{version}.json")), record.to_string()).unwrap();
+        MockEngine::record_version_images(root, version, id, &[
+            (PRUNE_CURRENT, id), ("wrq-tla:1", id), ("wrq-quint:1", id)
+        ]).unwrap();
     }
     old_id
 }

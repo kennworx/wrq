@@ -32,6 +32,14 @@ const FILTER_DIRECTORY: &str = "/run/wrq-ci";
 const JIT_CONFIG_TARGET: &str = "/tmp/wrq-jit-config";
 const CA_FILE_TARGET: &str = "/etc/home-lan-ca/ca.crt";
 const SERVICE: &str = "job";
+const KVM_CACHES: [(&str, &str); 3] = [
+    (
+        "cargo-registry",
+        "/opt/wrq/tools/projects/wrq/cargo/registry",
+    ),
+    ("sccache", "/var/cache/sccache"),
+    ("e2e-gate-cache", "/var/cache/e2e-gate"),
+];
 const JIT_BOOTSTRAP: &str = "cfg=\"$(cat /tmp/wrq-jit-config)\"\n\
     rm -f /tmp/wrq-jit-config\n\
     exec ./run.sh --jitconfig \"$cfg\"";
@@ -73,6 +81,8 @@ pub(crate) struct GithubCiRequest {
     pub(crate) memory_mib: u64,
     /// Container image providing `./run.sh` (GitHub Actions runner).
     pub(crate) image: String,
+    /// Grant only the manager-selected KVM runner access to the accelerator.
+    pub(crate) kvm: bool,
     /// Optional extra container network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) network: Option<String>,
@@ -92,7 +102,7 @@ pub(crate) struct GithubCiRequest {
     /// GitHub runner group ID for registration.
     #[serde(default = "default_runner_group_id")]
     pub(crate) runner_group_id: u64,
-    /// Queue priority (`0` when `priority-low` is requested, else `50`).
+    /// Queue priority: `200` for high, `0` for low, otherwise `50`.
     pub(crate) priority: i32,
 }
 
@@ -108,9 +118,13 @@ impl GithubCiRequest {
         job_id: u64,
         run_id: u64,
         labels: Vec<String>,
-        cpus: u32,
-        memory_mib: u64,
+        profile: crate::forgejo_job::CiProfile,
+        runner: crate::github::RunnerImage<'_>,
     ) -> Result<Self> {
+        let (image, kvm) = match runner {
+            crate::github::RunnerImage::Ordinary(image) => (image, false),
+            crate::github::RunnerImage::Kvm(image) => (image, true),
+        };
         let GithubAuth::TokenFile(token_file) = &config.auth else {
             anyhow::bail!(
                 "GitHub launch requires token_file; App authentication is not supported yet"
@@ -128,9 +142,10 @@ impl GithubCiRequest {
             job_id,
             run_id,
             labels,
-            cpus,
-            memory_mib,
-            image: config.image.clone(),
+            cpus: profile.cpus,
+            memory_mib: profile.memory_mib,
+            image: image.to_owned(),
+            kvm,
             network: config.network.clone(),
             extra_hosts: config.extra_hosts.clone(),
             ca_file: config.ca_file.clone(),
@@ -167,8 +182,21 @@ impl GithubCiRequest {
                 env.insert(key.into(), Value::String(CA_FILE_TARGET.into()));
             }
         }
+        let mut root = Map::new();
         let mut service = Map::new();
         service.insert("image".into(), Value::String(self.image.clone()));
+        if self.kvm {
+            service.insert("devices".into(), json!(["/dev/kvm:/dev/kvm"]));
+            let mut caches = Map::new();
+            for (name, path) in self.cache_mounts().chain([
+                ("target".into(), "/work/target"),
+                ("tmp".into(), "/work/tmp"),
+            ]) {
+                volumes.push(Value::String(format!("{name}:{path}")));
+                caches.insert(name, json!({}));
+            }
+            root.insert("volumes".into(), Value::Object(caches));
+        }
         let command = if self.reuse_registration {
             persistent::BOOTSTRAP
         } else {
@@ -187,7 +215,6 @@ impl GithubCiRequest {
         if !self.extra_hosts.is_empty() {
             service.insert("extra_hosts".into(), json!(self.extra_hosts));
         }
-        let mut root = Map::new();
         if let Some(network) = &self.network {
             service.insert("networks".into(), json!([network]));
             root.insert("networks".into(), json!({ network: { "external": true } }));
@@ -197,6 +224,24 @@ impl GithubCiRequest {
             json!({ SERVICE: Value::Object(service) }),
         );
         serde_norway::to_string(&Value::Object(root)).unwrap_or_default()
+    }
+
+    // A project like a/b-c has the same Docker-safe spelling as a-b/c.
+    // Scope the keys before Compose resolves names, including the GitHub instance.
+    pub(crate) fn cache_mounts(&self) -> impl Iterator<Item = (String, &'static str)> {
+        self.kvm
+            .then(|| {
+                let scope = crate::forgejo_job::digest(&format!(
+                    "{}\0{}",
+                    self.api_url,
+                    self.repository.to_ascii_lowercase()
+                ));
+                KVM_CACHES
+                    .into_iter()
+                    .map(move |(key, path)| (format!("{key}-{scope}"), path))
+            })
+            .into_iter()
+            .flatten()
     }
 
     /// Render the `.wrq.toml` declaration submitted to the ledger.
@@ -212,6 +257,11 @@ impl GithubCiRequest {
         job.insert("cpus".into(), i64::from(self.cpus).into());
         job.insert("memory".into(), format!("{}m", self.memory_mib).into());
         job.insert("timeout".into(), format!("{}s", timeout.as_secs()).into());
+        if self.kvm {
+            job.insert("tools".into(), true.into());
+            let caches = self.cache_mounts().map(|(key, _)| key.into()).collect();
+            job.insert("volumes".into(), toml::Value::Array(caches));
+        }
         let mut jobs = toml::Table::new();
         jobs.insert(key.into(), toml::Value::Table(job));
         let mut root = toml::Table::new();
@@ -231,9 +281,9 @@ impl GithubCiRequest {
         }
     }
 
-    /// Only the CA bind mount needs a file on the settings host.
+    /// The device and its operator-built image, like the CA bind, are host-local.
     pub(crate) fn requires_settings_host(&self) -> bool {
-        self.ca_file.is_some()
+        self.kvm || self.ca_file.is_some()
     }
 }
 
@@ -285,6 +335,15 @@ pub(crate) fn prepare(job: &mut Job) -> Result<()> {
         .github_ci
         .as_ref()
         .context("missing GitHub CI launch request")?;
+    if ci.kvm {
+        let grant = job.admitted.as_ref().context("missing KVM admission")?;
+        anyhow::ensure!(
+            grant.memory_mib >= ci.memory_mib,
+            "KVM requires {} MiB but the host granted {} MiB",
+            ci.memory_mib,
+            grant.memory_mib
+        );
+    }
     let token = read_token_file(&ci.token_file)?;
     if ci.reuse_registration {
         let install = std::env::var_os("WRQ_GITHUB_RUNNER_DIR").map(PathBuf::from);
@@ -301,7 +360,7 @@ pub(crate) fn prepare(job: &mut Job) -> Result<()> {
         ci.runner_group_id,
         &ci.labels,
     )?;
-    if let Err(error) = bootstrap::record(job, &jit.runner_id) {
+    if let Err(error) = bootstrap::record(job, jit.runner_id, None) {
         remove_runner(ci, &token, jit.runner_id, &bootstrap::path(job));
         return Err(error);
     }
@@ -448,7 +507,7 @@ pub(crate) fn read_outcome(job: &Job, mut attempt: Attempt) -> thread::JoinHandl
     let identity = if ci.reuse_registration {
         lease.as_ref().map(|r| (r.runner_id, r.name.clone()))
     } else {
-        bootstrap::recorded::<u64>(job).map(|id| (id, format!("wrq-{}", job.id)))
+        bootstrap::recorded(job).map(|id| (id, format!("wrq-{}", job.id)))
     };
     let record = bootstrap::path(job);
     wrq_runner::spawn_named("github-outcome", move || {

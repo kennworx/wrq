@@ -32,7 +32,7 @@ The binaries, services, and top-level entities in a `wrq` deployment.
   _Avoid_: Scheduler, master, leader
 
 **Host**
-: A machine, reached through a Docker context, with its own CPUs, memory, platform and wrq runner. The manager places each job on a host.
+: A machine with its own CPUs, memory, platform and wrq runner. The manager places each job on a host.
 
   _Avoid_: Node, worker machine
 
@@ -107,7 +107,7 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
 
 **Ended-job projection**
 : The typed fields and ordered child rows derived from an ended job for list and Stats reads.
-  [Schema 22 requires a fresh relational ledger](../operating/pool-operator.md#switching-from-an-older-database-format).
+  [Schema 23 requires a fresh relational ledger](../operating/pool-operator.md#switching-from-an-older-database-format).
   It does not import or modify an older ledger.
 
 **Ended-job summary**
@@ -145,7 +145,7 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
 
 **Job label**
 : The routing label configured as `job_label` in `[forges.<name>]`. When set,
-  a CI job must request it for wrq to consider the job.
+  a CI job must request it unless it requests the GitHub **KVM route** instead.
 
 **Job meter**
 : What a job records of its own use for the Stats page: the CPU-time and memory-time it used, summed
@@ -180,6 +180,11 @@ Job declarations, Compose overrides, attempts, outcomes, and ended-job records.
 : The project's working tree as the client ships it to the host and the runner unpacks it: the build context of a container job. A job's compose file is named by its path from the tree's root, and no service may bind-mount it.
 
   _Avoid_: Workspace, checkout
+
+**KVM route**
+: An optional GitHub Actions route for jobs that need hardware virtualization.
+  The label `<job_label>-kvm` selects the operator's `kvm_image` and gives
+  the runner access to `/dev/kvm`. A job cannot request both routes.
 
 **Launch authorization**
 : A request to start an already prepared attempt on its selected runner instance. The
@@ -882,6 +887,10 @@ How wrq finds waiting CI jobs, assigns resources and controls their containers.
   Job detail shows it when known; job lists, Hosts and Stats show it when the CI host has several
   configured forges.
 
+**Forge webhook**
+: A notification from a named forge that asks the manager to check for waiting jobs.
+  The forge API still supplies the job details and the manager still checks eligibility.
+
 **Forge source**
 : A CI job's origin: the **Forge name** and **Forge kind**, repository and run IDs,
   project, short commit, run number, ref, run URL and title.
@@ -1119,7 +1128,7 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
   sequence only once on replay.
 
 **Runner handover record**
-: The versioned `handover.json` a supervised runner publishes before a live `exec`. It names the
+: The versioned `handover.sqlite` journal a supervised runner publishes before a live `exec`. It names the
   source and target and binds the launcher start token and child PID to one handover ID. Startup
   reports echo that ID, so an earlier start in the same process cannot satisfy the new watch.
 
@@ -1191,7 +1200,8 @@ Runner connectivity, fenced placement leases, host loss, elastic scaling, and li
 
 **Runner usage minute**
 : The manager process's CPU time over a minute, with the running build and point readings of
-  resident memory, threads, open TCP connections and queue counts. In the **Metric store**, thread
+  resident memory, threads, open TCP connections and queue counts. Idle minutes stay in memory
+  for the last day; the **Metric store** keeps minutes that included work. Thread
   rows assign the same CPU time to Linux thread names and to `exited`, the remainder the sampler
   could not assign to a name. These figures exclude child processes. Hourly rollups keep CPU totals
   and gauge peaks by build. HTTP route costs measured in the minute use the same route templates

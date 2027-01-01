@@ -24,16 +24,14 @@ fn tla_recovery_snapshots_use_the_engine_metadir_after_accepted_recovery() {
             Duration::from_millis(300),
         )
         .unwrap();
-        let facts: crate::ExecFacts =
-            serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap())
-                .unwrap();
+        let facts = crate::ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
         assert_eq!(facts.tla.checkpoint.is_some(), retained);
     }
 }
 
 #[test]
 fn tla_expired_cap_allows_checkpoint_grace_when_the_engine_starts() {
-    use std::{fs, process::Command, time::Duration};
+    use std::{process::Command, time::Duration};
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut request = request();
     request.cap_secs = 0;
@@ -47,8 +45,7 @@ fn tla_expired_cap_allows_checkpoint_grace_when_the_engine_starts() {
         Duration::from_millis(300),
     )
     .unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
     assert!(facts.cap_exhausted);
     assert!(facts.tla.checkpoint.is_some());
     assert!(facts.elapsed_ms >= 100);
@@ -69,8 +66,7 @@ fn tla_grace_falls_back_to_snapshot_deleted_during_restart() {
         Duration::from_millis(100),
     )
     .unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
     assert!(facts.cap_exhausted);
     let checkpoint = facts.tla.checkpoint.unwrap();
     assert_eq!(
@@ -95,7 +91,7 @@ fn tla_grace_falls_back_to_snapshot_deleted_during_restart() {
 // r[verify jobs.model-time-cap]
 #[test]
 fn tla_grace_without_checkpoint_is_explicit_and_a_verdict_wins() {
-    use std::{fs, process::Command, time::Duration};
+    use std::{process::Command, time::Duration};
     for (script, exhausted) in [
         ("echo 'Checkpointing completed.'; exec sleep 5", true),
         ("exit 0", false),
@@ -112,9 +108,7 @@ fn tla_grace_without_checkpoint_is_explicit_and_a_verdict_wins() {
             Duration::from_millis(100),
         )
         .unwrap();
-        let facts: crate::ExecFacts =
-            serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap())
-                .unwrap();
+        let facts = crate::ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
         assert_eq!(facts.cap_exhausted, exhausted);
         assert!(facts.tla.checkpoint.is_none());
         if exhausted {
@@ -150,6 +144,69 @@ fn request() -> ExecRequest {
 }
 
 #[test]
+fn checkpoint_retry_restores_the_original_facts_and_rejects_another_attempts_record() {
+    use crate::{ExecFacts, PauseKind, Recovery, Runner, RunnerConfig, TlaFacts};
+    use std::fs;
+
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let open = || Runner::open(root.path().to_owned(), RunnerConfig::default()).unwrap();
+    let runner = open();
+    let mut attempt = crate::retention_tests::attempt();
+    let dir = runner.directory(&attempt.id);
+    let state = dir.join("outputs/state");
+    fs::create_dir_all(state.join("scratch/tlc")).unwrap();
+    fs::write(state.join("scratch/tlc/queue.chkpt"), "complete").unwrap();
+    fs::write(
+        state.join("engine.log"),
+        "Running check with fp 19 and seed 0\nCheckpointing completed.\n",
+    )
+    .unwrap();
+    let exec = ExecRequest {
+        engine: Engine::Tlc,
+        recovery: Some(Recovery {
+            cpus: 4,
+            fingerprint: Some(19),
+        }),
+        ..request()
+    };
+    exec.publish(&dir.join("exec.sqlite")).unwrap();
+    let facts = ExecFacts {
+        output_truncated: true,
+        exit_status: None,
+        signal: Some(9),
+        elapsed_ms: u64::MAX,
+        cap_exhausted: true,
+        cap_reason: Some("paused on request".into()),
+        pause_kind: Some(PauseKind::Requested),
+        simulate_capped: false,
+        tla: TlaFacts {
+            errors: vec!["Error: first".into(), "Error: second".into()],
+            checkpoint: Some("scratch/tlc".into()),
+            ..TlaFacts::default()
+        },
+    };
+    attempt.facts = Some(facts.clone());
+    let saved = runner.keep_checkpoint(&mut attempt, true).unwrap().unwrap();
+    assert_eq!(saved.recovery, exec.recovery.unwrap());
+    let snapshot = runner.checkpoint_directory(&saved).unwrap();
+    drop(runner);
+    fs::remove_dir_all(dir).unwrap();
+
+    let runner = open();
+    attempt.facts = None;
+    let restored = runner
+        .keep_checkpoint(&mut attempt, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored, saved);
+    assert_eq!(attempt.facts, Some(facts));
+
+    attempt.id = "different".into();
+    fs::rename(&snapshot, snapshot.with_file_name(&attempt.id)).unwrap();
+    assert!(runner.keep_checkpoint(&mut attempt, false).is_err());
+}
+
+#[test]
 fn legacy_checkpoint_selection_and_explicit_snapshot_absence() {
     use std::fs;
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -180,7 +237,7 @@ fn legacy_checkpoint_selection_and_explicit_snapshot_absence() {
 
 #[test]
 fn tlc_keeps_waiting_for_its_log_gated_checkpoint() {
-    use std::{fs, process::Command, time::Duration};
+    use std::{process::Command, time::Duration};
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut request = request();
     request.engine = Engine::Tlc;
@@ -189,8 +246,7 @@ fn tlc_keeps_waiting_for_its_log_gated_checkpoint() {
     command.args(["-c", "mkdir -p state/scratch/tlc; touch state/scratch/tlc/queue.chkpt; echo 'Checkpointing of run'; sleep 0.2; exit 0"]);
     crate::supervisor::supervise_with_grace(&request, root.path(), &mut command, Duration::ZERO)
         .unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
     assert_eq!(facts.exit_status, Some(0));
     assert!(!facts.cap_exhausted);
 }
@@ -219,8 +275,7 @@ fn tla_cap_during_layout_restart_waits_for_usable_checkpoint_files() {
     let mut command = Command::new("sh");
     command.args(["-c", include_str!("../../../../fixtures/layout-restart.sh")]);
     crate::supervisor::supervise(&request, root.path(), &mut command).unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
     assert!(facts.cap_exhausted);
     let checkpoint = facts
         .tla

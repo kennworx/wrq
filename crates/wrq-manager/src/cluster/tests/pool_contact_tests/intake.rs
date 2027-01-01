@@ -153,11 +153,20 @@ fn pool_intake_http_deadline_names_the_silent_host_and_release_keeps_retrying() 
     assert_eq!(response.code, 75);
     assert!(response.error.unwrap().contains("release unconfirmed on 1"));
     assert!(!rig.coordinator.state.jobs.contains_key("partial"));
-    let journal = rig.root.path().join("pool-image-intake.json");
-    assert!(fs::read_to_string(&journal).unwrap().contains("partial"));
+    let journal = rusqlite::Connection::open(rig.root.path().join("pool-image-intake.sqlite")).unwrap();
+    let held = || {
+        journal
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pool_binding WHERE attempt='partial')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(held());
     rig.step(deadline + 1_000);
     assert!(rig.called("1 runner-images-release-known"));
-    assert!(fs::read_to_string(&journal).unwrap().contains("partial"));
+    assert!(held());
     let retry = http.enqueue_test_operation(Some(submit.clone()));
     http.poll(&mut rig.coordinator).unwrap();
     let Err(error) = retry.try_recv().unwrap() else {
@@ -169,7 +178,7 @@ fn pool_intake_http_deadline_names_the_silent_host_and_release_keeps_retrying() 
 
     answers.store(true, Ordering::SeqCst);
     rig.step(deadline + 2_000);
-    assert_eq!(fs::read_to_string(&journal).unwrap(), "{}");
+    assert!(!held());
     let retry = http.enqueue_test_operation(Some(submit));
     http.poll(&mut rig.coordinator).unwrap();
     let started = std::time::Instant::now();

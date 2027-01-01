@@ -27,17 +27,18 @@ mod image_admission {
         replace_shim(&shim, &format!("#!/bin/sh\nif [ \"$1\" = build ]; then\n  printf '%s\\n' \"$WRQ_ROOT\" >> '{0}/bin/builds'\n  echo \"starting-${{WRQ_ROOT##*/}}\"\n  i=0; while [ ! -e '{0}/bin/release' ] && [ $i -lt 400 ]; do sleep .02; i=$((i+1)); done\n  [ -e '{0}/bin/release' ] || exit 1\n  {finish}\nfi\n{original}", root.display()));
     }
 
-    fn waiting(fixture: &Fixture, id: &str) {
+    fn waiting(fixture: &Fixture, id: &str, host: &str) {
         let start = Instant::now();
         loop {
             let job = fixture.status(id);
             assert_eq!(job.phase, wrq_runner::Phase::Queued, "{job:?}");
-            assert!(job.cpu_ids.is_empty() && job.admitted.is_none() && job.host.is_none());
+            assert!(job.cpu_ids.is_empty() && job.admitted.is_none());
             if job
                 .progress
                 .and_then(|p| p.waiting_for)
                 .is_some_and(|r| r.starts_with("building image ("))
             {
+                assert_eq!(job.host.as_deref().unwrap().split('-').next(), Some(host));
                 break;
             }
             assert!(
@@ -65,7 +66,7 @@ mod image_admission {
         build(&fixture, true);
         let ids = [fixture.submit(), fixture.submit()];
         for id in &ids {
-            waiting(&fixture, id);
+            waiting(&fixture, id, "a");
         }
         release(&fixture, &["a"]);
         for id in &ids {
@@ -84,7 +85,7 @@ mod image_admission {
         let mut fixture = Fixture::start(None, true);
         build(&fixture, false);
         let cancelled = fixture.submit();
-        waiting(&fixture, &cancelled);
+        waiting(&fixture, &cancelled, "a");
         let output = fixture.command(&["cancel", &cancelled]).output().unwrap();
         assert!(
             output.status.success(),
@@ -92,7 +93,7 @@ mod image_admission {
             String::from_utf8_lossy(&output.stderr)
         );
         let id = fixture.submit();
-        waiting(&fixture, &id);
+        waiting(&fixture, &id, "a");
         let mut coordinator = fixture.children.pop().unwrap();
         coordinator.kill().unwrap();
         coordinator.wait().unwrap();
@@ -103,10 +104,10 @@ mod image_admission {
             "[ \"$context:$*\" = 'a:vm runner-info' ] && sleep .5",
         );
         fixture.start_coordinator();
-        waiting(&fixture, &id);
+        waiting(&fixture, &id, "a");
         // Cross the silence threshold, but not the next five-second inventory poll.
         wrq_runner::clock::sleep_blocking(Duration::from_millis(2200));
-        waiting(&fixture, &id);
+        waiting(&fixture, &id, "a");
         release(&fixture, &["a"]);
         let job = fixture.running(&id);
         assert_eq!(job.phase, wrq_runner::Phase::Running);
@@ -190,21 +191,27 @@ mod image_admission {
         let fixture = Fixture::start(Some(20), true);
         build(&fixture, true);
         let id = fixture.submit();
-        waiting(&fixture, &id);
+        waiting(&fixture, &id, "a");
         let root = fixture.root();
-        let log_path = root.join(format!("coordinator/attempts/image-builds/{id}.job-build"));
+        let log_path = root.join(format!(
+            "coordinator/attempts/image-builds/{id}.job-build.sqlite"
+        ));
         let publication = Instant::now();
-        let a: serde_json::Value = loop {
-            if let Ok(bytes) = fs::read(&log_path) {
-                let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                if saved["lines"][0]["text"] == "starting-a" {
+        let a = loop {
+            if log_path.is_file() {
+                let saved = build_feed::read(&log_path);
+                if saved
+                    .lines
+                    .first()
+                    .is_some_and(|line| line.text == "starting-a")
+                {
                     break saved;
                 }
             }
             assert!(publication.elapsed() < Duration::from_secs(2));
             wrq_runner::clock::sleep_blocking(Duration::from_millis(20));
         };
-        assert_eq!(a["lines"][0]["text"], "starting-a");
+        assert_eq!(a.lines[0].text, "starting-a");
         fs::remove_file(root.join("b/offline")).unwrap();
         shim_exec(&fixture, "[ \"$context\" = a ] && context=b");
         let start = Instant::now();
@@ -220,7 +227,7 @@ mod image_admission {
             assert!(start.elapsed() < Duration::from_secs(7));
             wrq_runner::clock::sleep_blocking(Duration::from_millis(50));
         }
-        waiting(&fixture, &id);
+        waiting(&fixture, &id, "b");
         release(&fixture, &["a", "b"]);
         let output = fixture
             .command(&["wait", &id, "--replay"])
@@ -228,19 +235,19 @@ mod image_admission {
             .unwrap();
         assert_eq!(output.status.code(), Some(70));
         assert!(output.stdout.ends_with(b"line-60\n"));
-        let b: serde_json::Value = serde_json::from_slice(&fs::read(log_path).unwrap()).unwrap();
-        let lines = b["lines"].as_array().unwrap();
+        let b = build_feed::read(&log_path);
+        let lines = &b.lines;
         assert_eq!(lines.len(), 62);
-        assert_eq!(lines[0], a["lines"][0]);
-        assert_eq!(lines[1]["text"], "starting-b");
-        assert_eq!(lines[61]["text"], "line-60");
+        assert_eq!(lines[0], a.lines[0]);
+        assert_eq!(lines[1].text, "starting-b");
+        assert_eq!(lines[61].text, "line-60");
         for (index, line) in lines.iter().enumerate() {
-            assert_eq!(line["sequence"], index + 1);
+            assert_eq!(line.sequence, index + 1);
         }
-        for (generation, cursor) in a["cursors"].as_object().unwrap() {
-            assert_eq!(&b["cursors"][generation], cursor);
+        for (generation, cursor) in &a.cursors {
+            assert_eq!(&b.cursors[generation], cursor);
         }
-        assert_eq!(b["cursors"].as_object().unwrap().len(), 2);
+        assert_eq!(b.cursors.len(), 2);
     }
 
     fn admit_plain(fixture: &Fixture) -> String {
@@ -257,7 +264,7 @@ mod image_admission {
         let fixture = Fixture::start(None, true);
         build(&fixture, false);
         let id = fixture.submit();
-        waiting(&fixture, &id);
+        waiting(&fixture, &id, "a");
         let holder = admit_plain(&fixture);
         assert_pool_on_a(&fixture.running(&holder));
         release(&fixture, &["a"]);

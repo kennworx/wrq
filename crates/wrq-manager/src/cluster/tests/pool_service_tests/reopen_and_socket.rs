@@ -64,6 +64,65 @@ fn pool_host_volume_changes_are_saved_on_next_tick() {
 }
 
 #[test]
+fn empty_pool_wait_respects_deadlines_and_reverts_to_active_polls_for_work() {
+    use crate::pool_service::pool_wait;
+    use std::time::Duration;
+
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = crate::Manager::open_pool(
+        crate::SqliteStore::open(&root.path().join("state.sqlite")).unwrap(),
+        root.path().into(),
+        crate::pool_config_tests::pool(&["linux/amd64"]),
+        120_000,
+    )
+    .unwrap();
+    let at = UnixMillis::from_millis;
+    let wait = |manager: &crate::Manager<_>, busy, forge, inventory, load| {
+        pool_wait(
+            manager,
+            busy,
+            Duration::from_millis(forge),
+            at(inventory),
+            at(load),
+            at(5000),
+        )
+    };
+    assert_eq!(
+        wait(&coordinator, false, 700, 5000, 6000),
+        Duration::from_millis(700)
+    );
+    assert_eq!(
+        wait(&coordinator, false, 3000, 5000, 6000),
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        wait(&coordinator, false, 180, 5000, 6000),
+        Duration::from_millis(180)
+    );
+    assert_eq!(
+        wait(&coordinator, false, 700, 40, 6000),
+        Duration::from_millis(40)
+    );
+    assert_eq!(wait(&coordinator, false, 700, 5000, 5000), Duration::ZERO);
+    assert_eq!(
+        wait(&coordinator, false, 700, 5000, 5350),
+        Duration::from_millis(350)
+    );
+    assert_eq!(
+        wait(&coordinator, true, 700, 5000, 6000),
+        Duration::from_millis(100)
+    );
+
+    let mut submit = crate::Request::new("submit");
+    submit.submission = Some(crate::manager_tests::submission());
+    coordinator.handle(&submit, 1).unwrap();
+    assert_eq!(
+        wait(&coordinator, false, 700, 5000, 6000),
+        Duration::from_millis(100)
+    );
+}
+
+#[test]
 fn empty_pool_tick_does_not_save() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut coordinator = crate::Manager::open_pool(

@@ -6,8 +6,8 @@ fn published_startup_failure_records_incompatible_rollback_and_reselects() {
     let db = SqliteStore::open(&root.join("state.sqlite")).unwrap();
     let version = "2.3.4";
     install(root, version, crate::LEDGER_SCHEMA, true);
-    let journal = root.join("update-switch.json");
-    fs::write(&journal, serde_json::json!({"previous":"1.2.3", "target":version, "schema": crate::LEDGER_SCHEMA - 1, "admitted": []}).to_string()).unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    write_intent(root, "1.2.3", version, crate::LEDGER_SCHEMA - 1, &[]);
     assert!(super::settle_apply_startup_failure(
         root,
         version,
@@ -39,18 +39,8 @@ fn unrelated_startup_failure_does_not_settle_open_apply() {
     const TARGET: &str = "2.3.4";
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
-    let journal = root.join("update-switch.json");
-    serde_json::to_writer(
-        File::create(&journal).unwrap(),
-        &OpenApply {
-            previous: PREVIOUS.into(),
-            target: TARGET.into(),
-            schema: crate::LEDGER_SCHEMA,
-            interrupted: false,
-            admitted: vec![],
-        },
-    )
-    .unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    write_intent(root, PREVIOUS, TARGET, crate::LEDGER_SCHEMA, &[]);
     assert!(
         !super::settle_apply_startup_failure(root, PREVIOUS, "unrelated failure", "", false)
             .unwrap()
@@ -64,8 +54,8 @@ fn restart_never_requalifies_a_target_with_a_failed_intent() {
     let root = dir.path();
     let db = SqliteStore::open(&root.join("state.sqlite")).unwrap();
     install(root, "2.3.4", crate::LEDGER_SCHEMA, true);
-    let journal = root.join("update-switch.json");
-    fs::write(&journal, serde_json::json!({"previous":"1.2.3", "target":"2.3.4", "schema": crate::LEDGER_SCHEMA, "admitted": []}).to_string()).unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    write_intent(root, "1.2.3", "2.3.4", crate::LEDGER_SCHEMA, &[]);
     let marker = switch::binary_of(root, "2.3.4").with_file_name(switch::FAILED);
     fs::write(&marker, [0xff]).unwrap();
     let error = OpenApply::recover(root, "2.3.4").err().unwrap();
@@ -91,8 +81,8 @@ fn restart_recovers_an_open_apply() {
     let root = dir.path();
     let db = SqliteStore::open(&root.join("state.sqlite")).unwrap();
     install(root, "2.3.4", crate::LEDGER_SCHEMA, true);
-    let journal = root.join("update-switch.json");
-    fs::write(&journal, serde_json::json!({"previous":"1.2.3", "target":"2.3.4", "schema": crate::LEDGER_SCHEMA, "admitted": []}).to_string()).unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    write_intent(root, "1.2.3", "2.3.4", crate::LEDGER_SCHEMA, &[]);
     let apply = OpenApply::recover(root, "2.3.4").unwrap().unwrap();
     assert_eq!(apply.armed(root).version, "1.2.3");
     assert!(apply.protects("1.2.3") && apply.protects("2.3.4"));
@@ -120,12 +110,8 @@ fn unsupported_ledger_preserves_the_pending_apply_and_failure() {
     };
     let before = revision();
     install(root, "2.3.4", next, true);
-    let journal = root.join("update-switch.json");
-    let intent = serde_json::json!({
-        "previous": "1.2.3", "target": "2.3.4", "schema": crate::LEDGER_SCHEMA, "admitted": []
-    })
-    .to_string();
-    fs::write(&journal, &intent).unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    let intent = write_intent(root, "1.2.3", "2.3.4", crate::LEDGER_SCHEMA, &[]);
     OpenApply::activate(root, "1.2.3", "2.3.4").unwrap();
 
     let error = settle_failed_apply(root, "1.2.3", "2.3.4", "timeout").unwrap_err();
@@ -135,7 +121,7 @@ fn unsupported_ledger_preserves_the_pending_apply_and_failure() {
     let retry = super::settle_apply_before_launch(root, "1.2.3").unwrap_err();
     assert!(retry.to_string().contains("rollback refused"));
     assert_eq!(revision(), before);
-    assert_eq!(fs::read_to_string(journal).unwrap(), intent);
+    assert_eq!(OpenApply::read_at(&journal).unwrap().unwrap(), intent);
     let failure = switch::binary_of(root, "2.3.4").with_file_name(switch::FAILED);
     assert_eq!(fs::read_to_string(failure).unwrap().trim(), "timeout");
 }
@@ -158,8 +144,8 @@ fn apply_settlement_healthy_candidate_records_success() {
         interrupted: false,
         admitted: vec!["survivor".into()],
     };
-    let journal = root.join("update-switch.json");
-    serde_json::to_writer(File::create(&journal).unwrap(), &apply).unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    snapshot_db::publish(&journal, |db| apply.write(db)).unwrap();
     OpenApply::activate(root, "1.2.3", "2.3.4").unwrap();
     assert!(!version_history::is_staged(&root.join("versions/2.3.4")));
     let mut startup = crate::update_startup::open(
@@ -228,18 +214,8 @@ fn check_staged_health(recovering: bool, blocked_report: bool) {
     )
     .unwrap();
     install(root, target, crate::LEDGER_SCHEMA, true);
-    let journal = root.join("update-switch.json");
-    serde_json::to_writer(
-        File::create(&journal).unwrap(),
-        &OpenApply {
-            previous: previous.into(),
-            target: target.into(),
-            schema: crate::LEDGER_SCHEMA,
-            interrupted: false,
-            admitted: vec![],
-        },
-    )
-    .unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    write_intent(root, previous, target, crate::LEDGER_SCHEMA, &[]);
     let mut startup = crate::update_startup::open(
         root,
         target,
@@ -255,7 +231,8 @@ fn check_staged_health(recovering: bool, blocked_report: bool) {
     if recovering || blocked_report {
         startup.coordinator.recovering = recovering.then_some(1);
         if blocked_report {
-            fs::create_dir(root.join(format!("startup.{}.tmp", std::process::id()))).unwrap();
+            fs::remove_file(root.join("startup.sqlite")).unwrap();
+            fs::create_dir(root.join("startup.sqlite")).unwrap();
         }
         let error = apply.confirm_health(&mut startup.coordinator).unwrap_err();
         assert_eq!(
@@ -318,7 +295,7 @@ fn switch_errors_preserve_the_open_apply_until_settlement() {
         switch.previous = Some(root.join("missing-predecessor"));
         switch.exec(["wrq".into()]).to_string()
     };
-    let journal = root.join("update-switch.json");
+    let journal = root.join(SWITCH_INTENT);
     assert_eq!(
         OpenApply::read(&root.join("socket"))
             .err()
@@ -328,17 +305,7 @@ fn switch_errors_preserve_the_open_apply_until_settlement() {
             .kind(),
         std::io::ErrorKind::NotADirectory
     );
-    serde_json::to_writer(
-        File::create(&journal).unwrap(),
-        &OpenApply {
-            previous: previous.clone(),
-            target: target.into(),
-            schema: crate::LEDGER_SCHEMA + 1,
-            interrupted: false,
-            admitted: vec![],
-        },
-    )
-    .unwrap();
+    write_intent(root, &previous, target, crate::LEDGER_SCHEMA + 1, &[]);
     assert!(handoff().contains("cannot activate staged runner version"));
     assert!(journal.exists());
     let marker = switch::binary_of(root, target).with_file_name(switch::FAILED);
@@ -369,8 +336,8 @@ fn watchdog_records_rollback_even_when_previous_exec_cannot_start() {
         interrupted: false,
         admitted: vec![],
     };
-    let journal = root.join("update-switch.json");
-    serde_json::to_writer(File::create(&journal).unwrap(), &apply).unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    snapshot_db::publish(&journal, |db| apply.write(db)).unwrap();
     let error = apply.armed(root).rollback(root, "health deadline", None);
     assert!(error
         .to_string()

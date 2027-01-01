@@ -142,11 +142,17 @@ fn live_cpu_pressure_updates_while_container_sampling_is_stalled() {
     );
     let (started, listing) = mpsc::channel();
     let (release, blocked) = mpsc::channel::<()>();
-    crate::service::sample_apart_with(&runner, proc, move |_| {
-        if started.send(()).is_ok() {
-            let _released = blocked.recv_timeout(Duration::from_secs(6));
-        }
-    });
+    let (publish, samples) = tokio::sync::watch::channel(Arc::default());
+    crate::service::sample_apart_with(
+        &runner,
+        proc,
+        move |_| {
+            if started.send(()).is_ok() {
+                let _released = blocked.recv_timeout(Duration::from_secs(6));
+            }
+        },
+        Some(publish),
+    );
     listing.recv_timeout(Duration::from_secs(2)).unwrap();
     let wait_for = |want| {
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -159,6 +165,7 @@ fn live_cpu_pressure_updates_while_container_sampling_is_stalled() {
     wait_for(7.0);
     fs::write(&psi, "some avg10=15.00 avg60=4.00 total=200\n").unwrap();
     wait_for(15.0);
+    assert!(samples.borrow().1.is_some());
     assert!(
         listing.try_recv().is_err(),
         "container sampler still has not returned"

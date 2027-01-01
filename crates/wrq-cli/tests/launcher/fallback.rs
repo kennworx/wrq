@@ -27,6 +27,12 @@ fn startup_falls_back_to_image_when_all_volume_versions_are_too_old() {
 
 #[test]
 fn image_refuses_legacy_ledger_without_staging_or_checkpointing() {
+    for version in [21, 22] {
+        assert_ledger_refused(version);
+    }
+}
+
+fn assert_ledger_refused(version: u32) {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
     let path = root.join("state.sqlite");
@@ -37,8 +43,9 @@ fn image_refuses_legacy_ledger_without_staging_or_checkpointing() {
         true,
     )
     .unwrap();
-    db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE jobs(id); PRAGMA user_version=21;")
+    db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE jobs(id);")
         .unwrap();
+    db.pragma_update(None, "user_version", version).unwrap();
     drop(db);
     let original = fs::read(&path).unwrap();
     let frames = fs::read(&wal).unwrap();
@@ -50,7 +57,7 @@ fn image_refuses_legacy_ledger_without_staging_or_checkpointing() {
     assert_eq!(output.status.code(), Some(70));
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(
-        error.contains("ledger schema 21 is not supported"),
+        error.contains(&format!("ledger schema {version} is not supported")),
         "{error}"
     );
     assert!(!root.join("backup-pre-schema-1").exists());
@@ -173,11 +180,7 @@ fn launcher_crash_loop_starts_only_the_previous_good_version() {
         wrq_core::PROTOCOL_VERSION,
         "echo 'unknown field may_borrow_tla' >&2; exit 1",
     );
-    fs::write(
-        dir.path().join("startup-fallback.json"),
-        r#"{"good":["1.0.0"]}"#,
-    )
-    .unwrap();
+    history(&["1.0.0"], "", 0).save(dir.path()).unwrap();
     for attempt in 1..=4 {
         let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
             .args(["serve", "--config", "not-read-by-launcher"])
@@ -207,7 +210,9 @@ fn watchdog_exclusion_of_committed_predecessor_tries_the_image() {
     pin_aware_version(root, "3.0.0", wrq_core::PROTOCOL_VERSION, "exit 13");
     pin_aware_version(root, "1.0.0", wrq_core::PROTOCOL_VERSION, "sleep 5");
     fs::write(root.join("versions/3.0.0/failed"), "fallback committed\n").unwrap();
-    fs::write(root.join("startup-fallback.json"), r#"{"good":["1.0.0"],"fallback":{"source":"3.0.0","target":"1.0.0","message":"fallback committed","ordering_boundary":"3.0.0"}}"#).unwrap();
+    let mut fallback = history(&["1.0.0"], "", 0);
+    fallback.fallback = Some(decision("3.0.0", "1.0.0", "fallback committed", "3.0.0"));
+    fallback.save(root).unwrap();
     for _ in 0..2 {
         let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
             .args(["serve", "--config", "not-read-by-launcher"])
@@ -250,11 +255,7 @@ ready; echo known-good
 "#
         ),
     );
-    fs::write(
-        root.join("startup-fallback.json"),
-        r#"{"good":["1.0.0"],"failing":"3.0.0","count":2}"#,
-    )
-    .unwrap();
+    history(&["1.0.0"], "3.0.0", 2).save(root).unwrap();
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_wrq"))
             .args(["serve", "--config", "not-read-by-launcher"])

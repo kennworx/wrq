@@ -129,8 +129,16 @@ fn stop_at_publication_checkpoint_is_a_terminal_exit() {
         .process_group(0)
         .spawn()
         .unwrap();
-    let started = serde_json::json!({"pid":child.id(), "version":"2.0.0", "token":"fixture", "step":"ledger ready for publication", "since":"1970-01-01T00:00:00.000Z"});
-    fs::write(root.join("startup.json"), started.to_string()).unwrap();
+    wrq_runner::snapshot_db::publish(&root.join("startup.sqlite"), |db| {
+        db.execute(
+            "CREATE TABLE startup AS SELECT 1 AS id, ? AS pid, 'fixture' AS token,
+            NULL AS handover_id, '2.0.0' AS version, 'ledger ready for publication' AS step,
+            NULL AS completed, 0 AS since_ms, NULL AS image_recording",
+            [child.id()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
     let (end, switched) = supervise(
         root,
         &mut child,

@@ -79,11 +79,8 @@ fn quint_cap_backstop_stops_a_container_that_ignores_term() {
         coverage: None,
         env: std::collections::BTreeMap::new(),
     };
-    fs::write(
-        runner.directory("cap").join("exec.json"),
-        serde_json::to_vec(&exec).unwrap(),
-    )
-    .unwrap();
+    exec.publish(&runner.directory("cap").join("exec.sqlite"))
+        .unwrap();
     fake.set_stop_finished_offset_ms(Some(1));
     let before = fake.calls().len();
     let result = runner.poll("cap").unwrap();
@@ -236,11 +233,8 @@ fn check_cap_poll_exited(legacy: bool, retry: bool) {
         coverage: None,
         env: std::collections::BTreeMap::new(),
     };
-    fs::write(
-        runner.directory("cap-exit").join("exec.json"),
-        serde_json::to_vec(&exec).unwrap(),
-    )
-    .unwrap();
+    exec.publish(&runner.directory("cap-exit").join("exec.sqlite"))
+        .unwrap();
     let result = runner.poll("cap-exit").unwrap();
     assert_eq!(result.phase, crate::Phase::Ended);
     assert_eq!(result.end.unwrap().reason, crate::EndReason::Exited);

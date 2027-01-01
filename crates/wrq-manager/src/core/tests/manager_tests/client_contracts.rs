@@ -44,7 +44,7 @@ fn client_version_contract_matches_exec_response() {
     assert_eq!(json["version"], wrq_core::PROTOCOL_VERSION);
     assert_eq!(
         json["runner_sha256"],
-        crate::download::checksum(dir.path()).unwrap()
+        crate::download::checksum(dir.path()).unwrap().1
     );
     assert!(json["runner_version"].is_string());
     let generated: wrq_api::types::ClientVersion = serde_json::from_value(json.clone()).unwrap();

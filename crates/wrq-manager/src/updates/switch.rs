@@ -258,7 +258,7 @@ impl Switch {
             return match record.publish(&self.root, Some(&record.id)) {
                 Ok(()) => error,
                 Err(publish) => {
-                    error.context(format!("cannot supersede handover.json: {publish:#}"))
+                    error.context(format!("cannot supersede handover.sqlite: {publish:#}"))
                 }
             };
         }

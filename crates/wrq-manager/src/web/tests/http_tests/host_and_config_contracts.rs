@@ -251,22 +251,14 @@ fn admission_switches_round_trip_the_config_contract() {
 }
 
 #[test]
-fn fallback_history_distinguishes_missing_corrupt_and_unreadable_files() {
+fn corrupt_history_does_not_publish_a_fallback_notice() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
-    let path = root.join(crate::STARTUP_FALLBACK_FILE);
-    assert!(crate::startup::fallback_history(root).unwrap().is_null());
-    std::fs::write(&path, "invalid").unwrap();
-    assert_eq!(
-        crate::startup::fallback_history(root).unwrap_err().kind(),
-        std::io::ErrorKind::InvalidData
-    );
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(path).unwrap();
-    assert_eq!(
-        crate::startup::fallback_history(root).unwrap_err().kind(),
-        std::io::ErrorKind::IsADirectory
-    );
+    let history = crate::FallbackHistory { message: Some("not committed".into()), ..Default::default() };
+    history.save(root).unwrap();
+    rusqlite::Connection::open(root.join(crate::STARTUP_FALLBACK_FILE)).unwrap()
+        .execute("DROP TABLE decisions", []).unwrap();
+    assert!(crate::startup::fallback_notice(root).is_none());
 }
 
 #[test]
@@ -274,12 +266,12 @@ fn pending_startup_fallback_is_hidden_until_the_source_is_excluded() {
     let message = "3.0.0 failed; falling back to 1.0.0";
     let fixture = Fixture::with_state(|coordinator| {
         std::fs::create_dir_all(coordinator.root.join("versions/3.0.0")).unwrap();
-        std::fs::write(
-            coordinator.root.join(crate::STARTUP_FALLBACK_FILE),
-            serde_json::json!({"fallback":{"source":"3.0.0","target":"1.0.0","message":message}})
-                .to_string(),
-        )
-        .unwrap();
+        crate::FallbackHistory {
+            fallback: Some(crate::FallbackDecision {
+                source: "3.0.0".into(), target: "1.0.0".into(), message: message.into(), ordering_boundary: "4.0.0".into()
+            }),
+            ..Default::default()
+        }.save(&coordinator.root).unwrap();
     });
     let marker = fixture.root.path().join("versions/3.0.0/failed");
     for pending_marker in [None, Some("unrelated exclusion\n")] {
@@ -294,15 +286,11 @@ fn pending_startup_fallback_is_hidden_until_the_source_is_excluded() {
     let root = fixture.root.path();
     std::fs::create_dir(root.join("versions/4.0.0")).unwrap();
     std::fs::write(root.join("versions/4.0.0/failed"), format!("{previous}\n")).unwrap();
-    std::fs::write(
-        root.join(crate::STARTUP_FALLBACK_FILE),
-        serde_json::json!({
-            "fallback":{"source":"3.0.0","target":"1.0.0","message":message},
-            "previous_fallback":{"source":"4.0.0","target":"3.0.0","message":previous}
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let mut history = crate::FallbackHistory::read(root).unwrap();
+    history.previous_fallback = Some(crate::FallbackDecision {
+        source: "4.0.0".into(), target: "3.0.0".into(), message: previous.into(), ordering_boundary: "4.0.0".into()
+    });
+    history.save(root).unwrap();
     for route in ["/api/v1/status", "/api/v1/config"] {
         assert_eq!(fixture.get(route).1["startup_fallback"], previous);
     }
@@ -315,11 +303,10 @@ fn pending_startup_fallback_is_hidden_until_the_source_is_excluded() {
 #[test]
 fn startup_fallback_is_reported_in_status_and_config() {
     let fixture = Fixture::with_state(|coordinator| {
-        std::fs::write(
-            coordinator.root.join(crate::STARTUP_FALLBACK_FILE),
-            r#"{"message":"2.0.0 failed; falling back to 1.0.0"}"#,
-        )
-        .unwrap();
+        crate::FallbackHistory {
+            message: Some("2.0.0 failed; falling back to 1.0.0".into()),
+            ..Default::default()
+        }.save(&coordinator.root).unwrap();
     });
     for route in ["/api/v1/status", "/api/v1/config"] {
         assert_eq!(

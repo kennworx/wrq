@@ -123,9 +123,17 @@ fn the_automatic_prune_removes_only_unprotected_managed_images() {
         ("1.0.0", &id_old, &id_job, &id_quint),
         ("2.0.0", &id_new, &id_new, &id_new),
     ] {
-        let names = ["wrq-job:current", "wrq-tla:1", "wrq-quint:10"];
-        let needed = serde_json::json!({"wrq-job:current": job, "wrq-tla:1": id, "wrq-quint:10": quint, "wrq-launcher": id});
-        std::fs::write(root.path().join(format!("versions/{version}.json")), serde_json::json!({"format":2,"expected":names,"version":version,"recorded_at":1,"needed":needed}).to_string()).unwrap();
+        crate::MockEngine::record_version_images(
+            root.path(),
+            version,
+            id,
+            &[
+                ("wrq-job:current", job),
+                ("wrq-tla:1", id),
+                ("wrq-quint:10", quint),
+            ],
+        )
+        .unwrap();
     }
     with_engine(engine, || {
         let configured = ["wrq-job:current".into(), "wrq-quint:10".into()];
@@ -163,9 +171,17 @@ fn recorded_prune_uses_retained_identities() {
     let old = format!("sha256:{}", "a".repeat(64));
     let current = format!("sha256:{}", "b".repeat(64));
     for (version, id) in [("1.0.0", &old), ("2.0.0", &current)] {
-        let names = ["wrq-job:current", "wrq-tla:1", "wrq-quint:1"];
-        let needed = serde_json::json!({"wrq-job:current": id, "wrq-tla:1": id, "wrq-quint:1": id, "wrq-launcher": id});
-        std::fs::write(root.path().join(format!("versions/{version}.json")), serde_json::json!({"format":2,"expected":names,"version":version,"recorded_at":1,"needed":needed}).to_string()).unwrap();
+        crate::MockEngine::record_version_images(
+            root.path(),
+            version,
+            id,
+            &[
+                ("wrq-job:current", id),
+                ("wrq-tla:1", id),
+                ("wrq-quint:1", id),
+            ],
+        )
+        .unwrap();
     }
     let docker = Fake::empty();
     let mut tenant = image("tenant", "1.0.0", &["tenant:old"]);

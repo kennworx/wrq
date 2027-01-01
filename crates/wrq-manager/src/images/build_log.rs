@@ -1,6 +1,5 @@
 //! The coordinator's bounded mirror of selected runners' image build records.
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -9,6 +8,10 @@ use std::{
 };
 use wrq_core::UnixMillis;
 use wrq_runner::{LogLine, Stream};
+
+#[path = "build_log_db.rs"]
+mod db;
+pub(crate) use db::{save_tail, Tail};
 
 #[cfg(test)]
 #[path = "tests/build_log_tests.rs"]
@@ -23,21 +26,19 @@ pub(crate) const ATTEMPT_BASE: u64 = 1 << 52;
 // An expired attempt cannot produce further records. Give its one notice a stable cursor.
 pub(crate) const EXPIRED: u64 = (1 << 53) - 1;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default)]
 pub(crate) struct BuildLog {
     pub cursors: Cursors,
     pub lines: Vec<LogLine>,
-    #[serde(default)]
     cap: usize,
-    #[serde(default)]
     generations_omitted: bool,
-    #[serde(default)]
     pub(crate) retention_age_secs: Option<u64>,
+    saved_age: Option<u64>,
 }
 
 pub(crate) fn path(root: &Path, id: &str) -> PathBuf {
     root.join("attempts/image-builds")
-        .join(format!("{id}.job-build"))
+        .join(format!("{id}.job-build.sqlite"))
 }
 
 pub(crate) fn retained(root: &Path, id: &str) -> bool {
@@ -78,14 +79,6 @@ pub(crate) fn records(root: &Path, job: &crate::Job) -> Result<Vec<LogLine>> {
 }
 
 impl BuildLog {
-    pub(crate) fn read(root: &Path, id: &str) -> Result<Self> {
-        match fs::read(path(root, id)) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     pub(crate) fn resume_cursors(self) -> Cursors {
         let mut cursors = self.cursors;
         if self.generations_omitted {
@@ -101,35 +94,32 @@ impl BuildLog {
         batches: Batches,
         cap: usize,
     ) -> Result<()> {
-        if batches.is_empty() && self.retention_age_secs.is_none() {
+        let mut changed = self.saved_age != self.retention_age_secs;
+        if batches.is_empty() && !changed {
             return Ok(());
         }
         if self.cap == 0 {
             self.cap = cap;
         }
-        let mut metadata = serde_json::to_vec(&Self {
-            cap: self.cap,
-            retention_age_secs: self.retention_age_secs,
-            ..Self::default()
-        })?
-        .len();
-        for key in self.cursors.keys() {
-            metadata += cursor_bytes(key)?;
-        }
+        // The cap charges retained records and metadata, not SQLite schema/index pages.
+        // Reserve fixed space for the feed header and the full-width cursor of each generation.
+        let mut metadata = self.metadata_bytes();
         let mut seq = self.lines.last().map_or(0, |line| line.sequence);
         for (key, lines) in batches {
             if !self.cursors.contains_key(&key) {
-                let bytes = cursor_bytes(&key)?;
+                let bytes = cursor_bytes(&key);
                 // Keep known cursors rather than evicting them and replaying duplicate records.
                 if self.generations_omitted || metadata.saturating_add(bytes) > self.cap / 2 {
                     if !self.generations_omitted {
                         self.generations_omitted = true;
+                        changed = true;
                         seq += 1;
                         self.lines.push(omission(seq));
                     }
                     continue;
                 }
                 metadata += bytes;
+                changed = true;
             }
             let after = self.cursors.entry(key).or_default();
             for mut line in lines {
@@ -137,10 +127,14 @@ impl BuildLog {
                     continue;
                 }
                 *after = line.sequence;
+                changed = true;
                 seq += 1;
                 line.sequence = seq;
                 self.lines.push(line);
             }
+        }
+        if !changed {
+            return Ok(());
         }
         let sequences: Vec<_> = self.lines.iter().map(|line| line.sequence).collect();
         let mut omitted = 0;
@@ -159,11 +153,30 @@ impl BuildLog {
         }
         let path = path(root, id);
         fs::create_dir_all(root.join("attempts/image-builds"))?;
-        let staging = path.with_extension("job-build-new");
-        fs::write(&staging, serde_json::to_vec(self)?)?;
-        fs::rename(staging, &path)?;
+        self.publish(&path, id)?;
+        self.saved_age = self.retention_age_secs;
         wrq_runner::publish_log(&path, seq);
         Ok(())
+    }
+
+    fn metadata_bytes(&self) -> usize {
+        self.cursors
+            .keys()
+            .fold(80, |total, key| total.saturating_add(cursor_bytes(key)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.metadata_bytes()
+            + self
+                .lines
+                .iter()
+                .map(|line| {
+                    17 + line.text.len()
+                        + line.service.len()
+                        + crate::http_logs::stream(line.stream).len()
+                })
+                .sum::<usize>()
     }
 }
 
@@ -220,18 +233,8 @@ fn omission(sequence: u64) -> LogLine {
     }
 }
 
-fn cursor_bytes(key: &str) -> Result<usize> {
-    // Serialized key, colon, comma, and the longest decimal u64 cursor.
-    Ok(serde_json::to_vec(key)?.len() + 22)
-}
-
-fn failure_age(dir: &Path, id: &str) -> Option<Duration> {
-    let bytes = fs::read(dir.join(format!("{id}.job-tail"))).ok()?;
-    serde_json::from_slice::<serde_json::Value>(&bytes)
-        .ok()?
-        .get("retention_age_secs")?
-        .as_u64()
-        .map(Duration::from_secs)
+fn cursor_bytes(key: &str) -> usize {
+    key.len().saturating_add(24)
 }
 
 pub(crate) fn expire<S: crate::Store>(coordinator: &crate::Manager<S>, now: u64) {
@@ -242,30 +245,25 @@ pub(crate) fn expire<S: crate::Store>(coordinator: &crate::Manager<S>, now: u64)
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        let Some("job-build" | "job-tail" | "job-build-new" | "job-tail-new") =
-            path.extension().and_then(|ext| ext.to_str())
-        else {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|name| {
+            name.strip_suffix(".job-build.sqlite")
+                .or_else(|| name.strip_suffix(".job-tail.sqlite"))
+        }) else {
             continue;
         };
-        let job = path
-            .file_stem()
-            .and_then(|id| id.to_str())
-            .and_then(|id| coordinator.state.jobs.get(id));
-        let expired = job.is_none_or(|job| {
+        let expired = coordinator.state.jobs.get(id).is_none_or(|job| {
             let Some(ended) = job.ended_ms.map(UnixMillis::from_millis) else {
                 return false;
             };
-            let age = BuildLog::read(root, &job.id)
-                .ok()
-                .and_then(|feed| feed.retention_age_secs)
-                .map(Duration::from_secs)
-                .or_else(|| failure_age(&dir, &job.id))
-                .unwrap_or(Duration::from_hours(168));
+            let Ok(saved_age) = db::retention_age(&dir, id) else {
+                return false;
+            };
+            let age = saved_age.map_or(Duration::from_hours(168), Duration::from_secs);
             now.saturating_duration_since(ended) >= age
         });
         if expired {
-            let _removed = fs::remove_file(path);
+            let _removed = fs::remove_file(entry.path());
         }
     }
 }

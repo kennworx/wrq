@@ -3,10 +3,10 @@
 
 use super::{
     attempt_error_safe_to_release, attempt_lock, check_start_confirmation_request,
-    close_model_start, close_start, closed_start_path, ensure, move_cpuset, operation,
-    placement_report, quarantine_reason, saved_preparation_refusal, settle_lent_create,
-    settled_history, start, start_reply, ArchiveLimits, AtomicBool, AttemptLocks, BufReader,
-    Context, Duration, Instant, Ordering, Path, Result, Runner, RunnerReply, RunnerRequest, RwLock,
+    close_model_start, close_start, ensure, move_cpuset, operation, placement_report,
+    quarantine_reason, saved_preparation_refusal, settle_lent_create, settled_history, start,
+    start_closed, start_reply, ArchiveLimits, AtomicBool, AttemptLocks, BufReader, Context,
+    Duration, Instant, Ordering, Path, Result, Runner, RunnerReply, RunnerRequest, RwLock,
     Shutdown, UnixStream, Write, CLOSE_START, RUNNER_STATUS, RUNNER_STOP,
 };
 use wrq_core::UnixMillis;
@@ -20,22 +20,23 @@ pub(crate) fn respond(
     socket: UnixStream,
     limits: ArchiveLimits,
 ) {
-    respond_with_restart(root, runner, locks, maintenance, socket, limits, None);
+    respond_with_wake(root, runner, locks, maintenance, socket, limits, None);
 }
 
-pub(crate) fn respond_with_restart(
+pub(crate) fn respond_with_wake(
     root: &Path,
     runner: &Runner,
     locks: &AttemptLocks,
     maintenance: &RwLock<()>,
-    mut socket: UnixStream,
+    socket: UnixStream,
     limits: ArchiveLimits,
-    restart: Option<&AtomicBool>,
+    wake: Option<(&AtomicBool, &std::sync::mpsc::Sender<()>)>,
 ) {
     let received = Instant::now();
     let mut peer_version = wrq_core::PROTOCOL_VERSION;
     let mut report_id = None;
     let mut restart_after_reply = false;
+    let mut starting = false;
     let mut fail_if_engine_stalled = false;
     let result = (|| -> Result<RunnerReply> {
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -119,6 +120,11 @@ pub(crate) fn respond_with_restart(
         let load_control = matches!(request.verb.as_str(), LOAD_FREEZE | LOAD_THAW);
         let build_control = matches!(request.verb.as_str(), RUNNER_STATUS | RUNNER_STOP);
         if request.check_lent_create
+            || request
+                .job
+                .as_ref()
+                .and_then(|job| job.github_ci.as_ref())
+                .is_some_and(|ci| ci.kvm)
             || request.placement_cleanup.is_some()
             || request.prepared_start_owner().is_some()
             || build_control
@@ -168,8 +174,21 @@ pub(crate) fn respond_with_restart(
         if request.verb == crate::runner_transport::RUNNER_RESTART {
             restart_after_reply = true;
         }
+        let version = super::operations::recovery_version(root, runner, &request)?;
+        // Expiry publishes a marker before removing the row. A history-only
+        // miss neither needs nor provides placement or resource cleanup proof.
+        if request.retention_refresh
+            && request.verb == "runner-recover"
+            && version.is_none()
+            && !wrq_runner::expired::contains(&root.join("attempts"), &request.id)?
+        {
+            return Ok(RunnerReply {
+                missing_attempt: Some(request.id.clone()),
+                ..Default::default()
+            });
+        }
         if request.settled_history {
-            return settled_history(root, runner, &request);
+            return settled_history(root, runner, &request, version);
         }
         let observation = matches!(
             request.verb.as_str(),
@@ -266,9 +285,10 @@ pub(crate) fn respond_with_restart(
             )
         {
             ensure!(
-                !closed_start_path(root, &request.id).try_exists()?,
+                !start_closed(root, &request.id)?,
                 "attempt fenced against start"
             );
+            starting = true;
         }
         if preparing || request.verb == PLACEMENT_LAUNCH {
             ensure!(
@@ -285,7 +305,7 @@ pub(crate) fn respond_with_restart(
                 .placement_grant
                 .as_ref()
                 .context("missing placement grant")?;
-            let attempt = runner.attempt(&request.id)?;
+            let attempt = runner.attempt_facts(&request.id)?;
             let cap = UnixMillis::from_millis(attempt.started_ms)
                 .saturating_add(Duration::from_millis(attempt.timeout_ms));
             let stop_deadline = UnixMillis::from_millis(
@@ -385,6 +405,9 @@ pub(crate) fn respond_with_restart(
         });
         match result {
             Ok(mut reply) => {
+                if reply.attempt.is_some() {
+                    reply.attempt_version = version;
+                }
                 reply.lent_create_settled |= request.check_lent_create && reply.attempt.is_some();
                 Ok(reply)
             }
@@ -420,6 +443,11 @@ pub(crate) fn respond_with_restart(
             }
         }
     })();
+    // A failed start can still leave cleanup work. Notify after releasing the attempt lock
+    // but before a slow reader can block the reply.
+    if let Some((_, send)) = wake.filter(|_| starting) {
+        let _notified = send.send(());
+    }
     let mut reply = result.unwrap_or_else(|error| RunnerReply {
         error: Some(error.to_string()),
         ..RunnerReply::default()
@@ -439,11 +467,14 @@ pub(crate) fn respond_with_restart(
     reply.host = Some(runner.config().host.clone());
     reply.instance = Some(runner.instance().to_owned());
     note_engine_stall(runner, fail_if_engine_stalled, &mut reply);
-    let _sent = serde_json::to_writer(&socket, &reply);
-    let _newline = socket.write_all(b"\n");
+    // Serde emits individual punctuation and field fragments. Flush before shutdown.
+    let mut output = std::io::BufWriter::new(&socket);
+    let _sent = serde_json::to_writer(&mut output, &reply);
+    let _newline = output.write_all(b"\n").and_then(|()| output.flush());
     let _closed = socket.shutdown(Shutdown::Both);
-    if let Some(flag) = restart.filter(|_| restart_after_reply && reply.error.is_none()) {
+    if let Some((flag, send)) = wake.filter(|_| restart_after_reply && reply.error.is_none()) {
         flag.store(true, Ordering::Relaxed);
+        let _notified = send.send(());
     }
 }
 

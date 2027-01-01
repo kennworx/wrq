@@ -346,6 +346,15 @@ impl Demand {
     }
 }
 
+/// Submission metadata needed both for a host fit check and for a queued entry.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct QueuePolicy<'a> {
+    pub(crate) name: Option<&'a str>,
+    pub(crate) ci: bool,
+    pub(crate) tmpfs_mib: u64,
+    pub(crate) log_reserve_mib: u64,
+}
+
 /// A job that waits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Waiting {

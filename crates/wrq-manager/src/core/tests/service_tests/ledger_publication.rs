@@ -118,7 +118,7 @@ fn working_ledger_failed_publication_preserves_original_artifacts() {
     let working = root.join("working.sqlite");
     fs::copy(&ledger, &working).unwrap();
     // Fail the readiness report after private reconciliation, without publishing the copy.
-    fs::create_dir(root.join("startup.json")).unwrap();
+    fs::create_dir(root.join("startup.sqlite")).unwrap();
     let result = crate::service::serve_inner_with_poll(
         &root,
         config,

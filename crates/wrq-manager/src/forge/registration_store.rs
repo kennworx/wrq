@@ -1,11 +1,11 @@
-//! Private manager files for runner credentials. A stable per-key lock serializes changes
-//! across atomic record replacements, including concurrent creation of the directory.
+//! Private runner registries. A per-key lock spans remote requests; SQLite transactions
+//! serialize only the local changes, so unrelated registrations can proceed in parallel.
 
 use anyhow::{ensure, Context, Result};
-use serde::{de::DeserializeOwned, Serialize};
+use rusqlite::{Connection, OpenFlags};
 use std::{
     fs::{self, File},
-    io::{BufReader, BufWriter, ErrorKind, Write},
+    io::ErrorKind,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
@@ -21,7 +21,6 @@ pub(super) fn lock(dir: &Path, key: &str) -> Result<File> {
         metadata.is_dir() && metadata.permissions().mode() & 0o7777 == 0o700,
         "runner registration directory must be private"
     );
-    // Never lock the record inode itself: atomic replacement would release the exclusion.
     let file = File::options()
         .create(true)
         .truncate(false)
@@ -33,38 +32,37 @@ pub(super) fn lock(dir: &Path, key: &str) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    let file = match File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).context("open runner registration"),
-    };
-    let metadata = file.metadata()?;
+/// Publish the initial schema privately, without replacing an existing registry. Never
+/// initialize a truncated, malformed or wrong-schema database as an empty pool.
+pub(super) fn open(dir: &Path, schema: &str) -> Result<Connection> {
+    let path = dir.canonicalize()?.join("registrations.sqlite");
+    if !path.try_exists()? {
+        match wrq_runner::snapshot_db::publish_noclobber(&path, |db| db.execute_batch(schema)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error).context("initialize runner registration store"),
+        }
+    }
+    let metadata = path.symlink_metadata()?;
     ensure!(
         metadata.is_file() && metadata.permissions().mode() & 0o7777 == 0o600,
         "runner registration must be a regular file with mode 600"
     );
-    serde_json::from_reader(BufReader::new(file))
-        .map(Some)
-        .map_err(|_decode| anyhow::anyhow!("invalid runner registration"))
-}
-
-pub(super) fn save(path: &Path, record: &impl Serialize) -> Result<()> {
-    let directory = path.parent().context("missing registration directory")?;
-    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-    temp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))?;
-    {
-        let mut writer = BufWriter::new(&mut temp);
-        serde_json::to_writer(&mut writer, record)?;
-        writer.flush()?;
-    }
-    temp.as_file().sync_all()?;
-    temp.persist(path)?;
-    File::open(directory)?.sync_all()?;
-    Ok(())
+    ensure!(metadata.len() != 0, "empty runner registration store");
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.execute_batch(
+        "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;
+                      PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
+    )?;
+    // Check table constraints too: a malformed ownership marker must never be treated
+    // as a free runner or an absent registration. Do not include stored data in errors.
+    ensure!(
+        db.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))
+            .is_ok_and(|status| status == "ok"),
+        "invalid runner registration store"
+    );
+    Ok(db)
 }

@@ -1,11 +1,9 @@
 //! Durable attempt and log access.
 //! Lazily opens the store and retains recovery and poll snapshots for each attempt.
 
-#[cfg(test)]
-use super::Path;
 use super::{
-    docker, fs, io, now, valid_id, Arc, Attempt, Error, IoContext, LogLine, PathBuf, Phase, Result,
-    Runner, POLL_INVENTORY_AGE,
+    docker, io, now, valid_id, Arc, Attempt, Error, LogLine, Phase, Result, Runner,
+    POLL_INVENTORY_AGE,
 };
 
 impl Runner {
@@ -33,16 +31,24 @@ impl Runner {
         Ok(store)
     }
 
-    /// Fast indexed check whether `id` is already recorded as ended and cleaned in the store.
-    pub fn is_ended_and_cleaned(&self, id: &str) -> bool {
-        self.store()
-            .ok()
-            .is_some_and(|store| store.is_ended_and_cleaned(id))
+    /// Access start evidence and retention snapshots in this runner's attempt store.
+    pub fn retention_store(&self) -> Result<Arc<dyn crate::RetentionStore>> {
+        Ok(self.store()?)
     }
 
     /// List all attempt IDs stored in the relational attempt store.
     pub fn list_attempt_ids(&self) -> Result<Vec<String>> {
         self.store()?.list_attempt_ids()
+    }
+
+    /// Only attempts that still need polling, including interrupted cleanup.
+    pub fn poll_ids(&self) -> Result<Vec<String>> {
+        self.store()?.poll_ids()
+    }
+
+    /// Only attempts relevant to input and checkpoint retention.
+    pub fn archive_ids(&self) -> Result<Vec<String>> {
+        self.store()?.archive_ids()
     }
 
     /// Whether `id` exists in the relational attempt store.
@@ -65,8 +71,23 @@ impl Runner {
 
     /// Read one saved attempt and its logs from the same snapshot.
     pub fn attempt(&self, id: &str) -> Result<Attempt> {
+        self.load_saved(id, true)
+    }
+
+    /// Read attempt facts without output. Never pass this snapshot to `save_attempt`.
+    pub fn attempt_facts(&self, id: &str) -> Result<Attempt> {
+        self.load_saved(id, false)
+    }
+
+    fn load_saved(&self, id: &str, with_logs: bool) -> Result<Attempt> {
         valid_id(id)?;
-        let Some(mut attempt) = self.store()?.load_attempt_with_logs(id)? else {
+        let store = self.store()?;
+        let saved = if with_logs {
+            store.load_attempt_with_logs(id)?
+        } else {
+            store.load_attempt(id)?
+        };
+        let Some(mut attempt) = saved else {
             return Err(Error::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("read attempt state {id}: not found in attempts.sqlite"),
@@ -75,6 +96,11 @@ impl Runner {
         check_identity(id, &attempt)?;
         attempt.usage.running_container_ids = None;
         Ok(attempt)
+    }
+
+    /// Persist maintenance changes without replacing the retained output.
+    pub(crate) fn save_facts(&self, attempt: &Attempt) -> Result<()> {
+        self.store()?.save_attempt(attempt, now())
     }
 
     pub(crate) fn save(&self, attempt: &Attempt) -> Result<()> {
@@ -100,7 +126,7 @@ impl Runner {
             });
         }
         valid_id(id)?;
-        if self.expired_path(id).try_exists()? {
+        if crate::expired::contains(&self.root, id)? {
             let _ = self.recover_attempt(id)?;
             return Ok(crate::LogPage {
                 cursor: after,
@@ -126,15 +152,21 @@ impl Runner {
     /// Recover live attempt facts or the final facts retained by deliberate expiration. The
     /// latter exclude logs, but preserve an outcome not yet committed by the coordinator.
     pub fn recover_attempt(&self, id: &str) -> Result<Attempt> {
+        self.recover_saved(id, true)
+    }
+
+    /// Read live or expired facts for retention without replaying logs.
+    pub fn recover_facts(&self, id: &str) -> Result<Attempt> {
+        self.recover_saved(id, false)
+    }
+
+    fn recover_saved(&self, id: &str, with_logs: bool) -> Result<Attempt> {
         valid_id(id)?;
-        let expired = self.expired_path(id);
-        if expired.try_exists().at("check expired attempt", &expired)? {
-            let record = fs::read(&expired).at("read expired attempt", &expired)?;
-            let attempt = crate::attempt_db::decode_attempt_record(&record)?;
+        if let Some(attempt) = crate::expired::load(&self.root, id)? {
             check_identity(id, &attempt)?;
             return Ok(attempt);
         }
-        self.attempt(id)
+        self.load_saved(id, with_logs)
     }
 
     /// Whether the attempt's end is recorded and its cleanup has not completed.
@@ -162,10 +194,6 @@ impl Runner {
         Ok(attempt)
     }
 
-    pub(crate) fn expired_path(&self, id: &str) -> PathBuf {
-        self.root.join("expired").join(id)
-    }
-
     /// Container ids currently bearing this runner's id and this job's and host's labels.
     pub fn resources(&self, id: &str) -> Result<Vec<String>> {
         valid_id(id)?;
@@ -186,20 +214,5 @@ fn check_identity(id: &str, attempt: &Attempt) -> Result<()> {
             attempt.id
         )));
     }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn write_attempt_state(
-    writer: impl io::Write,
-    attempt: &Attempt,
-    staging: &Path,
-) -> Result<()> {
-    use io::Write as _;
-
-    // Frequent saves must not issue a file write for every JSON fragment.
-    let mut writer = io::BufWriter::new(writer);
-    serde_json::to_writer(&mut writer, attempt)?;
-    writer.flush().at("flush attempt state", staging)?;
     Ok(())
 }

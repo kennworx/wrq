@@ -6,8 +6,7 @@ fn supervisor_records_progress_while_checker_runs() {
     let mut command = Command::new("sh");
     command.args(["-c", "echo 'Progress(1) at now: 10 states generated, 5 distinct states found, 3 states left on queue.'; sleep 0.2; echo 'Progress(3) at now: 30 states generated, 15 distinct states found, 7 states left on queue.'; echo '  accounted at search end  1.5 MiB'; sleep 0.2"]);
     crate::supervisor::supervise(&request(), root.path(), &mut command).unwrap();
-    let _series = crate::series::Series::open(&root.path().join("state/series"), 1000).unwrap();
-    let rows: Vec<_> = crate::series::read_facts(&root.path().join("state/series.facts.jsonl"))
+    let rows: Vec<_> = crate::series::read_facts(&root.path().join("state/series.sqlite"))
         .unwrap()
         .into_iter()
         .map(|f| match f {
@@ -22,7 +21,7 @@ fn supervisor_records_progress_while_checker_runs() {
     assert!(rows[1].running_ms > rows[0].running_ms);
     assert_eq!(rows[2].resources.engine_accounted, Some(1_572_864));
     assert!(
-        fs::metadata(root.path().join("state/series.facts.jsonl"))
+        fs::metadata(root.path().join("state/series.sqlite"))
             .unwrap()
             .len()
             > 0
@@ -70,7 +69,7 @@ fn tlc_levels_are_recorded_once_a_minute_and_flagged_coarse() {
 }
 
 fn series_rows(root: &Path) -> Vec<crate::LevelRecord> {
-    crate::series::read_facts(&root.join("state/series.facts.jsonl"))
+    crate::series::read_facts(&root.join("state/series.sqlite"))
         .unwrap()
         .into_iter()
         .map(|f| match f {
@@ -90,7 +89,7 @@ fn supervisor_records_heartbeat_during_a_long_level() {
     let mut command = Command::new("sh");
     command.args(["-c", "echo 'Progress(1) at now: 10 states generated, 5 distinct states found, 3 states left on queue.'; sleep 2"]);
     crate::supervisor::supervise(&request, root.path(), &mut command).unwrap();
-    let rows: Vec<_> = crate::series::read_facts(&root.path().join("state/series.facts.jsonl"))
+    let rows: Vec<_> = crate::series::read_facts(&root.path().join("state/series.sqlite"))
         .unwrap()
         .into_iter()
         .map(|f| match f {
@@ -105,18 +104,17 @@ fn supervisor_records_heartbeat_during_a_long_level() {
 // r[verify jobs.resume-state]
 #[test]
 fn supervisor_resumes_the_prior_series() {
-    use std::{fs, process::Command};
+    use std::process::Command;
     let first = tempfile::tempdir_in("../../tmp").unwrap();
     let mut initial = request();
     initial.cap_secs = 0;
     let mut command = Command::new("sh");
     command.args(["-c", "echo 'Progress(1) at now: 10 states generated, 5 distinct states found, 3 states left on queue.'; mkdir -p state/scratch/checkpoint; touch state/scratch/checkpoint/MANIFEST; echo 'Checkpointing completed.'; exec sleep 5"]);
     crate::supervisor::supervise(&initial, first.path(), &mut command).unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(first.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&first.path().join("state/facts.sqlite")).unwrap();
     assert!(facts.cap_exhausted);
     let mut failed_resume =
-        crate::series::Series::open(&first.path().join("state/series"), 1000).unwrap();
+        crate::series::Series::open(&first.path().join("state/series.sqlite")).unwrap();
     failed_resume
         .resume(
             std::time::Duration::from_millis(facts.elapsed_ms.saturating_add(1)),
@@ -124,7 +122,7 @@ fn supervisor_resumes_the_prior_series() {
         )
         .unwrap();
     let prior_levels: Vec<_> =
-        crate::series::read_facts(&first.path().join("state/series.facts.jsonl"))
+        crate::series::read_facts(&first.path().join("state/series.sqlite"))
             .unwrap()
             .into_iter()
             .map(|f| match f {
@@ -141,10 +139,13 @@ fn supervisor_resumes_the_prior_series() {
         cpus: 1,
         fingerprint: None,
     });
+    let path = second.path().join("exec.sqlite");
+    resumed.publish(&path).unwrap();
+    let resumed = ExecRequest::load(&path).unwrap();
     let mut command = Command::new("sh");
     command.args(["-c", "sleep 0.1; echo 'Progress(3) at now: 30 states generated, 15 distinct states found, 7 states left on queue.'; sleep 0.1"]);
     crate::supervisor::supervise(&resumed, second.path(), &mut command).unwrap();
-    let facts = crate::series::read_facts(&second.path().join("state/series.facts.jsonl")).unwrap();
+    let facts = crate::series::read_facts(&second.path().join("state/series.sqlite")).unwrap();
     let rows: Vec<_> = facts
         .iter()
         .map(|f| match f {
@@ -170,7 +171,7 @@ fn supervisor_resumes_the_prior_series() {
 fn supervisor_refuses_an_unwritable_database_before_starting_the_checker() {
     use std::{fs, process::Command};
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    fs::create_dir_all(root.path().join("state/series.facts.jsonl")).unwrap();
+    fs::create_dir_all(root.path().join("state/series.sqlite")).unwrap();
     let mut command = Command::new("sh");
     command.args(["-c", "touch checker-started"]);
     assert!(crate::supervisor::supervise(&request(), root.path(), &mut command).is_err());
@@ -184,7 +185,7 @@ fn supervisor_stops_the_checker_if_recording_fails() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut command = Command::new("sh");
     // The spool opens fine; the checker then makes it unwritable before its first progress line.
-    command.args(["-c", "touch checker-ran; mkdir state/series.facts.jsonl; echo 'Progress(1) at now: 1 states generated, 1 distinct states found, 1 states left on queue.'; sleep 0.3; touch checker-continued"]);
+    command.args(["-c", "touch checker-ran; mkdir state/series.sqlite; echo 'Progress(1) at now: 1 states generated, 1 distinct states found, 1 states left on queue.'; sleep 0.3; touch checker-continued"]);
     assert!(crate::supervisor::supervise(&request(), root.path(), &mut command).is_err());
     crate::clock::sleep_blocking(Duration::from_millis(400));
     assert!(root.path().join("checker-ran").exists());
@@ -194,7 +195,7 @@ fn supervisor_stops_the_checker_if_recording_fails() {
 // r[verify jobs.model-time-cap]
 #[test]
 fn tla_cap_waits_for_the_next_complete_checkpoint() {
-    use std::{fs, process::Command};
+    use std::process::Command;
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let mut request = request();
     request.cap_secs = 1;
@@ -202,8 +203,7 @@ fn tla_cap_waits_for_the_next_complete_checkpoint() {
     let mut command = Command::new("sh");
     command.args(["-c", "sleep 0.2; mkdir -p state/scratch/checkpoint; touch state/scratch/checkpoint/MANIFEST; echo 'Checkpointing completed.'; exec sleep 5"]);
     crate::supervisor::supervise(&request, root.path(), &mut command).unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
     assert!(facts.cap_exhausted);
     assert_eq!(facts.tla.checkpoint, Some("snapshot-1".into()));
     assert!(facts.elapsed_ms >= 200);
@@ -218,8 +218,7 @@ fn tla_supervisor_records_engine_facts_and_checkpoints() {
     let mut command = Command::new("sh");
     command.args(["-c", "mkdir -p state/scratch/checkpoint; touch state/scratch/checkpoint/MANIFEST; echo 'Error: Invariant Safety is violated.'; echo '5 states generated, 3 distinct states found, 1 states left on queue.'; exit 12"]);
     supervise(&request(), root.path(), &mut command).unwrap();
-    let facts: ExecFacts =
-        serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
     assert_eq!(facts.exit_status, Some(12));
     assert!(!facts.cap_exhausted);
     assert_eq!(facts.tla.checkpoint, Some("snapshot-1".into()));
@@ -236,8 +235,7 @@ fn tla_supervisor_records_engine_facts_and_checkpoints() {
     let mut command = Command::new("sh");
     command.args(["-c", "echo OutOfMemoryError >&2; exit 255"]);
     supervise(&request(), root.path(), &mut command).unwrap();
-    let facts: ExecFacts =
-        serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
     assert!(facts.tla.out_of_memory);
     assert!(facts.tla.checkpoint.is_none());
 }

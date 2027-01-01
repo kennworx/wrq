@@ -129,6 +129,49 @@ fn github_ci_policy_blocks_escapes_and_enforces_allowed_volumes_and_limits() {
 }
 
 #[test]
+fn ci_policy_survives_restart_and_create_fails_closed_without_a_valid_grant() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let (runner, socket, listener) = fixture(dir.path());
+    runner
+        .set_gitlab_ci_policy("ci", 2, 1024, &[], u64::MAX)
+        .unwrap();
+    drop(runner);
+
+    let root = dir.path().join("attempts");
+    let runner = Runner::open(root.clone(), Default::default()).unwrap();
+    runner
+        .start_container_api_proxy("ci", &dir.path().join("engine"), &[8])
+        .unwrap();
+    discard_startup_probe(&listener);
+    let denied = create_call(&socket, r#"{"HostConfig":{"Binds":["other:/data"]}}"#);
+    assert!(headers(&mut BufReader::new(denied)).starts_with("HTTP/1.1 400"));
+    let allowed = create_call(
+        &socket,
+        r#"{"HostConfig":{"Binds":["runner-a-project-18446744073709551615-cache:/data"]}}"#,
+    );
+    let mut engine = accept(&listener);
+    let h = headers(&mut engine);
+    let body = read_create_body(&mut engine, &h);
+    assert_eq!(body["HostConfig"]["NanoCpus"], 2_000_000_000_u64);
+    assert_eq!(body["HostConfig"]["Memory"], 1_073_741_824_u64);
+    respond(&mut engine, 201);
+    assert!(headers(&mut BufReader::new(allowed)).starts_with("HTTP/1.1 201"));
+
+    let path = root.join(PLACEMENTS).join("ci").join(policy_db::FILE);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM proxy_policy", [])
+        .unwrap();
+    let rejected = || {
+        let client = create_call(&socket, "{}");
+        assert!(headers(&mut BufReader::new(client)).starts_with("HTTP/1.1 502"));
+    };
+    rejected();
+    fs::remove_file(path).unwrap();
+    rejected();
+}
+
+#[test]
 fn ci_socket_defers_move_without_cutting_off_create() {
     deferred_create(true);
 }

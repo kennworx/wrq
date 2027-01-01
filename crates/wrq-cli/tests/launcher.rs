@@ -10,6 +10,9 @@ use std::{
     process::{Command, Stdio},
 };
 
+include!("launcher/intent.rs");
+include!("launcher/history.rs");
+
 fn version(root: &std::path::Path, name: &str, protocol: u32, script: &str) {
     let path = root.join("versions").join(name);
     fs::create_dir_all(&path).unwrap();
@@ -18,12 +21,14 @@ fn version(root: &std::path::Path, name: &str, protocol: u32, script: &str) {
         format!("version = '{name}'\nprotocol = {protocol}\nledger_schema = 1\n"),
     )
     .unwrap();
-    fs::write(path.join("wrq"), format!(r#"#!/bin/sh
-ready() {{
-    printf '{{"pid":%s,"token":"%s","version":"%s","step":"service up","since":"1970-01-01T00:00:00.001Z"}}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" > "$WRQ_ROOT/startup.json"
-}}
-{script}
-"#)).unwrap();
+    fs::write(
+        path.join("wrq"),
+        format!(
+            "#!/bin/sh\n{}\n{script}\n",
+            include_str!("launcher/reports.sh")
+        ),
+    )
+    .unwrap();
     fs::set_permissions(path.join("wrq"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 

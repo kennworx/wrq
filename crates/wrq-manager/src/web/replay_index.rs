@@ -1,48 +1,22 @@
-//! Cursor index for an immutable retained attempt file. The caller opens the current file first:
-//! a cached index cannot hide its replacement, expiry or removal.
+//! Cursor index for retained attempts. Open the source before lookup so expiry wins.
+//! Short, independently replaced image-build tails are read from their pinned snapshot.
 use crate::http_logs::LogSource;
 use anyhow::{anyhow, Result};
 use std::{
     collections::VecDeque,
-    os::unix::fs::MetadataExt as _,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 use wrq_runner::LogLine;
 
-const MAX_INDEXED_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_INDEXED_FILE_BYTES: usize = 1024 * 1024;
 const MAX_FILES: usize = 32;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Version {
-    device: u64,
-    inode: u64,
-    len: u64,
-    changed: (i64, i64),
-}
-
-impl Version {
-    fn of(file: &LogSource) -> Result<Self> {
-        match file {
-            LogSource::Db { version, .. } => Ok(Self {
-                device: 0,
-                inode: version.0,
-                len: version.1,
-                changed: (
-                    i64::try_from(version.0).unwrap_or(i64::MAX),
-                    i64::try_from(version.1).unwrap_or(i64::MAX),
-                ),
-            }),
-            LogSource::File(file) => {
-                let meta = file.metadata()?;
-                Ok(Self {
-                    device: meta.dev(),
-                    inode: meta.ino(),
-                    len: meta.len(),
-                    changed: (meta.ctime(), meta.ctime_nsec()),
-                })
-            }
-        }
-    }
+    attempts: PathBuf,
+    id: String,
+    stamp: (u64, u64),
 }
 
 enum Index {
@@ -76,14 +50,19 @@ impl Index {
 pub(crate) struct ReplayIndexes(Mutex<VecDeque<(Version, Arc<Index>)>>);
 
 impl ReplayIndexes {
-    fn lookup(&self, version: Version) -> Result<Option<Arc<Index>>> {
+    fn lookup(
+        &self,
+        attempts: &std::path::Path,
+        id: &str,
+        stamp: (u64, u64),
+    ) -> Result<Option<Arc<Index>>> {
         let indexes = self
             .0
             .lock()
             .map_err(|_| anyhow!("replay index lock poisoned"))?;
         Ok(indexes
             .iter()
-            .find(|(key, _)| *key == version)
+            .find(|(key, _)| key.stamp == stamp && key.id == id && key.attempts == attempts)
             .map(|(_, index)| Arc::clone(index)))
     }
 
@@ -107,35 +86,65 @@ impl ReplayIndexes {
         seq: u64,
         mut visit: impl FnMut(&LogLine) -> Result<bool>,
     ) -> Result<()> {
-        let version = Version::of(&file)?;
-        if let Some(index) = self.lookup(version)? {
+        let LogSource::Db {
+            attempts,
+            id,
+            version,
+        } = &file
+        else {
+            let mut done = false;
+            crate::http_logs::scan_reusing(&file, |_, line| {
+                if !done && line.sequence >= seq {
+                    done = visit(line)?;
+                }
+                Ok(())
+            })?;
+            return Ok(());
+        };
+        if let Some(index) = self.lookup(attempts, id, *version)? {
             if index.visit(seq, &mut visit)? {
                 return Ok(());
             }
         }
-        // Decode and validate outside the cache lock. Unordered legacy records keep their file order.
-        if version.len <= MAX_INDEXED_FILE_BYTES {
-            let mut lines = Vec::new();
-            crate::http_logs::scan_reusing(file, |_, line| {
+        // The attempt stamp contains a record count, not a byte size. Bound decoded records.
+        let mut lines = Vec::new();
+        let mut bytes = 0usize;
+        let mut last = 0;
+        let mut done = false;
+        crate::http_logs::scan_reusing(&file, |_, line| {
+            bytes =
+                bytes.saturating_add(size_of::<LogLine>() + line.service.len() + line.text.len());
+            if bytes <= MAX_INDEXED_FILE_BYTES {
                 lines.push(line.clone());
-                Ok(())
-            })?;
+            }
+            last = last.max(line.sequence);
+            if !done && line.sequence >= seq {
+                done = visit(line)?;
+            }
+            Ok(())
+        })?;
+        let index = if bytes <= MAX_INDEXED_FILE_BYTES {
             let ordered = lines.is_sorted_by_key(|line| line.sequence);
-            let index = Arc::new(Index::Records { lines, ordered });
-            self.remember(version, Arc::clone(&index))?;
-            index.visit(seq, &mut visit)?;
+            Index::Records { lines, ordered }
         } else {
-            let mut last = 0;
-            crate::http_logs::scan_reusing(file, |_, line| {
-                last = last.max(line.sequence);
-                if line.sequence >= seq {
-                    visit(line)?;
-                }
-                Ok(())
-            })?;
-            self.remember(version, Arc::new(Index::Tail(last)))?;
-        }
-        Ok(())
+            Index::Tail(last)
+        };
+        let LogSource::Db {
+            attempts,
+            id,
+            version: stamp,
+        } = file
+        else {
+            unreachable!()
+        };
+        self.remember(
+            Version {
+                attempts,
+                id,
+                stamp,
+            },
+            Arc::new(index),
+        )
     }
 }
 

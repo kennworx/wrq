@@ -46,6 +46,13 @@ See [GitHub setup](github-ci-launch-and-claim.md) and
 
 The manager polls each configured forge by name. A pool rejects duplicate definitions of the same GitHub, GitLab or Gitea entry across hosts.
 
+#### `ci.forge-webhook`
+
+An authenticated [forge webhook](pool-operator.md#use-webhooks-for-job-discovery)
+requests a poll of that forge alone. The payload cannot submit, authorize or
+withdraw a job. Deliveries during a poll request one follow-up. Polls start at
+least one second apart and continue at `poll_interval` if notifications stop.
+
 #### `ci.routing-label`
 
 When a forge specifies `job_label`, only jobs requesting that label enter the queue.

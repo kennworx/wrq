@@ -54,69 +54,61 @@ fn translates_paths_between_the_runner_and_engine() {
 // r[verify ci.mount-policy]
 #[test]
 fn enforce_github_policy_rejects_case_folded_binds_and_mounts() {
-    let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let policy = GithubProxyPolicy {
         valid_volumes: vec!["allowed-vol".into()],
         gitlab_project_id: None,
     };
-    fs::write(
-        dir.path().join(GITHUB_POLICY),
-        serde_json::to_vec(&policy).unwrap(),
-    )
-    .unwrap();
 
     // Case-folded Binds bypasses must be rejected.
-    assert!(enforce_github_policy(dir.path(), &serde_json::json!({"binds": ["/:/host"]})).is_err());
-    assert!(enforce_github_policy(dir.path(), &serde_json::json!({"bInDs": "not-array"})).is_err());
+    assert!(enforce_github_policy(&policy, &serde_json::json!({"binds": ["/:/host"]})).is_err());
+    assert!(enforce_github_policy(&policy, &serde_json::json!({"bInDs": "not-array"})).is_err());
     assert!(enforce_github_policy(
-        dir.path(),
+        &policy,
         &serde_json::json!({"binds": ["allowed-vol:/data"]})
     )
     .is_ok());
-    assert!(enforce_github_policy(dir.path(), &serde_json::json!({"binds": null})).is_ok());
+    assert!(enforce_github_policy(&policy, &serde_json::json!({"binds": null})).is_ok());
 
     // Case-folded Mounts, Type, Source, and duplicate keys must be rejected.
     assert!(enforce_github_policy(
-        dir.path(),
+        &policy,
         &serde_json::json!({"mounts": [{"type": "bind", "source": "/", "target": "/host"}]})
     )
     .is_err());
     assert!(enforce_github_policy(
-        dir.path(),
+        &policy,
         &serde_json::json!({"MoUnTs": [{"TYPE": "volume", "source": "other-vol"}]})
     )
     .is_err());
     assert!(enforce_github_policy(
-        dir.path(),
+        &policy,
         &serde_json::json!({"mounts": [{"Type": "volume", "type": "bind"}]})
     )
     .is_err());
     assert!(enforce_github_policy(
-        dir.path(),
+        &policy,
         &serde_json::json!({"mounts": [{"Type": null, "type": "volume"}]})
     )
     .is_err());
     assert!(enforce_github_policy(
-        dir.path(),
+        &policy,
         &serde_json::json!({"mounts": [{"type": "image", "source": "alpine"}]})
     )
     .is_err());
-    assert!(enforce_github_policy(dir.path(), &serde_json::json!({"mounts": [{}]})).is_err());
-    assert!(enforce_github_policy(
-        dir.path(),
-        &serde_json::json!({"mounts": [{"type": "tmpfs"}]})
-    )
-    .is_ok());
+    assert!(enforce_github_policy(&policy, &serde_json::json!({"mounts": [{}]})).is_err());
     assert!(
-        enforce_github_policy(dir.path(), &serde_json::json!({"mounts": [{"type": 123}]})).is_err()
+        enforce_github_policy(&policy, &serde_json::json!({"mounts": [{"type": "tmpfs"}]})).is_ok()
     );
-    assert!(enforce_github_policy(dir.path(), &serde_json::json!({"mounts": "bad"})).is_err());
+    assert!(
+        enforce_github_policy(&policy, &serde_json::json!({"mounts": [{"type": 123}]})).is_err()
+    );
+    assert!(enforce_github_policy(&policy, &serde_json::json!({"mounts": "bad"})).is_err());
     assert!(enforce_github_policy(
-        dir.path(),
+        &policy,
         &serde_json::json!({"mounts": [{"type": "volume", "source": "allowed-vol"}]})
     )
     .is_ok());
-    assert!(enforce_github_policy(dir.path(), &serde_json::json!({"mounts": null})).is_ok());
+    assert!(enforce_github_policy(&policy, &serde_json::json!({"mounts": null})).is_ok());
 }
 
 // r[verify ci.placement-ca]

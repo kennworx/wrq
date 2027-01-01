@@ -421,7 +421,7 @@ fn unreadable_attempt_without_container_allows_orphan_sweep() {
     )
     .unwrap();
     std::fs::write(
-        runner.directory("broken").join("unreadable-error.json"),
+        runner.directory("broken").join(crate::retention::UNREADABLE_EVIDENCE),
         "interrupted",
     )
     .unwrap();
@@ -462,15 +462,15 @@ fn unreadable_attempt_without_container_allows_orphan_sweep() {
         path.display()
     );
     let quarantine = runner.directory("broken.unreadable.1");
-    let evidence: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(quarantine.join("unreadable-error.json")).unwrap())
-            .unwrap();
-    assert_eq!(evidence["path"], path.to_string_lossy().as_ref());
-    assert!(evidence["error"]
-        .as_str()
-        .unwrap()
-        .contains("invalid attempt phase"));
-    assert!(evidence["observed_at"].is_u64());
+    let (source, error, observed): (String, String, i64) = crate::snapshot_db::load(
+        &quarantine.join(crate::retention::UNREADABLE_EVIDENCE),
+        |db| db.query_row("SELECT path, error, observed_at_ms FROM unreadable_attempt", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        }),
+    ).unwrap();
+    assert_eq!(source, path.to_string_lossy());
+    assert!(error.contains("invalid attempt phase"));
+    assert!(observed >= 0);
     runner.maintain_with(|| {}).unwrap();
     assert!(quarantine.is_dir());
     assert!(!runner.directory("broken.unreadable.2").exists());

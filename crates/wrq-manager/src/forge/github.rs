@@ -12,6 +12,7 @@ use crate::{ForgeSource, Source, State};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     io::Write,
     sync::{Arc, LazyLock, Mutex},
@@ -330,35 +331,37 @@ impl Github {
 
     /// Read queued jobs of queued runs, returning no listing if a page could not be read.
     pub fn queued_jobs(&self) -> Result<Vec<QueuedJob>> {
+        self.queued_jobs_with_token(&self.token()?)
+    }
+
+    fn queued_jobs_with_token(&self, token: &str) -> Result<Vec<QueuedJob>> {
         let mut api = self
             .api
             .lock()
             .map_err(|_poisoned| anyhow::anyhow!("GitHub poll lock poisoned"))?;
-        let mut poll = api.poll(&self.config.api_url, self.token()?)?;
-        let repos: Vec<String> = match &self.config.scope {
-            GithubScope::Repositories(repos) => repos.clone(),
-            GithubScope::Organization(org) => poll
-                .pages(
+        let mut poll = api.poll(&self.config.api_url, token)?;
+        let repos: Cow<'_, [String]> = match &self.config.scope {
+            GithubScope::Repositories(repos) => Cow::Borrowed(repos),
+            GithubScope::Organization(org) => Cow::Owned(
+                poll.pages::<Vec<OrgRepo>>(
                     &format!("/orgs/{org}/repos?type=all&per_page=100"),
                     None,
-                    |page: Vec<OrgRepo>| page,
                 )?
-                .into_iter()
+                .iter()
+                .flat_map(|page| page.iter())
                 .filter(|r| !r.archived && !r.disabled && is_valid_org_repo(&r.full_name))
-                .map(|r| r.full_name)
+                .map(|r| r.full_name.clone())
                 .collect(),
+            ),
         };
         let mut jobs = Vec::new();
         let mut seen = HashSet::new();
         let mut seen_runs = HashSet::new();
-        for repo in &repos {
+        for repo in repos.iter() {
             let runs = format!("/repos/{repo}/actions/runs");
             for status_filter in ["in_progress", "queued"] {
-                for run in poll.pages(
-                    &format!("{runs}?status={status_filter}"),
-                    None,
-                    |page: Runs| page.workflow_runs,
-                )? {
+                let pages = poll.pages::<Runs>(&format!("{runs}?status={status_filter}"), None)?;
+                for run in pages.iter().flat_map(|page| &page.workflow_runs) {
                     if !matches!(run.status.as_str(), "queued" | "in_progress")
                         || !seen_runs.insert(run.id)
                     {
@@ -377,7 +380,8 @@ impl Github {
                     let jobs_path = format!("actions/runs/{}/attempts/{attempt}/jobs", run.id);
                     let route = format!("/repos/{repo}/{jobs_path}");
                     let alias = format!("/repositories/{}/{jobs_path}", run.repository.id);
-                    for job in poll.pages(&route, Some(&alias), |page: Jobs| page.jobs)? {
+                    let pages = poll.pages::<Jobs>(&route, Some(&alias))?;
+                    for job in pages.iter().flat_map(|page| &page.jobs) {
                         anyhow::ensure!(
                             job.run_id == run.id && job.head_sha == run.head_sha,
                             "GitHub job does not match its run"
@@ -398,7 +402,7 @@ impl Github {
 }
 
 impl WorkflowRun {
-    fn queued(&self, job: JobRecord, run_attempt: std::num::NonZeroU64) -> QueuedJob {
+    fn queued(&self, job: &JobRecord, run_attempt: std::num::NonZeroU64) -> QueuedJob {
         let branch = self.head_branch.clone().filter(|name| !name.is_empty());
         let repository = self.repository.full_name.clone();
         let source = ForgeSource {
@@ -432,11 +436,11 @@ impl WorkflowRun {
                 .map(|actor| actor.login.clone()),
             waiting: WaitingJob {
                 handle: job.id.to_string(),
-                labels: job.labels,
+                labels: job.labels.clone(),
                 repo_id: self.repository.id,
                 run_id: job.run_id,
-                name: job.name,
-                head_sha: Some(job.head_sha),
+                name: job.name.clone(),
+                head_sha: Some(job.head_sha.clone()),
                 metadata: Some(source.clone()),
             },
             source,
@@ -444,9 +448,132 @@ impl WorkflowRun {
     }
 }
 
+/// The operator's image and the access it grants to a listener.
+#[derive(Clone, Copy)]
+pub(crate) enum RunnerImage<'a> {
+    Ordinary(&'a str),
+    Kvm(&'a str),
+}
+
+struct Route<'a> {
+    image: RunnerImage<'a>,
+    label: &'a str,
+}
+
+impl Route<'_> {
+    fn profile(
+        &self,
+        config: &GithubConfig,
+        labels: &[String],
+        allowed: [&[u32]; 2],
+    ) -> Result<(crate::forgejo_job::CiProfile, bool), String> {
+        // Ordinary routes can double as size labels. The derived KVM label
+        // is never a size, even if its base is `cpu` or `mem`.
+        let kvm = matches!(self.image, RunnerImage::Kvm(_));
+        sized_labels(
+            labels.iter().filter(|label| !kvm || *label != self.label),
+            Some(self.label),
+            allowed,
+            [config.default_cpus.get(), config.default_memory_gib.get()],
+        )
+    }
+}
+
+// GitHub can assign any job matching a subset of the offered labels. Never
+// advertise another workflow's routing label on a device-enabled runner.
+fn runner_image<'a>(config: &'a GithubConfig, labels: &'a [String]) -> Result<Route<'a>, String> {
+    let ordinary = |label: &str| label.eq_ignore_ascii_case(&config.job_label);
+    let kvm = |label: &str| {
+        label
+            .rsplit_once('-')
+            .is_some_and(|(base, suffix)| ordinary(base) && suffix.eq_ignore_ascii_case("kvm"))
+    };
+    let mut routes = labels.iter().filter(|label| ordinary(label) || kvm(label));
+    let route = routes
+        .next()
+        .ok_or_else(|| format!("missing label {}", config.job_label))?;
+    if routes.next().is_some() {
+        return Err("request exactly one GitHub runner route".into());
+    }
+    if ordinary(route) {
+        // GitHub matches labels without regard to case. A noncanonical size must
+        // not bypass the size parser and silently select the default instead.
+        for label in labels {
+            if let Some(prefix) = label.get(..4) {
+                if ["cpu-", "mem-"]
+                    .iter()
+                    .any(|&key| prefix != key && prefix.eq_ignore_ascii_case(key))
+                {
+                    return Err(format!("malformed size label: {label}"));
+                }
+            }
+        }
+        return Ok(Route {
+            image: RunnerImage::Ordinary(&config.image),
+            label: route,
+        });
+    }
+    if matches!(config.scope, GithubScope::Organization(_)) {
+        return Err("KVM requires repository-scoped registration".into());
+    }
+    let image = config
+        .kvm_image
+        .as_deref()
+        .ok_or("kvm_image is not configured")?;
+    for label in labels {
+        if label != route
+            && !label.starts_with("cpu-")
+            && !label.starts_with("mem-")
+            && !label.eq_ignore_ascii_case(crate::forgejo_job::HIGH_PRIORITY_LABEL)
+            && !label.eq_ignore_ascii_case(crate::forgejo_job::LOW_PRIORITY_LABEL)
+        {
+            return Err(format!("unsupported KVM label: {label}"));
+        }
+    }
+    Ok(Route {
+        image: RunnerImage::Kvm(image),
+        label: route,
+    })
+}
+
+/// A rerun's triggering actor is checked at discovery, not stored on the job.
+/// Require fresh discovery if either the forge or its host's accept list changes.
+pub(crate) fn revoked_kvm_jobs<'a>(
+    state: &State,
+    incoming: impl Fn(Option<&str>) -> Option<(&'a wrq_core::HostConfig, Option<&'a PoolAccept>)>,
+) -> Vec<String> {
+    let unchanged = |ci: &GithubCiRequest, host: Option<&str>| {
+        let name = ci.forge_name.as_deref()?;
+        let (previous, accept) = match (&state.pool, host) {
+            (Some(pool), Some(name)) => {
+                let entry = pool.hosts.get(name)?;
+                (entry.ledger.config(), entry.accept.as_ref())
+            }
+            (None, None) => (state.ledger.config(), None),
+            _ => return None,
+        };
+        let (next, next_accept) = incoming(host)?;
+        let config = next.forges.get(name)?.as_github()?;
+        Some(
+            accept == next_accept
+                && previous.forges.get(name)?.as_github()? == config
+                && matches!(runner_image(config, &ci.labels), Ok(Route { image: RunnerImage::Kvm(image), .. }) if image == ci.image),
+        )
+    };
+    state
+        .jobs
+        .values()
+        .filter(|job| job.phase == wrq_runner::Phase::Queued)
+        .filter_map(|job| {
+            let ci = job.github_ci.as_ref().filter(|ci| ci.kvm)?;
+            (unchanged(ci, job.host.as_deref()) != Some(true)).then(|| job.id.clone())
+        })
+        .collect()
+}
+
 impl ForgeAdapter for Github {
     type Settings = Self;
-    type PollCredentials = Option<String>;
+    type PollCredentials = String;
     const NAME: &'static str = "GitHub";
     const INCOMPLETE_POLL: Option<&'static str> = None;
 
@@ -462,13 +589,13 @@ impl ForgeAdapter for Github {
         crate::forge_adapter::poll_interval_from_secs(settings.config.poll_interval_secs)
     }
 
-    fn poll_credentials(settings: &Self) -> Option<String> {
-        settings.token().ok()
+    fn poll_credentials(settings: &Self) -> Result<String> {
+        settings.token()
     }
 
-    fn poll(settings: &Self) -> Result<(Waiting, bool)> {
+    fn poll_with_credentials(settings: &Self, credentials: &String) -> Result<(Waiting, bool)> {
         let jobs = settings
-            .queued_jobs()?
+            .queued_jobs_with_token(credentials)?
             .into_iter()
             .filter(|job| job.launch_eligibility(settings.accept.as_deref()).is_ok())
             .map(|job| (job.source.project, job.waiting))
@@ -483,18 +610,14 @@ impl ForgeAdapter for Github {
         job: &WaitingJob,
     ) -> Result<Option<Provisioned>> {
         let config = &settings.config;
-        if !job.labels.contains(&config.job_label) {
+        let Ok(runner) = runner_image(config, &job.labels) else {
             return Ok(None);
-        }
+        };
         let cpu_values: Vec<u32> = config.cpu_values.iter().map(|n| n.get()).collect();
         let mem_values: Vec<u32> = config.memory_values_gib.iter().map(|n| n.get()).collect();
-        let (profile, freeze_ready) = sized_labels(
-            &job.labels,
-            Some(&config.job_label),
-            [&cpu_values, &mem_values],
-            [config.default_cpus.get(), config.default_memory_gib.get()],
-        )
-        .map_err(anyhow::Error::msg)?;
+        let (profile, freeze_ready) = runner
+            .profile(config, &job.labels, [&cpu_values, &mem_values])
+            .map_err(anyhow::Error::msg)?;
         let job_id: u64 = job
             .handle
             .parse()
@@ -505,8 +628,8 @@ impl ForgeAdapter for Github {
             job_id,
             job.run_id,
             job.labels.clone(),
-            profile.cpus,
-            profile.memory_mib,
+            profile,
+            runner.image,
         )?;
         let id = GithubCiRequest::wrq_id(job_id);
         let name = if job.name.is_empty() {
@@ -570,19 +693,13 @@ pub fn check(
     for job in &jobs {
         let job_profile = if let Err(reason) = job.launch_eligibility(github.accept.as_deref()) {
             format!("refused: {reason}")
-        } else if job.waiting.labels.contains(&config.job_label) {
-            crate::forgejo_job::sized_labels(
-                &job.waiting.labels,
-                Some(&config.job_label),
-                [&cpu, &mem],
-                [config.default_cpus.get(), config.default_memory_gib.get()],
-            )
-            .map_or_else(
-                |reason| format!("skipped: {}", reason.escape_debug()),
-                |(size, _)| format!("{} CPU, {} GiB", size.cpus, size.memory_mib / 1024),
-            )
         } else {
-            format!("skipped: missing label {}", config.job_label.escape_debug())
+            runner_image(config, &job.waiting.labels)
+                .and_then(|route| route.profile(config, &job.waiting.labels, [&cpu, &mem]))
+                .map_or_else(
+                    |reason| format!("skipped: {}", reason.escape_debug()),
+                    |(size, _)| format!("{} CPU, {} GiB", size.cpus, size.memory_mib / 1024),
+                )
         };
         let waiting = &job.waiting;
         let sha = waiting

@@ -106,11 +106,7 @@ fn check_tlc_published_checkpoint(restart: bool) {
     fs::write(state.join("snapshot-1/queue.chkpt"), "complete").unwrap();
     fs::write(state.join("scratch/run/queue.chkpt"), "unpublished").unwrap();
     fs::write(state.join("tlc-snapshot.new.2/queue.chkpt"), "partial").unwrap();
-    fs::write(
-        state.join("tlc-snapshot.json"),
-        r#"{"format":2,"generation":1,"elapsed_ms":1}"#,
-    )
-    .unwrap();
+    wrq_runner::publish_test_snapshot(&state.join("tlc-snapshot.sqlite"), 1).unwrap();
     fs::write(
         state.join("engine.log"),
         "Running check with fp 19 and seed 0\nCheckpointing completed.\n",

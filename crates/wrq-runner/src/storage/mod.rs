@@ -30,6 +30,10 @@ pub(crate) mod scratch_override;
 #[path = "tests/scratch_override_tests.rs"]
 pub(crate) mod scratch_override_tests;
 pub(crate) mod scratch_volume;
+pub mod snapshot_db;
+#[cfg(test)]
+#[path = "tests/snapshot_db_tests.rs"]
+mod snapshot_db_tests;
 pub(crate) mod state_archive;
 #[cfg(test)]
 #[path = "tests/state_archive_tests.rs"]

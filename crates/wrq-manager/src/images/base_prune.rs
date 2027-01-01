@@ -146,12 +146,7 @@ fn prepare<S: Store>(
 fn target<S: Store>(coordinator: &Manager<S>, request: &Request) -> Result<(Option<String>, Plan)> {
     if let Some(pool) = &coordinator.state.pool {
         let name = crate::manager::image_pool_host(pool, request)?.to_owned();
-        let host = pool.hosts.get(&name).context("pool host disappeared")?;
-        let client = coordinator
-            .runners
-            .get(&name)
-            .cloned()
-            .unwrap_or_else(|| Arc::new(crate::runner_transport::Remote::from(host)));
+        let client = coordinator.runner_client(&name)?.clone();
         let (verb, id) = operation(request);
         return Ok((
             Some(name.clone()),

@@ -28,10 +28,11 @@ fn placement_start_and_renewal(successor: bool, close_before_launch: bool) {
         placement_wire_call(&root, runner, "runner-info", serde_json::json!({}))
     };
     let wrong = fs::File::create(expiry.join("settlement-ready")).unwrap();
-    std::io::Write::write_all(&mut &wrong, b"different engine").unwrap();
+    std::io::Write::write_fmt(&mut &wrong, format_args!("{}\n/wrong", runner.instance())).unwrap();
     wrong.try_lock().unwrap();
     assert!(advert(&runner).get("placement_lease").is_none());
     drop(wrong);
+    fs::write(expiry.join("runner-id"), runner.instance()).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stop);
     let enforcer_dir = expiry.clone();

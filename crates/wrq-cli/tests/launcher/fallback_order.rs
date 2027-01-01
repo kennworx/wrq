@@ -16,11 +16,13 @@ fn interrupted_successive_fallback_keeps_the_committed_predecessor() {
         );
     }
     fs::write(root.join("versions/4.0.0/failed"), "first decision\n").unwrap();
-    fs::write(root.join("startup-fallback.json"), r#"{
-        "good":[],
-        "fallback":{"source":"2.0.0","target":"1.0.0","message":"second decision","ordering_boundary":"4.0.0"},
-        "previous_fallback":{"source":"4.0.0","target":"2.0.0","message":"first decision","ordering_boundary":"4.0.0"}
-    }"#).unwrap();
+    wrq_manager::FallbackHistory {
+        fallback: Some(decision("2.0.0", "1.0.0", "second decision", "4.0.0")),
+        previous_fallback: Some(decision("4.0.0", "2.0.0", "first decision", "4.0.0")),
+        ..Default::default()
+    }
+    .save(root)
+    .unwrap();
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_wrq"))
             .args(["serve", "--config", "not-read-by-launcher"])
@@ -47,11 +49,7 @@ fn successive_fallbacks_keep_the_original_ordering_boundary() {
     ] {
         pin_aware_version(root, name, protocol, script);
     }
-    fs::write(
-        root.join("startup-fallback.json"),
-        r#"{"good":["2.0.0","1.0.0"],"failing":"4.0.0","count":2}"#,
-    )
-    .unwrap();
+    history(&["2.0.0", "1.0.0"], "4.0.0", 2).save(root).unwrap();
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_wrq"))
             .args(["serve", "--config", "not-read-by-launcher"])
@@ -79,11 +77,7 @@ fn fallback_preference_survives_a_predecessor_early_exit() {
     pin_aware_version(root, "3.0.0", protocol, "exit 13");
     pin_aware_version(root, "2.0.0", protocol, "ready; echo unproven");
     pin_aware_version(root, "1.0.0", protocol, "if test ! -f \"$WRQ_ROOT/tried\"; then touch \"$WRQ_ROOT/tried\"; exit 14; fi; ready; echo known-good");
-    fs::write(
-        root.join("startup-fallback.json"),
-        r#"{"good":["1.0.0"],"failing":"3.0.0","count":2}"#,
-    )
-    .unwrap();
+    history(&["1.0.0"], "3.0.0", 2).save(root).unwrap();
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_wrq"))
             .args(["serve", "--config", "not-read-by-launcher"])
@@ -95,9 +89,7 @@ fn fallback_preference_survives_a_predecessor_early_exit() {
     let restarted = run();
     assert!(restarted.status.success());
     assert_eq!(restarted.stdout, b"known-good\n");
-    let history: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("startup-fallback.json")).unwrap()).unwrap();
-    assert_eq!(history["count"], 0);
+    assert_eq!(wrq_manager::FallbackHistory::read(root).unwrap().count, 0);
 }
 
 #[test]
@@ -119,10 +111,11 @@ fn fallback_preference_requires_the_matching_exclusion() {
         (Some(""), "unproven\n"),
         (Some("fallback committed\n"), "known-good\n"),
     ] {
-        fs::write(
-            root.join("startup-fallback.json"),
-            r#"{"good":[],"fallback":{"source":"3.0.0","target":"1.0.0","message":"fallback committed","ordering_boundary":"3.0.0"}}"#,
-        )
+        wrq_manager::FallbackHistory {
+            fallback: Some(decision("3.0.0", "1.0.0", "fallback committed", "3.0.0")),
+            ..Default::default()
+        }
+        .save(root)
         .unwrap();
         if let Some(contents) = contents {
             fs::write(&marker, contents).unwrap();
@@ -146,11 +139,7 @@ fn a_bad_predecessor_after_exclusion_cannot_trigger_fallback() {
     pin_aware_version(root, "2.0.0", protocol, "ready; echo known-good");
     pin_aware_version(root, "1.0.0", protocol, "ready; echo unproven");
     fs::write(root.join("versions/2.0.0/bad"), "2.0.0\nprevious refusal\n").unwrap();
-    fs::write(
-        root.join("startup-fallback.json"),
-        r#"{"good":["2.0.0"],"failing":"3.0.0","count":2}"#,
-    )
-    .unwrap();
+    history(&["2.0.0"], "3.0.0", 2).save(root).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
         .args(["serve", "--config", "not-read-by-launcher"])
         .env("WRQ_ROOT", root)
@@ -187,11 +176,7 @@ fn a_version_that_has_served_exits_with_its_status_without_being_marked_bad() {
 fn repeated_refusal_without_an_older_good_version_keeps_the_current_version() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     pin_aware_version(dir.path(), "1.0.0", wrq_core::PROTOCOL_VERSION, "exit 13");
-    fs::write(
-        dir.path().join("startup-fallback.json"),
-        r#"{"good":["0.5.0"],"failing":"1.0.0","count":2}"#,
-    )
-    .unwrap();
+    history(&["0.5.0"], "1.0.0", 2).save(dir.path()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
         .args(["serve", "--config", "not-read-by-launcher"])
         .env("WRQ_ROOT", dir.path())

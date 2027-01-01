@@ -2,16 +2,16 @@
 //! Negotiates the handshake and replays retained events through acknowledged sequences.
 
 use super::{
-    build_client_config, ensure, read_frame, write_frame, Arc, AtomicBool, Context, Duration,
-    Endpoint, Hello, ManagerCommandV1, ManagerMsg, ManagerTelemetryAckV1, Ordering, Result,
-    RunnerEventLog, RunnerEventV1, RunnerMsg, RunnerTelemetryBatchV1, SequencedTelemetryV1,
-    SocketAddr, Welcome, PROTOCOL_VERSION,
+    build_client_config, load, read_frame, write_frame, Arc, Context, Endpoint, Hello,
+    ManagerCommandV1, ManagerMsg, ManagerTelemetryAckV1, Result, RunnerEventLog, RunnerEventV1,
+    RunnerMsg, RunnerTelemetryBatchV1, SequencedTelemetryV1, SocketAddr, Welcome,
 };
 
 /// Outbound QUIC client run by a managed runner to connect to a [`super::QuicRunnerHub`].
 pub struct QuicRunnerClient {
     endpoint: Endpoint,
-    connection: noq::Connection,
+    pub(crate) connection: noq::Connection,
+    pub(crate) load: Option<load::LoadStream>,
 }
 
 impl QuicRunnerClient {
@@ -34,39 +34,24 @@ impl QuicRunnerClient {
             .await
             .with_context(|| format!("connect QUIC runner client to {manager_addr}"))?;
 
-        let (mut send, mut recv) = connection.open_bi().await?;
-        write_frame(&mut send, &hello).await?;
-        send.finish()?;
-        let welcome: Welcome = read_frame(&mut recv).await?;
-        ensure!(
-            welcome.protocol_version == PROTOCOL_VERSION,
-            "unsupported manager protocol version {}",
-            welcome.protocol_version
-        );
+        let (welcome, load) = load::handshake(connection.open_bi().await?, &hello).await?;
         Ok((
             Self {
                 endpoint,
                 connection,
+                load,
             },
             welcome,
         ))
     }
 
-    /// Serve incoming manager commands until the connection closes or `stop` is set.
-    pub async fn serve_loop<F>(&self, handler: Arc<F>, stop: Arc<AtomicBool>) -> Result<()>
+    /// Serve manager commands until disconnection or cancellation of this future.
+    pub async fn serve_loop<F>(&self, handler: Arc<F>) -> Result<()>
     where
         F: Fn(Vec<u8>) -> Result<Vec<u8>> + Send + Sync + 'static,
     {
-        while !stop.load(Ordering::Relaxed) {
-            let stream = tokio::select! {
-                incoming = self.connection.accept_bi() => incoming,
-                () = tokio::time::sleep(Duration::from_millis(100)) => continue,
-            };
-            let (mut send, mut recv) = match stream {
-                Ok(pair) => pair,
-                Err(_) if stop.load(Ordering::Relaxed) => break,
-                Err(error) => return Err(error.into()),
-            };
+        loop {
+            let (mut send, mut recv) = self.connection.accept_bi().await?;
             let handler = Arc::clone(&handler);
             tokio::spawn(async move {
                 let frame = read_frame::<ManagerMsg>(&mut recv).await;
@@ -76,7 +61,6 @@ impl QuicRunnerClient {
                 }
             });
         }
-        Ok(())
     }
 
     /// Push a batch of sequenced telemetry events to the manager and return its acknowledged `seq`.

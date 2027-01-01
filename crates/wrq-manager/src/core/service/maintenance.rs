@@ -331,8 +331,11 @@ pub(super) fn finish<S: Store>(
 /// holds the runner: a slow listing or cgroup read delays no exit and no admission, because
 /// the polls only read what the last sample kept. The sampler bounds how long it waits for its
 /// inventory and each pass's job reads; the underlying calls may finish later.
-pub(crate) fn sample_apart(runner: &Arc<Runner>) {
-    sample_apart_with(runner, PathBuf::from("/proc"), Runner::sample_stats);
+pub(crate) fn sample_apart(
+    runner: &Arc<Runner>,
+    load: Option<crate::runner_quic::load::Publisher>,
+) {
+    sample_apart_with(runner, PathBuf::from("/proc"), Runner::sample_stats, load);
     run_periodically("quota-reaper", runner, Runner::reap_cpu_quotas);
 }
 
@@ -340,10 +343,14 @@ pub(crate) fn sample_apart_with(
     runner: &Arc<Runner>,
     proc: PathBuf,
     containers: impl Fn(&Runner) + Send + 'static,
+    load: Option<crate::runner_quic::load::Publisher>,
 ) {
     run_periodically("host-load", runner, move |runner| {
-        runner.sample_cpu_load(&proc);
-        runner.sample_cpu_pressure(&proc);
+        let online_cpus = runner.sample_cpu_load(&proc);
+        if let Some(load) = &load {
+            load.send_replace(Arc::new(runner.cpu_load_sample()));
+        }
+        runner.sample_cpu_pressure(&proc, online_cpus);
     });
     run_periodically("sampler", runner, containers);
 }

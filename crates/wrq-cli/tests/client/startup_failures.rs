@@ -137,15 +137,22 @@ fn a_version_that_never_becomes_ready_is_rolled_back_and_not_tried_again() {
         "host config reloaded; switching to version 999.0.0\n"
     );
 
-    // The failed marker is written before exec back. Wait for the original executable and
-    // its second startup, not just the marker or a reply from the version being given up.
+    // The marker precedes exec and the version log precedes reconciliation. Wait for
+    // the restored process to publish readiness before sending another command.
     let exe = format!("/proc/{pid}/exe");
+    let state = fixture.root().join("state");
+    let original = wrq_manager::running_version();
     let log = loop {
+        let failed = marker.exists();
         let running = fs::read_link(&exe);
-        let log = fixture.log();
-        if running.as_ref().is_ok_and(|path| path == &before)
-            && log.matches("wrq: running version").count() >= 3
+        let startup = wrq_manager::Startup::read(&state);
+        if failed
+            && running.as_ref().is_ok_and(|path| path == &before)
+            && startup
+                .as_ref()
+                .is_some_and(|s| s.pid == pid && s.version == original && s.step == "service up")
         {
+            let log = fixture.log();
             // The watchdog writes the reason before exec; earlier reads can see an empty file.
             let why = fs::read_to_string(&marker).unwrap_or_else(|error| {
                 panic!(
@@ -160,12 +167,12 @@ fn a_version_that_never_becomes_ready_is_rolled_back_and_not_tried_again() {
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(
             !left.is_zero(),
-            "rollback to {before:?} not observed at PID {pid}: executable={running:?}, failed marker={:?}\n{log}",
-            fs::read_to_string(&marker)
+            "rollback to {before:?} not observed at PID {pid}: executable={running:?}, startup={startup:?}, failed marker={:?}\n{}",
+            fs::read_to_string(&marker),
+            fixture.log()
         );
         wrq_runner::clock::sleep_blocking(left.min(Duration::from_millis(20)));
     };
     assert_eq!(log.matches("wrq: running version").count(), 3, "{log}");
-    fixture.wait_ready();
     assert_eq!(reload(), "host config reloaded\n");
 }

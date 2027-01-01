@@ -22,7 +22,7 @@ use std::time::Duration;
 use wrq_core::{Admission, ForgejoConfig, GiteaConfig, JobId, JobKind, JobRequest};
 use wrq_runner::{Attempt, LogLine, Outcome, Phase, RunRequest, Runner, Stream};
 
-const CONFIG: &str = "wrq-gitea.json";
+const CONFIG: &str = "wrq-gitea.yaml";
 const FILTER: &str = "/run/wrq-ci";
 const SERVICE: &str = "job";
 
@@ -243,8 +243,9 @@ impl LaunchPlan {
     ) -> Result<Attempt> {
         let id = self.id();
         check_grant(&id, self.profile, &request, admission).with_context(|| self.waiting_for())?;
-        let (_, secret) =
-            self.register(gitea, &runner_name(runner, &id), &config.job_image, true)?;
+        let secret = self
+            .register(gitea, &runner_name(runner, &id), &config.job_image, true)?
+            .secret()?;
         Self::start_daemon(&secret, false, config, runner, request, admission, fence)
     }
 
@@ -267,7 +268,7 @@ impl LaunchPlan {
         let runner_config = tempfile::NamedTempFile::new_in(dir)?;
         let mut secret = tempfile::NamedTempFile::new_in(dir)?;
         secret.write_all(&registration.0)?;
-        serde_json::to_writer(
+        serde_norway::to_writer(
             &runner_config,
             &Self::runner_config(id, runner, &network, admission, config),
         )?;
@@ -311,7 +312,10 @@ impl LaunchPlan {
                 compose["services"][SERVICE]["networks"] = json!(["default", net]);
                 compose["networks"] = json!({net: {"external": true}});
             }
-            std::fs::write(dir.join(&request.job.compose), compose.to_string())?;
+            std::fs::write(
+                dir.join(&request.job.compose),
+                serde_norway::to_string(&compose)?,
+            )?;
             let files = [
                 (runner_config.path().to_owned(), format!("/data/{CONFIG}")),
                 (secret.path().to_owned(), "/data/.runner".into()),
@@ -543,7 +547,8 @@ impl GiteaCiRequest {
 
     /// Render the placeholder Compose file persisted before admission.
     pub(crate) fn compose(&self) -> String {
-        json!({"services": {SERVICE: {"image": self.config.image}}}).to_string()
+        serde_norway::to_string(&json!({"services": {SERVICE: {"image": self.config.image}}}))
+            .expect("Compose contains only YAML-compatible values")
     }
 
     /// Render the `.wrq.toml` declaration submitted to the ledger.
@@ -609,17 +614,20 @@ pub(crate) fn prepare(job: &mut crate::Job) -> Result<()> {
         registration::acquire(
             job,
             |id, name| plan.availability(&gitea, id, name),
-            |name| plan.register(&gitea, name, &ci.config.job_image, false),
+            |name| {
+                plan.register(&gitea, name, &ci.config.job_image, false)
+                    .map(registration::Identity::Gitea)
+            },
         )?
     } else {
         let name = attempt_name(job);
         bootstrap::reserve(job)?;
-        let (id, secret) = plan.register(&gitea, &name, &ci.config.job_image, true)?;
-        if let Err(error) = bootstrap::record(job, &id) {
-            remove_unstarted(ci, id, &name);
+        let runner = plan.register(&gitea, &name, &ci.config.job_image, true)?;
+        if let Err(error) = bootstrap::record(job, runner.id, None) {
+            remove_unstarted(ci, runner.id, &name);
             return Err(error);
         }
-        secret
+        runner.secret()?
     };
     job.gitea_ci
         .as_mut()
@@ -646,7 +654,7 @@ pub(crate) fn cleanup_failed_start(job: &crate::Job) {
         if ci.config.reuse_registration {
             return;
         }
-        if let Some(id) = bootstrap::recorded::<u64>(job) {
+        if let Some(id) = bootstrap::recorded(job) {
             remove_unstarted(ci, id, &attempt_name(job));
         }
     }
@@ -735,7 +743,7 @@ pub(crate) fn read_outcome(
             let receipt = registration::receipt(job);
             (receipt.as_ref().map(|r| r.runner_id), receipt)
         } else {
-            (bootstrap::recorded::<u64>(job), None)
+            (bootstrap::recorded(job), None)
         };
         (
             Gitea::new(&ci.api_url, &ci.token_file),

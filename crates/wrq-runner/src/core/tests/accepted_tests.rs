@@ -1,63 +1,89 @@
-use crate::{highest_number, number_start, save_coverage, Coverage};
+use crate::{Coverage, RetentionStore, SqliteAttemptDb};
+use std::collections::BTreeSet;
 
 // r[verify jobs.start-number]
 #[test]
-fn starts_are_numbered_in_order_and_a_repeat_keeps_its_number() {
-    let root = tempfile::tempdir().unwrap();
-    assert_eq!(number_start(root.path(), "a").unwrap(), 1);
-    assert_eq!(number_start(root.path(), "b").unwrap(), 2);
-    assert_eq!(number_start(root.path(), "a").unwrap(), 1);
-    assert_eq!(highest_number(root.path()).unwrap(), 2);
-}
-
-// r[verify jobs.start-number]
-#[test]
-fn the_counter_never_goes_down_and_legacy_records_are_numbered_above_it() {
-    let root = tempfile::tempdir().unwrap();
-    number_start(root.path(), "a").unwrap();
-    number_start(root.path(), "b").unwrap();
-    // "a" and "b" retire; "c" and "d" were accepted before the sequence existed.
-    std::fs::write(root.path().join("accepted-attempts.json"), r#"["c","d"]"#).unwrap();
-    assert_eq!(highest_number(root.path()).unwrap(), 4);
-    assert_eq!(highest_number(root.path()).unwrap(), 4);
-    assert_eq!(number_start(root.path(), "e").unwrap(), 5);
-    // With nothing accepted any longer the counter still holds.
-    std::fs::write(root.path().join("accepted-attempts.json"), "[]").unwrap();
-    assert_eq!(highest_number(root.path()).unwrap(), 5);
-}
-
-#[test]
-fn saving_no_coverage_forgets_the_last_one() {
-    let root = tempfile::tempdir().unwrap();
-    save_coverage(root.path(), None).unwrap();
-    let coverage = Coverage {
-        instance: "i".into(),
-        number: 3,
-    };
-    save_coverage(root.path(), Some(&coverage)).unwrap();
+fn a_replay_keeps_its_number_and_retiring_every_start_never_resets_it() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let db = SqliteAttemptDb::open(root.path()).unwrap();
+    assert_eq!(db.number_start("a").unwrap(), 1);
+    assert_eq!(db.number_start("b").unwrap(), 2);
+    drop(db);
+    let db = SqliteAttemptDb::open(root.path()).unwrap();
+    assert_eq!(db.number_start("a").unwrap(), 1);
+    assert!(db.retention_state().unwrap().checkpoint_refs.is_none());
+    let empty = BTreeSet::new();
+    let retired = ["a".into(), "b".into()].into();
     assert_eq!(
-        crate::accepted::covered(root.path(), "i").unwrap().len(),
-        0,
-        "no numbers yet"
+        db.save_retention(&empty, &empty, &retired, None).unwrap(),
+        2
     );
-    number_start(root.path(), "a").unwrap();
-    assert_eq!(crate::accepted::covered(root.path(), "i").unwrap().len(), 1);
-    save_coverage(root.path(), None).unwrap();
-    assert!(crate::accepted::covered(root.path(), "i")
-        .unwrap()
-        .is_empty());
+    let state = db.retention_state().unwrap();
+    assert_eq!(state.checkpoint_refs, Some(empty));
+    assert!(state.accepted.is_empty());
+    assert_eq!(db.number_start("c").unwrap(), 3);
+    db.release_starts(&["c".into()]).unwrap();
+    assert!(!db.accepted_start("c").unwrap());
+    assert_eq!(db.number_start("d").unwrap(), 4);
 }
 
 #[test]
-fn an_unreadable_or_malformed_record_is_an_error_not_an_empty_one() {
-    let root = tempfile::tempdir().unwrap();
-    // A directory where the file belongs cannot be read; a torn file cannot be parsed.
-    std::fs::create_dir(root.path().join("accepted-numbers.json")).unwrap();
-    number_start(root.path(), "a").unwrap_err();
-    std::fs::remove_dir(root.path().join("accepted-numbers.json")).unwrap();
-    std::fs::write(root.path().join("accepted-attempts.json"), "{").unwrap();
-    highest_number(root.path()).unwrap_err();
-    std::fs::write(root.path().join("accepted-attempts.json"), "[]").unwrap();
-    std::fs::create_dir(root.path().join("live-attempts.json")).unwrap();
-    crate::accepted::read_set(root.path(), "live-attempts.json").unwrap_err();
+fn identical_snapshots_and_replays_write_no_wal_frames() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let db = SqliteAttemptDb::open(root.path()).unwrap();
+    let sql = rusqlite::Connection::open(root.path().join("attempts.sqlite")).unwrap();
+    let checkpoint = || {
+        sql.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let refs = ["keep".into()].into();
+    let live = ["running".into()].into();
+    let retired = ["old".into()].into();
+    let coverage = Coverage {
+        instance: "runner".into(),
+        number: db.number_start("running").unwrap(),
+    };
+    db.save_retention(&refs, &live, &retired, Some(&coverage))
+        .unwrap();
+    assert_eq!(checkpoint(), 0);
+    for _ in 0..3 {
+        assert_eq!(db.number_start("running").unwrap(), 1);
+        assert_eq!(
+            db.save_retention(&refs, &live, &retired, Some(&coverage))
+                .unwrap(),
+            1
+        );
+    }
+    let frames = sql
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            row.get::<_, i64>(1)
+        })
+        .unwrap();
+    assert_eq!(frames, 0);
+    db.save_retention(&refs, &live, &retired, None).unwrap();
+    assert_eq!(db.retention_state().unwrap().coverage, None);
+}
+
+#[test]
+fn failed_publication_keeps_the_old_snapshot_and_start_protection() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let db = SqliteAttemptDb::open(root.path()).unwrap();
+    let empty = BTreeSet::new();
+    let ids = ["job".into()].into();
+    let coverage = Coverage {
+        instance: "runner".into(),
+        number: db.number_start("job").unwrap(),
+    };
+    db.save_retention(&ids, &ids, &empty, Some(&coverage))
+        .unwrap();
+    let before = db.retention_state().unwrap();
+    let sql = rusqlite::Connection::open(root.path().join("attempts.sqlite")).unwrap();
+    sql.execute_batch("CREATE TRIGGER blocked BEFORE DELETE ON accepted_starts BEGIN SELECT RAISE(ABORT, 'blocked'); END;").unwrap();
+    db.save_retention(&empty, &empty, &ids, None).unwrap_err();
+    assert_eq!(db.retention_state().unwrap(), before);
+    sql.execute_batch("DROP TABLE accepted_starts").unwrap();
+    db.retention_state().unwrap_err();
+    db.accepted_start("job").unwrap_err();
 }

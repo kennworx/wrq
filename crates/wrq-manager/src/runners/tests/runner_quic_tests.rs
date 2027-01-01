@@ -38,7 +38,6 @@ async fn hub_orchestrates_multiple_runners_over_noq_quic_and_handles_reconnect()
     assert!(!hub.is_connected("node-a"));
     assert!(hub.exchange("node-a", b"hi".to_vec()).await.is_err());
 
-    let stop = Arc::new(AtomicBool::new(false));
     let mut handles = Vec::new();
     for host in ["node-a", "node-b"] {
         let (client, welcome) =
@@ -50,7 +49,6 @@ async fn hub_orchestrates_multiple_runners_over_noq_quic_and_handles_reconnect()
         assert_eq!(welcome.capabilities, CAP_EXEC_V1 | CAP_TELEMETRY_V1);
 
         let host_owned = host.to_owned();
-        let stop_loop = Arc::clone(&stop);
         let client = Arc::new(client);
         let client_loop = Arc::clone(&client);
         let task = tokio::spawn(async move {
@@ -62,7 +60,7 @@ async fn hub_orchestrates_multiple_runners_over_noq_quic_and_handles_reconnect()
                 out.extend_from_slice(&req);
                 Ok(out)
             });
-            let _ = client_loop.serve_loop(handler, stop_loop).await;
+            let _disconnected = client_loop.serve_loop(handler).await;
         });
         handles.push((client, task));
     }
@@ -111,14 +109,13 @@ async fn hub_orchestrates_multiple_runners_over_noq_quic_and_handles_reconnect()
     assert_eq!(welcome_a2.manager_id, "mgr-1");
     let client_a2 = Arc::new(client_a2);
     let client_a2_loop = Arc::clone(&client_a2);
-    let stop_a2 = Arc::clone(&stop);
     let task_a2 = tokio::spawn(async move {
         let handler = Arc::new(|req: Vec<u8>| {
             let mut out = b"node-a-v2:".to_vec();
             out.extend_from_slice(&req);
             Ok(out)
         });
-        let _ = client_a2_loop.serve_loop(handler, stop_a2).await;
+        let _disconnected = client_a2_loop.serve_loop(handler).await;
     });
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     assert_eq!(
@@ -126,7 +123,6 @@ async fn hub_orchestrates_multiple_runners_over_noq_quic_and_handles_reconnect()
         b"node-a-v2:after"
     );
 
-    stop.store(true, Ordering::Relaxed);
     for (client, task) in handles {
         client.close();
         let _ = task.await;
@@ -183,7 +179,7 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
         pool_service::{build_remotes, start_quic_hub, QuicPoolOptions},
         runner_events::RunnerEventLog,
         runner_service::{forward_to_runner_sock, run_quic_bridge, QuicRunnerOptions},
-        runner_transport::{QuicRemote, Remote, RunnerClient, RunnerReply, RunnerRequest},
+        runner_transport::{QuicRemote, RunnerClient, RunnerReply, RunnerRequest},
     };
     use std::{
         io::{BufRead as _, BufReader, Write as _},
@@ -265,12 +261,22 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
         platform: String::new(),
         kinds: Vec::new(),
     };
-    let stop_bridge = Arc::clone(&stop);
+    let (stop_bridge, cancelled) = tokio::sync::oneshot::channel();
+    let (loads, samples) = tokio::sync::watch::channel(Arc::default());
+    let (inventory, changes) = tokio::sync::watch::channel(());
     let sock_clone = sock_path.clone();
     let event_path = dir.path().join("runner-events.sqlite");
     let event_log = RunnerEventLog::open(&event_path).unwrap();
     let bridge_thread = std::thread::spawn(move || {
-        run_quic_bridge(&sock_clone, "node-q", &opts, &stop_bridge, event_log);
+        run_quic_bridge(
+            &sock_clone,
+            "node-q",
+            &opts,
+            cancelled,
+            event_log,
+            Some(samples),
+            changes,
+        );
     });
 
     for _ in 0..100 {
@@ -284,15 +290,42 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
     let remote = QuicRemote {
         host: "node-q".into(),
         hub: Arc::clone(&hub),
-        fallback: Remote {
-            context: "unused".into(),
-            container: "unused".into(),
-        },
     };
+    assert!(!remote.disconnected());
     let reply = remote
         .call(&RunnerRequest::new("runner-info", "info"))
         .unwrap();
     assert_eq!(reply.host.as_deref(), Some("node-q"));
+    let changed = remote.inventory_changes().unwrap();
+    assert!(changed.swap(false, Ordering::AcqRel));
+    inventory.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !changed.load(Ordering::Acquire) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing inventory change"
+        );
+        wrq_runner::clock::sleep_blocking(Duration::from_millis(10));
+    }
+    let inbox = remote.load_stream().unwrap();
+    for busy in [12.0, 60.0] {
+        let end = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap();
+        loads
+            .send(Arc::new(([(0, [busy, 9.0])].into(), Some(end))))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let reading = loop {
+            if let Some(reading) = inbox.lock().unwrap().reading.take() {
+                break reading;
+            }
+            assert!(std::time::Instant::now() < deadline, "missing load update");
+            wrq_runner::clock::sleep_blocking(Duration::from_millis(10));
+        };
+        assert_eq!(reading.loads[&0], [busy, 9.0]);
+        assert!(reading.requested.checked_sub(reading.age).unwrap() <= end);
+    }
 
     // Dynamic self-registration syncs connected runners into an empty pool with no pool.toml.
     let dyn_root = dir.path().join("dyn-coord");
@@ -364,12 +397,11 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
         0,
     )
     .unwrap();
-    assert_eq!(build_remotes(&pool, Some(&hub)).len(), 1);
-    assert_eq!(build_remotes(&pool, None).len(), 1);
+    let configured = build_remotes(&pool, Some(&hub));
+    assert!(!build_remotes(&pool, None)["node-q"].disconnected());
 
     // run_quic_bridge handles missing socket and rejected connect backoff before stopping.
-    let stop_retry = Arc::new(AtomicBool::new(false));
-    let stop_retry_bg = Arc::clone(&stop_retry);
+    let (stop_retry, stop_retry_bg) = tokio::sync::oneshot::channel();
     let missing_sock = dir.path().join("not-yet.sock");
     let retry_opts = QuicRunnerOptions {
         manager_addr: Some(hub.local_addr()),
@@ -386,15 +418,17 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
             &missing_sock,
             "node-r",
             &retry_opts,
-            &stop_retry_bg,
+            stop_retry_bg,
             event_log,
+            None,
+            tokio::sync::watch::channel(()).1,
         );
     });
     wrq_runner::clock::sleep_blocking(Duration::from_millis(120));
     std::fs::write(dir.path().join("not-yet.sock"), b"").unwrap();
     wrq_runner::clock::sleep_blocking(Duration::from_millis(120));
-    stop_retry.store(true, Ordering::Relaxed);
-    let _ = retry_thread.join();
+    stop_retry.send(()).unwrap();
+    retry_thread.join().unwrap();
 
     // serve_runner_with_quic and serve_pool wrappers return cleanly when already stopped.
     let stopped = AtomicBool::new(true);
@@ -412,18 +446,25 @@ fn quic_bridge_forwards_runner_requests_through_unix_socket_and_quic_remote() {
             platform: String::new(),
             kinds: Vec::new(),
         }),
-        &stopped,
+        crate::ServiceShutdown::flag_only(&stopped),
     );
 
+    stop_bridge.send(()).unwrap();
+    bridge_thread.join().unwrap();
     stop.store(true, Ordering::Relaxed);
     hub.shutdown();
-    let _ = bridge_thread.join();
     let _ = sock_thread.join();
 
-    // Disconnected QuicRemote falls back to Remote (which fails without docker).
-    assert!(remote
-        .call(&RunnerRequest::new("runner-info", "info"))
-        .is_err());
+    for client in [&configured["node-q"], &dynamic_remotes["node-q"]] {
+        assert!(client.disconnected());
+        let error = client
+            .call(&RunnerRequest::new("runner-info", "info"))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "runner `node-q` is not connected over QUIC"
+        );
+    }
 
     // TLS 1.2 signature verification is explicitly rejected during an in-memory TLS 1.2 handshake.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -642,13 +683,11 @@ async fn quic_frame_limit_accepts_over_16_mib_and_rejects_over_96_mib() {
     let (client, _) = QuicRunnerClient::connect(addr, hello("node-big", "tok"), Some(fp))
         .await
         .unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_loop = Arc::clone(&stop);
     let client = Arc::new(client);
     let client_loop = Arc::clone(&client);
     let task = tokio::spawn(async move {
         let handler = Arc::new(|req: Vec<u8>| Ok(req.len().to_string().into_bytes()));
-        let _ = client_loop.serve_loop(handler, stop_loop).await;
+        let _disconnected = client_loop.serve_loop(handler).await;
     });
     for _ in 0..50 {
         if hub.is_connected("node-big") {
@@ -676,7 +715,6 @@ async fn quic_frame_limit_accepts_over_16_mib_and_rejects_over_96_mib() {
         "unexpected error: {err:#}"
     );
 
-    stop.store(true, Ordering::Relaxed);
     client.close();
     let _ = task.await;
     hub.shutdown();

@@ -18,11 +18,72 @@ pub struct Checkpoint {
     pub recovery: Recovery,
 }
 
+const METADATA: &str = ".wrq-checkpoint.sqlite";
+
 /// Commit the recovery parameters and known engine time together with the checkpoint files.
-#[derive(Serialize, Deserialize)]
 struct RecordedCheckpoint {
     checkpoint: Checkpoint,
     facts: Option<crate::ExecFacts>,
+}
+
+impl RecordedCheckpoint {
+    fn load(path: &Path, id: &str) -> std::io::Result<Self> {
+        crate::snapshot_db::load(path, |db| {
+            db.query_row(
+                "SELECT cpus, fingerprint, has_facts FROM checkpoint WHERE id = 1 AND attempt = ?",
+                [id],
+                |row| {
+                    let recovery = Recovery {
+                        cpus: row.get(0)?,
+                        fingerprint: row.get::<_, Option<i64>>(1)?.map(i64::cast_unsigned),
+                    };
+                    let facts = match row.get::<_, i64>(2)? {
+                        0 => None,
+                        1 => Some(crate::ExecFacts::read_rows(db)?),
+                        _ => return Err(rusqlite::Error::InvalidQuery),
+                    };
+                    Ok(Self {
+                        checkpoint: Checkpoint {
+                            attempt: id.into(),
+                            recovery,
+                        },
+                        facts,
+                    })
+                },
+            )
+        })
+    }
+}
+
+impl Checkpoint {
+    fn publish_metadata(
+        &self,
+        path: &Path,
+        facts: Option<&crate::ExecFacts>,
+    ) -> std::io::Result<()> {
+        crate::snapshot_db::publish(path, |db| {
+            db.execute_batch(
+                "CREATE TABLE checkpoint(
+                    id INTEGER PRIMARY KEY CHECK(id = 1),
+                    attempt TEXT NOT NULL, cpus INTEGER NOT NULL, fingerprint INTEGER,
+                    has_facts INTEGER NOT NULL CHECK(has_facts IN (0,1))
+                ) STRICT;",
+            )?;
+            db.execute(
+                "INSERT INTO checkpoint VALUES(1, ?, ?, ?, ?)",
+                rusqlite::params![
+                    self.attempt,
+                    self.recovery.cpus,
+                    self.recovery.fingerprint.map(u64::cast_signed),
+                    facts.is_some()
+                ],
+            )?;
+            if let Some(facts) = facts {
+                facts.write_rows(db)?;
+            }
+            Ok(())
+        })
+    }
 }
 
 impl Runner {
@@ -72,8 +133,7 @@ impl Runner {
             let (_, rest) = line.strip_prefix("Running ")?.split_once(" with fp ")?;
             rest.split(' ').next()?.parse().ok()
         });
-        let request: crate::ExecRequest =
-            serde_json::from_slice(&fs::read(self.directory(&attempt.id).join("exec.json"))?)?;
+        let request = crate::ExecRequest::load(&self.directory(&attempt.id).join("exec.sqlite"))?;
         let cpus = request
             .recovery
             .as_ref()
@@ -83,12 +143,13 @@ impl Runner {
             attempt: attempt.id.clone(),
             recovery: Recovery { cpus, fingerprint },
         };
-        let record = RecordedCheckpoint {
-            checkpoint,
-            facts: attempt.facts.clone(),
-        };
-        self.publish_checkpoint(&state.join(path), &state, &record)?;
-        Ok(Some(record.checkpoint))
+        self.publish_checkpoint(
+            &state.join(path),
+            &state,
+            &checkpoint,
+            attempt.facts.as_ref(),
+        )?;
+        Ok(Some(checkpoint))
     }
 
     /// Publish the files and metadata as one durable snapshot.
@@ -96,36 +157,28 @@ impl Runner {
         &self,
         source: &Path,
         state: &Path,
-        record: &RecordedCheckpoint,
+        checkpoint: &Checkpoint,
+        facts: Option<&crate::ExecFacts>,
     ) -> Result<()> {
-        let target = self.checkpoint_directory(&record.checkpoint)?;
-        if !target.is_dir() {
-            let staging = target.with_extension("new");
-            if staging.exists() {
-                fs::remove_dir_all(&staging)?;
-            }
-            copy_checkpoint(source, &staging)?;
-            preserve_emitted(state, &staging)?;
-            let metadata = fs::File::create(staging.join(".wrq-checkpoint.json"))?;
-            serde_json::to_writer(&metadata, record)?;
-            metadata.sync_all()?;
-            fs::File::open(&staging)?.sync_all()?;
-            fs::rename(staging, &target)?;
+        let target = self.checkpoint_directory(checkpoint)?;
+        let staging = target.with_extension("new");
+        if staging.try_exists()? {
+            fs::remove_dir_all(&staging)?;
         }
+        copy_checkpoint(source, &staging)?;
+        preserve_emitted(state, &staging)?;
+        checkpoint.publish_metadata(&staging.join(METADATA), facts)?;
+        fs::rename(staging, &target)?;
         self.sync_checkpoints()
     }
 
     /// Snapshot metadata commits together with its engine files, before attempt settlement.
     fn recorded_checkpoint(&self, id: &str) -> Result<Option<RecordedCheckpoint>> {
-        let path = self
-            .root
-            .join("checkpoints")
-            .join(id)
-            .join(".wrq-checkpoint.json");
-        if !path.try_exists()? {
+        let directory = self.root.join("checkpoints").join(id);
+        if !directory.try_exists()? {
             return Ok(None);
         }
-        let checkpoint = serde_json::from_slice(&fs::read(path)?)?;
+        let checkpoint = RecordedCheckpoint::load(&directory.join(METADATA), id)?;
         self.sync_checkpoints()?;
         Ok(Some(checkpoint))
     }

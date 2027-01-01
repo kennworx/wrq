@@ -16,6 +16,8 @@ use std::{
 };
 use wrq_manager::{Request, Response, Startup, LEDGER_SCHEMA};
 
+include!("launcher/intent.rs");
+
 const CONFIG: &str = "[cpus]\ntla=[]\ngeneral=[0,1]\n[memory]\ntotal='2GiB'\nreserve='1GiB'\n";
 
 struct Service(Child);
@@ -97,14 +99,12 @@ fn publication_boundary(mode: &str) {
     let original = fs::read(&final_path).unwrap();
     fs::copy(&final_path, &working).unwrap();
     fs::create_dir_all(root.join("versions/2.0.0")).unwrap();
-    fs::write(
-        root.join("update-switch.json"),
-        serde_json::json!({
-            "previous": "1.0.0", "target": "2.0.0", "schema": LEDGER_SCHEMA, "admitted": []
-        })
-        .to_string(),
-    )
-    .unwrap();
+    write_intent(
+        &root.join("update-switch.sqlite"),
+        "1.0.0",
+        "2.0.0",
+        LEDGER_SCHEMA,
+    );
     let config = root.join("host.toml");
     let mut text = CONFIG.to_owned();
     if mode == "timeout" {
@@ -161,7 +161,7 @@ fn publication_boundary(mode: &str) {
             wrq_runner::clock::sleep_blocking(Duration::from_millis(10));
         }
         assert_eq!(fs::read(&final_path).unwrap(), original);
-        assert!(root.join("update-switch.json").exists());
+        assert!(root.join("update-switch.sqlite").exists());
         assert!(!root.join("versions/2.0.0/failed").exists());
         return;
     }
@@ -173,7 +173,7 @@ fn publication_boundary(mode: &str) {
             .success());
         assert!(service.0.wait().unwrap().success());
         assert_eq!(fs::read(&final_path).unwrap(), original);
-        assert!(root.join("update-switch.json").exists());
+        assert!(root.join("update-switch.sqlite").exists());
         return;
     }
 

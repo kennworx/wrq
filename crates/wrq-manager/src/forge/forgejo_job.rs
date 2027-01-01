@@ -1,6 +1,6 @@
 //! Turn a waiting Forgejo CI job into the one-job container job request that runs it.
 //!
-//! The manager keeps a private registration snapshot and sends its bytes with the launch request
+//! The manager renders a private registration snapshot for the launch request
 //! so any pool runner can start without the settings host's credentials. The optional CA travels
 //! inline. The generated config is rendered by [`CiJobRequest::config`] once
 //! admission has given the job its CPU ids, and the filtering socket mount is added at start.
@@ -10,8 +10,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, Permissions};
-use std::io::Write;
+use std::fs::{self, File};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -73,7 +72,7 @@ pub fn profile_for_labels<S: AsRef<str>>(
 }
 
 pub(crate) fn sized_labels<S: AsRef<str>>(
-    labels: &[S],
+    labels: impl IntoIterator<Item = S>,
     job_label: Option<&str>,
     [cpu_values, memory_values]: [&[u32]; 2],
     [default_cpus, default_memory_gib]: [u32; 2],
@@ -281,7 +280,7 @@ pub enum CiRequestError {
 
 /// The first 32 hex digits of a digest of the handle: it names the handle's job and config file,
 /// so an opaque handle never reaches an id or a path.
-fn digest(handle: &str) -> String {
+pub(crate) fn digest(handle: &str) -> String {
     format!("{:x}", Sha256::digest(handle.as_bytes()))
         .chars()
         .take(32)
@@ -435,23 +434,21 @@ impl CiJobRequest {
             .create(&dir)
             .context("cannot create the Forgejo registration snapshot directory")?;
         check_snapshot_directory(&dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(&dir)
-            .context("cannot create the Forgejo registration snapshot")?;
-        file.as_file()
-            .set_permissions(Permissions::from_mode(0o600))?;
-        file.write_all(&bytes.0)?;
-        file.as_file().sync_all()?;
-        File::open(&dir)?.sync_all()?;
+        let file = tempfile::Builder::new()
+            .suffix(".sqlite")
+            .tempfile_in(&dir)
+            .context("cannot create the Forgejo registration snapshot")?
+            .into_temp_path();
+        Registration::publish_snapshot(&file, &bytes.0)?;
         File::open(root)?.sync_all()?;
         let name = file
-            .path()
             .file_name()
             .and_then(|name| name.to_str())
             .context("invalid Forgejo registration snapshot name")?
             .to_owned();
         self.registration_snapshot = Some(name);
         self.registration_bytes = None;
-        Ok(Some(file.into_temp_path()))
+        Ok(Some(file))
     }
 
     pub(crate) fn registration_snapshot_path(&self, root: &Path) -> Result<Option<PathBuf>> {
@@ -466,32 +463,22 @@ impl CiJobRequest {
         Ok(Some(root.join(REGISTRATION_SNAPSHOTS).join(name)))
     }
 
-    /// The coordinator's snapshot path follows the input archive when its state is relocated.
-    pub(crate) fn read_registration_snapshot(
-        &self,
-        tree: &Path,
-    ) -> Result<Option<(PathBuf, String)>> {
+    /// Rebuild the external runner's registration for a local copy-in or private RPC.
+    /// The coordinator's snapshot follows the input archive when its state is relocated.
+    pub(crate) fn load_registration_for_runner(&mut self, tree: &Path) -> Result<()> {
         if self.registration_snapshot.is_none() {
-            return Ok(None);
+            return Ok(());
         }
         let root = tree
             .parent()
             .and_then(Path::parent)
             .context("missing coordinator root for the Forgejo registration snapshot")?;
-        let Some(path) = self.registration_snapshot_path(root)? else {
-            return Ok(None);
-        };
+        let path = self
+            .registration_snapshot_path(root)?
+            .context("missing Forgejo registration snapshot")?;
         check_snapshot_directory(&root.join(REGISTRATION_SNAPSHOTS))?;
-        let text = Registration::read_snapshot_text(&path)?;
-        Ok(Some((path, text)))
-    }
-
-    /// Keep the RPC shape independent of the ledger's local file reference.
-    pub(crate) fn load_registration_for_runner(&mut self, tree: &Path) -> Result<()> {
-        if let Some((_, text)) = self.read_registration_snapshot(tree)? {
-            self.registration_bytes = Some(SecretBytes(text.into_bytes()));
-            self.registration_snapshot = None;
-        }
+        self.registration_bytes = Some(SecretBytes(Registration::snapshot_for_runner(&path)?));
+        self.registration_snapshot = None;
         Ok(())
     }
 
@@ -661,7 +648,7 @@ impl CiJobRequest {
             service.insert("extra_hosts".into(), json!(self.reach.extra_hosts));
         }
         compose.insert("services".into(), json!({ SERVICE: service }));
-        Value::Object(compose).to_string()
+        serde_norway::to_string(&compose).expect("Compose contains only YAML-compatible values")
     }
 
     fn compose_command(&self, registration: Option<&Registration>) -> Vec<String> {

@@ -202,21 +202,9 @@ fn quarantined_attempt_reason_reaches_settled_outcome() {
         wrq_runner::RunnerConfig::default(),
     )
     .unwrap();
-    let quarantine = runner.directory("job-1.unreadable");
-    fs::create_dir(&quarantine).unwrap();
-    let path = runner
-        .directory("job-1")
-        .parent()
-        .unwrap()
-        .join("attempts.sqlite");
-    fs::write(
-        quarantine.join("unreadable-error.json"),
-        serde_json::to_vec(
-            &serde_json::json!({"path": path, "error":"permission denied", "observed_at":123}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    crate::runner_service_tests::insert_corrupt_attempt(dir.path(), "job-1");
+    runner.maintain().unwrap();
+    let path = dir.path().join("attempts/attempts.sqlite").canonicalize().unwrap();
     let mut task = finished_recovery(vec![(
         "job-1".into(),
         Err(anyhow::anyhow!("attempt missing")),
@@ -224,7 +212,7 @@ fn quarantined_attempt_reason_reaches_settled_outcome() {
     crate::service::settle_recovery(&mut task, &mut coordinator, &runner).unwrap();
     let outcome = format!("{:?}", coordinator.state.jobs["job-1"].outcome);
     assert!(
-        outcome.contains(&path.display().to_string()) && outcome.contains("permission denied"),
+        outcome.contains(&path.display().to_string()) && outcome.contains("invalid attempt phase"),
         "{outcome}"
     );
 }
@@ -240,17 +228,13 @@ fn settlement_ignores_older_quarantine_when_latest_evidence_is_broken() {
             wrq_runner::RunnerConfig::default(),
         )
         .unwrap();
-        let old = runner.directory("job-1.unreadable");
+        crate::runner_service_tests::insert_corrupt_attempt(dir.path(), "job-1");
+        runner.maintain().unwrap();
+        assert!(crate::runner_service::quarantine_reason(&runner, "job-1").is_some());
         let latest = runner.directory("job-1.unreadable.1");
-        fs::create_dir(&old).unwrap();
         fs::create_dir(&latest).unwrap();
-        fs::write(
-            old.join("unreadable-error.json"),
-            serde_json::to_vec(&serde_json::json!({"path":runner.directory("job-1").parent().unwrap().join("attempts.sqlite"),"error":"old failure","observed_at":1})).unwrap(),
-        )
-        .unwrap();
         if corrupt {
-            fs::write(latest.join("unreadable-error.json"), "broken").unwrap();
+            fs::write(latest.join("unreadable-error.sqlite"), "broken").unwrap();
         }
         let mut task = finished_recovery(vec![(
             "job-1".into(),
@@ -259,7 +243,7 @@ fn settlement_ignores_older_quarantine_when_latest_evidence_is_broken() {
         crate::service::settle_recovery(&mut task, &mut coordinator, &runner).unwrap();
         let outcome = format!("{:?}", coordinator.state.jobs["job-1"].outcome);
         assert!(
-            outcome.contains("attempt missing") && !outcome.contains("old failure"),
+            outcome.contains("attempt missing") && !outcome.contains("invalid attempt phase"),
             "{outcome}"
         );
     }
@@ -267,6 +251,7 @@ fn settlement_ignores_older_quarantine_when_latest_evidence_is_broken() {
 
 #[test]
 fn quarantine_reason_falls_back_for_missing_or_corrupt_sidecar() {
+    let _fake = wrq_runner::MockEngine::install();
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let runner = wrq_runner::Runner::open(
         dir.path().join("attempts"),
@@ -276,34 +261,31 @@ fn quarantine_reason_falls_back_for_missing_or_corrupt_sidecar() {
     let quarantine = runner.directory("job-1.unreadable");
     fs::create_dir(&quarantine).unwrap();
     assert!(crate::runner_service::quarantine_reason(&runner, "job-1").is_none());
-    fs::write(quarantine.join("unreadable-error.json"), "not json").unwrap();
+    fs::write(quarantine.join("unreadable-error.sqlite"), "not a database").unwrap();
     assert!(crate::runner_service::quarantine_reason(&runner, "job-1").is_none());
-    fs::write(
-        quarantine.join("unreadable-error.json"),
-        r#"{"path":"/wrong","error":"old","observed_at":1}"#,
-    )
-    .unwrap();
-    assert!(crate::runner_service::quarantine_reason(&runner, "job-1").is_none());
+    crate::runner_service_tests::insert_corrupt_attempt(dir.path(), "job-1");
+    runner.maintain().unwrap();
     let numbered = runner.directory("job-1.unreadable.1");
-    fs::create_dir(&numbered).unwrap();
-    let path = runner
-        .directory("job-1")
-        .parent()
-        .unwrap()
-        .join("attempts.sqlite");
-    fs::write(
-        numbered.join("unreadable-error.json"),
-        serde_json::to_vec(&serde_json::json!({"path":path,"error":"new","observed_at":2}))
-            .unwrap(),
-    )
-    .unwrap();
+    let evidence = numbered.join("unreadable-error.sqlite");
+    let db = rusqlite::Connection::open(&evidence).unwrap();
+    db.execute("UPDATE unreadable_attempt SET path = '/wrong'", []).unwrap();
+    assert!(crate::runner_service::quarantine_reason(&runner, "job-1").is_none());
+    let path = dir.path().join("attempts/attempts.sqlite").canonicalize().unwrap();
+    db.execute("UPDATE unreadable_attempt SET path = ?1", [path.to_str().unwrap()]).unwrap();
+    drop(db);
     fs::create_dir(runner.directory("job-1.unreadable.invalid")).unwrap();
     fs::write(runner.directory("job-1.unreadable.bad"), "not a directory").unwrap();
     assert!(crate::runner_service::quarantine_reason(&runner, "job-1")
         .unwrap()
-        .contains("new"));
-    fs::write(runner.directory("job-1.unreadable.2"), "not a directory").unwrap();
+        .contains("invalid attempt phase"));
+    let newest = runner.directory("job-1.unreadable.2");
+    fs::create_dir(&newest).unwrap();
+    std::os::unix::fs::symlink(&evidence, newest.join("unreadable-error.sqlite")).unwrap();
     assert!(crate::runner_service::quarantine_reason(&runner, "job-1").is_none());
+    fs::remove_dir_all(&newest).unwrap();
+    fs::write(&newest, "not a directory").unwrap();
+    assert!(crate::runner_service::quarantine_reason(&runner, "job-1").is_none());
+    fs::remove_file(newest).unwrap();
     fs::create_dir(runner.directory("job-1")).unwrap();
     assert!(crate::runner_service::quarantine_reason(&runner, "job-1").is_none());
 }

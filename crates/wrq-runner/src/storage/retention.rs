@@ -6,7 +6,6 @@
 mod sweep;
 
 use crate::{
-    accepted::{covered, read_set},
     docker::{self, Docker},
     identity_locks::{lock, write},
     model::{Attempt, Phase},
@@ -20,6 +19,8 @@ use std::{
     time::Duration,
 };
 use wrq_core::UnixMillis;
+
+pub(crate) const UNREADABLE_EVIDENCE: &str = "unreadable-error.sqlite";
 
 pub(crate) fn symlink_report_due(
     faults: &mut BTreeMap<std::path::PathBuf, std::time::Instant>,
@@ -254,22 +255,16 @@ impl Runner {
         if !confirmed() {
             return Ok(None);
         }
-        let expired = self.root.join("expired");
-        fs::create_dir_all(&expired).at("create expired directory", &expired)?;
-        let path = self.expired_path(id);
-        let was_expired = path.try_exists().at("check expired attempt", &path)?;
-        let temporary = path.with_extension("new");
-        facts.remember_forgejo_task();
-        let file = fs::File::create(&temporary).at("create expired attempt", &temporary)?;
-        crate::model::AttemptRecord::serialize(&facts, &mut serde_json::Serializer::new(&file))?;
-        file.sync_all().at("sync expired attempt", &temporary)?;
-        fs::rename(&temporary, &path).at("publish expired attempt", &path)?;
-        let index = fs::File::open(&expired).at("open expired directory", &expired)?;
-        index.sync_all().at("sync expired directory", &expired)?;
+        let was_expired = crate::expired::contains(&self.root, id)?;
+        if facts.forgejo_cleanup.is_some() && facts.forgejo_task.is_none() {
+            // Preserve a task identified only by its first output records before deleting them.
+            facts = self.attempt(id)?;
+            facts.remember_forgejo_task();
+        }
+        crate::expired::save(&self.root, &facts)?;
         if !confirmed() {
             if !was_expired {
-                fs::remove_file(&path).at("withdraw expiration marker", &path)?;
-                index.sync_all().at("sync expired directory", &expired)?;
+                crate::expired::withdraw(&self.root, id)?;
             }
             return Ok(None);
         }
@@ -284,7 +279,7 @@ impl Runner {
         if !self.has_attempt(id).unwrap_or(false) {
             return Ok(None);
         }
-        let facts = self.attempt(id)?;
+        let facts = self.attempt_facts(id)?;
         if facts.host != self.config.host
             || !evict(
                 &facts,
@@ -330,21 +325,29 @@ impl Runner {
         if !dir_exists {
             fs::create_dir(&directory).at("create unreadable attempt directory", &directory)?;
         }
-        let sidecar = directory.join("unreadable-error.json");
+        let sidecar = directory.join(UNREADABLE_EVIDENCE);
         if fs::symlink_metadata(&sidecar).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Ok(false);
         }
-        let file = fs::File::create(&sidecar).at("create unreadable attempt evidence", &sidecar)?;
-        serde_json::to_writer(
-            &file,
-            &serde_json::json!({"path": path, "error": error, "observed_at": now()}),
-        )?;
-        file.sync_all()
-            .at("sync unreadable attempt evidence", &sidecar)?;
-        fs::File::open(&directory)
-            .at("open unreadable attempt", &directory)?
-            .sync_all()
-            .at("sync unreadable attempt", &directory)?;
+        let path = path
+            .to_str()
+            .ok_or_else(|| crate::Error::Invalid("non-UTF-8 unreadable attempt path".into()))?;
+        crate::snapshot_db::publish(&sidecar, |db| {
+            db.execute_batch(
+                "CREATE TABLE unreadable_attempt (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    path TEXT NOT NULL,
+                    error TEXT NOT NULL,
+                    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0)
+                ) STRICT;",
+            )?;
+            db.execute(
+                "INSERT INTO unreadable_attempt (id, path, error, observed_at_ms) VALUES (1, ?1, ?2, ?3)",
+                rusqlite::params![path, error, now().cast_signed()],
+            )?;
+            Ok(())
+        })
+        .at("publish unreadable attempt evidence", &sidecar)?;
         let mut target = self.root.join(format!("{id}.unreadable"));
         let mut suffix = 1_u64;
         loop {
@@ -512,7 +515,12 @@ impl Runner {
         crate::runner::valid_id(id)?;
         let state = self.checked_attempt(id);
         let state_unreadable = state.is_err();
-        let polled = state.and_then(|_| {
+        let polled = state.and_then(|mut attempt| {
+            // Startup settlement for a tracked job needs the full poll result, including logs.
+            if !scoped && attempt.phase == Phase::Ended && attempt.cleaned {
+                self.cleanup(&mut attempt)?;
+                return Ok(attempt);
+            }
             if withdraw_freeze {
                 self.set_frozen(id, false)?;
             }
@@ -565,10 +573,7 @@ impl Runner {
             if (kind.is_dir() || kind.is_symlink())
                 && !matches!(
                     id.as_ref(),
-                    "expired"
-                        | "checkpoints"
-                        | "image-builds"
-                        | crate::container_api_proxy::PLACEMENTS
+                    "checkpoints" | "image-builds" | crate::container_api_proxy::PLACEMENTS
                 )
                 && quarantine_origin(&id) != Some(crate::container_api_proxy::PLACEMENTS)
             {

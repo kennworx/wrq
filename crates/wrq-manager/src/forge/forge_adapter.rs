@@ -1,8 +1,9 @@
 //! Forge operations used by CI intake and execution.
 use crate::forgejo_job::CiJobRequest;
+use crate::service::Background;
 use crate::{ForgeSource, Job, Manager, Source, SqliteStore, State};
 use anyhow::Result;
-use std::time::Duration;
+use std::time::{Duration, Instant as StdInstant};
 use tokio::time::Instant;
 use wrq_core::{Admission, ForgejoConfig, JobId, JobRequest, UnixMillis};
 use wrq_runner::{Attempt, PreparedImages, RunRequest, Runner};
@@ -55,7 +56,7 @@ pub(crate) struct Provisioned {
 }
 
 // Discovery can be implemented before a forge is ready to bind a lifecycle at startup.
-pub(crate) trait ForgeAdapter {
+pub(crate) trait ForgeAdapter: Sized + 'static {
     type Settings: Clone + PartialEq + Send + 'static;
     type PollCredentials: PartialEq + Send + 'static;
     const NAME: &'static str;
@@ -73,9 +74,16 @@ pub(crate) trait ForgeAdapter {
     }
     fn poll_interval(settings: &Self::Settings) -> Duration;
     /// Snapshot the credentials whose rotation invalidates a poll in flight.
-    fn poll_credentials(settings: &Self::Settings) -> Self::PollCredentials;
-    /// Waiting jobs and whether omissions are authoritative for withdrawal.
-    fn poll(settings: &Self::Settings) -> Result<(Waiting, bool)>;
+    fn poll_credentials(settings: &Self::Settings) -> Result<Self::PollCredentials>;
+    /// Use the same credentials for every request in this listing.
+    fn poll_with_credentials(
+        settings: &Self::Settings,
+        credentials: &Self::PollCredentials,
+    ) -> Result<(Waiting, bool)>;
+    #[cfg(test)]
+    fn poll(settings: &Self::Settings) -> Result<(Waiting, bool)> {
+        Discovery::<Self>::fetch(settings)?.checked(settings)
+    }
     /// Prepare a launch request, or skip a job that did not ask for wrq.
     fn provision(
         settings: &Self::Settings,
@@ -88,6 +96,8 @@ pub(crate) trait ForgeAdapter {
 pub(crate) trait ForgePolling {
     /// `now` is the manager tick's event timestamp, in Unix milliseconds.
     fn step(&mut self, coordinator: &mut Manager<SqliteStore>, now: u64);
+    /// Time until the next request, or `Duration::MAX` if only a wake can make progress.
+    fn next_poll_in(&self, now: StdInstant) -> Duration;
     fn finish(self: Box<Self>);
 }
 
@@ -128,9 +138,22 @@ pub(super) fn poll_interval_from_secs(seconds: u64) -> Duration {
 pub(super) struct PollCadence(Option<(Instant, Duration)>);
 
 impl PollCadence {
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        let (started, interval) = self.0?;
+        Some(interval.saturating_sub(now.saturating_duration_since(started)))
+    }
+
     pub(super) fn due(&self, now: Instant) -> bool {
-        self.0
-            .is_none_or(|(started, interval)| now.saturating_duration_since(started) >= interval)
+        self.remaining(now).is_none_or(|wait| wait.is_zero())
+    }
+
+    pub(super) fn next_poll_in(&self, now: StdInstant, pending: bool) -> Duration {
+        // Completion wakes the manager, even if the request runs past its interval.
+        if pending {
+            Duration::MAX
+        } else {
+            self.remaining(now.into()).unwrap_or(Duration::MAX)
+        }
     }
 
     pub(super) fn schedule(&mut self, now: Instant, interval: Duration) {
@@ -138,26 +161,38 @@ impl PollCadence {
     }
 }
 
-pub(crate) fn poller_thread_name(forge: &str) -> String {
-    let mut name = String::from("poller-");
-    name.extend(forge.chars().take(8).map(|ch| match ch {
-        'a'..='z' | 'A'..='Z' | '0'..='9' => ch.to_ascii_lowercase(),
-        _ => '-',
-    }));
-    name
+/// Keep the credential snapshot until intake, not just until the HTTP call returns.
+struct Discovery<A: ForgeAdapter> {
+    credentials: A::PollCredentials,
+    listing: (Waiting, bool),
 }
 
-type PollResult<A> = (
-    <A as ForgeAdapter>::Settings,
-    Option<Pin>,
-    <A as ForgeAdapter>::PollCredentials,
-    Result<(Waiting, bool)>,
-);
+impl<A: ForgeAdapter> Discovery<A> {
+    fn fetch(settings: &A::Settings) -> Result<Self> {
+        let credentials = A::poll_credentials(settings)?;
+        let listing = A::poll_with_credentials(settings, &credentials)?;
+        Ok(Self {
+            credentials,
+            listing,
+        })
+    }
+
+    fn checked(self, settings: &A::Settings) -> Result<(Waiting, bool)> {
+        anyhow::ensure!(
+            self.credentials == A::poll_credentials(settings)?,
+            "{} credentials changed during poll",
+            A::NAME
+        );
+        Ok(self.listing)
+    }
+}
+
+type PollResult<A> = Result<(<A as ForgeAdapter>::Settings, Option<Pin>, Discovery<A>)>;
 
 /// Poll off the coordinator loop, and apply a result only under the settings it used.
 pub(crate) struct CiPoller<A: ForgeAdapter> {
     cadence: PollCadence,
-    running: Option<std::thread::JoinHandle<PollResult<A>>>,
+    running: Option<Background<PollResult<A>>>,
     problem: Option<String>,
 }
 
@@ -179,19 +214,27 @@ impl<A: ForgeAdapter> CiPoller<A> {
         now: UnixMillis,
         instant: Instant,
     ) {
+        // Shorten the existing deadline, even during a poll. A burst needs just one
+        // follow-up, and a replay must not start more than one poll per second.
+        if name.is_some_and(|name| coordinator.forge_wakes.remove(name)) {
+            if let Some((_, interval)) = &mut self.cadence.0 {
+                *interval = (*interval).min(Duration::from_secs(1));
+            }
+        }
         if let Some(task) = self.running.take_if(|task| task.is_finished()) {
             let polled = task
                 .join()
                 .map_err(|_panic| anyhow::anyhow!("the poll panicked"))
-                .and_then(|(settings, pin, credentials, result)| {
+                .and_then(|result| {
+                    let (settings, pin, discovery) = result?;
                     anyhow::ensure!(
                         A::settings_for(&coordinator.state, name).is_some_and(
                             |(current, current_pin)| current == settings && current_pin == pin
-                        ) && credentials == A::poll_credentials(&settings),
-                        "{} config or credentials changed during poll",
+                        ),
+                        "{} config changed during poll",
                         A::NAME
                     );
-                    result
+                    discovery.checked(&settings)
                 });
             let problem = match polled {
                 Ok((waiting, complete)) => {
@@ -214,16 +257,16 @@ impl<A: ForgeAdapter> CiPoller<A> {
             }
         }
         if self.running.is_none() && self.cadence.due(instant) {
-            if let Some((settings, pin)) = A::settings_for(&coordinator.state, name) {
-                self.cadence.schedule(instant, A::poll_interval(&settings));
-                let name = name.or_else(|| A::default_name(&coordinator.state));
-                let thread_name = poller_thread_name(name.unwrap_or(A::NAME));
-                self.running = Some(wrq_runner::spawn_named(thread_name, move || {
-                    let credentials = A::poll_credentials(&settings);
-                    let result = A::poll(&settings);
-                    (settings, pin, credentials, result)
-                }));
-            }
+            let Some((settings, pin)) = A::settings_for(&coordinator.state, name) else {
+                self.cadence = PollCadence::default();
+                return;
+            };
+            self.cadence.schedule(instant, A::poll_interval(&settings));
+            let wake = coordinator.background_wake.clone();
+            self.running = Some(Background::spawn(wake, move || {
+                let discovery = Discovery::<A>::fetch(&settings)?;
+                Ok((settings, pin, discovery))
+            }));
         }
     }
 
@@ -256,9 +299,7 @@ impl<A: ForgeAdapter> CiPoller<A> {
 
     #[cfg(test)]
     pub(crate) fn poll_finished(&self) -> bool {
-        self.running
-            .as_ref()
-            .is_some_and(std::thread::JoinHandle::is_finished)
+        self.running.as_ref().is_some_and(Background::is_finished)
     }
 
     /// Join the poll in flight, so it cannot outlive the service.
@@ -275,8 +316,12 @@ impl<A: ForgeAdapter> ForgePolling for CiPoller<A> {
             coordinator,
             None,
             UnixMillis::from_millis(now),
-            wrq_runner::clock::instant(),
+            wrq_runner::clock::std_instant().into(),
         );
+    }
+
+    fn next_poll_in(&self, now: StdInstant) -> Duration {
+        self.cadence.next_poll_in(now, self.running.is_some())
     }
 
     fn finish(self: Box<Self>) {
@@ -452,7 +497,7 @@ impl Forgejo {
 
 impl ForgeAdapter for Forgejo {
     type Settings = ForgejoConfig;
-    type PollCredentials = (Option<String>, Option<Vec<u8>>);
+    type PollCredentials = (String, Option<Vec<u8>>);
     const NAME: &'static str = "Forgejo";
     const INCOMPLETE_POLL: Option<&'static str> =
         Some("Forgejo response reached the safety limit of 50 records");
@@ -471,17 +516,18 @@ impl ForgeAdapter for Forgejo {
         poll_interval_from_secs(settings.poll_interval_secs)
     }
 
-    fn poll_credentials(settings: &ForgejoConfig) -> Self::PollCredentials {
-        (
-            crate::forgejo::read_token(std::path::Path::new(&settings.token_file)).ok(),
-            crate::forgejo_ci::poll_registration(settings)
-                .ok()
-                .flatten(),
-        )
+    fn poll_credentials(settings: &ForgejoConfig) -> Result<Self::PollCredentials> {
+        Ok((
+            crate::forgejo::read_token(std::path::Path::new(&settings.token_file))?,
+            crate::forgejo_ci::poll_registration(settings)?,
+        ))
     }
 
-    fn poll(settings: &ForgejoConfig) -> Result<(Waiting, bool)> {
-        crate::forgejo_ci::poll_all(settings)
+    fn poll_with_credentials(
+        settings: &ForgejoConfig,
+        credentials: &Self::PollCredentials,
+    ) -> Result<(Waiting, bool)> {
+        crate::forgejo_ci::poll_with_token(settings, &credentials.0)
     }
 
     fn provision(

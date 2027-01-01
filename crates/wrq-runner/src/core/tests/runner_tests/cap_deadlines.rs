@@ -138,11 +138,8 @@ fn check_cap_inspection_deadline(stall: bool, legacy: bool, stop_delay: u8) {
         coverage: None,
         env: std::collections::BTreeMap::new(),
     };
-    fs::write(
-        runner.directory("cap-inspect").join("exec.json"),
-        serde_json::to_vec(&exec).unwrap(),
-    )
-    .unwrap();
+    exec.publish(&runner.directory("cap-inspect").join("exec.sqlite"))
+        .unwrap();
     let shim_dir = tempfile::tempdir_in("../../tmp").unwrap();
     let stopped = shim_dir.path().join("stopped");
     let blocked = shim_dir.path().join("blocked");
@@ -467,11 +464,8 @@ fn a_quint_job_past_its_cap_is_stopped_within_a_minute() {
         coverage: None,
         env: std::collections::BTreeMap::new(),
     };
-    fs::write(
-        runner.directory("cap").join("exec.json"),
-        serde_json::to_vec(&exec).unwrap(),
-    )
-    .unwrap();
+    exec.publish(&runner.directory("cap").join("exec.sqlite"))
+        .unwrap();
     let shim_dir = tempfile::tempdir_in("../../tmp").unwrap();
     fake.on_call(|_engine, op| {
         if op.starts_with("cp ") {

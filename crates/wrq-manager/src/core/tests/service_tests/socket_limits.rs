@@ -220,6 +220,14 @@ fn socket_stop_drains_a_request_blocked_on_the_full_channel() {
         assert!(Instant::now() < deadline, "33 requests were not parsed");
         std::thread::yield_now();
     }
+    // Stop must drain the blocked send but leave the next connection for the new service.
+    let mut queued = UnixStream::connect(&path).unwrap();
+    writeln!(
+        queued,
+        "queue-hold\n{}",
+        serde_json::to_string(&Request::new("queue-hold")).unwrap()
+    )
+    .unwrap();
     let mut seen = 0;
     let listener = acceptor
         .stop(|mut socket, request| {
@@ -238,6 +246,10 @@ fn socket_stop_drains_a_request_blocked_on_the_full_channel() {
         BufReader::new(client).read_line(&mut reply).unwrap();
         assert_eq!(reply, "ok\n");
     }
+    let next = crate::service::SocketAcceptor::new(listener, 1024, Duration::from_secs(1));
+    let (_, request) = next.receive.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(request.verb, "queue-hold");
+    next.stop(|_, _| panic!("unexpected pending request")).unwrap();
 }
 
 #[test]

@@ -1,15 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::{fmt, fs, path::Path};
 
-use crate::fallback_pins::STARTUP_FALLBACK_FILE;
+use wrq_runner::snapshot_db;
 
-pub(crate) fn fallback_history(root: &Path) -> std::io::Result<serde_json::Value> {
-    match fs::read(root.join(STARTUP_FALLBACK_FILE)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Value::Null),
-        Err(error) => Err(error),
-    }
-}
+const STARTUP_FILE: &str = "startup.sqlite";
 
 /// A prepared fallback commits only when the source has the matching exclusion marker.
 #[must_use]
@@ -21,21 +15,16 @@ pub fn startup_fallback_committed(root: &Path, source: &str, message: &str) -> b
 }
 
 pub(crate) fn fallback_notice(root: &Path) -> Option<String> {
-    let history = fallback_history(root).ok()?;
-    if let Some(message) = history.get("message").and_then(serde_json::Value::as_str) {
-        return Some(message.to_owned());
+    let history = crate::FallbackHistory::read(root).ok()?;
+    if let Some(message) = history.message {
+        return Some(message);
     }
-    ["fallback", "previous_fallback"]
-        .into_iter()
-        .find_map(|key| {
-            let decision = history.get(key)?;
-            let message = decision.get("message")?.as_str()?;
-            startup_fallback_committed(root, decision.get("source")?.as_str()?, message)
-                .then(|| message.to_owned())
-        })
+    history
+        .committed_fallback(root)
+        .map(|decision| decision.message.clone())
 }
 
-/// The current startup step, atomically published in `startup.json`.
+/// The current startup step, atomically published in `startup.sqlite`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Startup {
     /// Process reporting the step.
@@ -62,7 +51,24 @@ impl Startup {
     /// Read the current report.
     #[must_use]
     pub fn read(root: &Path) -> Option<Self> {
-        serde_json::from_slice(&fs::read(root.join("startup.json")).ok()?).ok()
+        snapshot_db::load(&root.join(STARTUP_FILE), |db| {
+            db.query_row(
+                "SELECT pid, token, handover_id, version, step, completed, since_ms, image_recording
+                 FROM startup WHERE id=1",
+                [],
+                |row| Ok(Self {
+                    pid: row.get(0)?,
+                    token: row.get(1)?,
+                    handover_id: row.get(2)?,
+                    version: row.get(3)?,
+                    step: row.get(4)?,
+                    count: row.get(5)?,
+                    since: wrq_core::UnixMillis::from_millis(row.get::<_, i64>(6)?.cast_unsigned()),
+                    image_recording: row.get(7)?,
+                })
+            )
+        })
+        .ok()
     }
 
     /// Best-effort reporting before readiness; never wait on a log sink.
@@ -106,9 +112,29 @@ impl Startup {
     }
 
     fn write(&self, root: &Path) -> anyhow::Result<()> {
-        let temp = root.join(format!("startup.{}.tmp", self.pid));
-        fs::write(&temp, serde_json::to_vec(self)?)?;
-        fs::rename(temp, root.join("startup.json"))?;
+        snapshot_db::publish(&root.join(STARTUP_FILE), |db| {
+            db.execute_batch(
+                "CREATE TABLE startup(
+                id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER NOT NULL,
+                token TEXT, handover_id TEXT, version TEXT NOT NULL, step TEXT NOT NULL,
+                completed INTEGER, since_ms INTEGER NOT NULL, image_recording TEXT
+            ) STRICT",
+            )?;
+            db.execute(
+                "INSERT INTO startup VALUES(1,?,?,?,?,?,?,?,?)",
+                rusqlite::params![
+                    self.pid,
+                    self.token,
+                    self.handover_id,
+                    self.version,
+                    self.step,
+                    self.count,
+                    self.since.as_millis().cast_signed(),
+                    self.image_recording
+                ],
+            )?;
+            Ok(())
+        })?;
         Ok(())
     }
 }

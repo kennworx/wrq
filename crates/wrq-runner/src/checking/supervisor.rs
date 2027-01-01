@@ -1,6 +1,7 @@
 //! In-container engine execution. The runner owns the container; this process records engine facts.
 //! Commands use immutable admitted inputs while supervision retains progress and checkpoints.
 mod command;
+mod database;
 pub(crate) use command::quint_command;
 pub use command::{engine_command, ExecRequest, QuintPrepare, Recovery};
 
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write as _,
     fs,
-    io::{BufRead, BufReader, Read, Seek, Write},
+    io::{BufRead, BufReader, Read, Seek},
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -137,7 +138,7 @@ pub fn exec_with_tlc_interval(
 }
 
 fn exec_inner(root: &Path, engines: &Path, tlc_interval: Duration) -> std::io::Result<()> {
-    let request: ExecRequest = serde_json::from_slice(&fs::read(root.join("exec.json"))?)?;
+    let request = ExecRequest::load(&root.join("exec.sqlite"))?;
     let mut version = match request.engine {
         Engine::Tlx => format!(
             "tlx {}",
@@ -265,7 +266,7 @@ fn needs_preparation(emitted: &Path, spec: &str) -> bool {
 /// The attempt's records, continuing those of the attempts before it.
 fn open_series(request: &ExecRequest, state: &Path) -> std::io::Result<crate::series::Series> {
     let mut series =
-        crate::series::Series::open(&state.join("series"), 1000).map_err(std::io::Error::other)?;
+        crate::series::Series::open(&state.join("series.sqlite")).map_err(std::io::Error::other)?;
     series.seed(&request.prior_levels);
     Ok(series)
 }
@@ -653,11 +654,7 @@ fn write_facts(
         simulate_capped: simulate && cap_exhausted,
         tla,
     };
-    let mut file = fs::File::create(state.join("facts.new"))?;
-    file.write_all(&serde_json::to_vec(&facts)?)?;
-    file.sync_all()?;
-    fs::rename(state.join("facts.new"), state.join("facts.json"))?;
-    fs::File::open(state)?.sync_all()
+    facts.publish(&state.join("facts.sqlite"))
 }
 
 /// Read only the current log snapshot: a continuously appending engine must not prevent the
@@ -692,7 +689,10 @@ fn checkpoint_completed(
 }
 
 pub(crate) fn checkpoint(state: &Path) -> std::io::Result<Option<PathBuf>> {
-    if state.join("tlc-snapshot.json").try_exists()? {
+    if state
+        .join(crate::supervisor_tlc_snapshot::POINTER)
+        .try_exists()?
+    {
         return Ok(crate::supervisor_tlc_snapshot::read_snapshot(state)?
             .map(|snapshot| snapshot.directory()));
     }

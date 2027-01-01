@@ -169,7 +169,7 @@ if [ -f "$dir/failed" ]; then
     jq -Rs "select(startswith(\"deploy pending: \") | not) | {failure: .}" "$dir/failed"
 elif [ -f "$dir/bad" ]; then
     jq -Rs "{failure: (split(\"\n\")[1:] | join(\"\n\"))}" "$dir/bad"
-elif [ "$2" = live ] && report=$(cat /var/lib/wrq/startup.json 2>/dev/null); then
+elif [ "$2" = live ] && report=$(/usr/local/bin/wrqd --startup-evidence 2>/dev/null); then
     pid=$(printf "%s\n" "$report" | jq -er --arg v "$1" "select(.version == \$v) | .pid | select(type == \"number\" and . > 1 and . == floor)") || exit 0
     token=$(printf "%s\n" "$report" | jq -er ".token | strings | select(length > 0)") || exit 0
     [ "$(readlink "/proc/$pid/exe")" = "$dir/wrq" ] || exit 0

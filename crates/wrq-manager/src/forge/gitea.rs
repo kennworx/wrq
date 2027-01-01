@@ -11,12 +11,14 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use wrq_core::{GiteaConfig, JobId};
 
 const PAGE_SIZE: usize = 50;
 const MAX_PAGES: usize = 50;
+
+static POLL_AGENT: LazyLock<ureq::Agent> = LazyLock::new(agent);
 
 /// Gitea API settings, optionally carrying full validated `GiteaConfig` for coordinator intake.
 #[derive(Clone, PartialEq, Eq)]
@@ -127,15 +129,17 @@ impl Gitea {
     /// proves completeness: Gitea can clamp the limit and count a full page in a separate
     /// read. A matching count or an exhausted sequence of offsets cannot prove absence.
     pub fn queued_jobs(&self) -> Result<(Vec<QueuedJob>, bool)> {
-        let token = self.token()?;
-        let agent = agent();
+        self.queued_with_token(&self.token()?)
+    }
+
+    fn queued_with_token(&self, token: &str) -> Result<(Vec<QueuedJob>, bool)> {
         let mut jobs = Vec::new();
         let mut seen = HashSet::new();
         let mut total = None;
         for page in 1..=MAX_PAGES {
             let response: Page = self.get(
-                &agent,
-                &token,
+                &POLL_AGENT,
+                token,
                 &format!("/admin/actions/jobs?status=queued&page={page}&limit={PAGE_SIZE}"),
             )?;
             let count_changed = total
@@ -203,7 +207,7 @@ fn decode<T: serde::de::DeserializeOwned>(response: ureq::Response) -> Result<T>
 }
 
 fn agent() -> ureq::Agent {
-    crate::http_tls::agent_builder()
+    super::poll_http::agent_builder()
         .timeout(Duration::from_secs(3))
         .timeout_connect(Duration::from_secs(1))
         .redirects(0)
@@ -266,7 +270,7 @@ impl QueuedJob {
 
 impl ForgeAdapter for Gitea {
     type Settings = Self;
-    type PollCredentials = Option<String>;
+    type PollCredentials = String;
     const NAME: &'static str = "Gitea";
     const INCOMPLETE_POLL: Option<&'static str> = Some("Gitea queued jobs poll incomplete");
 
@@ -286,12 +290,15 @@ impl ForgeAdapter for Gitea {
             })
     }
 
-    fn poll_credentials(settings: &Self) -> Option<String> {
-        settings.token().ok()
+    fn poll_credentials(settings: &Self) -> Result<String> {
+        settings.token()
     }
 
-    fn poll(settings: &Self) -> Result<(Waiting, bool)> {
-        let (jobs, complete) = settings.queued_jobs()?;
+    fn poll_with_credentials(
+        settings: &Self,
+        token: &Self::PollCredentials,
+    ) -> Result<(Waiting, bool)> {
+        let (jobs, complete) = settings.queued_with_token(token)?;
         let waiting = jobs
             .into_iter()
             .map(|job| (job.repository, job.waiting))

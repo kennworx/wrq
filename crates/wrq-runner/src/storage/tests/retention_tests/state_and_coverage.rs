@@ -9,7 +9,7 @@ fn copied_state(runner: &Runner, attempt: &mut crate::Attempt) -> std::path::Pat
         std::fs::create_dir_all(state.join(directory)).unwrap();
         std::fs::write(state.join(directory).join("big"), "engine state").unwrap();
     }
-    for file in ["engine.log", "facts.json", "series.facts.jsonl"] {
+    for file in ["engine.log", "facts.sqlite", "series.sqlite"] {
         std::fs::write(state.join(file), "small").unwrap();
     }
     state
@@ -28,7 +28,7 @@ fn an_ended_model_checks_cleanup_drops_its_copied_engine_state_and_keeps_its_fac
     for directory in ["scratch", "recover", "emit"] {
         assert!(!state.join(directory).exists(), "{directory}");
     }
-    for file in ["engine.log", "facts.json", "series.facts.jsonl"] {
+    for file in ["engine.log", "facts.sqlite", "series.sqlite"] {
         assert!(state.join(file).is_file(), "{file}");
     }
 }
@@ -60,7 +60,7 @@ fn maintenance_drops_the_engine_state_of_an_attempt_cleaned_before_it_existed() 
         .cleanup_with(&Fake::new(true, Vec::new()), &mut attempt)
         .unwrap();
     assert!(!state.join("scratch").exists());
-    assert!(state.join("facts.json").is_file());
+    assert!(state.join("facts.sqlite").is_file());
 }
 
 #[test]
@@ -95,21 +95,20 @@ fn container(id: &'static str, labels: Value) -> Object {
 /// owner's `wrq-runner` container, which carries only `wrq.acceptance=33`.
 const JOBS: [&str; 6] = ["older", "known", "kept", "stateful", "young", "newer"];
 
-fn accepted_fixture(root: &tempfile::TempDir) -> Vec<Object> {
+fn accepted_fixture(root: &tempfile::TempDir, coverage: Option<&crate::Coverage>) -> Vec<Object> {
+    use crate::RetentionStore;
+    let store = crate::SqliteAttemptDb::open(root.path()).unwrap();
     for job in JOBS {
-        crate::number_start(root.path(), job).unwrap();
+        store.number_start(job).unwrap();
     }
-    std::fs::write(
-        root.path().join("accepted-attempts.json"),
-        serde_json::to_vec(&JOBS).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(root.path().join("live-attempts.json"), r#"["known"]"#).unwrap();
-    std::fs::write(
-        root.path().join("checkpoint-references.json"),
-        r#"["kept"]"#,
-    )
-    .unwrap();
+    store
+        .save_retention(
+            &["kept".into()].into(),
+            &["known".into()].into(),
+            &BTreeSet::new(),
+            coverage,
+        )
+        .unwrap();
     let mut stateful = attempt();
     stateful.id = "stateful".into();
     crate::attempt_db::save_attempt_to_db(root.path(), &stateful).unwrap();
@@ -135,16 +134,14 @@ fn accepted_fixture(root: &tempfile::TempDir) -> Vec<Object> {
 #[test]
 fn an_unlisted_covered_attempt_without_state_is_swept_after_the_grace() {
     let root = tempfile::tempdir().unwrap();
-    let objects = accepted_fixture(&root);
     // Covers numbers 1 to 5: everything but "newer".
-    crate::save_coverage(
-        root.path(),
+    let objects = accepted_fixture(
+        &root,
         Some(&crate::Coverage {
             instance: ME.into(),
             number: 5,
         }),
-    )
-    .unwrap();
+    );
     let daemon = Fake::new(true, objects);
     runner_of(&root, ME).sweep_with(&daemon, &[]).unwrap();
     // "newer" is above the coverage; "known" is live, "kept" a checkpoint reference, "stateful" has
@@ -163,8 +160,7 @@ fn without_a_trusted_coverage_every_accepted_attempt_stays_protected() {
         }),
     ] {
         let root = tempfile::tempdir().unwrap();
-        let objects = accepted_fixture(&root);
-        crate::save_coverage(root.path(), coverage.as_ref()).unwrap();
+        let objects = accepted_fixture(&root, coverage.as_ref());
         let daemon = Fake::new(true, objects);
         runner_of(&root, ME).sweep_with(&daemon, &[]).unwrap();
         assert!(daemon.removed().is_empty(), "{coverage:?}");
@@ -225,6 +221,8 @@ fn a_maintenance_pass_keeps_no_attempts_output_and_expiry_keeps_its_facts() {
         name: "build".into(),
         status: "started".into(),
     }];
+    ended.forgejo_cleanup = Some(crate::model::CiTaskCleanup::default());
+    ended.next_log_sequence = 3;
     ended.log = (1..=3)
         .map(|sequence| crate::LogLine {
             sequence,
@@ -235,8 +233,20 @@ fn a_maintenance_pass_keeps_no_attempts_output_and_expiry_keeps_its_facts() {
             text: "output".into(),
         })
         .collect();
+    ended.log[0].text = "task 42 repo is example/project".into();
     std::fs::create_dir(root.path().join("old")).unwrap();
     runner.save(&ended).unwrap();
+    let mut recovered = Vec::new();
+    runner
+        .maintain_recovering(
+            &BTreeSet::from([ended.id.clone()]),
+            &BTreeSet::new(),
+            std::num::NonZeroUsize::MIN,
+            || {},
+            |attempt| recovered.clone_from(&attempt.log),
+        )
+        .unwrap();
+    assert_eq!(recovered, ended.log);
     let slim = ended.clone().without_output();
     assert!(slim.log.is_empty() && slim.steps.is_empty() && slim.seen.is_empty());
     assert_eq!(
@@ -257,19 +267,15 @@ fn a_maintenance_pass_keeps_no_attempts_output_and_expiry_keeps_its_facts() {
         .is_none());
     assert!(runner.has_attempt("old").unwrap());
     assert!(
-        !runner.expired_path("old").exists(),
+        !crate::expired::contains(root.path(), "old").unwrap(),
         "a veto must leave no expiration marker"
     );
     assert!(runner.prune_attempt("old", 2, || true).unwrap().is_some());
-    let record: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(runner.expired_path("old")).unwrap()).unwrap();
-    assert_eq!(record["started_ms"], ended.started_ms);
-    assert_eq!(
-        record["steps"][0]["timestamp_ms"],
-        ended.steps[0].timestamp_ms
-    );
     let expired = runner.recover_attempt("old").unwrap();
+    assert_eq!(expired.started_ms, ended.started_ms);
+    assert_eq!(expired.steps[0].timestamp_ms, ended.steps[0].timestamp_ms);
     assert_eq!(expired.steps.len(), 1, "the facts it keeps");
+    assert_eq!(expired.forgejo_task(), Some((42, "example/project")));
     assert!(expired.log.is_empty(), "the log it drops");
     assert!(!root.path().join("old").exists());
 }
@@ -290,9 +296,7 @@ fn cached_expiration_keeps_the_outcome_but_not_replay_state_or_another_jobs_iden
         count_at_last_ms: 1,
     };
     ended.log_cursors.insert("job".into(), [cursor; 2]);
-    let path = runner.expired_path(&ended.id);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, crate::encode_attempt_record(&ended).unwrap()).unwrap();
+    crate::expired::save(root.path(), &ended).unwrap();
 
     let recovered = runner.recover_attempt(&ended.id).unwrap();
     assert_eq!(recovered.outcome, ended.outcome);
@@ -300,9 +304,8 @@ fn cached_expiration_keeps_the_outcome_but_not_replay_state_or_another_jobs_iden
     assert!(recovered.seen.is_empty());
     assert!(recovered.log_cursors.is_empty());
 
-    std::fs::rename(path, runner.expired_path("other")).unwrap();
-    let error = runner.recover_attempt("other").unwrap_err();
-    assert!(error.to_string().contains("mismatched attempt id"));
+    assert!(!crate::expired::contains(root.path(), "other").unwrap());
+    assert!(runner.recover_attempt("other").is_err());
 }
 
 #[test]
@@ -324,12 +327,18 @@ fn quarantine_does_not_overwrite_a_symlinked_evidence_target_or_delete_the_attem
     .unwrap();
     let target = directory.join("output");
     fs::write(&target, "original output").unwrap();
-    symlink("output", directory.join("unreadable-error.json")).unwrap();
+    symlink(
+        "output",
+        directory.join(crate::retention::UNREADABLE_EVIDENCE),
+    )
+    .unwrap();
 
     runner.maintain_with(|| {}).unwrap();
     assert_eq!(fs::read_to_string(target).unwrap(), "original output");
     assert!(runner.has_attempt(&saved.id).unwrap());
-    assert!(!runner.directory(&format!("{}.unreadable", saved.id)).exists());
+    assert!(!runner
+        .directory(&format!("{}.unreadable", saved.id))
+        .exists());
 }
 
 #[test]
@@ -351,6 +360,6 @@ fn quarantine_unreadable_handles_db_only_corrupt_row_without_directory() {
     assert!(!runner.has_attempt("db-only").unwrap());
     assert!(runner
         .directory("db-only.unreadable")
-        .join("unreadable-error.json")
+        .join(crate::retention::UNREADABLE_EVIDENCE)
         .is_file());
 }

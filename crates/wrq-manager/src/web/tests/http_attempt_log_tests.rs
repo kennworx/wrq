@@ -60,8 +60,7 @@ fn local_source_selects_the_recorded_attempt_and_retention() {
         source.historical(job, 2),
         Err(AttemptLogState::Missing)
     ));
-    std::fs::create_dir_all(root.path().join("attempts/expired")).unwrap();
-    std::fs::write(root.path().join("attempts/expired/job-1"), "").unwrap();
+    wrq_runner::expired::save(&attempts, &crate::pool_service_tests::ended_attempt()).unwrap();
     assert!(matches!(
         source.historical(job, 1),
         Err(AttemptLogState::Expired)

@@ -53,11 +53,9 @@ fn pool_start_preparation_timeout_survives_a_lost_reply() {
     }
     // The ordinary start records acceptance before preparation. Both records
     // survive restart even though no attempt state was ever written.
-    fs::write(
-        root.path().join("attempts/accepted-attempts.json"),
-        r#"["plain","accepted-only"]"#,
-    )
-    .unwrap();
+    for id in ["plain", "accepted-only"] {
+        runner.retention_store().unwrap().number_start(id).unwrap();
+    }
     drop(runner);
 
     let runner = open();
@@ -106,6 +104,26 @@ fn pool_start_preparation_timeout_survives_a_lost_reply() {
 }
 
 #[test]
+fn corrupt_start_fences_cannot_prove_a_non_start() {
+    let _fake = wrq_runner::MockEngine::install();
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner = wrq_runner::Runner::new(root.path().join("attempts"), Default::default()).unwrap();
+    let mut close = RunnerRequest::new(crate::runner_transport::CLOSE_START, "missing");
+    close.expected_host = Some(runner.config().host.clone());
+    close.start_confirmation_instance = Some(runner.instance().into());
+    fs::write(root.path().join("start-fences.sqlite"), b"truncated").unwrap();
+    let reply = respond_to(root.path(), &runner, &close);
+    assert!(reply.error.is_some());
+    assert!(reply.closed_start.is_none() && !reply.safe_to_release);
+    let poll = respond_to(
+        root.path(),
+        &runner,
+        &RunnerRequest::new("runner-poll", "missing"),
+    );
+    assert!(!poll.safe_to_release && !poll.lent_create_settled);
+}
+
+#[test]
 fn pool_start_preparation_timeout_recovery_cannot_settle_an_in_flight_start() {
     let _fake = wrq_runner::MockEngine::install();
     let root = tempfile::tempdir_in("../../tmp").unwrap();
@@ -149,7 +167,7 @@ fn start_confirmation_fence_survives_restart_and_refuses_late_starts() {
     let wrong = respond_json(&root, &runner, &AttemptLocks::default(), &close_wire);
     assert!(wrong.error.unwrap().contains("instance mismatch"));
     assert!(wrong.closed_start.is_none() && !wrong.safe_to_release);
-    assert!(!root.join(format!("closed-start-{}", start.id)).exists());
+    assert!(!crate::runner_service::start_closed(&root, &start.id).unwrap());
     let locks = AttemptLocks::default();
     let lock = crate::runner_service::attempt_lock(&locks, &start.id).unwrap();
     let starting = lock.lock().unwrap();

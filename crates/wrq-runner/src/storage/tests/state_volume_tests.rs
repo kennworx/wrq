@@ -147,10 +147,13 @@ fn state_volume_watch_keeps_the_last_scan_until_the_next_interval() {
         assert!(started.elapsed() < Duration::from_secs(2));
         thread::yield_now();
     }
-    watch.poll(root.path(), started + INTERVAL / 2);
+    assert_eq!(
+        watch.poll(root.path(), started + INTERVAL / 2),
+        INTERVAL / 2
+    );
     assert_eq!(watch.latest.as_ref().unwrap().database_bytes, 9);
     assert!(watch.task.is_none());
-    watch.poll(root.path(), started + INTERVAL);
+    assert!(watch.poll(root.path(), started + INTERVAL) < INTERVAL);
     assert_eq!(watch.latest.as_ref().unwrap().database_bytes, 9);
     let task = watch.task.take().unwrap();
     assert_eq!(task.join().unwrap().database_bytes, 9);

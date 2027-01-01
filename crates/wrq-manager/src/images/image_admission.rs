@@ -142,6 +142,14 @@ pub(crate) struct Checks {
 }
 
 impl Checks {
+    pub(crate) fn idle(&self) -> bool {
+        self.probes.is_empty()
+            && self.publishing.is_empty()
+            && self.ready.is_empty()
+            && self.inputs.is_empty()
+            && self.waiting.is_empty()
+    }
+
     pub(crate) fn probing(&self) -> bool {
         self.probes.values().any(|task| !task.is_finished())
     }
@@ -580,8 +588,7 @@ fn settle_local_builds(path: &std::path::Path, builds: &[wrq_runner::Build]) {
             return;
         }
     }
-    // Deleting only after positive proof is safe even if an engine-lock holder sees the old file.
-    if let Err(error) = fs::remove_file(path) {
+    if let Err(error) = crate::image_fence::retire_build_work(path) {
         eprintln!("wrq: could not retire local build reservation: {error}");
     }
 }
@@ -673,10 +680,6 @@ fn refresh_probes<S: Store>(
             Err(error) => (Err(error), Vec::new(), None),
         };
         forget_build_wait(job);
-        let mut feed = BuildLog::read(&coordinator.root, &id).unwrap_or_default();
-        if matches!(result, Ok(Check::Failed(_))) {
-            feed.retention_age_secs = age.as_ref().map(Duration::as_secs);
-        }
         let cap = pending_cap.unwrap_or_else(|| {
             coordinator
                 .retention_policies
@@ -687,27 +690,37 @@ fn refresh_probes<S: Store>(
                 )
                 .map_or(16 * 1024 * 1024, |policy| policy.log_cap_bytes)
         });
-        if let Err(error) = feed.save(&coordinator.root, &id, batches.clone(), cap) {
-            eprintln!("wrq: could not retain image build records for {id}: {error:#}");
-            if let Ok(checked) = result {
-                let checked = match checked {
-                    Check::Ready(images) => Check::Retry(images),
-                    other => other,
-                };
-                if let Check::Retry(images) | Check::Building(images, _) = &checked {
+        let publication = BuildLog::read(&coordinator.root, &id).and_then(|mut feed| {
+            if matches!(result, Ok(Check::Failed(_))) {
+                feed.retention_age_secs = age.as_ref().map(Duration::as_secs);
+            }
+            feed.save(&coordinator.root, &id, batches.clone(), cap)?;
+            Ok(feed)
+        });
+        let feed = match publication {
+            Ok(feed) => feed,
+            Err(error) => {
+                eprintln!("wrq: could not retain image build records for {id}: {error:#}");
+                if let Ok(checked) = result {
+                    let checked = match checked {
+                        Check::Ready(images) => Check::Retry(images),
+                        other => other,
+                    };
+                    if let Check::Retry(images) | Check::Building(images, _) = &checked {
+                        coordinator
+                            .image_checks
+                            .waiting
+                            .insert(id.clone(), images.keys.values().cloned().collect());
+                    }
+                    coordinator.image_checks.set_probe_host(&id, host);
                     coordinator
                         .image_checks
-                        .waiting
-                        .insert(id.clone(), images.keys.values().cloned().collect());
+                        .publishing
+                        .insert(id, ((checked, batches, age), cap));
                 }
-                coordinator.image_checks.set_probe_host(&id, host);
-                coordinator
-                    .image_checks
-                    .publishing
-                    .insert(id, ((checked, batches, age), cap));
+                continue;
             }
-            continue;
-        }
+        };
         coordinator.image_checks.waiting.remove(&id);
         match result {
             Ok(Check::Ready(images)) => {
@@ -813,9 +826,9 @@ pub(crate) fn failure_page(
 ) -> Result<wrq_runner::LogPage> {
     let mut lines = Vec::new();
     if let Some(file) = crate::http_logs::open(root, &job.id)? {
-        crate::http_logs::scan(file, |_, line| {
+        crate::http_logs::scan_reusing(&file, |_, line| {
             if line.sequence > after {
-                lines.push(line);
+                lines.push(line.clone());
             }
             Ok(())
         })?;
@@ -854,8 +867,6 @@ fn save_tail(
     tail: Vec<String>,
     age: Option<Duration>,
 ) -> Result<()> {
-    let dir = root.join("attempts/image-builds");
-    fs::create_dir_all(&dir)?;
     let log: Vec<_> = (1..)
         .zip(tail)
         .map(|(sequence, text)| wrq_runner::LogLine {
@@ -867,15 +878,5 @@ fn save_tail(
             stream: wrq_runner::Stream::Stdout,
         })
         .collect();
-    let retention_age_secs = age.as_ref().map(Duration::as_secs);
-    fs::write(
-        dir.join(format!("{}.job-tail-new", job.id)),
-        serde_json::to_vec(
-            &serde_json::json!({"phase":"Ended", "log":log, "retention_age_secs":retention_age_secs}),
-        )?,
-    )?;
-    Ok(fs::rename(
-        dir.join(format!("{}.job-tail-new", job.id)),
-        dir.join(format!("{}.job-tail", job.id)),
-    )?)
+    crate::build_log::save_tail(root, &job.id, &log, age.as_ref().map(Duration::as_secs))
 }

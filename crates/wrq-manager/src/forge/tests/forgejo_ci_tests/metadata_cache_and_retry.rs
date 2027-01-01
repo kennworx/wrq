@@ -247,6 +247,38 @@ fn pending_lookup_does_not_delay_one_job_config() {
 }
 
 #[test]
+fn metadata_lookup_resumes_after_an_idle_scan_and_wraps_to_earlier_jobs() {
+    let dir = root();
+    let fake = FakeForgejo::start(&[]);
+    *fake.repository.lock().unwrap() = Some("owner/repo");
+    let mut coordinator = open(dir.path(), host(&fake.url, &token_file(dir.path()), "/cfg"));
+    let (wake, ready) = std::sync::mpsc::channel();
+    coordinator.background_wake = Some(wake);
+    let mut poller = CiPoller::default();
+    let mut handles = ["first", "second"];
+    handles.sort_by_key(|h| std::cmp::Reverse(ci_job_id(h)));
+    for (time, handle) in [1, 3001].into_iter().zip(handles) {
+        resolve_at(&mut poller, &mut coordinator, time);
+        resolve_at(&mut poller, &mut coordinator, time + 1000);
+        let mut jobs = waiting(&[handle]);
+        jobs[0].1.repo_id = 42;
+        coordinator
+            .place_ci_jobs(&jobs, time + 1001, FORGET_AFTER_MS)
+            .unwrap();
+        resolve_at(&mut poller, &mut coordinator, time + 2000);
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        resolve_at(&mut poller, &mut coordinator, time + 2000);
+        let source = coordinator.state.jobs[&ci_job_id(handle)]
+            .forgejo
+            .as_ref()
+            .unwrap();
+        assert!(source.resolved_repository);
+        assert_eq!(source.project, "owner/repo");
+    }
+    poller.finish();
+}
+
+#[test]
 fn resolver_skips_ended_jobs_with_missing_metadata() {
     let dir = root();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

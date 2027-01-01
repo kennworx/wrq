@@ -248,11 +248,12 @@ fn supervised_reload_cannot_authorize_a_legacy_pruner_before_the_first_pin() {
         ),
     )
     .unwrap();
-    let history = root.join(crate::STARTUP_FALLBACK_FILE);
-    fs::write(&history, r#"{"good":[]}"#).unwrap();
+    let mut history = crate::FallbackHistory::default();
+    history.save(root).unwrap();
     let authorization = coordinator.reload_and_plan_switch(Some(version));
     // Publish the first pin between the request and the point where the service would exec.
-    fs::write(&history, r#"{"good":["1.0.0"]}"#).unwrap();
+    history.good.enroll("1.0.0", &crate::Facts::of_this_build());
+    history.save(root).unwrap();
     let error = authorization.unwrap_err();
     assert!(
         error
@@ -363,7 +364,11 @@ fi
 dir=${{0%/*}}
 [ ! -e "$dir/failed" ]
 [ ! -e "$dir/handover-pending" ]
-grep -Fq "\"id\":\"$WRQ_HANDOVER_ID\"" "$WRQ_TEST_GUARDED_DEPLOY/handover.json"
+python3 - "$WRQ_TEST_GUARDED_DEPLOY/handover.sqlite" "$WRQ_HANDOVER_ID" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute('SELECT id FROM handovers ORDER BY seq DESC LIMIT 1').fetchone() == (sys.argv[2],)
+PY
 printf 'target saw %s\n' "$WRQ_HANDOVER_ID"
 "#,
             crate::check_line()

@@ -1,36 +1,4 @@
 #[test]
-fn saving_attempt_state_coalesces_small_json_writes() {
-    #[derive(Default)]
-    struct CountWrites {
-        calls: usize,
-        bytes: Vec<u8>,
-    }
-    impl std::io::Write for CountWrites {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.calls += 1;
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let attempt = crate::retention_tests::attempt();
-    let mut writer = CountWrites::default();
-    crate::runner::write_attempt_state(&mut writer, &attempt, std::path::Path::new("state.new"))
-        .unwrap();
-    assert_eq!(writer.bytes, serde_json::to_vec(&attempt).unwrap());
-    assert_eq!(
-        writer.calls,
-        1,
-        "a {}-byte attempt save",
-        writer.bytes.len()
-    );
-}
-
-#[test]
 fn poll_snapshot_uses_only_the_matching_start_identity() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let runner =
@@ -65,34 +33,6 @@ fn poll_snapshot_uses_only_the_matching_start_identity() {
             .running_container_ids,
         None
     );
-}
-
-#[test]
-fn saving_attempt_state_reports_buffered_write_failure() {
-    use std::io::{self, Write};
-
-    struct FullDisk;
-    impl Write for FullDisk {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::ErrorKind::StorageFull.into())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    // This small fixture fits in the buffer, so the write fails at the explicit flush.
-    let attempt = crate::retention_tests::attempt();
-    let staging = std::path::Path::new("attempts/job/state.new");
-    let error = crate::runner::write_attempt_state(FullDisk, &attempt, staging).unwrap_err();
-    assert!(matches!(
-        &error,
-        crate::Error::Io(error) if error.kind() == io::ErrorKind::StorageFull
-    ));
-    assert!(error
-        .to_string()
-        .contains("flush attempt state attempts/job/state.new:"));
 }
 
 #[test]
@@ -175,7 +115,10 @@ fn legacy_ci_socket_quarantine_is_ignored_until_its_container_is_gone() {
     let legacy = runner.directory("ci-sockets.unreadable");
     let socket_dir = legacy.join("ci-job/socket");
     std::fs::create_dir_all(&socket_dir).unwrap();
-    std::fs::write(legacy.join("unreadable-error.json"), "{}").unwrap();
+    crate::snapshot_db::publish(&legacy.join(crate::retention::UNREADABLE_EVIDENCE), |db| {
+        db.execute_batch("CREATE TABLE unreadable_attempt (id INTEGER PRIMARY KEY) STRICT;")
+    })
+    .unwrap();
     let empty = runner.directory("ci-sockets.unreadable.1");
     std::fs::create_dir(&empty).unwrap();
     let placement = runner.directory("ci-sockets");
@@ -306,7 +249,7 @@ fn symlinked_unreadable_attempt_is_not_quarantined() {
     assert_eq!(fake.docker(&["rm", "-f", "old"]).code, 0);
     assert_eq!(std::fs::read(outside.join("sentinel")).unwrap(), saved);
     assert!(runner.directory("broken").is_symlink());
-    assert!(!outside.join("unreadable-error.json").exists());
+    assert!(!outside.join(crate::retention::UNREADABLE_EVIDENCE).exists());
     assert!(!runner.directory("broken.unreadable").exists());
 }
 

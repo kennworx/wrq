@@ -2,9 +2,23 @@
 //! Validates placement identity and recovers accepted starts without launching twice.
 
 use super::{
-    attempt_lock, ensure, fs, protect_attempt, ArchiveLimits, AttemptLocks, Context, Path, PathBuf,
-    Phase, Result, Runner, RunnerReply, RunnerRequest, CLOSE_START,
+    attempt_lock, ensure, ArchiveLimits, AttemptLocks, Context, Path, Phase, Result, Runner,
+    RunnerReply, RunnerRequest, CLOSE_START,
 };
+use crate::image_fence::journal;
+use rusqlite::{params, OptionalExtension};
+
+const STARTS: &str = "start-fences.sqlite";
+const SCHEMA: &str = "
+    CREATE TABLE closed_start (attempt TEXT PRIMARY KEY) STRICT;
+    CREATE TABLE model_dispatch (
+        attempt TEXT PRIMARY KEY,
+        accepted INTEGER NOT NULL CHECK(accepted IN (0,1))
+    ) STRICT;
+    CREATE TABLE preparation_refusal (
+        attempt TEXT PRIMARY KEY,
+        message TEXT NOT NULL
+    ) STRICT;";
 
 pub(super) fn check_start_confirmation_request(
     runner: &Runner,
@@ -43,8 +57,15 @@ pub(super) fn check_start_confirmation_request(
     Ok(())
 }
 
-pub(super) fn closed_start_path(root: &Path, id: &str) -> PathBuf {
-    root.join(format!("closed-start-{id}"))
+pub(crate) fn start_closed(root: &Path, id: &str) -> Result<bool> {
+    let Some(db) = journal::existing(&root.join(STARTS))? else {
+        return Ok(false);
+    };
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM closed_start WHERE attempt=?1)",
+        [id],
+        |row| row.get(0),
+    )?)
 }
 
 // The attempt lock excludes all start verbs, recovery that mutates state, and polling.
@@ -57,7 +78,10 @@ pub(crate) fn close_start(
     use crate::runner_transport::ClosedStart;
 
     let id = &request.id;
-    crate::image_fence::record(&closed_start_path(root, id), &true)?;
+    journal::open(&root.join(STARTS), SCHEMA)?.execute(
+        "INSERT INTO closed_start(attempt) VALUES(?1) ON CONFLICT(attempt) DO NOTHING",
+        [id],
+    )?;
     let (state, attempt) = if recorded_attempt(&root.join("attempts"), id)? {
         let mut attempt = runner.recover_attempt(id)?;
         ensure!(attempt.id == *id, "attempt snapshot identity mismatch");
@@ -107,8 +131,27 @@ pub(crate) fn close_start(
     })
 }
 
-fn model_dispatch_path(root: &Path, id: &str) -> PathBuf {
-    root.join(format!("model-dispatch-{id}"))
+fn model_dispatch(root: &Path, id: &str) -> Result<Option<bool>> {
+    let Some(db) = journal::existing(&root.join(STARTS))? else {
+        return Ok(None);
+    };
+    Ok(db
+        .query_row(
+            "SELECT accepted FROM model_dispatch WHERE attempt=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn record_model_dispatch(root: &Path, id: &str, accepted: bool) -> Result<()> {
+    let written = journal::open(&root.join(STARTS), SCHEMA)?.execute(
+        "INSERT INTO model_dispatch(attempt,accepted) VALUES(?1,?2)
+         ON CONFLICT(attempt) DO UPDATE SET accepted=excluded.accepted WHERE accepted=excluded.accepted",
+        params![id, accepted],
+    )?;
+    ensure!(written == 1, "conflicting model dispatch decision");
+    Ok(())
 }
 
 // The same attempt lock covers recovery and every start verb.
@@ -117,15 +160,13 @@ pub(super) fn close_model_start(
     runner: &Runner,
     request: &RunnerRequest,
 ) -> Result<bool> {
-    use crate::image_fence::{read, record};
-    let path = model_dispatch_path(root, &request.id);
-    if read::<bool>(&path)? == Some(true)
+    if model_dispatch(root, &request.id)? == Some(true)
         || replay_recorded_start(root, runner, request, true)?
         || !runner.resources(&request.id)?.is_empty()
     {
         return Ok(false);
     }
-    record(&path, &false)?;
+    record_model_dispatch(root, &request.id, false)?;
     Ok(true)
 }
 
@@ -134,19 +175,17 @@ fn model_start_already_recorded(
     request: &RunnerRequest,
     job: &crate::Job,
 ) -> Result<bool> {
-    use crate::image_fence::{read, record};
     let bound = request.verb == crate::runner_transport::MODEL_START;
     ensure!(
         !bound || job.tla.is_some(),
         "model start requires a model attempt"
     );
-    let path = model_dispatch_path(root, &request.id);
-    match read::<bool>(&path)? {
+    match model_dispatch(root, &request.id)? {
         Some(false) => anyhow::bail!("model attempt fenced against start"),
         Some(true) => Ok(bound),
         None => {
             if !bound && job.tla.is_some() {
-                record(&path, &true)?;
+                record_model_dispatch(root, &request.id, true)?;
             }
             Ok(false)
         }
@@ -171,11 +210,6 @@ pub(crate) fn settle_lent_create(runner: &Runner, id: &str) -> Result<bool> {
     Ok(runner.lent_create_cleaned(id)?)
 }
 
-fn preparation_refusal_path(root: &Path, id: &str) -> std::path::PathBuf {
-    root.join("attempts")
-        .join(format!("preparation-refusal-{id}.json"))
-}
-
 fn preparation_refusal(message: String) -> RunnerReply {
     RunnerReply {
         error: Some(message),
@@ -186,7 +220,17 @@ fn preparation_refusal(message: String) -> RunnerReply {
 }
 
 pub(super) fn saved_preparation_refusal(root: &Path, id: &str) -> Result<Option<RunnerReply>> {
-    Ok(crate::image_fence::read(&preparation_refusal_path(root, id))?.map(preparation_refusal))
+    let Some(db) = journal::existing(&root.join(STARTS))? else {
+        return Ok(None);
+    };
+    Ok(db
+        .query_row(
+            "SELECT message FROM preparation_refusal WHERE attempt=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .map(preparation_refusal))
 }
 
 pub(crate) fn start_reply(
@@ -217,7 +261,10 @@ pub(crate) fn start_reply(
             && !runner.lent_create_pending(&request.id)?
         {
             let message = format!("{error:#}");
-            crate::image_fence::record(&preparation_refusal_path(root, &request.id), &message)?;
+            journal::open(&root.join(STARTS), SCHEMA)?.execute(
+                "INSERT INTO preparation_refusal(attempt,message) VALUES(?1,?2)",
+                [&request.id, &message],
+            )?;
             return Ok(preparation_refusal(message));
         }
     }
@@ -390,10 +437,12 @@ pub(super) fn start(
         let mut mark_start = mark_start;
         let mut accept = || {
             if bound {
-                crate::image_fence::record(&model_dispatch_path(root, &request.id), &true)
-                    .map_err(std::io::Error::other)?;
+                record_model_dispatch(root, &request.id, true).map_err(std::io::Error::other)?;
             }
-            protect_attempt(root, &request.id).map_err(std::io::Error::other)?;
+            runner
+                .retention_store()
+                .and_then(|store| store.number_start(&request.id))
+                .map_err(std::io::Error::other)?;
             mark_start.as_mut().map_or(Ok(()), |mark| mark())
         };
         return crate::service::start_job(
@@ -433,22 +482,17 @@ fn start_acceptance(
     if claim_checked {
         validate_claimed_dispatch(runner, request, job)?;
     } else if !bound {
-        protect_attempt(root, &request.id)?;
+        runner.retention_store()?.number_start(&request.id)?;
     }
     if replay_recorded_start(root, runner, request, claim_checked || bound)? {
-        return recover_recorded_start(root, runner, &request.id, claim_checked).map(Some);
+        return recover_recorded_start(runner, &request.id, claim_checked).map(Some);
     }
     Ok(None)
 }
 
-fn recover_recorded_start(
-    root: &Path,
-    runner: &Runner,
-    id: &str,
-    claimed: bool,
-) -> Result<wrq_runner::Attempt> {
+fn recover_recorded_start(runner: &Runner, id: &str, claimed: bool) -> Result<wrq_runner::Attempt> {
     if claimed {
-        protect_attempt(root, id)?;
+        runner.retention_store()?.number_start(id)?;
     }
     runner.recover_attempt(id).context(UncertainAttemptRecord)
 }
@@ -506,18 +550,11 @@ fn replay_recorded_start(
         if !found {
             // The acceptance record outlives the attempt facts and containers. Losing those
             // facts cannot turn a previously accepted start into a proven refusal.
-            let path = attempts.join("accepted-attempts.json");
-            let accepted = match fs::symlink_metadata(&path) {
-                Ok(_) => Some(fs::read(&path).context(UncertainAttemptRecord)?),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error).context(UncertainAttemptRecord),
-            };
-            let accepted = match accepted {
-                Some(bytes) => serde_json::from_slice::<std::collections::BTreeSet<String>>(&bytes)
-                    .context(UncertainAttemptRecord)?,
-                None => Default::default(),
-            };
-            ensure!(!accepted.contains(&request.id), UncertainAttemptRecord);
+            let accepted = runner
+                .retention_store()
+                .and_then(|store| store.accepted_start(&request.id))
+                .context(UncertainAttemptRecord)?;
+            ensure!(!accepted, UncertainAttemptRecord);
         }
         return Ok(found);
     }
@@ -572,15 +609,8 @@ pub(crate) fn recorded_attempt(attempts: &Path, id: &str) -> Result<bool> {
     if wrq_runner::attempt_version_readonly(attempts, id).is_some() {
         return Ok(true);
     }
-    let path = attempts.join("expired").join(id);
-    // A broken symlink is a record we cannot read, not proof of absence.
-    match fs::symlink_metadata(&path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => {
-            Err(error).with_context(|| format!("check attempt record {}", path.display()))
-        }
-    }
+    wrq_runner::expired::contains(attempts, id)
+        .with_context(|| format!("check attempt record {id}"))
 }
 
 fn validate_claimed_dispatch(

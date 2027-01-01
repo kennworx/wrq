@@ -11,10 +11,15 @@ fn fake_api(body: &'static str, status: &'static str) -> String {
     fake_api_at("/repos/owner/repo/actions/runners/jobs", body, status)
 }
 
-fn fake_api_at(path: &'static str, body: &'static str, status: &'static str) -> String {
+fn fake_api_at(
+    path: &'static str,
+    body: impl AsRef<str> + Send + 'static,
+    status: &'static str,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     thread::spawn(move || {
+        let body = body.as_ref();
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = [0; 2048];
         let count = stream.read(&mut request).unwrap();
@@ -43,6 +48,45 @@ fn token() -> tempfile::NamedTempFile {
 }
 
 #[test]
+fn forgejo_polls_keep_alive_across_token_rotation() {
+    crate::forge::poll_http_tests::check_keep_alive(
+        "authorization: token ",
+        "[]",
+        1,
+        false,
+        |base, token| {
+            let base = base.to_owned();
+            let token = token.to_owned();
+            move || {
+                assert!(instance_jobs(&base, &token, &HashSet::new())
+                    .unwrap()
+                    .is_empty());
+            }
+        },
+    );
+}
+
+#[test]
+fn forgejo_metadata_requests_keep_alive_across_token_rotation() {
+    crate::forge::poll_http_tests::check_keep_alive(
+        "authorization: token ",
+        r#"{"id":1,"full_name":"a/b"}"#,
+        1,
+        false,
+        |base, token| {
+            let base = base.to_owned();
+            let token = token.to_owned();
+            move || {
+                assert_eq!(
+                    crate::forgejo::repository_name(&base, 1, &token).unwrap(),
+                    "a/b"
+                );
+            }
+        },
+    );
+}
+
+#[test]
 fn forgejo_new_and_duplicate_handles() {
     let response = r#"[{"handle":"h1","runs_on":["cpu-4"],"status":"waiting"},{"handle":"h1","runs_on":[],"status":"waiting"},{"handle":"h2","runs_on":[],"status":"running"}]"#;
     let file = token();
@@ -59,6 +103,19 @@ fn forgejo_new_and_duplicate_handles() {
         new_jobs(response, &HashSet::from(["h1".to_owned()])).unwrap(),
         []
     );
+}
+
+#[test]
+fn forgejo_completeness_counts_records_before_deduplication() {
+    let record = r#"{"handle":"h1","runs_on":[],"status":"waiting"}"#;
+    for (count, expected) in [(49, true), (50, false)] {
+        let body = format!("[{}]", vec![record; count].join(","));
+        let base = fake_api_at("/admin/actions/runners/jobs", body, "200 OK");
+        let (jobs, complete) =
+            crate::forgejo::instance_jobs_polled(&base, "secret", &HashSet::new()).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(complete, expected);
+    }
 }
 
 #[test]

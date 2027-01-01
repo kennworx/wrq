@@ -5,57 +5,37 @@ use crate::MockEngine;
 use std::os::unix::fs::symlink;
 
 #[test]
-fn placement_lease_timestamps_round_trip_legacy_numeric_json() {
-    #[derive(Deserialize)]
-    struct LegacyTimes {
-        deadline_ms: u64,
-        verified_ms: Option<u64>,
-        settlement_stop_ms: Option<u64>,
-    }
-
+fn placement_lease_replacement_preserves_lock_and_binds_stop_proof_to_attempt() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = dir.path().join("attempt.json");
-    for (json, verified, stopped) in [
-        (
-            r#"{"host":"host","instance":"runner","deadline_ms":18446744073709551615}"#,
-            None,
-            None,
-        ),
-        (
-            r#"{"host":"host","instance":"runner","deadline_ms":18446744073709551615,"sealed":true,"verified_ms":43,"settlement_stop_ms":42}"#,
-            Some(43),
-            Some(42),
-        ),
-    ] {
-        fs::write(&path, json).unwrap();
-        let lease = Lease::read(&path).unwrap();
-        assert_eq!(lease.deadline_ms, UnixMillis::from_millis(u64::MAX));
-        assert_eq!(lease.engine, None);
-        assert_eq!(lease.sealed, stopped.is_some());
-        assert_eq!(lease.verified_ms, verified.map(UnixMillis::from_millis));
-        assert_eq!(
-            lease.settlement_stop_ms,
-            stopped.map(UnixMillis::from_millis)
-        );
-        lease.write(&path).unwrap();
-
-        let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        if stopped.is_none() {
-            assert!(written.get("settlement_stop_ms").is_none());
-            assert_eq!(written.get("verified_ms"), Some(&serde_json::Value::Null));
-        }
-        let legacy: LegacyTimes = serde_json::from_value(written).unwrap();
-        assert_eq!(legacy.deadline_ms, u64::MAX);
-        assert_eq!(legacy.verified_ms, verified);
-        assert_eq!(legacy.settlement_stop_ms, stopped);
-    }
+    let path = dir.path().join("attempt.sqlite");
+    let mut lease = Lease::new(
+        "host",
+        "runner",
+        "/engine".into(),
+        UnixMillis::from_millis(u64::MAX),
+    );
+    let lock = lease_lock(&path).unwrap();
+    lease.write(&path).unwrap();
+    assert_eq!(Lease::read(&path).unwrap().deadline_ms, lease.deadline_ms);
+    lease.sealed = true;
+    lease.settlement_stop_ms = Some(UnixMillis::from_millis(42));
+    lease.verified_ms = Some(UnixMillis::from_millis(43));
+    lease.write(&path).unwrap();
+    assert!(lease_lock(&path).is_err());
+    drop(lock);
+    let read = Lease::read(&path).unwrap();
+    assert!(!read.due());
+    assert_eq!(read.verified_ms, lease.verified_ms);
+    assert_eq!(read.settlement_stop_ms, lease.settlement_stop_ms);
+    let other = dir.path().join("other.sqlite");
+    fs::rename(path, &other).unwrap();
+    assert!(read_optional(&other).is_err());
 }
 
 #[test]
 fn placement_lease_expiry_and_stop_bound_edges() {
     let ms = UnixMillis::from_millis;
-    let lease: Lease =
-        serde_json::from_str(r#"{"host":"host","instance":"runner","deadline_ms":10000}"#).unwrap();
+    let lease = Lease::new("host", "runner", "/engine".into(), ms(10_000));
     assert!(!lease.expired_at(ms(9_999)));
     assert!(lease.expired_at(ms(10_000)));
     assert!(lease.expired_at(ms(10_001)));
@@ -75,29 +55,23 @@ fn placement_lease_expiry_and_stop_bound_edges() {
 #[test]
 fn placement_lease_expiry_rechecks_deadline_after_scan() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = dir.path().join("attempt.json");
-    let mut lease = Lease {
-        host: "host".into(),
-        instance: "runner".into(),
-        deadline_ms: UnixMillis::from_millis(0),
-        engine: None,
-        sealed: false,
-        verified_ms: None,
-        settlement_stop_ms: None,
-    };
+    let path = dir.path().join("attempt.sqlite");
+    let mut lease = Lease::new(
+        "host",
+        "runner",
+        "/engine".into(),
+        UnixMillis::from_millis(0),
+    );
     lease.write(&path).unwrap();
     let entry = fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap();
-    assert_eq!(
-        eligible(&entry, &Checks::new()).unwrap(),
-        Some(path.clone())
-    );
+    assert!(eligible(&entry, &path, &Checks::new()).unwrap());
 
     // The scan's read is not authority to seal the lease; enforcement rereads under the lock.
     lease.deadline_ms = UnixMillis::from_millis(u64::MAX);
     lease.write(&path).unwrap();
     enforce(&path).unwrap();
     assert!(!Lease::read(&path).unwrap().sealed);
-    assert!(eligible(&entry, &Checks::new()).unwrap().is_none());
+    assert!(!eligible(&entry, &path, &Checks::new()).unwrap());
 }
 
 #[test]
@@ -108,13 +82,14 @@ fn placement_review_podman_volatile_id_keeps_the_same_store_ready() {
         "ID": "volatile-1",
         "DockerRootDir": dir.path().to_string_lossy(),
     }));
+    let instance = crate::instance::load(dir.path()).unwrap();
     let _ready = announce(dir.path()).unwrap();
     engine.set_daemon_info(serde_json::json!({
         "ID": "volatile-2",
         "DockerRootDir": dir.path().to_string_lossy(),
     }));
     assert!(
-        ready_engine(dir.path()).unwrap().is_some(),
+        ready_engine(dir.path(), &instance).unwrap().is_some(),
         "the store is unchanged when Podman changes its compatibility ID"
     );
 }
@@ -125,8 +100,59 @@ fn placement_lease_missing_engine_identity_does_not_publish_readiness() {
     let engine = MockEngine::install();
     engine.set_daemon_info(serde_json::json!({ "DockerRootDir": "" }));
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    crate::instance::load(dir.path()).unwrap();
     run_placement_expiry(dir.path(), false, &AtomicBool::new(true)).unwrap();
     assert!(!dir.path().join("settlement-ready").exists());
+}
+
+fn bind_and_announce(runner: &crate::Runner) -> File {
+    let expiry = runner.lease_dir();
+    fs::write(expiry.join("runner-id"), runner.instance()).unwrap();
+    announce(&expiry).unwrap()
+}
+
+// r[verify cluster.placement-readiness]
+#[test]
+fn placement_lease_requires_the_original_directory_after_rebuild() {
+    let _engine = MockEngine::install();
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner =
+        crate::Runner::open(dir.path().join("attempts"), crate::RunnerConfig::default()).unwrap();
+    let expiry = runner.lease_dir();
+    fs::create_dir(&expiry).unwrap();
+    let ready = bind_and_announce(&runner);
+    let deadline = now().saturating_add(Duration::from_mins(1)).as_millis();
+    runner
+        .install_placement_grant("live", runner.instance(), deadline, false)
+        .unwrap();
+    drop(ready);
+
+    let original = dir.path().join("original");
+    fs::rename(&expiry, &original).unwrap();
+    fs::create_dir(&expiry).unwrap();
+    run_placement_expiry(&expiry, false, &AtomicBool::new(true)).unwrap();
+    assert!(!expiry.join("settlement-ready").exists());
+    assert!(!expiry.join("runner-id").exists());
+    assert!(!runner.placement_lease_ready());
+
+    fs::write(expiry.join("runner-id"), "malformed").unwrap();
+    announce(&expiry).unwrap_err();
+    let foreign = u64::from_str_radix(runner.instance(), 16).unwrap() ^ 1;
+    fs::write(expiry.join("runner-id"), format!("{foreign:016x}")).unwrap();
+    let wrong = announce(&expiry).unwrap();
+    assert!(!runner.placement_lease_ready());
+    runner
+        .install_placement_grant("new", runner.instance(), deadline, false)
+        .unwrap_err();
+    assert!(!runner.has_placement_grant("new").unwrap());
+    drop(wrong);
+
+    fs::rename(&expiry, dir.path().join("replacement")).unwrap();
+    fs::rename(original, &expiry).unwrap();
+    assert!(!runner.placement_lease_ready());
+    let _ready = announce(&expiry).unwrap();
+    assert!(runner.placement_lease_ready());
+    runner.check_placement_launch("live", true).unwrap();
 }
 
 // r[verify cluster.placement-settlement]
@@ -139,7 +165,7 @@ fn placement_settlement_requires_a_fresh_retention_safe_stop() {
         crate::Runner::open(dir.path().join("attempts"), crate::RunnerConfig::default()).unwrap();
     let expiry = runner.lease_dir();
     fs::create_dir(&expiry).unwrap();
-    let ready = announce(&expiry).unwrap();
+    let ready = bind_and_announce(&runner);
     for (id, restart, running) in [
         ("restarts", "always", false),
         ("running", "no", true),
@@ -189,7 +215,7 @@ fn placement_settlement_requires_a_fresh_retention_safe_stop() {
         let path = runner.lease_path(id).unwrap();
         if id == "wrong-engine" {
             let mut lease = Lease::read(&path).unwrap();
-            lease.engine = Some("/wrong/engine".into());
+            lease.engine = "/wrong/engine".into();
             lease.write(&path).unwrap();
         }
         let result = settlement_check(&runner, &engine, id);
@@ -260,14 +286,21 @@ fn placement_lease_refuses_to_launch_after_enforcer_stops() {
     symlink("ready", &bad_ready).unwrap();
     assert!(!runner.placement_lease_ready());
     fs::remove_file(&bad_ready).unwrap();
-    let ready = announce(&expiry).unwrap();
+    let unbound = File::create(&bad_ready).unwrap();
+    unbound.try_lock().unwrap();
+    (&unbound)
+        .write_all(engine_store().unwrap().as_bytes())
+        .unwrap();
+    assert!(!runner.placement_lease_ready());
+    drop(unbound);
+    let ready = bind_and_announce(&runner);
     let deadline = now().saturating_add(Duration::from_mins(1)).as_millis();
     runner
         .install_placement_grant("leased", runner.instance(), deadline, false)
         .unwrap();
     let path = runner.lease_path("leased").unwrap();
     let mut lease = Lease::read(&path).unwrap();
-    let engine = lease.engine.replace("wrong engine".into());
+    let engine = std::mem::replace(&mut lease.engine, "/wrong/engine".into());
     lease.write(&path).unwrap();
     assert!(runner
         .install_placement_grant("leased", runner.instance(), deadline + 1, true)

@@ -18,6 +18,9 @@ use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+#[path = "forgejo_snapshot.rs"]
+mod snapshot;
+
 /// Which of the two formats a registration file is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -49,6 +52,10 @@ pub struct Registration {
     /// The labels the registration carries itself (`<label>:docker://<image>`), empty if none.
     pub labels: Vec<String>,
     token: String,
+    runner_id: Option<u64>,
+    runner_name: Option<String>,
+    ephemeral: Option<bool>,
+    connection_name: Option<String>,
 }
 
 impl fmt::Debug for Registration {
@@ -83,18 +90,10 @@ impl Registration {
 
     /// Read the raw UTF-8 text of a Forgejo registration file (regular file, mode 600, non-blocking).
     pub(crate) fn read_text(path: &Path) -> Result<String> {
-        Self::read_text_with_flags(path, 0)
-    }
-
-    pub(crate) fn read_snapshot_text(path: &Path) -> Result<String> {
-        Self::read_text_with_flags(path, libc::O_NOFOLLOW)
-    }
-
-    fn read_text_with_flags(path: &Path, flags: i32) -> Result<String> {
         // Opening a FIFO for reading can block before its descriptor can be checked.
         let mut file = File::options()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK | flags)
+            .custom_flags(libc::O_NONBLOCK)
             .open(path)
             .context("cannot open the Forgejo registration file, which must be a regular file with mode 600")?;
         let metadata = file
@@ -156,6 +155,13 @@ impl Registration {
                     .map(str::to_owned)
                     .collect(),
                 token: field(&value, "token")?,
+                runner_id: value.get("id").and_then(serde_json::Value::as_u64),
+                runner_name: value
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                ephemeral: value.get("ephemeral").and_then(serde_json::Value::as_bool),
+                connection_name: None,
             })
         } else {
             let value: serde_norway::Value = serde_norway::from_str(text).map_err(|error| {
@@ -201,6 +207,10 @@ impl Registration {
                     .map(str::to_owned)
                     .collect(),
                 token: key("token")?,
+                runner_id: None,
+                runner_name: None,
+                ephemeral: None,
+                connection_name: Some(name.to_owned()),
             })
         }
     }

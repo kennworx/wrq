@@ -69,7 +69,7 @@ impl ForgeConfig {
     /// Images named by this configuration, protected from image maintenance.
     pub fn image_names(&self) -> impl Iterator<Item = &str> {
         match self {
-            Self::Github(config) => [Some(config.image.as_str()), None],
+            Self::Github(config) => [Some(config.image.as_str()), config.kvm_image.as_deref()],
             Self::Gitlab(config) => [
                 Some(config.image.as_str()),
                 Some(config.default_job_image.as_str()),

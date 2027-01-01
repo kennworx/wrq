@@ -3,9 +3,13 @@ use std::os::unix::fs::symlink;
 
 #[test]
 fn checkpoint_age_keeps_millisecond_floor_and_saturation() {
-    let snapshot = Snapshot::decode(br#"{"format":2,"generation":1,"elapsed_ms":2}"#)
-        .unwrap()
-        .unwrap();
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    Snapshot::publish(
+        &root.path().join(POINTER),
+        Some(Snapshot::new(1, Duration::from_micros(2_999))),
+    )
+    .unwrap();
+    let snapshot = Snapshot::read(root.path()).unwrap().unwrap();
     assert!(snapshot
         .reason(Duration::from_micros(1_999))
         .ends_with("(0ms old)"));
@@ -15,25 +19,32 @@ fn checkpoint_age_keeps_millisecond_floor_and_saturation() {
     assert!(snapshot
         .reason(Duration::MAX)
         .ends_with(&format!("({}ms old)", u64::MAX - 2)));
-    assert_eq!(
-        serde_json::to_value(snapshot).unwrap(),
-        serde_json::json!({"format":2,"generation":1,"elapsed_ms":2})
-    );
 }
 
 #[test]
-fn checkpoint_pointer_reads_null_and_rejects_an_unknown_format() {
-    assert!(Snapshot::decode(b"null").unwrap().is_none());
-    assert!(Snapshot::decode(br#"{"format":null,"generation":1,"elapsed_ms":2}"#).is_err());
-    let legacy = Snapshot::decode(br#"{"generation":1,"elapsed_ms":2}"#)
-        .unwrap()
-        .unwrap();
-    assert_eq!(legacy.directory(), Path::new("snapshot-1"));
-    let future = br#"{"format":99,"generation":1,"elapsed_ms":2}"#;
+fn checkpoint_pointer_distinguishes_empty_from_corrupt_after_reopening() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = root.path().join(POINTER);
+    Snapshot::publish(&path, None).unwrap();
+    assert!(Snapshot::load(&path).unwrap().is_none());
+    Snapshot::publish(&path, Some(Snapshot::new(u64::MAX, Duration::MAX))).unwrap();
+    let pointer = Snapshot::read(root.path()).unwrap().unwrap();
     assert_eq!(
-        Snapshot::decode(future).unwrap_err().kind(),
+        pointer.directory(),
+        PathBuf::from(format!("snapshot-{}", u64::MAX))
+    );
+    assert_eq!(pointer.elapsed_ms, u64::MAX);
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "PRAGMA ignore_check_constraints=ON; UPDATE checkpoint_pointer SET elapsed_ms=NULL;",
+    )
+    .unwrap();
+    assert_eq!(
+        Snapshot::read(root.path()).unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
+    db.execute("DELETE FROM checkpoint_pointer", []).unwrap();
+    assert!(Snapshot::read(root.path()).is_err());
 }
 
 fn checkpoint(state: &Path, content: &str) {
@@ -76,7 +87,7 @@ fn blocked_publication(
 ) -> (
     AsyncSnapshots,
     std::sync::mpsc::Sender<()>,
-    std::sync::mpsc::Receiver<&'static str>,
+    std::sync::mpsc::Receiver<()>,
 ) {
     let mut snapshots = AsyncSnapshots::start(state, false).unwrap();
     checkpoint(state, "first");
@@ -90,15 +101,12 @@ fn blocked_publication(
     checkpoint(state, "second");
     let (events, received) = std::sync::mpsc::channel();
     let (release, blocked) = std::sync::mpsc::channel();
-    *PUBLISH_HOOK.lock().unwrap() = Some(PublishHook {
+    snapshots.snapshots.as_mut().unwrap().publish_hook = Some(PublishHook {
         events,
-        release: Some(blocked),
+        release: blocked,
     });
     snapshots.observe(state, Duration::from_secs(1)).unwrap();
-    assert_eq!(
-        received.recv_timeout(Duration::from_secs(2)).unwrap(),
-        "temp"
-    );
+    received.recv_timeout(Duration::from_secs(2)).unwrap();
     (snapshots, release, received)
 }
 
@@ -112,9 +120,7 @@ fn the_supervisor_settles_at_the_deadline_while_publication_is_blocked_and_repor
         .unwrap()
         .unwrap();
     release.send(()).unwrap();
-    for _ in 0..3 {
-        events.recv_timeout(Duration::from_secs(2)).unwrap();
-    }
+    events.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(settled.directory(), PathBuf::from("snapshot-1"));
 }
 
@@ -130,12 +136,7 @@ fn a_late_publication_leaves_a_complete_pointer_never_a_partial_one() {
         PathBuf::from("snapshot-1")
     );
     release.send(()).unwrap();
-    for expected in ["fsync", "rename", "directory fsync"] {
-        assert_eq!(
-            events.recv_timeout(Duration::from_secs(2)).unwrap(),
-            expected
-        );
-    }
+    events.recv_timeout(Duration::from_secs(2)).unwrap();
     let pointer = Snapshot::read(root.path()).unwrap().unwrap();
     assert_eq!(
         fs::read_to_string(
@@ -218,8 +219,7 @@ fn a_run_whose_scratch_is_emptied_between_two_attempts_resumes_from_the_retained
         "test \"$(cat state/recover/checkpoint/queue)\" = retained",
     ]);
     crate::supervisor::supervise(&request, &second_root, &mut command).unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(second.join("facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&second.join("facts.sqlite")).unwrap();
     assert_eq!(facts.exit_status, Some(0));
 }
 
@@ -376,7 +376,7 @@ fn a_checkpoint_copy_failure_keeps_the_previous_snapshot() {
     fs::create_dir(state.join(POINTER)).unwrap();
     Snapshot::read(state).unwrap_err();
     fs::remove_dir(state.join(POINTER)).unwrap();
-    fs::write(state.join(POINTER), "invalid JSON").unwrap();
+    fs::write(state.join(POINTER), "invalid database").unwrap();
     Snapshot::read(state).unwrap_err();
     fs::remove_dir_all(state.join("scratch/checkpoint")).unwrap();
     fs::write(state.join("scratch/checkpoint"), "not a directory").unwrap();

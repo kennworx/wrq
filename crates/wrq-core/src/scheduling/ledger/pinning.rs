@@ -109,8 +109,8 @@ impl Ledger {
         }
     }
 
-    pub(super) fn excludes_from_lent(&self, job: &Waiting) -> bool {
-        job.ci && !self.config.lend_ci_as_pool
+    pub(super) fn excludes_from_lent(&self, ci: bool) -> bool {
+        ci && !self.config.lend_ci_as_pool
     }
 
     fn pin_lent_pool(
@@ -120,7 +120,7 @@ impl Ledger {
         limit: AdmissionLimit,
     ) -> Option<PinResult> {
         if !self.config.lend_tla_as_pool
-            || self.excludes_from_lent(job)
+            || self.excludes_from_lent(job.ci)
             || self
                 .waiting
                 .iter()

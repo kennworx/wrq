@@ -196,11 +196,7 @@ fn check_direct_lent_start(ambiguous: bool, thaw: bool, rollback: bool, missing:
         assert!(coordinator.state.ledger.admit_next().is_none());
         if rollback {
             std::fs::create_dir_all(dir.path().join("versions/2.3.4")).unwrap();
-            std::fs::write(
-                dir.path().join("update-switch.json"),
-                r#"{"previous":"1.2.3","target":"2.3.4","schema":4,"admitted":[]}"#,
-            )
-            .unwrap();
+            crate::update_apply::tests::write_intent(dir.path(), "1.2.3", "2.3.4", 4, &[]);
             let error =
                 crate::update_apply::settle_failed_apply(dir.path(), "1.2.3", "2.3.4", "fixture")
                     .unwrap_err();
@@ -273,7 +269,27 @@ fn check_direct_lent_start(ambiguous: bool, thaw: bool, rollback: bool, missing:
             let mut record = model_runner.attempt(&id).unwrap();
             record.expectation = Some(wrq_core::Expectation::Pass);
             model_runner.save_attempt(&record).unwrap();
-            std::fs::write(model_runner.directory(&id).join("exec.json"), r#"{"engine":"tlx","spec":"model","options":[],"cpus":2,"memory_mib":64,"cap_secs":3600,"identity":"test"}"#).unwrap();
+            wrq_runner::ExecRequest {
+                quint: None,
+                prior_levels: Vec::new(),
+                prior_running_ms: 0,
+                recovery: None,
+                engine: wrq_core::Engine::Tlx,
+                autosymmetry: true,
+                spec: "model".into(),
+                options: Vec::new(),
+                cpus: 2,
+                memory_mib: 64,
+                cap_secs: 3600,
+                disk_cap_bytes: None,
+                identity: "test".into(),
+                simulate: None,
+                continue_on_error: false,
+                coverage: None,
+                env: std::collections::BTreeMap::new(),
+            }
+            .publish(&model_runner.directory(&id).join("exec.sqlite"))
+            .unwrap();
         }
         let before = fake.calls().len();
         assert_eq!(

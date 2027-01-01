@@ -26,6 +26,10 @@ use std::{
 use wrq_core::{HostConfig, JobFile};
 use wrq_runner::{clock::std_instant, Attempt, Phase, RunRequest, Runner, RunnerConfig};
 
+mod shutdown;
+pub use shutdown::ServiceShutdown;
+mod background;
+pub(crate) use background::Background;
 mod socket;
 pub use socket::proxy;
 pub(crate) use socket::{
@@ -293,7 +297,7 @@ fn open_local_runner(
     coordinator
         .retention_policies
         .insert(runner.config().host.clone(), runner.config().into());
-    sample_apart(&runner);
+    sample_apart(&runner, None);
     Ok(runner)
 }
 
@@ -543,7 +547,9 @@ pub(crate) fn serve_inner_with_poll(
     let _allocation_recorder = crate::allocation_recorder::start(
         root.join(crate::sample_store::FILE),
         runner.config().host.clone(),
-        Arc::clone(&snapshots.lock().unwrap().snapshot),
+        &snapshots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
     let (wake_send, wake_receive) = if let Some(http) = &mut http {
         (http.wake_sender(), http.take_wake())

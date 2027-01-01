@@ -285,6 +285,7 @@ const GITHUB_CI: Shape = Object(&[
     ("grace_secs", U64),
     ("runner_group_id", U64),
     ("reuse_registration", Bool),
+    ("kvm", Bool),
     ("priority", I64),
 ]);
 

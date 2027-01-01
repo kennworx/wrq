@@ -2,7 +2,7 @@
 //! Binds each start to its chosen host and settles remote calls before advancing work.
 
 use super::{
-    bind_expected_host, cleanup_held, fs, image_probe, join, observing, refresh_images,
+    bind_expected_host, cleanup_held, fs, image_probe, inventory, join, observing, refresh_images,
     refresh_reservations_at, remote_for, settle_task_at, thread, BTreeMap, Context, Duration,
     Engine, Instant, Manager, Phase, Result, RunnerClient, RunnerFault, RunnerReply, RunnerRequest,
     Runners, Step, Store, Tasks, UnixMillis, STANDARD,
@@ -42,6 +42,34 @@ fn select_admissions(
         |host, ledger, plan| reclaim.confirm(jobs, host, ledger, plan),
     );
     (admissions, memory_hold_changed)
+}
+
+fn record_image_waits<S: Store>(
+    coordinator: &mut Manager<S>,
+    probes: &BTreeMap<String, Option<String>>,
+) -> Result<bool> {
+    let mut needs_save = false;
+    let state = &mut coordinator.state;
+    for (id, host) in probes {
+        let key = wrq_core::JobId::new(id);
+        let job = state.jobs.get(id).context("image probe without job")?;
+        // A released host's log publication can outlast the probe. Persist a
+        // replacement assignment even when the new probe must wait for that log.
+        let job: &crate::Job = if job.host.is_none() {
+            let job = state.jobs.get_mut(id).expect("image probe job");
+            job.sync_queued_host(state.pool.as_ref(), &key);
+            job.host.as_ref().context("missing image assignment")?;
+            needs_save = true;
+            job
+        } else {
+            needs_save |= host.is_some();
+            job
+        };
+        state
+            .service_waits
+            .insert(key, crate::image_admission::admission_wait(job));
+    }
+    Ok(needs_save)
 }
 
 fn dispatch_image_probes<S: Store>(
@@ -206,6 +234,17 @@ pub(crate) fn tick_at<S: Store>(
     now: UnixMillis,
     reclaim_at: Instant,
 ) -> Result<()> {
+    // A final job reply still needs the normal cleanup pass. Only bypass placement
+    // when the pool was already quiet before collecting the observations.
+    let quiet = coordinator
+        .last_sample_refresh_ms
+        .is_some_and(|last| now.saturating_duration_since(last) < super::INVENTORY_INTERVAL)
+        && !super::needs_scheduling(coordinator)
+        && coordinator.pool_reclaims.is_empty()
+        && coordinator.image_checks.idle()
+        && tasks
+            .values()
+            .all(|task| matches!(task, super::Task::Periodic(_)));
     for id in coordinator.collect_start_proofs(now.as_millis())? {
         tasks.remove(&id);
     }
@@ -214,6 +253,13 @@ pub(crate) fn tick_at<S: Store>(
     coordinator.collect_forgejo_ends()?;
     coordinator.advance_pool_intake_at(remotes, now)?;
     coordinator.cancel_expired(now.as_millis())?;
+    inventory::check_changes(coordinator, remotes, tasks);
+    if quiet && !super::needs_scheduling(coordinator) {
+        coordinator.contact_tick_at(now)?;
+        coordinator.save_when_due(false, now.as_millis())?;
+        release_settled(coordinator, remotes, tasks, reclaim_at);
+        return dispatch_observations(coordinator, remotes, tasks, now);
+    }
     let placement_changed = refresh_images(coordinator, remotes, now)?;
     if coordinator
         .last_sample_refresh_ms
@@ -291,6 +337,13 @@ pub(crate) fn tick_at<S: Store>(
         &mut probes,
         &coordinator.pool_fence,
         |job, host| {
+            if coordinator
+                .inventory
+                .get(host)
+                .is_some_and(|info| info.deferred)
+            {
+                return false;
+            }
             if job.placement_successor {
                 !tasks.contains_key(&job.id)
                     && !tasks.keys().any(|key| {
@@ -377,17 +430,7 @@ pub(crate) fn tick_at<S: Store>(
             crate::service::now()
         );
     }
-    for id in probes.keys() {
-        let job = coordinator
-            .state
-            .jobs
-            .get(id)
-            .context("image probe without job")?;
-        coordinator.state.service_waits.insert(
-            wrq_core::JobId::new(id),
-            crate::image_admission::admission_wait(job),
-        );
-    }
+    let image_assigned = record_image_waits(coordinator, &probes)?;
     coordinator.note_waits(now.as_millis());
     coordinator.save_when_due(
         [
@@ -396,7 +439,7 @@ pub(crate) fn tick_at<S: Store>(
             freeze_changed,
             placement_changed,
             memory_hold_changed,
-            probes.values().any(Option::is_some),
+            image_assigned,
             !admissions.is_empty(),
             dispatch.needs_save(),
         ]
@@ -509,7 +552,8 @@ pub(crate) fn tick_at<S: Store>(
                             && reply.instance.as_deref() == Some(owner)
                     });
                 Ok(reply)
-            }),
+            })
+            .into(),
         );
     }
     crate::pool_growth::refresh(coordinator, remotes, tasks, now.as_millis())?;
@@ -578,7 +622,7 @@ fn dispatch_observations<S: Store>(
             }
             tasks.insert(
                 job.id.clone(),
-                wrq_runner::spawn_named("pool-observe", move || remote.call(&request)),
+                wrq_runner::spawn_named("pool-observe", move || remote.call(&request)).into(),
             );
         }
     }
@@ -599,7 +643,7 @@ fn dispatch_observations<S: Store>(
         coordinator.save_now(now.as_millis(), "placement_launch")?;
     }
     for (id, remote, launch, _) in launches {
-        tasks.insert(id, thread::spawn(move || remote.call(&launch)));
+        tasks.insert(id, thread::spawn(move || remote.call(&launch)).into());
     }
     if renewals.is_empty() {
         return Ok(());
@@ -629,7 +673,8 @@ fn dispatch_observations<S: Store>(
                     eprintln!("wrq: placement renewal {}: {error}", request.id);
                 }
                 remote.call(&poll)
-            }),
+            })
+            .into(),
         );
     }
     Ok(())

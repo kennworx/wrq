@@ -3,8 +3,9 @@
 
 use super::{
     boot_id, fs, io, phase_mark, valid_id, Attempt, Duration, Error, Instant, PathBuf, Phase,
-    PlacementPreparation, Result, RunRequest, Runner, StartMode, StartReceipt, UnixMillis,
+    PlacementPreparation, Result, RunRequest, Runner, StartMode, UnixMillis,
 };
+use crate::snapshot_db;
 
 impl Runner {
     /// Prepare an ordinary container attempt without starting its containers or using a lease.
@@ -12,7 +13,7 @@ impl Runner {
     /// returns its saved preparation or settles an interrupted create without issuing it again.
     pub fn prepare_placement(&self, request: RunRequest<'_>, until_ms: u64) -> Result<Attempt> {
         valid_id(request.id)?;
-        if self.has_attempt(request.id)? || self.expired_path(request.id).try_exists()? {
+        if self.has_attempt(request.id)? || crate::expired::contains(&self.root, request.id)? {
             let attempt = self.recover_attempt(request.id)?;
             return match attempt.placement_preparation {
                 None => Err(Error::Invalid(
@@ -128,20 +129,25 @@ impl Runner {
 
     /// Where the runner service stages a receipt under the attempt lock.
     pub(crate) fn staged_start_confirmation(&self, id: &str) -> PathBuf {
-        self.root.join(format!("start-confirm-deadline-{id}.json"))
+        self.root
+            .join(format!("start-confirm-deadline-{id}.sqlite"))
     }
 
     pub(super) fn start_confirmation_path(&self, id: &str) -> PathBuf {
-        self.directory(id).join("start-confirm-deadline.json")
+        self.directory(id).join("start-confirm-deadline.sqlite")
     }
 
     pub(crate) fn install_start_confirmation(&self, id: &str) -> Result<()> {
-        match fs::rename(
-            self.staged_start_confirmation(id),
-            self.start_confirmation_path(id),
-        ) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        let staged = self.staged_start_confirmation(id);
+        match fs::rename(&staged, self.start_confirmation_path(id)) {
+            Ok(()) => {
+                fs::File::open(self.directory(id))?.sync_all()?;
+                fs::File::open(&self.root)?.sync_all()?;
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !staged.try_exists()? => {
+                Ok(())
+            }
             Err(error) => Err(error.into()),
         }
     }
@@ -163,29 +169,49 @@ impl Runner {
         let expires = received
             .saturating_duration_since(*origin)
             .saturating_add(Duration::from_secs(seconds));
-        let pending = tempfile::NamedTempFile::new_in(&self.root)?;
-        serde_json::to_writer(
-            pending.as_file(),
-            &StartReceipt {
-                process: process.clone(),
-                expires,
-            },
-        )?;
-        pending.as_file().sync_all()?;
-        pending.persist(path).map_err(|error| error.error)?;
-        fs::File::open(&self.root)?.sync_all()?;
+        snapshot_db::publish_noclobber(&path, |db| {
+            db.execute_batch(
+                "CREATE TABLE start_confirmation (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    attempt TEXT NOT NULL, process TEXT NOT NULL, expires_secs INTEGER NOT NULL,
+                    expires_nanos INTEGER NOT NULL CHECK(expires_nanos BETWEEN 0 AND 999999999)
+                 ) STRICT;",
+            )?;
+            db.execute(
+                "INSERT INTO start_confirmation VALUES(1,?1,?2,?3,?4)",
+                rusqlite::params![
+                    id,
+                    process,
+                    expires.as_secs().cast_signed(),
+                    expires.subsec_nanos()
+                ],
+            )?;
+            Ok(())
+        })?;
         Ok(())
     }
 
     pub(crate) fn check_start_confirmation(&self, id: &str) -> Result<()> {
-        let bytes = match fs::read(self.start_confirmation_path(id)) {
-            Ok(bytes) => bytes,
+        let (process, origin) = &self.start_clock;
+        let receipt = snapshot_db::load(&self.start_confirmation_path(id), |db| {
+            db.query_row(
+                "SELECT process=?1, expires_secs, expires_nanos FROM start_confirmation
+                 WHERE singleton=1 AND attempt=?2 AND expires_nanos BETWEEN 0 AND 999999999",
+                rusqlite::params![process, id],
+                |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        Duration::new(row.get::<_, i64>(1)?.cast_unsigned(), row.get(2)?),
+                    ))
+                },
+            )
+        });
+        let (same_process, expires) = match receipt {
+            Ok(receipt) => receipt,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        let receipt: StartReceipt = serde_json::from_slice(&bytes)?;
-        let (process, origin) = &self.start_clock;
-        if receipt.process != *process || origin.elapsed() >= receipt.expires {
+        if !same_process || origin.elapsed() >= expires {
             return Err(Error::Invalid(
                 "start confirmation window elapsed or receipt lost on restart".into(),
             ));
@@ -222,6 +248,7 @@ impl Runner {
             self.prepare_launch_image_use(attempt)
                 .map(|evidence| (scope, evidence))
         });
+        self.sampled.start(&attempt.id);
         self.check_placement_launch(&attempt.id, leased)?;
         self.check_start_confirmation(&attempt.id)?;
         let begin = crate::clock::now_unix();

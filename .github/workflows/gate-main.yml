@@ -95,8 +95,7 @@ jobs:
         run: exec timeout --kill-after=15s 50m bash just/scripts/clippy-entry.sh gate
 
   e2e:
-    # Only the client runs here. The manager admits the VM as a separate job.
-    runs-on: [wrq-ci, cpu-1, mem-2, priority-high]
+    runs-on: [wrq-ci-kvm, cpu-8, mem-8, priority-high]
     timeout-minutes: 150
     permissions:
       contents: read
@@ -106,7 +105,7 @@ jobs:
     steps:
       - *checkout
       - name: Run isolated engine and extended checks
-        run: wrq run --no-cache e2e -- ci
+        run: exec bash just/scripts/github-e2e.sh
 
   result:
     needs: [gate, e2e]

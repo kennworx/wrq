@@ -4,6 +4,9 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::thread::JoinHandle;
 
+#[path = "github_tests/page_cache.rs"]
+mod page_cache;
+
 const RUNS: &str = "/api/v3/repos/team/project/actions/runs?status=queued";
 const RUNS_2: &str = "/api/v3/repositories/42/actions/runs?status=queued&page=2";
 const JOBS: &str = "/api/v3/repos/team/project/actions/runs/17/attempts/1/jobs";
@@ -74,6 +77,10 @@ fn fixture(replies: Vec<Reply>) -> (GithubConfig, tempfile::TempDir, JoinHandle<
     let token = dir.path().canonicalize().unwrap().join("token");
     std::fs::write(&token, "fixture-only\n").unwrap();
     std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    (github_config(&api_url, &token), dir, server)
+}
+
+fn github_config(api_url: &str, token: &std::path::Path) -> GithubConfig {
     let host = wrq_core::HostConfig::parse(&format!(
         r#"
 [cpus]
@@ -95,7 +102,165 @@ image = "fixture"
     let wrq_core::ForgeConfig::Github(config) = &host.forges["test"] else {
         panic!("GitHub fixture")
     };
-    (config.clone(), dir, server)
+    config.clone()
+}
+
+#[test]
+fn github_polls_keep_alive_across_304_and_token_rotation() {
+    crate::forge::poll_http_tests::check_keep_alive(
+        "authorization: bearer ",
+        EMPTY_RUNS,
+        2,
+        true,
+        |base, token| {
+            let github = Github::new(github_config(&format!("{base}/api/v3"), token));
+            move || assert!(github.queued_jobs().unwrap().is_empty())
+        },
+    );
+}
+
+// r[verify ci.github-auth]
+// r[verify ci.github-cache]
+#[test]
+fn github_poll_reuses_socket_after_chunked_401_and_retries_with_rotated_token() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
+
+    let listener = wrq_runner::block_on_io(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let base = format!("http://{}/api/v3", listener.local_addr().unwrap());
+    let token = tempfile::NamedTempFile::new_in("../../tmp").unwrap();
+    let path = token.path().canonicalize().unwrap();
+    std::fs::write(&path, "first").unwrap();
+    let github = Github::new(github_config(&base, &path));
+    let server = wrq_runner::io_runtime().spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async move {
+            let mut socket = AsyncBufReader::new(listener.accept().await.unwrap().0);
+            drop(listener);
+            let fresh = format!(
+                "HTTP/1.1 200 OK\r\nETag: \"runs\"\r\nContent-Length: {}\r\n\r\n{EMPTY_RUNS}",
+                EMPTY_RUNS.len()
+            );
+            // A chunked body must be read to EOF even if it fits in the header buffer.
+            let denied = concat!(
+                "HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\n\r\n",
+                "6\r\ndenied\r\n0\r\n\r\n"
+            );
+            let fresh = fresh.as_str();
+            for (token, cached, response) in [
+                ("first", false, fresh),
+                ("first", false, fresh),
+                ("first", true, denied),
+                ("second", false, fresh),
+                ("second", false, fresh),
+            ] {
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(socket.read_line(&mut request).await.unwrap(), 0);
+                }
+                request.make_ascii_lowercase();
+                assert!(request.contains(&format!("\r\nauthorization: bearer {token}\r\n")));
+                assert_eq!(request.contains("\r\nif-none-match: \"runs\"\r\n"), cached);
+                socket
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        })
+        .await
+        .expect("GitHub polls did not finish on the original socket");
+    });
+    assert!(github.queued_jobs().unwrap().is_empty());
+    for _ in 0..2 {
+        assert_eq!(
+            github.queued_jobs().unwrap_err().to_string(),
+            "GitHub API HTTP 401"
+        );
+    }
+    std::fs::write(&path, "second").unwrap();
+    assert!(github.queued_jobs().unwrap().is_empty());
+    wrq_runner::block_on_io(server).unwrap();
+}
+
+// r[verify ci.github-backoff]
+#[tokio::test(start_paused = true)]
+async fn github_poll_retries_rejected_credentials_after_backoff() {
+    for (headers, seconds) in [("", 60), ("Retry-After: 90\r\n", 90)] {
+        let (config, _dir, server) = fixture(vec![
+            reply(RUNS, 401, headers, "denied"),
+            reply(RUNS, 200, "", EMPTY_RUNS),
+        ]);
+        let github = Github::new(config);
+        let poll_error = || github.queued_jobs().unwrap_err().to_string();
+        assert_eq!(poll_error(), "GitHub API HTTP 401");
+        tokio::time::advance(std::time::Duration::from_secs(seconds - 1)).await;
+        assert_eq!(poll_error(), "GitHub API HTTP 401");
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        assert!(github.queued_jobs().unwrap().is_empty());
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn github_overlapping_named_polls_keep_alive_on_one_origin() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
+
+    let listener = wrq_runner::block_on_io(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let base = format!("http://{}/api/v3", listener.local_addr().unwrap());
+    let token = tempfile::NamedTempFile::new_in("../../tmp").unwrap();
+    let path = token.path().canonicalize().unwrap();
+    std::fs::write(&path, "fixture-only").unwrap();
+    let [first, second] = ["first", "second"]
+        .map(|name| Github::with_cached_api(name, github_config(&base, &path), None));
+
+    let server = wrq_runner::io_runtime().spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async move {
+            let mut sockets = [
+                AsyncBufReader::new(listener.accept().await.unwrap().0),
+                AsyncBufReader::new(listener.accept().await.unwrap().0),
+            ];
+            drop(listener); // Neither poller may open a third connection.
+            let fresh = format!(
+                "HTTP/1.1 200 OK\r\nETag: \"runs\"\r\nContent-Length: {}\r\n\r\n{EMPTY_RUNS}",
+                EMPTY_RUNS.len()
+            );
+            let mut request = String::new();
+            for cached in [false, true, true] {
+                let response = if cached {
+                    "HTTP/1.1 304 Not Modified\r\n\r\n"
+                } else {
+                    &fresh
+                };
+                for status in ["in_progress", "queued"] {
+                    // Withhold both responses until both polls are in flight.
+                    for socket in &mut sockets {
+                        request.clear();
+                        while !request.ends_with("\r\n\r\n") {
+                            assert_ne!(socket.read_line(&mut request).await.unwrap(), 0);
+                        }
+                        request.make_ascii_lowercase();
+                        assert!(request.contains(&format!("?status={status} ")));
+                        assert_eq!(request.contains("\r\nif-none-match: \"runs\"\r\n"), cached);
+                    }
+                    for socket in &mut sockets {
+                        socket
+                            .get_mut()
+                            .write_all(response.as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+        })
+        .await
+        .expect("overlapping GitHub polls did not finish on the original sockets");
+    });
+    for _ in 0..3 {
+        std::thread::scope(|scope| {
+            scope.spawn(|| assert!(first.queued_jobs().unwrap().is_empty()));
+            assert!(second.queued_jobs().unwrap().is_empty());
+        });
+    }
+    wrq_runner::block_on_io(server).unwrap();
 }
 
 // r[verify ci.github-cache]
@@ -598,8 +763,10 @@ fn github_adapter_has_no_launch_or_startup_binding() {
         <Github as ForgeAdapter>::poll_interval(&github),
         std::time::Duration::from_secs(5)
     );
-    assert!(<Github as ForgeAdapter>::poll_credentials(&github).is_some());
-    let (mut jobs, _) = <Github as ForgeAdapter>::poll(&github).unwrap();
+    let token = Github::poll_credentials(&github).unwrap();
+    std::fs::write(dir.path().join("token"), "invalid token").unwrap();
+    assert!(Github::poll_credentials(&github).is_err());
+    let (mut jobs, _) = Github::poll_with_credentials(&github, &token).unwrap();
     let (repo, job) = jobs.pop().unwrap();
     let provisioned = <Github as ForgeAdapter>::provision(&github, &repo, &job)
         .unwrap()
@@ -610,6 +777,148 @@ fn github_adapter_has_no_launch_or_startup_binding() {
     let coordinator = crate::fixtures::basic(dir.path()).unwrap();
     assert!(Github::settings(&coordinator.state).is_none());
     server.join().unwrap();
+}
+
+// r[verify ci.github-kvm]
+#[test]
+fn github_kvm_requires_a_distinct_route_and_an_operator_image() {
+    let (mut config, _dir, server) = fixture(vec![
+        reply(RUNS, 200, "", push()),
+        reply(JOBS, 200, "", QUEUED),
+    ]);
+    config.cpu_values = vec![8_u32.try_into().unwrap()];
+    let ordinary = Github::with_accept(config.clone(), Some(accept_push()));
+    let (mut jobs, _) = Github::poll(&ordinary).unwrap();
+    let (repo, mut job) = jobs.pop().unwrap();
+    server.join().unwrap();
+    job.labels = ["wrq-ci-kvm", "cpu-8", "mem-8", "priority-high"]
+        .map(String::from)
+        .into();
+    assert!(Github::provision(&ordinary, &repo, &job).unwrap().is_none());
+    assert_eq!(
+        runner_image(&config, &job.labels).err().unwrap(),
+        "kvm_image is not configured"
+    );
+
+    config.kvm_image = Some("fixture/kvm:1".into());
+    let enabled = Github::with_accept(config, Some(accept_push()));
+    let vm = Github::provision(&enabled, &repo, &job).unwrap().unwrap();
+    assert_eq!(vm.demand.cpus, Some(8));
+    assert_eq!(vm.demand.memory_mib, Some(8192));
+    assert_eq!(vm.demand.priority, Some(200));
+    let launch = vm.github_launch.unwrap();
+    assert_eq!(launch.labels, job.labels);
+    assert_eq!(launch.image, "fixture/kvm:1");
+    let file = wrq_core::JobFile::parse(&vm.job_file).unwrap();
+    let declared = file.job(&vm.name).unwrap();
+    assert!(declared.tools);
+    assert!(launch.requires_settings_host());
+    let direct = wrq_core::JobFile::parse(include_str!("../../../../../.wrq.toml")).unwrap();
+    let caches = &direct.job("e2e").unwrap().volumes;
+    let compose: serde_json::Value =
+        serde_norway::from_str(include_str!("../../../../../docker.compose/e2e.yml")).unwrap();
+    let workspace = compose["services"]["software"]["volumes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(declared.volumes.len(), caches.len());
+    let mut other = launch.clone();
+    other.repository = "a/b-c".into();
+    let keys: Vec<_> = other.cache_mounts().collect();
+    other.repository = "a-b/c".into();
+    assert!(other.cache_mounts().all(|mount| !keys.contains(&mount)));
+    for compose in [
+        vm.compose,
+        launch.compose(Some(std::path::Path::new("/filter"))),
+    ] {
+        let doc: serde_json::Value = serde_norway::from_str(&compose).unwrap();
+        let service = &doc["services"]["job"];
+        assert_eq!(service["devices"][0], "/dev/kvm:/dev/kvm");
+        let mounts = service["volumes"].as_array().unwrap();
+        for volume in workspace {
+            let (key, path) = volume.as_str().unwrap().split_once(':').unwrap();
+            let name = if caches.iter().any(|cache| cache == key) {
+                declared
+                    .volumes
+                    .iter()
+                    .find(|name| name.starts_with(&format!("{key}-")))
+                    .unwrap()
+                    .as_str()
+            } else {
+                key
+            };
+            assert!(doc["volumes"][name].is_object());
+            assert!(mounts.contains(&serde_json::json!(format!("{name}:{path}"))));
+        }
+    }
+
+    for extra in [
+        "wrq-ci",
+        "WRQ-CI",
+        "wrq-ci-kvm",
+        "ubuntu-latest",
+        "freeze-ready",
+    ] {
+        job.labels.push(extra.into());
+        assert!(Github::provision(&enabled, &repo, &job).unwrap().is_none());
+        job.labels.pop();
+    }
+    let mut custom = (*enabled.config).clone();
+    custom.scope = GithubScope::Organization("team".into());
+    assert_eq!(
+        runner_image(&custom, &job.labels).err().unwrap(),
+        "KVM requires repository-scoped registration"
+    );
+    for label in ["freeze-ready", "cpu", "mem"] {
+        let mut custom = (*enabled.config).clone();
+        custom.job_label = label.into();
+        job.labels[0] = format!("{label}-kvm");
+        let settings = Github::with_accept(custom, Some(accept_push()));
+        let vm = Github::provision(&settings, &repo, &job).unwrap().unwrap();
+        assert!(!vm.freeze_ready);
+        assert_eq!(vm.demand.cpus, Some(8));
+        assert_eq!(vm.demand.memory_mib, Some(8192));
+    }
+    let mut sized = (*enabled.config).clone();
+    sized.job_label = "cpu-8".into();
+    let sized = Github::with_accept(sized, Some(accept_push()));
+    let mut ordinary = job.clone();
+    for labels in [
+        vec!["CPU-8"],
+        vec!["CPU-8", "cpu-1"],
+        vec!["cpu-8", "Mem-8"],
+    ] {
+        ordinary.labels = labels.into_iter().map(String::from).collect();
+        assert!(Github::provision(&sized, &repo, &ordinary)
+            .unwrap()
+            .is_none());
+    }
+    ordinary.labels = vec!["cpu-8".into()];
+    assert_eq!(
+        Github::provision(&sized, &repo, &ordinary)
+            .unwrap()
+            .unwrap()
+            .demand
+            .cpus,
+        Some(8)
+    );
+    ordinary.labels.push("cpu-1".into());
+    assert!(Github::provision(&sized, &repo, &ordinary)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("duplicate size label"));
+    let mut overlapping = (*enabled.config).clone();
+    overlapping.job_label = "priority-high".into();
+    job.labels[0] = "priority-high-kvm".into();
+    assert!(runner_image(&overlapping, &job.labels).is_err());
+    job.labels[0] = "wrq-ci".into();
+    let gate = Github::provision(&enabled, &repo, &job).unwrap().unwrap();
+    assert_eq!(gate.github_launch.unwrap().image, "fixture");
+    assert!(!gate.compose.contains("devices"));
+    let file = wrq_core::JobFile::parse(&gate.job_file).unwrap();
+    let declared = file.job(&gate.name).unwrap();
+    assert!(!declared.tools);
+    assert!(declared.volumes.is_empty());
 }
 
 // r[verify ci.github-scope]

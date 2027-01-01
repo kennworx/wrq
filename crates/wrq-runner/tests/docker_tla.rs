@@ -279,7 +279,8 @@ fn tlc_live_checkpoint_survives_restart_and_lost_scratch() {
     drop(runner);
     let container_root = fake.container_dir(&container).unwrap().join("job/state");
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !container_root.join("tlc-snapshot.json").exists() {
+    let pointer = container_root.join("tlc-snapshot.sqlite");
+    while !pointer.exists() {
         assert!(Instant::now() < deadline, "live publication timed out");
         wrq_runner::clock::sleep_blocking(Duration::from_millis(10));
     }
@@ -288,10 +289,13 @@ fn tlc_live_checkpoint_survives_restart_and_lost_scratch() {
         b"retained"
     );
     assert_eq!(fake.docker(&["kill", "-9", &container]).code, 0);
-    let pointer: serde_json::Value =
-        serde_json::from_slice(&fs::read(container_root.join("tlc-snapshot.json")).unwrap())
-            .unwrap();
-    let generation = pointer["generation"].as_u64().unwrap();
+    let generation = wrq_runner::snapshot_db::load(&pointer, |db| {
+        db.query_one("SELECT generation FROM checkpoint_pointer", [], |row| {
+            row.get::<_, i64>(0)
+        })
+    })
+    .unwrap()
+    .cast_unsigned();
     let published =
         fs::read(container_root.join(format!("snapshot-{generation}/queue.chkpt"))).unwrap();
     fs::remove_dir_all(scratch.join("scratch")).unwrap();

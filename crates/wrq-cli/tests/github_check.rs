@@ -26,7 +26,13 @@ fn github_check_prints_queued_jobs_and_sizes() {
             ),
             (
                 "runs/17/attempts/1/jobs",
-                r#"{"jobs":[{"id":31,"run_id":17,"status":"queued","name":"lint","labels":["wrq-ci","cpu-1","mem-2"],"head_sha":"abcdef"},{"id":32,"run_id":17,"status":"queued","name":"wrong size","labels":["wrq-ci","cpu-999"],"head_sha":"abcdef"},{"id":33,"run_id":17,"status":"queued","name":"external","labels":["ubuntu-latest"],"head_sha":"abcdef"}]}"#,
+                r#"{"jobs":[
+                    {"id":31,"run_id":17,"status":"queued","name":"lint","labels":["wrq-ci","cpu-1","mem-2"],"head_sha":"abcdef"},
+                    {"id":32,"run_id":17,"status":"queued","name":"wrong size","labels":["wrq-ci","cpu-999"],"head_sha":"abcdef"},
+                    {"id":33,"run_id":17,"status":"queued","name":"external","labels":["ubuntu-latest"],"head_sha":"abcdef"},
+                    {"id":34,"run_id":17,"status":"queued","name":"e2e","labels":["wrq-ci-kvm","cpu-8","mem-8","priority-high"],"head_sha":"abcdef"},
+                    {"id":35,"run_id":17,"status":"queued","name":"mixed","labels":["wrq-ci","wrq-ci-kvm"],"head_sha":"abcdef"}
+                ]}"#,
             ),
         ]
         .into_iter()
@@ -70,8 +76,9 @@ token_file = {token:?}
 repositories = ["team/project"]
 job_label = "wrq-ci"
 image = "fixture"
-cpu_values = [1]
-memory_values_gib = [2]
+kvm_image = "fixture-kvm"
+cpu_values = [1, 8]
+memory_values_gib = [2, 8]
 "#
         ),
     )
@@ -119,6 +126,16 @@ events = ["push"]
         "{stdout}"
     );
     assert!(stdout.contains("missing label wrq-ci"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "mixed [wrq-ci, wrq-ci-kvm] skipped: request exactly one GitHub runner route"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("e2e [wrq-ci-kvm, cpu-8, mem-8, priority-high] 8 CPU, 8 GiB"),
+        "{stdout}"
+    );
     assert!(!stdout.contains("fixture-only"));
 
     let policy = std::fs::read_to_string(&pool)

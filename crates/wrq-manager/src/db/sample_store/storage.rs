@@ -147,9 +147,9 @@ impl SampleStore for SqliteSampleStore {
 
     fn record_allocation(
         &self,
-        snapshot: &crate::allocation_snapshot::AllocationSnapshot,
+        snapshots: &[crate::allocation_snapshot::AllocationSnapshot],
     ) -> Result<(), StoreError> {
-        self.record_allocation_rows(snapshot)
+        self.record_allocation_rows(snapshots)
     }
 
     fn pool_contention(
@@ -377,7 +377,7 @@ impl SampleStore for SqliteSampleStore {
         let cutoff = bucket_start(now.saturating_sub(raw_ms), MINUTE_MS);
         let oldest = bucket_start(now.saturating_sub(rollup_ms), MINUTE_MS);
         let tx = self.0.unchecked_transaction()?;
-        tx.execute(
+        let rolled = tx.execute(
             "INSERT INTO sample_rollups (job_id, container_id, minute_ms, host, host_known, cpu_mean, cpu_max, cpu_count, memory_mean, memory_max, memory_count, duration_ms)
              SELECT job_id, container_id, ts_ms - ((ts_ms % 60000 + 60000) % 60000),
                     coalesce(host, ''), host IS NOT NULL,
@@ -406,18 +406,23 @@ impl SampleStore for SqliteSampleStore {
             [cutoff],
         )?;
         let watermark = cutoff.saturating_sub(MINUTE_MS);
-        tx.execute("INSERT INTO sample_retention SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM sample_retention)", [watermark])?;
-        tx.execute(
-            "UPDATE sample_retention SET watermark_ms = max(watermark_ms, ?1)",
-            [watermark],
-        )?;
+        // An advancing clock alone must not dirty either watermark page.
+        if rolled > 0 {
+            tx.execute("INSERT INTO sample_retention SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM sample_retention)", [watermark])?;
+            tx.execute(
+                "UPDATE sample_retention SET watermark_ms = ?1 WHERE watermark_ms < ?1",
+                [watermark],
+            )?;
+        }
         // Preserve the exact last-day Stats window even if job samples expire sooner.
         let runner_watermark = cutoff
             .min(bucket_start(now, MINUTE_MS).saturating_sub(crate::runner_usage::DAY_MS))
             .saturating_sub(MINUTE_MS);
         tx.execute(
-            "INSERT INTO runner_usage_retention VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET watermark_ms = max(watermark_ms, excluded.watermark_ms)",
+            "INSERT INTO runner_usage_retention SELECT 1, ?1
+             WHERE EXISTS(SELECT 1 FROM runner_usage WHERE ts_ms <= ?1)
+             ON CONFLICT(id) DO UPDATE SET watermark_ms = excluded.watermark_ms
+             WHERE watermark_ms < excluded.watermark_ms",
             [runner_watermark],
         )?;
         tx.execute_batch(include_str!("../runner_usage_retain.sql"))?;

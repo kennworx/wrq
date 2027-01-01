@@ -36,19 +36,11 @@ fn remote_growth_sample_pool_survives_reopen_until_reclaim() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let open =
         || crate::Runner::open(root.path().to_owned(), crate::RunnerConfig::default()).unwrap();
-    let record = root.path().join("ci/placement.json");
-    fs::create_dir_all(record.parent().unwrap()).unwrap();
-    fs::write(
-        &record,
-        r#"{"generation":4,"cpus":[8,9,10,11],"applied":true,"update_pending":false,"lent":true}"#,
-    )
-    .unwrap();
+    let dir = root.path().join("ci");
+    fs::create_dir_all(&dir).unwrap();
+    crate::cpuset::save_applied_placement(&dir, 4, &[8, 9, 10, 11], true).unwrap();
     assert_eq!(open().sample_pool("ci").map(SamplePool::name), Some("lent"));
-    fs::write(
-        &record,
-        r#"{"generation":5,"cpus":[0],"applied":true,"update_pending":false}"#,
-    )
-    .unwrap();
+    crate::cpuset::save_applied_placement(&dir, u64::MAX, &[0], false).unwrap();
     assert_eq!(
         open().sample_pool("ci").map(SamplePool::name),
         Some("tests")

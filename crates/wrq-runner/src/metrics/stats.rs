@@ -212,6 +212,7 @@ impl Kept {
 
 #[derive(Default)]
 struct WrittenState {
+    launched: BTreeSet<String>,
     jobs: BTreeMap<String, WrittenBytes>,
     retired: BTreeSet<String>,
     finished: VecDeque<String>,
@@ -297,6 +298,7 @@ impl Sampled {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(job);
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        written.launched.remove(job);
         if written.sampling {
             written.retired.insert(job.to_owned());
         }
@@ -308,13 +310,29 @@ impl Sampled {
         written.jobs.remove(job).and_then(|value| value.total())
     }
 
-    /// Allow a new attempt with the same job id to be sampled.
+    /// Resume sampling before Compose starts, even if a concurrent listing still sees no jobs.
     pub(crate) fn start(&self, job: &str) {
-        self.written
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        written.finished.retain(|id| id != job);
+        written.launched.insert(job.to_owned());
+    }
+
+    fn expects_containers(&self) -> bool {
+        if !self
+            .written
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .finished
-            .retain(|id| id != job);
+            .launched
+            .is_empty()
+        {
+            return true;
+        }
+        // Polls also observe attempts recovered after a runner restart.
+        self.poll_inventory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|entry| entry.observed.elapsed() <= crate::runner::POLL_INVENTORY_AGE)
     }
 
     /// Retain high counters across recovery before grouping by name. The job total only uses
@@ -366,14 +384,15 @@ impl Runner {
         )
     }
 
-    /// Take a per-CPU counter reading from Linux procfs.
-    pub fn sample_cpu_load(&self, proc: &std::path::Path) {
-        let text = fs::read_to_string(proc.join("stat")).unwrap_or_default();
+    /// Take a per-CPU counter reading and return the online CPU count for host pressure.
+    pub fn sample_cpu_load(&self, proc: &Path) -> Option<u32> {
+        let stat = fs::read_to_string(proc.join("stat")).ok();
         self.sampled
             .cpu_load
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .sample(&text);
+            .sample(stat.as_deref().unwrap_or_default());
+        crate::cpu_pressure::online_cpus(stat.as_deref()?)
     }
 
     /// The latest live host CPU pressure, even when no jobs run.
@@ -385,9 +404,11 @@ impl Runner {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Refresh live host PSI from procfs without waiting for Docker.
-    pub fn sample_cpu_pressure(&self, proc: &std::path::Path) {
-        let reading = crate::cpu_pressure::host(proc).map(|(live, _)| live);
+    /// Refresh live host PSI using the online CPU count from [`Self::sample_cpu_load`].
+    pub fn sample_cpu_pressure(&self, proc: &Path, online_cpus: Option<u32>) {
+        let reading = online_cpus
+            .and_then(|cpus| crate::cpu_pressure::host(proc, cpus))
+            .map(|(live, _)| live);
         *self
             .sampled
             .host_pressure
@@ -404,20 +425,30 @@ impl Runner {
     }
 
     pub(crate) fn engine_poll_stalled_at(&self, limit: Duration, now: Instant) -> Option<Duration> {
+        self.engine_poll_age(now)
+            .filter(|age| !limit.is_zero() && *age >= limit)
+    }
+
+    /// Time until a stalled engine needs reporting, even if the sampler itself hangs.
+    #[must_use]
+    pub fn engine_stall_in(&self, limit: Duration, now: Instant) -> Duration {
         if limit.is_zero() {
-            return None;
+            return Duration::MAX;
         }
-        let anchor = (*self
-            .sampled
+        limit.saturating_sub(self.engine_poll_age(now).unwrap_or_default())
+    }
+
+    fn engine_poll_age(&self, now: Instant) -> Option<Duration> {
+        self.sampled
             .engine_poll_anchor
             .lock()
-            .unwrap_or_else(PoisonError::into_inner))?;
-        let elapsed = now.saturating_duration_since(anchor);
-        (elapsed >= limit).then_some(elapsed)
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|anchor| now.saturating_duration_since(anchor))
     }
 
     /// Take the usage of this runner's running containers. A slow job cannot delay
     /// publication of another job's readings.
+    /// Only a fresh empty listing with no known active attempts permits idle reconciliation.
     pub fn sample_stats(&self) {
         self.sampled
             .engine_poll_anchor
@@ -431,6 +462,14 @@ impl Runner {
             .sampling
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if pass.listing.can_wait(self.config.engine_stall_after)
+            && !self.sampled.expects_containers()
+        {
+            // Don't attribute a long idle interval to the first job after it.
+            pass.host_clock = crate::cpu_pressure::HostClock::default();
+            trace.event(format_args!("idle; skipping inventory"));
+            return;
+        }
         let Sampling {
             listing,
             groups,

@@ -442,6 +442,22 @@ impl Job {
             )
     }
 
+    /// The pool owns queued assignments. Expose that same host after a probe,
+    /// release or requeue, retaining the string when the pin hasn't changed.
+    pub(crate) fn sync_queued_host(&mut self, pool: Option<&wrq_core::Pool>, id: &wrq_core::JobId) {
+        let selected = pool.and_then(|pool| pool.pinned_host(id));
+        if self.host.as_deref() != selected {
+            self.host = selected.map(str::to_owned);
+        }
+    }
+
+    /// Only direct container jobs use the queued host for image preparation.
+    pub(crate) fn image_host(&self) -> Option<&str> {
+        self.host
+            .as_deref()
+            .filter(|_| self.tla.is_none() && !self.is_ci())
+    }
+
     /// Whether this job came from a CI forge (Forgejo, GitHub, GitLab, or Gitea).
     pub(crate) fn is_ci(&self) -> bool {
         self.ci.is_some()

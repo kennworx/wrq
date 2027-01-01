@@ -175,7 +175,7 @@ fn pool_cpuset_moves_are_ordered_after_restart_and_scoped_to_one_attempt() {
         .error
         .unwrap()
         .contains("positive generation and CPUs"));
-    let record = first.directory(&job.id).join("placement.json");
+    let record = first.directory(&job.id).join("placement.sqlite");
     fs::create_dir(&record).unwrap();
     assert!(call(&first, &request).error.is_some());
     fs::remove_dir(&record).unwrap();
@@ -183,11 +183,13 @@ fn pool_cpuset_moves_are_ordered_after_restart_and_scoped_to_one_attempt() {
     assert!(reply.error.is_none(), "{:?}", reply.error);
     drop(first);
     let first = open(host);
-    let placement = || -> serde_json::Value {
-        serde_json::from_slice(&fs::read(first.directory(&job.id).join("placement.json")).unwrap())
-            .unwrap()
+    let lent = || -> bool {
+        wrq_runner::snapshot_db::load(&record, |db| {
+            db.query_row("SELECT lent FROM placement", [], |row| row.get(0))
+        })
+        .unwrap()
     };
-    assert_eq!(placement()["lent"], true);
+    assert!(lent());
     let calls = fake.calls();
     assert!(call(&first, &request).error.is_none());
     let mut late = request.clone();
@@ -223,7 +225,7 @@ fn pool_cpuset_moves_are_ordered_after_restart_and_scoped_to_one_attempt() {
         serde_json::json!({"instance":first.instance(), "generation":3, "cpus":[0]});
     let reply = call(&first, &reclaim);
     assert!(reply.error.is_none(), "{:?}", reply.error);
-    assert_eq!(placement()["lent"], false);
+    assert!(!lent());
     assert_eq!(fake.docker(&["inspect", sidecar]).code, 1);
     let main: serde_json::Value =
         serde_json::from_str(&fake.docker(&["inspect", &first_id]).text()).unwrap();
@@ -235,6 +237,8 @@ fn pool_cpuset_moves_are_ordered_after_restart_and_scoped_to_one_attempt() {
     next["placement_move"]["cpus"] = serde_json::json!([7]);
     assert!(call(&first, &next).error.unwrap().contains("docker update"));
     next["placement_move"]["generation"] = serde_json::json!(5);
+    drop(first);
+    let first = open(host);
     let calls = fake.calls();
     let reply = call(&first, &next);
     assert!(!reply.safe_to_release);

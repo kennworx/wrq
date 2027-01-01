@@ -169,6 +169,72 @@ impl crate::runner_transport::RunnerClient for Retaining {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn idle_retention_reconciles_on_deadline_change_failure_and_replacement() {
+    use crate::pool_service::{refresh, settle_task, Tasks};
+    use crate::runner_transport::{RunnerReply, Runners};
+    use std::{sync::Arc, time::Duration};
+
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = crate::Manager::open_pool(
+        crate::SqliteStore::open(&root.path().join("state.sqlite")).unwrap(),
+        root.path().into(),
+        crate::pool_config_tests::pool(&["linux/amd64"]),
+        120_000,
+    )
+    .unwrap();
+    let remotes = Runners::from([(
+        "0".to_owned(),
+        Arc::new(Retaining(std::sync::Mutex::default())) as _,
+    )]);
+    let info = |id: &str| RunnerReply {
+        host: Some("0".into()),
+        instance: Some(id.into()),
+        ..Default::default()
+    };
+    settle_task(&mut coordinator, "@0", Ok(info("first")), 1).unwrap();
+    let coverage = wrq_runner::Coverage {
+        instance: "first".into(),
+        number: 7,
+    };
+    let sent = |c: &mut crate::Manager<_>, fail| {
+        let mut tasks = Tasks::new();
+        refresh(c, &remotes, &mut tasks).unwrap();
+        tasks.remove("@0").unwrap().join().unwrap().unwrap();
+        let Some(task) = tasks.remove("$0") else {
+            return false;
+        };
+        let mut reply = task.join().unwrap().unwrap();
+        reply.coverage = Some(coverage.clone());
+        let result = if fail {
+            Err(anyhow::anyhow!("lost reply"))
+        } else {
+            Ok(reply)
+        };
+        settle_task(c, "$0", result, 2).unwrap();
+        true
+    };
+    assert!(sent(&mut coordinator, false));
+    assert!(sent(&mut coordinator, false), "echo new coverage");
+    tokio::time::advance(Duration::from_secs(59)).await;
+    assert!(!sent(&mut coordinator, false));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(sent(&mut coordinator, true), "reconcile remote changes");
+    assert!(sent(&mut coordinator, false), "retry failed delivery");
+    assert!(!sent(&mut coordinator, false));
+    let mut submit = crate::Request::new("submit");
+    submit.submission = Some(crate::manager_tests::submission());
+    coordinator.handle(&submit, 3).unwrap();
+    coordinator.state.jobs.get_mut("job-1").unwrap().host = Some("0".into());
+    assert!(
+        sent(&mut coordinator, false),
+        "checkpoint protection changed"
+    );
+    assert!(!sent(&mut coordinator, false));
+    settle_task(&mut coordinator, "@0", Ok(info("replacement")), 4).unwrap();
+    assert!(sent(&mut coordinator, false), "new runner needs a snapshot");
+}
+
 // r[verify jobs.orphan-coverage]
 #[test]
 fn a_snapshot_carries_the_last_retain_reply_of_its_host_and_none_before_it() {

@@ -152,13 +152,30 @@ fn unreadable_claim_snapshot_does_not_allow_removal() {
     let root = tempfile::tempdir().unwrap();
     let store = Claims::new(root.path(), "runner");
     // Reading a directory as a file fails even when the test runs as root.
-    fs::create_dir(root.path().join("image-claims.json")).unwrap();
+    fs::create_dir(root.path().join("image-claims.sqlite")).unwrap();
     let error = store
         .remove_if_enabled("image-id", true, || {
             panic!("unreadable claims allowed removal")
         })
         .unwrap_err();
     assert!(matches!(error, Error::Io(_)));
+}
+
+#[test]
+fn a_missing_image_row_cannot_authorize_sweep() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Claims::new(root.path(), "runner");
+    let id = format!("sha256:{}", "a".repeat(64));
+    store
+        .ready("job", || Ok([("key".into(), id.clone())].into()))
+        .unwrap();
+    rusqlite::Connection::open(root.path().join("image-claims.sqlite"))
+        .unwrap()
+        .execute("DELETE FROM claimed_image", [])
+        .unwrap();
+    assert!(store
+        .remove_if_enabled(&id, true, || panic!("lost protected image"))
+        .is_err());
 }
 
 #[test]

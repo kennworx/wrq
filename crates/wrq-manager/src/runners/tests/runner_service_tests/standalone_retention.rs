@@ -22,12 +22,10 @@ fn an_empty_attempt_entry_is_read_by_the_maintenance_pass() {
     let _docker = wrq_runner::MockEngine::install();
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let runner = wrq_runner::Runner::new(root.path().join("attempts"), Default::default()).unwrap();
-    let expired = root.path().join("attempts/expired/log-fixture");
-    fs::create_dir_all(expired.parent().unwrap()).unwrap();
-    fs::write(&expired, b"").unwrap();
+    fs::write(root.path().join("attempts/expired.sqlite"), b"").unwrap();
     let error = crate::runner_service::retain_archives(root.path(), &runner).unwrap_err();
     assert!(
-        error.to_string().contains("EOF while parsing a value"),
+        error.to_string().contains("invalid SQLite snapshot"),
         "{error:#}"
     );
 }
@@ -63,11 +61,12 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
     };
     // Seed these before maintenance starts: direct writes bypass its archive lock.
     fs::create_dir_all(runner_root.join("attempts")).unwrap();
-    crate::runner_service::protect_attempt(&runner_root, "checkpoint-1").unwrap();
-    crate::runner_service::protect_attempt(&runner_root, "future-start").unwrap();
-    let claim_store = wrq_runner::Runner::open(runner_root.join("attempts"), config.clone())
-        .unwrap()
-        .image_claims();
+    let seed = wrq_runner::Runner::open(runner_root.join("attempts"), config.clone()).unwrap();
+    let store = seed.retention_store().unwrap();
+    store.number_start("checkpoint-1").unwrap();
+    store.number_start("future-start").unwrap();
+    let claim_store = seed.image_claims();
+    drop(seed);
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let thread_root = runner_root.clone();
@@ -104,17 +103,9 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
         call(&check).log_state,
         Some(crate::historical_cache::Remote::Missing)
     );
-    fs::create_dir_all(runner_root.join("attempts/expired")).unwrap();
-    let fixture_path = runner_root.join("attempts/expired/log-fixture");
-    let temporary = fixture_path.with_extension("new");
     let mut fixture = crate::pool_service_tests::ended_attempt();
     fixture.id = "log-fixture".into();
-    fs::write(
-        &temporary,
-        wrq_runner::encode_attempt_record(&fixture).unwrap(),
-    )
-    .unwrap();
-    fs::rename(&temporary, &fixture_path).unwrap();
+    wrq_runner::expired::save(&runner_root.join("attempts"), &fixture).unwrap();
     assert_eq!(
         call(&check).log_state,
         Some(crate::historical_cache::Remote::Expired)
@@ -212,10 +203,7 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
     );
     assert!(refused.attempt.is_none());
     assert!(!runner_root.join("attempts").join(&job.id).exists());
-    let attempts = runner_root.join("attempts");
-    let accepted_path = attempts.join("accepted-attempts.json");
-    let accepted = fs::read(&accepted_path).unwrap();
-    let number = wrq_runner::highest_number(&attempts).unwrap();
+    let before = store.retention_state().unwrap();
     let key = "a".repeat(64);
     let old = claim_store.ready(&job.id, inspected).unwrap();
     let current = claim_store.ready(&job.id, inspected).unwrap();
@@ -234,8 +222,7 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
         call(&request).not_accepted,
         "absent scoped image must be refused"
     );
-    assert_eq!(fs::read(&accepted_path).unwrap(), accepted);
-    assert_eq!(wrq_runner::highest_number(&attempts).unwrap(), number);
+    assert_eq!(store.retention_state().unwrap(), before);
     let replacement = wrq_runner::Runner::open(
         root.join("replacement"),
         wrq_runner::RunnerConfig {
@@ -268,7 +255,7 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
         unsupported.error.as_deref(),
         Some("claimed starts are for ordinary container jobs")
     );
-    assert_eq!(wrq_runner::highest_number(&attempts).unwrap(), number);
+    assert_eq!(store.retention_state().unwrap(), before);
     request.job.as_mut().unwrap().tla = None;
     request.images = None;
     request.verb = "runner-start".into();
@@ -292,14 +279,7 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
     });
     assert_eq!(expired.outcome, Some(wrq_runner::Outcome::Failed(23)));
     // Publish the same expiration marker as the runner's retention pass.
-    let marker = runner_root.join("attempts/expired").join(&job.id);
-    let staging = marker.with_extension("new");
-    fs::write(
-        &staging,
-        wrq_runner::encode_attempt_record(&expired).unwrap(),
-    )
-    .unwrap();
-    fs::rename(&staging, &marker).unwrap();
+    wrq_runner::expired::save(&runner_root.join("attempts"), &expired).unwrap();
     crate::pool_service::cache(&coordinator_root, &expired, true).unwrap();
     assert!(
         wrq_runner::attempt_version_readonly(&coordinator_root.join("attempts"), &job.id).is_none()
@@ -320,11 +300,11 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
     let replay = call(&request);
     assert!(!replay.not_accepted);
     assert_eq!(replay.attempt.unwrap().started_ms, expired.started_ms);
-    let retained = runner_root.join("attempts/expired").join(&job.id);
-    let facts = fs::read(&retained).unwrap();
-    fs::write(&retained, b"not valid JSON").unwrap();
+    let db = rusqlite::Connection::open(runner_root.join("attempts/expired.sqlite")).unwrap();
+    db.execute("UPDATE attempts SET phase='invalid' WHERE id=?1", [&job.id])
+        .unwrap();
     let uncertain = call(&request);
-    fs::write(&retained, facts).unwrap();
+    wrq_runner::expired::save(&runner_root.join("attempts"), &expired).unwrap();
     assert!(!uncertain.not_accepted && !uncertain.safe_to_release);
     assert!(uncertain.attempt.is_none() && uncertain.error.is_some());
     assert!(uncertain
@@ -346,5 +326,4 @@ fn docker_runner_retains_outcomes_and_collects_archives_without_a_coordinator() 
     assert!(invalid.error.unwrap().contains("invalid job id"));
     stop.store(true, Ordering::Relaxed);
     task.join().unwrap();
-    fs::remove_file(fixture_path).unwrap();
 }

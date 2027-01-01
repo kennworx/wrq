@@ -138,6 +138,28 @@ fn a_malformed_registration_is_refused_with_its_line_before_anything_is_written(
 }
 
 #[test]
+fn frozen_connections_preserve_order_and_refuse_incomplete_credentials() {
+    let dir = root();
+    let source = dir.path().join("registration");
+    let card = format!("{}      labels:\n        - z:docker://first\n        - a:docker://last\n", connections());
+    private_file(&source, 0o600, &card);
+    let config = host("u", &source.to_string_lossy(), &dir.path().join("cfg").to_string_lossy());
+    let mut request = ci_job_request("h", "o/r", CiProfile::DEFAULT, config.only_forgejo().unwrap()).unwrap();
+    let snapshot = request.freeze_registration(dir.path()).unwrap().unwrap();
+    std::fs::remove_file(source).unwrap();
+    let tree = dir.path().join("archives/job");
+    let mut local = request.clone();
+    let restored = crate::forgejo_ci::resolve_registration(&mut local, &tree).unwrap();
+    assert!(restored == Registration::parse(&card).unwrap());
+    let db = rusqlite::Connection::open(&snapshot).unwrap();
+    db.execute("DELETE FROM forgejo_label WHERE position=1", []).unwrap();
+    drop(db);
+    let error = request.load_registration_for_runner(&tree).unwrap_err();
+    assert!(!format!("{error:#}").contains(TOKEN));
+    assert!(request.registration_bytes.is_none());
+}
+
+#[test]
 fn registration_start_errors_never_echo_yaml_keys() {
     let dir = root();
     let config = host("u", "/t", &dir.path().join("cfg").to_string_lossy());

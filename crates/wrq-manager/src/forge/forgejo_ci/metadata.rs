@@ -1,11 +1,12 @@
 //! Resolves repository and run metadata independently of CI intake.
 //! Owns lookup caches and the lifecycle of pollers for every configured forge.
 use crate::forge_adapter::{self, ForgeAdapter, ForgePolling, Forgejo, Pin, PollCadence};
+use crate::service::Background;
 use crate::{Job, Manager, Store};
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::thread::JoinHandle;
+use std::time::{Duration, Instant as StdInstant};
 use tokio::time::Instant;
 use wrq_core::{ForgejoConfig, UnixMillis};
 use wrq_runner::Phase;
@@ -202,11 +203,12 @@ fn apply_resolved_source(job: &mut Job, mut source: crate::ForgejoSource) -> boo
 pub(crate) struct ForgejoPoller {
     name: Option<String>,
     intake: forge_adapter::CiPoller<Forgejo>,
-    resolving: Option<JoinHandle<ResolveResult>>,
+    resolving: Option<Background<ResolveResult>>,
     repositories: HashMap<u64, String>,
     runs: HashMap<(u64, u64), crate::ForgejoSource>,
     resolve_after: String,
     resolve_config: Option<ForgeSettings>,
+    idle_jobs: Option<u64>,
     resolve_cadence: PollCadence,
     repository_refusal_logged: bool,
 }
@@ -215,6 +217,13 @@ pub(crate) struct ForgejoPoller {
 pub(crate) use ForgejoPoller as CiPoller;
 
 impl ForgejoPoller {
+    fn next_poll_in(&self, now: StdInstant) -> Duration {
+        let resolve = self
+            .resolve_cadence
+            .next_poll_in(now, self.resolving.is_some());
+        resolve.min(self.intake.next_poll_in(now))
+    }
+
     pub(crate) fn step<S: Store>(
         &mut self,
         coordinator: &mut Manager<S>,
@@ -236,72 +245,77 @@ impl ForgejoPoller {
         now: UnixMillis,
         instant: Instant,
     ) {
+        let completed = self.resolving.take_if(|task| task.is_finished());
+        if self.resolving.is_some() {
+            return;
+        }
+        let due = self.resolve_cadence.due(instant);
+        if completed.is_none() && !due {
+            return;
+        }
+        let resolved = completed.and_then(|task| task.join().ok());
         let Some(settings) = Forgejo::settings_for(&coordinator.state, self.name.as_deref()) else {
+            self.resolve_cadence = PollCadence::default();
+            self.idle_jobs = None;
             return;
         };
         let (config, pin) = &settings;
-        let publish_status = Forgejo::default_name(&coordinator.state).is_some();
-        if self
-            .resolving
-            .as_ref()
-            .is_some_and(|task| !task.is_finished())
-            || (self.resolving.is_none() && !self.resolve_cadence.due(instant))
-        {
-            return;
-        }
         if self.resolve_config.as_ref() != Some(&settings) {
             self.repositories.clear();
             self.runs.clear();
             self.resolve_config = Some(settings.clone());
-            if publish_status {
+            self.idle_jobs = None;
+            if Forgejo::default_name(&coordinator.state).is_some() {
                 coordinator.forgejo_status = None;
             }
         }
-        if let Some(task) = self.resolving.take_if(|task| task.is_finished()) {
-            if let Ok((used, id, source, result)) = task.join() {
-                if used == settings {
-                    if let Some(line) = self.record_repository_result(coordinator, result) {
-                        eprintln!("{line}");
+        if let Some((_, id, source, result)) = resolved.filter(|(used, ..)| *used == settings) {
+            if let Some(line) = self.record_repository_result(coordinator, result) {
+                eprintln!("{line}");
+            }
+            if source.resolved_repository {
+                self.repositories
+                    .insert(source.repo_id, source.project.clone());
+            }
+            if source.run.is_some() {
+                self.runs
+                    .insert((source.repo_id, source.run_id), source.clone());
+            }
+            if let Some(job) = coordinator.state.jobs.get_mut(&id) {
+                if apply_resolved_source(job, source) {
+                    if let Some(pool) = &mut coordinator.state.pool {
+                        pool.update_job_source(
+                            &wrq_core::JobId::new(&id),
+                            job.pool_source(coordinator.state.legacy_ci.name()),
+                        );
                     }
-                    if source.resolved_repository {
-                        self.repositories
-                            .insert(source.repo_id, source.project.clone());
-                    }
-                    if source.run.is_some() {
-                        self.runs
-                            .insert((source.repo_id, source.run_id), source.clone());
-                    }
-                    if let Some(job) = coordinator.state.jobs.get_mut(&id) {
-                        if apply_resolved_source(job, source) {
-                            if let Some(pool) = &mut coordinator.state.pool {
-                                pool.update_job_source(
-                                    &wrq_core::JobId::new(&id),
-                                    job.pool_source(coordinator.state.legacy_ci.name()),
-                                );
-                            }
-                            coordinator.unsaved = true;
-                            coordinator.urgent_unsaved = true;
-                            match coordinator
-                                .store
-                                .save_as(&coordinator.state, "forgejo_metadata")
-                            {
-                                Ok(()) => {
-                                    coordinator.unsaved = false;
-                                    coordinator.urgent_unsaved = false;
-                                    coordinator.saved_ms = now;
-                                }
-                                Err(error) => eprintln!("wrq: Forgejo metadata save: {error:#}"),
-                            }
+                    coordinator.unsaved = true;
+                    coordinator.urgent_unsaved = true;
+                    match coordinator
+                        .store
+                        .save_as(&coordinator.state, "forgejo_metadata")
+                    {
+                        Ok(()) => {
+                            coordinator.unsaved = false;
+                            coordinator.urgent_unsaved = false;
+                            coordinator.saved_ms = now;
                         }
+                        Err(error) => eprintln!("wrq: Forgejo metadata save: {error:#}"),
                     }
                 }
             }
         }
-        if self.resolving.is_some() || !self.resolve_cadence.due(instant) {
+        if !due {
             return;
         }
         self.resolve_cadence
             .schedule(instant, Forgejo::poll_interval(config));
+        // Only a scan with no candidates can be reused. A failed lookup still
+        // needs a retry, even when the jobs themselves haven't changed.
+        let version = coordinator.state.jobs.version();
+        if self.idle_jobs == Some(version) {
+            return;
+        }
         let Some((host_config, _)) = Forgejo::host_config(&coordinator.state) else {
             return;
         };
@@ -309,28 +323,23 @@ impl ForgejoPoller {
             .name
             .as_deref()
             .or_else(|| Forgejo::default_name(&coordinator.state));
-        let mut pending: Vec<_> = coordinator
-            .state
-            .jobs
-            .iter()
-            .filter_map(|(id, job)| {
-                if coordinator.state.legacy_ci.job_forge_name(job, host_config) != forge_name
-                    || (!Forgejo::uses_registration_secret(job)
-                        && job.host.as_deref() != pin.as_ref().map(|(host, _)| host.as_str()))
-                {
-                    return None;
-                }
-                let source = pending_source(job)?;
-                Some((id.clone(), source.clone()))
-            })
-            .collect();
-        pending.sort_by(|a, b| a.0.cmp(&b.0));
-        let Some((id, mut source)) = pending
-            .iter()
-            .find(|(id, _)| *id > self.resolve_after)
-            .or_else(|| pending.first())
-            .cloned()
-        else {
+        let jobs = &coordinator.state.jobs;
+        // The job map is already ordered. Start after the last lookup and wrap once.
+        let after = std::ops::Bound::Excluded(&self.resolve_after);
+        let mut candidates = jobs
+            .range::<String, _>((after, std::ops::Bound::Unbounded))
+            .chain(jobs.range::<String, _>(..=&self.resolve_after));
+        let Some((id, mut source)) = candidates.find_map(|(id, job)| {
+            let source = pending_source(job)?;
+            if coordinator.state.legacy_ci.job_forge_name(job, host_config) != forge_name
+                || (!Forgejo::uses_registration_secret(job)
+                    && job.host.as_deref() != pin.as_ref().map(|(host, _)| host.as_str()))
+            {
+                return None;
+            }
+            Some((id.clone(), source.clone()))
+        }) else {
+            self.idle_jobs = Some(version);
             return;
         };
         self.resolve_after.clone_from(&id);
@@ -344,7 +353,8 @@ impl ForgejoPoller {
                 ..cached.clone()
             };
         }
-        self.resolving = Some(wrq_runner::spawn_named("forge-source", move || {
+        let wake = coordinator.background_wake.clone();
+        self.resolving = Some(Background::spawn(wake, move || {
             let (source, result) = resolve_observed(&settings.0, source);
             (settings, id, source, result)
         }));
@@ -372,7 +382,7 @@ impl ForgejoPoller {
 
     #[cfg(test)]
     pub(crate) fn resolution_finished(&self) -> bool {
-        self.resolving.as_ref().is_some_and(JoinHandle::is_finished)
+        self.resolving.as_ref().is_some_and(Background::is_finished)
     }
 
     #[cfg(test)]
@@ -394,183 +404,154 @@ impl ForgejoPoller {
     }
 }
 
-/// Keep an independent intake and metadata lookup for every configured Forgejo and GitHub forge.
+/// Reuse the active map as the name index. A name can occur on several hosts;
+/// mark it once per pass and retire only pollers no longer configured anywhere.
+#[derive(Default)]
+struct Pollers<P> {
+    active: BTreeMap<String, (P, bool)>,
+    retired: Vec<P>,
+}
+
+impl<P> Pollers<P> {
+    fn mark(&mut self, name: &str, create: impl FnOnce() -> P) {
+        if let Some((_, present)) = self.active.get_mut(name) {
+            *present = true;
+        } else {
+            self.active.insert(name.to_owned(), (create(), true));
+        }
+    }
+
+    fn reconcile(&mut self, busy: impl FnMut(&P) -> bool) {
+        self.retired.extend(
+            self.active
+                .extract_if(.., |_, (_, present)| !std::mem::take(present))
+                .map(|(_, (poller, _))| poller),
+        );
+        self.retired.retain(busy);
+    }
+
+    fn all(self) -> impl Iterator<Item = P> {
+        self.active
+            .into_values()
+            .map(|(p, _)| p)
+            .chain(self.retired)
+    }
+}
+
+impl<A: ForgeAdapter> Pollers<forge_adapter::CiPoller<A>> {
+    fn step(
+        &mut self,
+        coordinator: &mut Manager<crate::SqliteStore>,
+        now: UnixMillis,
+        instant: Instant,
+    ) {
+        self.reconcile(forge_adapter::CiPoller::busy);
+        for (name, (poller, _)) in &mut self.active {
+            poller.step_for(coordinator, Some(name), now, instant);
+        }
+    }
+
+    fn next_poll_in(&self, now: StdInstant) -> Duration {
+        self.active
+            .values()
+            .map(|(p, _)| p.next_poll_in(now))
+            .min()
+            .unwrap_or(Duration::MAX)
+    }
+}
+
+/// Keep independent intake for each configured forge and metadata lookups for Forgejo.
 #[derive(Default)]
 pub(crate) struct NamedPollers {
-    active: BTreeMap<String, ForgejoPoller>,
-    retired: Vec<ForgejoPoller>,
-    github_active: BTreeMap<String, crate::forge_adapter::CiPoller<crate::github::Github>>,
-    github_retired: Vec<crate::forge_adapter::CiPoller<crate::github::Github>>,
-    gitlab_active: BTreeMap<String, crate::forge_adapter::CiPoller<crate::gitlab::Gitlab>>,
-    gitlab_retired: Vec<crate::forge_adapter::CiPoller<crate::gitlab::Gitlab>>,
-    gitea_active: BTreeMap<String, crate::forge_adapter::CiPoller<crate::gitea::Gitea>>,
-    gitea_retired: Vec<crate::forge_adapter::CiPoller<crate::gitea::Gitea>>,
+    forgejo: Pollers<ForgejoPoller>,
+    github: Pollers<forge_adapter::CiPoller<crate::github::Github>>,
+    gitlab: Pollers<forge_adapter::CiPoller<crate::gitlab::Gitlab>>,
+    gitea: Pollers<forge_adapter::CiPoller<crate::gitea::Gitea>>,
 }
 
-fn configured_github_names(state: &crate::State) -> Vec<String> {
-    let mut names: Vec<String> = match &state.pool {
-        Some(pool) => pool
-            .hosts
-            .values()
-            .flat_map(|host| {
-                host.ledger
-                    .config()
-                    .github_forges()
-                    .map(|(name, _)| name.to_owned())
-            })
-            .collect(),
-        None => state
-            .ledger
-            .config()
-            .github_forges()
-            .map(|(name, _)| name.to_owned())
-            .collect(),
-    };
-    names.sort();
-    names.dedup();
-    names
-}
-
-fn configured_gitlab_names(state: &crate::State) -> Vec<String> {
-    let mut names: Vec<String> = match &state.pool {
-        Some(pool) => pool
-            .hosts
-            .values()
-            .flat_map(|host| {
-                host.ledger
-                    .config()
-                    .gitlab_forges()
-                    .map(|(name, _)| name.to_owned())
-            })
-            .collect(),
-        None => state
-            .ledger
-            .config()
-            .gitlab_forges()
-            .map(|(name, _)| name.to_owned())
-            .collect(),
-    };
-    names.sort();
-    names.dedup();
-    names
-}
-
-fn configured_gitea_names(state: &crate::State) -> Vec<String> {
-    let mut names: Vec<String> = match &state.pool {
-        Some(pool) => pool
-            .hosts
-            .values()
-            .flat_map(|host| {
-                host.ledger
-                    .config()
-                    .gitea_forges()
-                    .map(|(name, _)| name.to_owned())
-            })
-            .collect(),
-        None => state
-            .ledger
-            .config()
-            .gitea_forges()
-            .map(|(name, _)| name.to_owned())
-            .collect(),
-    };
-    names.sort();
-    names.dedup();
-    names
+impl NamedPollers {
+    fn configure(&mut self, state: &crate::State) {
+        use wrq_core::ForgeConfig;
+        // Forgejo uses the first host with any such tables. Other adapters
+        // select the first host independently for each name.
+        let mut found_forgejo = false;
+        let mut visit = |config: &wrq_core::HostConfig| {
+            let first = !found_forgejo;
+            for (name, forge) in &config.forges {
+                match forge {
+                    ForgeConfig::Forgejo(_) if first => {
+                        found_forgejo = true;
+                        self.forgejo.mark(name, || ForgejoPoller {
+                            name: Some(name.clone()),
+                            ..Default::default()
+                        });
+                    }
+                    ForgeConfig::Forgejo(_) => {}
+                    ForgeConfig::Github(_) => self.github.mark(name, Default::default),
+                    ForgeConfig::Gitlab(_) => self.gitlab.mark(name, Default::default),
+                    ForgeConfig::Gitea(_) => self.gitea.mark(name, Default::default),
+                }
+            }
+        };
+        if let Some(pool) = &state.pool {
+            for host in pool.hosts.values() {
+                visit(host.ledger.config());
+            }
+        } else {
+            visit(state.ledger.config());
+        }
+    }
 }
 
 impl ForgePolling for NamedPollers {
     fn step(&mut self, coordinator: &mut Manager<crate::SqliteStore>, now: u64) {
         let now = UnixMillis::from_millis(now);
-        let instant = wrq_runner::clock::instant();
-        let names: Vec<_> = Forgejo::host_config(&coordinator.state)
-            .into_iter()
-            .flat_map(|(config, _)| config.forgejo_forges().map(|(name, _)| name.to_owned()))
-            .collect();
-        if names.len() != 1 {
-            coordinator.forgejo_status = None;
-        }
-        self.retired.extend(
-            self.active
-                .extract_if(.., |name, _| names.binary_search(name).is_err())
-                .map(|(_, poller)| poller),
-        );
-        self.retired.retain(|poller| {
+        let instant = wrq_runner::clock::std_instant().into();
+        self.configure(&coordinator.state);
+        self.forgejo.reconcile(|poller| {
             poller.intake.busy()
                 || poller
                     .resolving
                     .as_ref()
                     .is_some_and(|task| !task.is_finished())
         });
-        for name in names {
-            self.active
-                .entry(name)
-                .or_insert_with_key(|name| ForgejoPoller {
-                    name: Some(name.clone()),
-                    ..Default::default()
-                })
-                .step(coordinator, now, instant);
+        if self.forgejo.active.len() != 1 {
+            coordinator.forgejo_status = None;
         }
+        for (poller, _) in self.forgejo.active.values_mut() {
+            poller.step(coordinator, now, instant);
+        }
+        self.github.step(coordinator, now, instant);
+        self.gitlab.step(coordinator, now, instant);
+        self.gitea.step(coordinator, now, instant);
+        // Discard deliveries for names removed between receipt and this pass.
+        coordinator.forge_wakes.clear();
+    }
 
-        let github_names = configured_github_names(&coordinator.state);
-        self.github_retired.extend(
-            self.github_active
-                .extract_if(.., |name, _| github_names.binary_search(name).is_err())
-                .map(|(_, poller)| poller),
-        );
-        self.github_retired
-            .retain(crate::forge_adapter::CiPoller::busy);
-        for name in github_names {
-            self.github_active
-                .entry(name.clone())
-                .or_default()
-                .step_for(coordinator, Some(&name), now, instant);
-        }
-
-        let gitlab_names = configured_gitlab_names(&coordinator.state);
-        self.gitlab_retired.extend(
-            self.gitlab_active
-                .extract_if(.., |name, _| gitlab_names.binary_search(name).is_err())
-                .map(|(_, poller)| poller),
-        );
-        self.gitlab_retired
-            .retain(crate::forge_adapter::CiPoller::busy);
-        for name in gitlab_names {
-            self.gitlab_active
-                .entry(name.clone())
-                .or_default()
-                .step_for(coordinator, Some(&name), now, instant);
-        }
-
-        let gitea_names = configured_gitea_names(&coordinator.state);
-        self.gitea_retired.extend(
-            self.gitea_active
-                .extract_if(.., |name, _| gitea_names.binary_search(name).is_err())
-                .map(|(_, poller)| poller),
-        );
-        self.gitea_retired
-            .retain(crate::forge_adapter::CiPoller::busy);
-        for name in gitea_names {
-            self.gitea_active.entry(name.clone()).or_default().step_for(
-                coordinator,
-                Some(&name),
-                now,
-                instant,
-            );
-        }
+    fn next_poll_in(&self, now: StdInstant) -> Duration {
+        // Retired pollers have no deadlines; their completions still wake the manager.
+        self.forgejo
+            .active
+            .values()
+            .map(|(p, _)| p.next_poll_in(now))
+            .min()
+            .unwrap_or(Duration::MAX)
+            .min(self.github.next_poll_in(now))
+            .min(self.gitlab.next_poll_in(now))
+            .min(self.gitea.next_poll_in(now))
     }
 
     fn finish(self: Box<Self>) {
-        for poller in self.active.into_values().chain(self.retired) {
+        for poller in self.forgejo.all() {
             poller.finish();
         }
-        for poller in self.github_active.into_values().chain(self.github_retired) {
+        for poller in self.github.all() {
             poller.finish();
         }
-        for poller in self.gitlab_active.into_values().chain(self.gitlab_retired) {
+        for poller in self.gitlab.all() {
             poller.finish();
         }
-        for poller in self.gitea_active.into_values().chain(self.gitea_retired) {
+        for poller in self.gitea.all() {
             poller.finish();
         }
     }

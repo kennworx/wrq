@@ -365,7 +365,7 @@ fn gitlab_launch_start_read_outcome_and_views_end_to_end() {
     bootstrap::prepare(&mut execution).unwrap();
     let requests = creation.join().unwrap();
     assert!(requests[0].contains("\"project_id\":42"));
-    let claim = bootstrap::recorded::<gitlab_launch::Claim>(&job).unwrap();
+    let claim = gitlab_launch::Claim::recorded(&job).unwrap();
     assert_eq!(claim.runner_id, 88);
     assert_eq!(claim.system_id.len(), 14);
     let status = |state: &str, system: &str| {

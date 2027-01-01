@@ -40,11 +40,12 @@ fn docker_runner_pruning_keeps_a_checkpoint_the_coordinator_references_without_a
     let unreferenced = root.join("attempts/checkpoints/unreferenced");
     fs::create_dir_all(&referenced).unwrap();
     fs::create_dir(&unreferenced).unwrap();
-    crate::runner_service::save_checkpoint_references(
-        &root,
-        &std::collections::BTreeSet::from(["referenced".to_owned()]),
-    )
-    .unwrap();
+    let empty = std::collections::BTreeSet::new();
+    runner
+        .retention_store()
+        .unwrap()
+        .save_retention(&["referenced".to_owned()].into(), &empty, &empty, None)
+        .unwrap();
     crate::runner_service::retain_archives(&root, &runner).unwrap();
     assert!(referenced.is_dir(), "a referenced checkpoint must be kept");
     assert!(!unreferenced.exists());
@@ -64,10 +65,11 @@ fn docker_runner_pruning_protects_active_and_expired_checkpoint_references() {
         ..Default::default()
     };
     let runner = wrq_runner::Runner::new(root.join("attempts"), config.clone()).unwrap();
-    crate::runner_service::save_checkpoint_references(&root, &std::collections::BTreeSet::new())
-        .unwrap();
+    let empty = std::collections::BTreeSet::new();
+    let store = runner.retention_store().unwrap();
+    store.save_retention(&empty, &empty, &empty, None).unwrap();
     let mut attempt = crate::pool_service_tests::ended_attempt();
-    crate::runner_service::protect_attempt(&root, &attempt.id).unwrap();
+    store.number_start(&attempt.id).unwrap();
     attempt.phase = wrq_runner::Phase::Running;
     attempt.cleaned = true;
     attempt.tree = root.join("archives/input");
@@ -95,25 +97,17 @@ fn docker_runner_pruning_protects_active_and_expired_checkpoint_references() {
         },
     });
     // Expire the attempt log before the paused job is observed.
-    let expired = root.join("attempts/expired");
-    fs::create_dir_all(&expired).unwrap();
-    fs::write(
-        expired.join(&attempt.id),
-        wrq_runner::encode_attempt_record(&attempt).unwrap(),
-    )
-    .unwrap();
+    wrq_runner::expired::save(&root.join("attempts"), &attempt).unwrap();
     wrq_runner::delete_attempt_from_db(&root.join("attempts"), &attempt.id).unwrap();
-    fs::write(expired.join("interrupted.new"), "incomplete publication").unwrap();
     crate::runner_service::retain_archives(&root, &runner).unwrap();
     assert!(
         attempt.tree.is_dir(),
         "an older empty reference set must keep an unobserved accepted checkpoint"
     );
-    crate::runner_service::save_checkpoint_references(
-        &root,
-        &std::collections::BTreeSet::from([attempt.id.clone()]),
-    )
-    .unwrap();
+    let checkpoint = [attempt.id.clone()].into();
+    store
+        .save_retention(&checkpoint, &empty, &empty, None)
+        .unwrap();
     crate::runner_service::retain_archives(&root, &runner).unwrap();
     assert!(
         attempt.tree.is_dir(),
@@ -125,16 +119,13 @@ fn docker_runner_pruning_protects_active_and_expired_checkpoint_references() {
         .unwrap()
         .is_dir());
     // Replayed old snapshots cannot retire an accepted checkpoint.
-    crate::runner_service::protect_attempt(&root, &attempt.id).unwrap();
-    crate::runner_service::save_checkpoint_references(&root, &std::collections::BTreeSet::new())
-        .unwrap();
+    store.number_start(&attempt.id).unwrap();
+    store.save_retention(&empty, &empty, &empty, None).unwrap();
     crate::runner_service::retain_archives(&root, &runner).unwrap();
     assert!(attempt.tree.is_dir(), "omission is not explicit retirement");
-    crate::runner_service::retire_attempts(
-        &root,
-        &std::collections::BTreeSet::from([attempt.id.clone()]),
-    )
-    .unwrap();
+    store
+        .save_retention(&empty, &empty, &checkpoint, None)
+        .unwrap();
     crate::runner_service::retain_archives(&root, &runner).unwrap();
     assert!(!attempt.tree.exists(), "retired input tree must be pruned");
     assert!(

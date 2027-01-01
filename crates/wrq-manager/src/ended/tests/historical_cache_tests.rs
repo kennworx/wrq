@@ -429,8 +429,11 @@ fn runner_marker_check_distinguishes_kept_expired_and_missing() {
         crate::runner_service::check_log(dir.path(), "job-1").unwrap(),
         Remote::Kept
     );
-    std::fs::create_dir_all(dir.path().join("attempts/expired")).unwrap();
-    std::fs::write(dir.path().join("attempts/expired/job-1"), b"").unwrap();
+    wrq_runner::expired::save(
+        &dir.path().join("attempts"),
+        &crate::pool_service_tests::ended_attempt(),
+    )
+    .unwrap();
     assert_eq!(
         crate::runner_service::check_log(dir.path(), "job-1").unwrap(),
         Remote::Expired
@@ -510,20 +513,15 @@ fn transport_adapter_rejects_legacy_incomplete_and_mismatched_replies() {
 #[test]
 fn expiration_between_marker_and_snapshot_checks_is_not_missing() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    let mut checks = Vec::new();
-    let result = crate::runner_service::check_log_with(dir.path(), "job-1", |path| {
-        checks.push(path.to_path_buf());
-        Ok(checks.len() == 2)
+    let result = crate::runner_service::check_log_with(dir.path(), "job-1", |root, id| {
+        let expired = wrq_runner::expired::contains(root, id)?;
+        if !expired {
+            wrq_runner::expired::save(root, &crate::pool_service_tests::ended_attempt())?;
+        }
+        Ok(expired)
     })
     .unwrap();
     assert_eq!(result, Remote::Expired);
-    assert_eq!(
-        checks,
-        [
-            dir.path().join("attempts/expired/job-1"),
-            dir.path().join("attempts/expired/job-1"),
-        ]
-    );
 }
 
 #[test]
@@ -543,8 +541,11 @@ fn the_runner_answers_kept_for_a_retained_attempt() {
 #[test]
 fn the_runner_answers_expired_when_the_marker_exists() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    std::fs::create_dir_all(dir.path().join("attempts/expired")).unwrap();
-    std::fs::write(dir.path().join("attempts/expired/job-1"), b"").unwrap();
+    wrq_runner::expired::save(
+        &dir.path().join("attempts"),
+        &crate::pool_service_tests::ended_attempt(),
+    )
+    .unwrap();
     assert_eq!(
         crate::runner_service::check_log(dir.path(), "job-1").unwrap(),
         Remote::Expired

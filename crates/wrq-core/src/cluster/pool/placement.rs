@@ -177,6 +177,16 @@ impl Pool {
                 }
                 return self.commit_admission(host, admission, ledger, true);
             }
+            // Image preparation belongs to the selected host, but the job has
+            // not acquired runtime resources. Don't rescore it on the next pass.
+            let job = self
+                .waiting
+                .iter_mut()
+                .find(|job| job.request.id == admission.id)?;
+            if job.request.kind == JobKind::Container && !job.ci && job.pinned.is_none() {
+                self.last_selected_host.clone_from(&host);
+                job.pinned = Some(host);
+            }
             deferred.insert(admission.id);
         }
     }
@@ -202,12 +212,27 @@ impl Pool {
             })
     }
 
-    /// Clear any leftover host pin on direct non-CI container jobs. Model checkpoint and
-    /// host-local forge pins are preserved.
-    pub fn clear_direct_container_pins(&mut self) -> Vec<JobId> {
+    /// Release image placements only when the selected host can no longer run
+    /// the job. A busy host or one awaiting its first reply after restart keeps it.
+    pub fn release_ineligible_image_pins(&mut self) -> Vec<JobId> {
         let mut released = Vec::new();
         for job in &mut self.waiting {
-            if job.request.kind == JobKind::Container && !job.ci && job.pinned.take().is_some() {
+            let Some(name) = job.pinned.as_deref() else {
+                continue;
+            };
+            if job.request.kind != JobKind::Container || job.ci {
+                continue;
+            }
+            if self.draining.contains(name)
+                || self
+                    .contacts
+                    .get(name)
+                    .is_some_and(|contact| !contact.is_up())
+                || !self.hosts.get(name).is_some_and(|host| {
+                    host.eligible(job) && job.check_capacity(&host.ledger).is_ok()
+                })
+            {
+                job.pinned = None;
                 released.push(job.request.id.clone());
             }
         }
@@ -273,28 +298,17 @@ impl Pool {
             .filter_map(|entry| self.hosts.get(&entry.1))
             .map(|host| host.score_for(job).0)
             .min()?;
-        let host_count = self.hosts.len().max(1);
-        let offset = self.tie_break % host_count;
-        let host_order: BTreeMap<&str, usize> = self
-            .hosts
-            .keys()
-            .enumerate()
-            .map(|(idx, name)| (name.as_str(), (idx + host_count - offset) % host_count))
-            .collect();
-        candidates.sort_by_key(|entry| {
+        // Candidates are already in host name order. Prefer those past the
+        // cursor, then wrap to the first eligible host on equal scores.
+        let (_, name, admission, ledger, reclaim) = candidates.into_iter().min_by_key(|entry| {
             let host = self.hosts.get(&entry.1);
             let score = host.map_or((u64::MAX, u64::MAX), |host| host.score_for(job));
             let warm = job.request.kind == JobKind::Container
                 && !job.volumes.is_empty()
                 && score.0 <= least.saturating_add(self.volume_margin)
                 && host.is_some_and(|host| job.volumes.is_subset(&host.volumes));
-            let tie = host_order
-                .get(entry.1.as_str())
-                .copied()
-                .unwrap_or(usize::MAX);
-            (!warm, score, tie)
-        });
-        let (_, name, admission, ledger, reclaim) = candidates.into_iter().next()?;
+            (!warm, score, entry.1 <= self.last_selected_host)
+        })?;
         Some((name, admission, ledger, reclaim))
     }
 
@@ -305,13 +319,21 @@ impl Pool {
         mut ledger: Ledger,
         retain_start: bool,
     ) -> Option<PoolAdmission> {
-        if retain_start || ledger.awaits_start_confirmation(&admission.id) {
+        let retain = retain_start || ledger.awaits_start_confirmation(&admission.id);
+        if retain {
             self.number_waiting();
-            let job = self
-                .waiting
-                .iter()
-                .find(|job| job.request.id == admission.id)?
-                .clone();
+        }
+        let index = self
+            .waiting
+            .iter()
+            .position(|job| job.request.id == admission.id)?;
+        let job = self.waiting.remove(index);
+        // Only a new host choice rotates the cursor. Image preparation already
+        // made that choice, and a pre-pinned job never had a tie to break.
+        if job.pinned.is_none() {
+            self.last_selected_host.clone_from(&name);
+        }
+        if retain {
             let id = admission.id.clone();
             let first = self.first.contains(&id);
             self.pending_starts.insert(id, (job, first));
@@ -323,8 +345,6 @@ impl Pool {
         let host = &mut self.hosts.get_mut(&name)?.ledger;
         ledger.take_waiting_notes(host);
         *host = ledger;
-        self.tie_break = self.tie_break.wrapping_add(1);
-        self.waiting.retain(|job| job.request.id != admission.id);
         self.first.remove(&admission.id);
         self.forget_waiting_notes(&admission.id);
         Some(PoolAdmission {

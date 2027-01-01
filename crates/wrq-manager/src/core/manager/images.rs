@@ -44,16 +44,13 @@ impl<S: Store> Manager<S> {
             .pool
             .as_ref()
             .context("coordinator has no pool")?;
-        let host = pool.hosts.get(name).with_context(|| {
+        pool.hosts.get(name).with_context(|| {
             format!(
                 "unknown host {name}; hosts: {}",
                 pool.hosts.keys().cloned().collect::<Vec<_>>().join(", ")
             )
         })?;
-        let client =
-            self.runners.get(name).cloned().unwrap_or_else(|| {
-                std::sync::Arc::new(crate::runner_transport::Remote::from(host))
-            });
+        let client = self.runner_client(name)?;
         let reply = client.call(&crate::runner_transport::RunnerRequest::new(
             "runner-images-inventory",
             "images",
@@ -103,10 +100,7 @@ impl<S: Store> Manager<S> {
             });
         }
         if request.verb == "images-plan" {
-            let pool_host = pool.hosts.get(host).context("pool host disappeared")?;
-            let client = self.runners.get(host).cloned().unwrap_or_else(|| {
-                std::sync::Arc::new(crate::runner_transport::Remote::from(pool_host))
-            });
+            let client = self.runner_client(host)?;
             let reply = client
                 .call(&crate::runner_transport::RunnerRequest::new(
                     "runner-images-plan",
@@ -129,10 +123,7 @@ impl<S: Store> Manager<S> {
                 .image_ids
                 .as_ref()
                 .context("adoption requires preview image identities")?;
-            let pool_host = pool.hosts.get(host).context("pool host disappeared")?;
-            let client = self.runners.get(host).cloned().unwrap_or_else(|| {
-                std::sync::Arc::new(crate::runner_transport::Remote::from(pool_host))
-            });
+            let client = self.runner_client(host)?;
             let mut operation = crate::runner_transport::RunnerRequest::new(
                 "runner-adopt-unlabelled-host",
                 "images",

@@ -21,7 +21,7 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    fn poll(&mut self, root: &Path, now: Instant) {
+    fn poll(&mut self, root: &Path, now: Instant) -> Duration {
         if let Some(task) = self.task.take_if(|task| task.is_finished()) {
             self.latest = task.join().ok();
         }
@@ -33,15 +33,20 @@ impl Watch {
                 .ok();
             self.started = Some(now);
         }
+        if self.task.is_some() {
+            Duration::from_millis(500)
+        } else {
+            INTERVAL.saturating_sub(now - self.started.unwrap_or(now))
+        }
     }
 }
 
 impl crate::Runner {
-    /// Collect a finished state volume scan and start one if due; never walks here.
-    pub fn poll_state_volume(&self, root: &Path) {
-        if let Ok(mut watch) = self.state_volume.lock() {
-            watch.poll(root, Instant::now());
-        }
+    /// Collect or start a state volume scan and return the delay until the next check.
+    pub fn poll_state_volume(&self, root: &Path) -> Duration {
+        self.state_volume
+            .lock()
+            .map_or(INTERVAL, |mut watch| watch.poll(root, Instant::now()))
     }
 
     /// The last state volume measurement, if the first scan has finished.

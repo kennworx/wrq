@@ -59,7 +59,7 @@ The pool guard refuses a runner restart if it detects active CI jobs that would 
 
 ## Elastic cloud hosts and spot preemption
 
-Elastic VMs (such as GCE Managed Instance Group spot instances) run both `wrq-runner.container` and `wrq-watchdog.container` (`wrq placement-expiry`) so placement leases are enforced even if the VM is preempted or loses connectivity:
+Elastic VMs (such as GCE Managed Instance Group spot instances) run both `wrq-runner.container` and `wrq-watchdog.container`. [Bind the lease directory](pool-operator.md#placement-leases-and-independent-expiry) when provisioning a new VM so placement leases are enforced even if it is preempted or loses connectivity:
 
 - **Fenced placements with `rerun_on_loss = true`:** when a spot VM disappears, `ElasticReconciler` marks the host `lost` and deletes the terminated instance via `deleteInstances`, while keeping the host record in the pool until `contact_tick` completes placement take-back after the lease and grace window. The job requeues as a fenced successor on an eligible replacement host, and the dead VM is then cleanly departed (revoking its iroh identity and pruning its retired placements).
 - **Unleased placements or `rerun_on_loss = false`:** after contact grace expires, the job ends as `error: host lost` and is not automatically rerun.

@@ -1,11 +1,13 @@
 //! Local expiry enforcement, independent of the pool runner's process and locks.
+//! Only a clean scan without any lease files permits skipping directory reads.
 
 use crate::{
     clock::now_unix as now,
     docker::{self, Docker as _},
     runner::{Error, Result},
+    snapshot_db,
 };
-use serde::{Deserialize, Serialize};
+use rusqlite::params;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions, TryLockError},
@@ -20,6 +22,8 @@ use wrq_core::UnixMillis;
 #[cfg(test)]
 #[path = "tests/placement_expiry_tests.rs"]
 mod tests;
+#[cfg(target_os = "linux")]
+mod watch;
 
 const SCAN_INTERVAL: Duration = Duration::from_millis(200);
 const STOP_BOUND: Duration = Duration::from_secs(5);
@@ -42,18 +46,13 @@ fn stop_bound(deadline: UnixMillis, now: UnixMillis) -> Duration {
     }
 }
 
-#[derive(Deserialize, Serialize)]
 struct Lease {
     host: String,
     instance: String,
     deadline_ms: UnixMillis,
-    #[serde(default)]
-    engine: Option<String>,
-    #[serde(default)]
+    engine: String,
     sealed: bool,
-    #[serde(default)]
     verified_ms: Option<UnixMillis>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     settlement_stop_ms: Option<UnixMillis>,
 }
 
@@ -71,8 +70,17 @@ fn engine_store() -> Result<String> {
 
 // Publish a locked inode. The lock vanishes when the enforcer exits, including on a crash.
 fn announce(dir: &Path) -> Result<File> {
+    // Only the operator binds the directory. A restart on an empty replacement
+    // must not enroll it while grants on the original volume are invisible.
+    let instance = crate::instance::read_instance(dir)?.ok_or_else(|| {
+        Error::Invalid(format!(
+            "missing {}/runner-id; restore the original lease directory or bind a new host",
+            dir.display()
+        ))
+    })?;
     let mut ready = tempfile::NamedTempFile::new_in(dir)?;
     ready.as_file().try_lock().map_err(io::Error::other)?;
+    writeln!(ready, "{instance}")?;
     ready
         .write_all(docker::with_read_deadline(Duration::from_secs(1), engine_store)?.as_bytes())?;
     Ok(ready
@@ -80,7 +88,7 @@ fn announce(dir: &Path) -> Result<File> {
         .map_err(|error| error.error)?)
 }
 
-fn ready_engine(dir: &Path) -> Result<Option<String>> {
+fn ready_engine(dir: &Path, instance: &str) -> Result<Option<String>> {
     let path = dir.join("settlement-ready");
     let file = match File::open(&path) {
         Ok(file) => file,
@@ -92,27 +100,93 @@ fn ready_engine(dir: &Path) -> Result<Option<String>> {
     }
     let mut identity = String::new();
     io::Read::read_to_string(&mut &file, &mut identity)?;
+    let Some((owner, root)) = identity.split_once('\n') else {
+        return Ok(None);
+    };
+    if owner != instance {
+        return Ok(None);
+    }
+    let engine = docker::with_read_deadline(Duration::from_secs(1), engine_store)?;
     Ok(
-        (docker::with_read_deadline(Duration::from_secs(1), engine_store)? == identity
-            && matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
-        .then_some(identity),
+        (engine == root && matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+            .then_some(engine),
     )
 }
 
+fn lease_attempt(path: &Path) -> Result<&str> {
+    let attempt = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| Error::Invalid("non-UTF-8 placement attempt id".into()))?;
+    crate::runner::valid_id(attempt)?;
+    Ok(attempt)
+}
+
+// A damaged or locked grant must not delay enforcement of any other attempt.
+// Keep each independently replaceable and bind its identity to the filename.
 impl Lease {
+    fn new(host: &str, instance: &str, engine: String, deadline_ms: UnixMillis) -> Self {
+        Self {
+            host: host.into(),
+            instance: instance.into(),
+            deadline_ms,
+            engine,
+            sealed: false,
+            verified_ms: None,
+            settlement_stop_ms: None,
+        }
+    }
+
     fn read(path: &Path) -> Result<Self> {
-        Ok(serde_json::from_slice(&fs::read(path)?)?)
+        let attempt = lease_attempt(path)?;
+        let time = |ms: i64| UnixMillis::from_millis(ms.cast_unsigned());
+        Ok(snapshot_db::load(path, |db| {
+            db.query_row(
+                "SELECT host, instance, deadline_ms, engine, sealed, verified_ms, settlement_stop_ms
+                 FROM placement_lease WHERE singleton=1 AND attempt=?1",
+                [attempt],
+                |row| Ok(Self {
+                    host: row.get(0)?,
+                    instance: row.get(1)?,
+                    deadline_ms: time(row.get(2)?),
+                    engine: row.get(3)?,
+                    sealed: row.get(4)?,
+                    verified_ms: row.get::<_, Option<i64>>(5)?.map(time),
+                    settlement_stop_ms: row.get::<_, Option<i64>>(6)?.map(time),
+                }),
+            )
+        })?)
     }
 
     fn write(&self, path: &Path) -> Result<()> {
-        let parent = path
-            .parent()
-            .expect("lease path is inside the state directory");
-        let pending = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(pending.as_file(), self)?;
-        pending.as_file().sync_all()?;
-        pending.persist(path).map_err(|error| error.error)?;
-        File::open(parent)?.sync_all()?;
+        let attempt = lease_attempt(path)?;
+        let millis = |time: UnixMillis| time.as_millis().cast_signed();
+        snapshot_db::publish(path, |db| {
+            db.execute_batch(
+                "CREATE TABLE placement_lease (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    attempt TEXT NOT NULL, host TEXT NOT NULL, instance TEXT NOT NULL,
+                    deadline_ms INTEGER NOT NULL, engine TEXT NOT NULL,
+                    sealed INTEGER NOT NULL CHECK(sealed IN (0,1)),
+                    verified_ms INTEGER, settlement_stop_ms INTEGER,
+                    CHECK(sealed OR (verified_ms IS NULL AND settlement_stop_ms IS NULL))
+                 ) STRICT;",
+            )?;
+            db.execute(
+                "INSERT INTO placement_lease VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    attempt,
+                    self.host,
+                    self.instance,
+                    millis(self.deadline_ms),
+                    self.engine,
+                    self.sealed,
+                    self.verified_ms.map(millis),
+                    self.settlement_stop_ms.map(millis)
+                ],
+            )?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -129,23 +203,26 @@ impl Lease {
 /// A failed engine check leaves the sealed lease without stop proof and is retried next pass.
 pub fn run_placement_expiry(state_dir: &Path, once: bool, stop: &AtomicBool) -> Result<()> {
     let mut checks = Checks::new();
-    let _ready = if once {
-        None
-    } else {
-        match announce(state_dir) {
-            Ok(ready) => Some(ready),
-            Err(error) => {
-                report(Err(error));
-                None
-            }
+    if once {
+        let result = scan(state_dir, &mut checks);
+        return collect(&mut checks, true).and(result.map(|_| ()));
+    }
+    let _ready = match announce(state_dir) {
+        Ok(ready) => Some(ready),
+        Err(error) => {
+            report(Err(error));
+            None
         }
     };
+    #[cfg(target_os = "linux")]
+    let mut leases = watch::Scanner::default();
     loop {
-        let result = collect(&mut checks, false).and(scan(state_dir, &mut checks));
-        if once {
-            return collect(&mut checks, true).and(result);
-        }
-        report(result);
+        let result = collect(&mut checks, false);
+        #[cfg(target_os = "linux")]
+        let scanned = leases.pass(state_dir, &mut checks);
+        #[cfg(not(target_os = "linux"))]
+        let scanned = scan(state_dir, &mut checks).map(|_| ());
+        report(result.and(scanned));
         if stop.load(Ordering::Relaxed) {
             report(collect(&mut checks, true));
             return Ok(());
@@ -175,40 +252,47 @@ fn collect(checks: &mut Checks, drain: bool) -> Result<()> {
     result
 }
 
-fn scan(dir: &Path, checks: &mut Checks) -> Result<()> {
+// Even a future, sealed or unreadable lease needs the normal scan cadence.
+fn scan(dir: &Path, checks: &mut Checks) -> Result<bool> {
+    let mut empty = checks.is_empty();
     let mut result = Ok(());
     for entry in fs::read_dir(dir)? {
-        match entry
-            .map_err(Error::from)
-            .and_then(|entry| eligible(&entry, checks))
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                result = Err(error.into());
+                continue;
+            }
+        };
+        let path = entry.path();
+        if path
+            .extension()
+            .is_none_or(|extension| extension != "sqlite")
         {
-            Ok(Some(path)) => {
+            continue;
+        }
+        empty = false;
+        match eligible(&entry, &path, checks) {
+            Ok(true) => {
                 let id = path.clone();
                 checks.insert(
                     id,
                     crate::spawn_named("lease-expiry", move || enforce(&path)),
                 );
             }
-            Ok(None) => (),
+            Ok(false) => (),
             Err(error) => result = Err(error),
         }
     }
-    result
+    result.map(|()| empty)
 }
 
-fn eligible(entry: &fs::DirEntry, checks: &Checks) -> Result<Option<PathBuf>> {
-    let path = entry.path();
-    if checks.contains_key(&path)
-        || path.extension().is_none_or(|extension| extension != "json")
-        || !entry.file_type()?.is_file()
-    {
-        return Ok(None);
-    }
-    Ok(Lease::read(&path)?.due().then_some(path))
+fn eligible(entry: &fs::DirEntry, path: &Path, checks: &Checks) -> Result<bool> {
+    Ok(!checks.contains_key(path) && entry.file_type()?.is_file() && Lease::read(path)?.due())
 }
 
 fn lease_lock(path: &Path) -> Result<File> {
-    // Both writers use the stable sibling lock file, not the atomically replaced JSON inode.
+    // Both writers use the stable sibling lock file, not the atomically replaced database.
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -224,10 +308,7 @@ fn enforce(path: &Path) -> Result<()> {
     if !lease.due() {
         return Ok(());
     }
-    let attempt = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| Error::Invalid("non-UTF-8 placement attempt id".into()))?;
+    let attempt = lease_attempt(path)?;
     if let Some(stopped) = lease.settlement_stop_ms {
         // The record is already sealed. Do not hold the lock over engine calls.
         drop(lock);
@@ -275,13 +356,35 @@ impl crate::Runner {
 
     fn lease_path(&self, id: &str) -> Result<PathBuf> {
         crate::runner::valid_id(id)?;
-        Ok(self.lease_dir().join(format!("{id}.json")))
+        Ok(self.lease_dir().join(format!("{id}.sqlite")))
+    }
+
+    /// Write a grant without a live runner or enforcer for cross-process expiry tests.
+    #[cfg(any(test, feature = "test-http"))]
+    pub fn write_placement_lease_fixture(
+        dir: &Path,
+        id: &str,
+        host: &str,
+        instance: &str,
+        engine: &str,
+        deadline_ms: u64,
+    ) -> Result<PathBuf> {
+        crate::runner::valid_id(id)?;
+        let path = dir.join(format!("{id}.sqlite"));
+        Lease::new(
+            host,
+            instance,
+            engine.into(),
+            UnixMillis::from_millis(deadline_ms),
+        )
+        .write(&path)?;
+        Ok(path)
     }
 
     /// Whether this runner shares a local engine with a live independent expiry enforcer.
     #[must_use]
     pub fn placement_lease_ready(&self) -> bool {
-        ready_engine(&self.lease_dir()).is_ok_and(|engine| engine.is_some())
+        ready_engine(&self.lease_dir(), self.instance()).is_ok_and(|engine| engine.is_some())
     }
 
     /// Install an absolute grant before the first launch, or extend the still-live grant.
@@ -297,7 +400,7 @@ impl crate::Runner {
         if instance != self.instance() {
             return Err(invalid("placement grant runner instance mismatch"));
         }
-        let engine = ready_engine(&self.lease_dir())?
+        let engine = ready_engine(&self.lease_dir(), self.instance())?
             .ok_or_else(|| invalid("placement expiry enforcer is not ready"))?;
         let path = self.lease_path(id)?;
         let _lock = lease_lock(&path)?;
@@ -310,21 +413,18 @@ impl crate::Runner {
         let mut lease = match held {
             Some(lease) => {
                 self.check_live_lease(&lease, now)?;
-                if lease.engine.as_ref() != Some(&engine) {
+                if lease.engine != engine {
                     return Err(invalid("placement lease engine mismatch"));
                 }
                 lease
             }
             None if renewal => return Err(invalid("no placement lease to renew")),
-            None => Lease {
-                host: self.config().host.clone(),
-                instance: instance.into(),
-                deadline_ms: UnixMillis::from_millis(0),
-                engine: Some(engine),
-                sealed: false,
-                verified_ms: None,
-                settlement_stop_ms: None,
-            },
+            None => Lease::new(
+                &self.config().host,
+                instance,
+                engine,
+                UnixMillis::from_millis(0),
+            ),
         };
         if deadline > lease.deadline_ms {
             lease.deadline_ms = deadline;
@@ -421,7 +521,7 @@ impl crate::Runner {
             if !lease.expired_at(now)
                 || lease.instance != self.instance()
                 || lease.host != self.config().host
-                || lease.engine.as_ref() != Some(&engine)
+                || lease.engine != engine
             {
                 return Err(Error::Invalid(
                     "cannot verify expired placement on this engine".into(),
@@ -437,8 +537,8 @@ impl crate::Runner {
         }
         let lease = Lease::read(&self.lease_path(id)?)?;
         self.check_live_lease(&lease, now())?;
-        let engine = ready_engine(&self.lease_dir())?;
-        if engine.is_none() || lease.engine != engine {
+        let engine = ready_engine(&self.lease_dir(), self.instance())?;
+        if engine.as_ref() != Some(&lease.engine) {
             return Err(Error::Invalid(
                 "placement expiry enforcer is not ready on the leased engine".into(),
             ));
@@ -467,7 +567,7 @@ fn read_optional(path: &Path) -> Result<Option<Lease>> {
 
 // True if the verified stop still retains at least one owned container.
 fn verify_retained_stop(attempt: &str, lease: &Lease) -> Result<bool> {
-    if Some(&engine_store()?) != lease.engine.as_ref() {
+    if engine_store()? != lease.engine {
         return Err(Error::Invalid("placement lease engine mismatch".into()));
     }
     let daemon = docker::Local;
@@ -509,11 +609,9 @@ fn verify_retained_stop(attempt: &str, lease: &Lease) -> Result<bool> {
 }
 
 fn stop_owned(attempt: &str, lease: &Lease) -> Result<()> {
-    if let Some(expected) = &lease.engine {
-        // Stay inside the enclosing stop deadline, not a fresh one for this read.
-        if engine_store()? != *expected {
-            return Err(Error::Invalid("placement lease engine mismatch".into()));
-        }
+    // Stay inside the enclosing stop deadline, not a fresh one for this read.
+    if engine_store()? != lease.engine {
+        return Err(Error::Invalid("placement lease engine mismatch".into()));
     }
     let owned = || {
         docker::owned_ids(

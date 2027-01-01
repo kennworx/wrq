@@ -143,8 +143,8 @@ fn stats_read(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = crate::service::now();
-        crate::stats_metrics::apply(&store, &mut result, window.since(now), now)?;
-        if let Some(usage) = store.runner_usage_stats(now)? {
+        crate::stats_metrics::apply(&store, &context.idle, &mut result, window.since(now), now)?;
+        if let Some(usage) = store.runner_usage_stats(now, &context.idle)? {
             result["runner_usage"] = serde_json::to_value(usage)?;
         }
     }

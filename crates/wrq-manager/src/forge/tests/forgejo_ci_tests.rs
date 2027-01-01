@@ -91,3 +91,5 @@ include!("forgejo_ci_tests/private_config.rs");
 include!("forgejo_ci_tests/fake_api.rs");
 include!("forgejo_ci_tests/conclusions_and_restart.rs");
 include!("forgejo_ci_tests/poll_scopes_and_lifecycle.rs");
+#[path = "forgejo_ci_tests/webhook.rs"]
+mod webhook;

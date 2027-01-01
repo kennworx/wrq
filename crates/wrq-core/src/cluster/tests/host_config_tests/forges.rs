@@ -93,6 +93,20 @@ fn github_forge_retains_two_named_configs_without_masking_forgejo() {
 }
 
 #[test]
+fn github_protects_the_opted_in_kvm_image_from_pruning() {
+    let host =
+        HostConfig::parse(&format!("{CFG}{GITHUB}kvm_image='example.invalid/kvm:1'\n")).unwrap();
+    assert_eq!(
+        host.forges["cloud"].image_names().collect::<Vec<_>>(),
+        [
+            "example.invalid/actions-runner:current",
+            "example.invalid/kvm:1"
+        ]
+    );
+    assert!(HostConfig::parse(&format!("{CFG}{GITHUB}kvm_image=''\n")).is_err());
+}
+
+#[test]
 fn github_forge_ledger_keeps_the_predecessors_forgejo_map_readable() {
     #[derive(serde::Deserialize)]
     struct PreGithubLedger {

@@ -19,6 +19,10 @@ pub(crate) struct ImageSweep {
 }
 
 impl ImageSweep {
+    pub(crate) fn running(&self) -> bool {
+        self.task.is_some()
+    }
+
     pub(crate) fn tick_when_ready(
         &mut self,
         runner: &Arc<Runner>,
@@ -62,11 +66,26 @@ impl ImageSweep {
         });
     }
 
-    fn due(&self, now: UnixMillis, interval: Duration) -> bool {
+    fn sweep_in(&self, now: UnixMillis, interval: Duration) -> Duration {
         // The numeric config used to saturate when converting seconds to milliseconds.
         let interval = interval.min(Duration::from_millis(u64::MAX));
-        self.last_sweep
-            .is_none_or(|last| now.saturating_duration_since(last) >= interval)
+        self.last_sweep.map_or(Duration::ZERO, |last| {
+            interval.saturating_sub(now.saturating_duration_since(last))
+        })
+    }
+
+    fn due(&self, now: UnixMillis, interval: Duration) -> bool {
+        self.sweep_in(now, interval).is_zero()
+    }
+
+    pub(crate) fn next_in(&self, runner: &Runner, elapsed: Duration, ready: Duration) -> Duration {
+        let startup = ready.saturating_sub(elapsed);
+        if !startup.is_zero() {
+            return startup;
+        }
+        let interval = Duration::from_secs(runner.config().image_sweep_interval_secs);
+        self.sweep_in(crate::service::now_unix(), interval)
+            .min(runner.teardown_images_in(Instant::now()))
     }
 
     fn tick_with_keys(

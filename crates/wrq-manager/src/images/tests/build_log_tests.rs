@@ -69,9 +69,11 @@ fn attempt_expiration_does_not_expire_a_build_feed() {
     let mut log = BuildLog::default();
     log.retention_age_secs = Some(60);
     log.save(root.path(), "job-1", Vec::new(), 512).unwrap();
-    let expired = root.path().join("attempts/expired");
-    fs::create_dir_all(&expired).unwrap();
-    fs::write(expired.join("job-1"), b"attempt marker").unwrap();
+    wrq_runner::expired::save(
+        &root.path().join("attempts"),
+        &crate::pool_service_tests::ended_attempt(),
+    )
+    .unwrap();
 
     expire(&coordinator, 60_999);
     assert!(retained(root.path(), "job-1"));
@@ -82,9 +84,9 @@ fn attempt_expiration_does_not_expire_a_build_feed() {
 #[test]
 fn build_failure_retention_age_is_read_from_the_saved_tail() {
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path();
-    fs::write(dir.join("job.job-tail"), r#"{"retention_age_secs":86400}"#).unwrap();
-    assert_eq!(failure_age(dir, "job"), Some(Duration::from_secs(86_400)));
+    save_tail(root.path(), "job", &[], Some(86_400)).unwrap();
+    let dir = root.path().join("attempts/image-builds");
+    assert_eq!(db::retention_age(&dir, "job").unwrap(), Some(86_400));
 }
 
 #[test]
@@ -110,7 +112,7 @@ fn build_log_bounds_empty_generations_and_resumes_known_ones() {
     let key = |n| format!("{n:064x}/abcdefghijklmnop");
     let batches = (0..40).map(|n| (key(n), Vec::new())).collect();
     log.save(root, "job", batches, 512).unwrap();
-    assert!(fs::metadata(path(root, "job")).unwrap().len() <= 512);
+    assert!(BuildLog::read(root, "job").unwrap().retained_bytes() <= 512);
     let mut log = BuildLog::read(root, "job").unwrap();
     assert!(log.cursors.contains_key(&key(0)));
     assert!(!log.cursors.contains_key(&key(39)));
@@ -132,14 +134,17 @@ fn build_log_bounds_empty_generations_and_resumes_known_ones() {
     let saved = BuildLog::read(root, "job").unwrap();
     assert!(saved.generations_omitted);
     assert_eq!(saved.resume_cursors().get(""), Some(&0));
+    use std::os::unix::fs::MetadataExt as _;
+    let published = fs::metadata(path(root, "job")).unwrap().ino();
     log.save(root, "job", vec![(key(0), vec![line])], 512)
         .unwrap();
+    assert_eq!(fs::metadata(path(root, "job")).unwrap().ino(), published);
     assert_eq!(log.cursors[&key(0)], 1);
     assert_eq!(
         log.lines.iter().filter(|line| line.text == "kept").count(),
         1
     );
-    assert!(fs::metadata(path(root, "job")).unwrap().len() <= 512);
+    assert!(BuildLog::read(root, "job").unwrap().retained_bytes() <= 512);
 }
 
 #[test]

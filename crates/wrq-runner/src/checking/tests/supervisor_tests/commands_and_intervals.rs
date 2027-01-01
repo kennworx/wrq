@@ -109,6 +109,46 @@ fn tla_command_matches_admitted_resources() {
     assert!(!args.contains(&"-fp".into()));
 }
 
+#[test]
+fn exec_snapshot_keeps_ordered_inputs_and_rejects_missing_invariants() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("exec.sqlite");
+    let input = ExecRequest {
+        engine: Engine::Tlc,
+        options: vec!["-config".into(), "two words".into(), "-config".into()],
+        env: [
+            ("NAME".into(), "a=b".into()),
+            ("EMPTY".into(), String::new()),
+        ]
+        .into(),
+        simulate: Some(wrq_core::Simulate {
+            depth: Some(11),
+            num: Some(u64::MAX),
+            seed: Some(-7),
+        }),
+        continue_on_error: true,
+        coverage: Some(3),
+        disk_cap_bytes: Some(u64::MAX),
+        quint: Some(crate::QuintPrepare {
+            model: "model/main.qnt".into(),
+            module: "Main".into(),
+            init: "init".into(),
+            step: "step".into(),
+            invariants: vec!["Safe".into(), "Alive".into()],
+            temporal: Some("Fair".into()),
+            constraint: Some("Bound".into()),
+        }),
+        ..request()
+    };
+    input.publish(&path).unwrap();
+    assert_eq!(ExecRequest::load(&path).unwrap(), input);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM invariants WHERE position = 1", [])
+        .unwrap();
+    assert!(ExecRequest::load(&path).is_err());
+}
+
 /// The minutes after `-checkpoint` in an engine command.
 fn checkpoint_flag(cap_secs: u64) -> u64 {
     let request = ExecRequest {
@@ -213,10 +253,9 @@ fn a_small_job_reaching_its_cap_pauses_with_a_retained_checkpoint() {
     let mut request = request();
     request.identity = "tlx abc".into();
     request.cap_secs = 1;
-    fs::write(job.join("exec.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    request.publish(&job.join("exec.sqlite")).unwrap();
     crate::exec(&job, &engines).unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(job.join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&job.join("state/facts.sqlite")).unwrap();
     assert!(facts.cap_exhausted, "{facts:?}");
     assert!(facts.tla.checkpoint.is_some(), "{facts:?}");
     // One "minute" is 0.3 s: the checkpoint right after the 1 s cap came before 2 s. A ten

@@ -9,6 +9,7 @@ use std::{
     io::{self, Read},
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 fn at<T>(result: io::Result<T>, step: &str, path: &Path) -> io::Result<T> {
@@ -46,44 +47,57 @@ pub(crate) fn report_sweep(attempts: Option<Removed>, archives: Removed) -> Opti
     Some(format!("wrq: state retention: {summary}"))
 }
 
+#[derive(Default)]
+pub(crate) struct ArchiveSweep {
+    pub removed: Removed,
+    pub next_expiry: Option<SystemTime>,
+}
+
 pub(crate) fn prune_archives(
     root: &Path,
     needed: &std::collections::BTreeSet<PathBuf>,
-    now: std::time::SystemTime,
-    age: std::time::Duration,
-) -> Result<Removed> {
-    prune_directory(&root.join("archives"), needed, now, age)
+    now: SystemTime,
+    age: Duration,
+) -> Result<ArchiveSweep> {
+    let mut sweep = ArchiveSweep::default();
+    sweep.prune_directory(&root.join("archives"), needed, now, age)?;
+    Ok(sweep)
 }
 
-pub(crate) fn prune_directory(
-    directory: &Path,
-    needed: &std::collections::BTreeSet<PathBuf>,
-    now: std::time::SystemTime,
-    age: std::time::Duration,
-) -> Result<Removed> {
-    let mut removed = Removed::default();
-    if at(directory.try_exists(), "check archives", directory)? {
+impl ArchiveSweep {
+    pub(crate) fn prune_directory(
+        &mut self,
+        directory: &Path,
+        needed: &std::collections::BTreeSet<PathBuf>,
+        now: SystemTime,
+        age: Duration,
+    ) -> Result<()> {
+        if !at(directory.try_exists(), "check archives", directory)? {
+            return Ok(());
+        }
         for entry in at(fs::read_dir(directory), "list archives", directory)? {
             let path = at(entry, "read archive entry", directory)?.path();
             if needed.contains(&path) {
                 continue;
             }
             let metadata = fs::symlink_metadata(&path)?;
-            if now
-                .duration_since(metadata.modified()?)
-                .is_ok_and(|elapsed| elapsed >= age)
-            {
-                let bytes = wrq_runner::storage_bytes(&path)?;
-                if metadata.is_dir() {
-                    at(fs::remove_dir_all(&path), "remove archive directory", &path)?;
-                } else {
-                    at(fs::remove_file(&path), "remove archive", &path)?;
-                }
-                removed.add(bytes);
+            let Some(expiry) = metadata.modified()?.checked_add(age) else {
+                continue;
+            };
+            if expiry > now {
+                self.next_expiry = Some(self.next_expiry.map_or(expiry, |next| next.min(expiry)));
+                continue;
             }
+            let bytes = wrq_runner::storage_bytes(&path)?;
+            if metadata.is_dir() {
+                at(fs::remove_dir_all(&path), "remove archive directory", &path)?;
+            } else {
+                at(fs::remove_file(&path), "remove archive", &path)?;
+            }
+            self.removed.add(bytes);
         }
+        Ok(())
     }
-    Ok(removed)
 }
 
 /// Prune snapshots only after the caller identifies active attempts and checkpoint references.

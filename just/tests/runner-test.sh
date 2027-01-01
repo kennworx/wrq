@@ -151,10 +151,12 @@ case "$*" in *'exec '*' /proc/1/exe version --check')
             fallback) printf 'no startup step progressed\n' > "$RUNNER_TEST_LOG.volume/versions/$version/failed"; step=; count=null;;
             *) step=; count=null;;
         esac
+        export FAKE_STARTUP_REPORT=
         if [ -n "$step" ]; then
-            printf '{"version":"%s","step":"%s","count":%s,"since":"1970-01-01T00:00:00.001Z","pid":42,"token":"live"}\n' "$version" "$step" "$count" > "$root/startup.json"
+            FAKE_STARTUP_REPORT=$(printf '{"version":"%s","step":"%s","count":%s,"since":"1970-01-01T00:00:00.001Z","pid":42,"token":"live"}\n' "$version" "$step" "$count")
         fi
         script=${@: -4:1}
+        script=${script//\/usr\/local\/bin\/wrqd --startup-evidence/echo \"\$FAKE_STARTUP_REPORT\"}
         script=${script//\/var\/lib\/wrq/$root}
         sh -c "${script//\/proc\//$proc/}" startup-evidence "$version" "$scope"; exit $?;;
 esac

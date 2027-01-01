@@ -246,11 +246,15 @@ impl Gitlab {
 
     /// Read pending jobs across the configured GitLab projects or group.
     pub fn pending_jobs(&self) -> Result<Vec<PendingJob>> {
+        self.pending_with_token(&self.token()?)
+    }
+
+    fn pending_with_token(&self, token: &str) -> Result<Vec<PendingJob>> {
         let mut api = self
             .api
             .lock()
             .map_err(|_poisoned| anyhow::anyhow!("GitLab poll lock poisoned"))?;
-        let mut poll = api.poll(&self.config.api_url, self.token()?)?;
+        let mut poll = api.poll(&self.config.api_url, token)?;
         let projects: Vec<(Option<u64>, String)> = match &self.config.scope {
             GitlabScope::Projects(paths) => paths.iter().map(|p| (None, p.clone())).collect(),
             GitlabScope::Group(group) => {
@@ -346,7 +350,7 @@ impl JobRecord {
 
 impl ForgeAdapter for Gitlab {
     type Settings = Self;
-    type PollCredentials = Option<String>;
+    type PollCredentials = String;
     const NAME: &'static str = "GitLab";
     const INCOMPLETE_POLL: Option<&'static str> = None;
 
@@ -362,13 +366,16 @@ impl ForgeAdapter for Gitlab {
         crate::forge_adapter::poll_interval_from_secs(settings.config.poll_interval_secs)
     }
 
-    fn poll_credentials(settings: &Self) -> Option<String> {
-        settings.token().ok()
+    fn poll_credentials(settings: &Self) -> Result<String> {
+        settings.token()
     }
 
-    fn poll(settings: &Self) -> Result<(Waiting, bool)> {
+    fn poll_with_credentials(
+        settings: &Self,
+        token: &Self::PollCredentials,
+    ) -> Result<(Waiting, bool)> {
         let jobs = settings
-            .pending_jobs()?
+            .pending_with_token(token)?
             .into_iter()
             .filter(|job| job.launch_eligibility(settings.accept.as_deref()).is_ok())
             .map(|job| (job.source.project, job.waiting))

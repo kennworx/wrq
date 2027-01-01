@@ -87,14 +87,14 @@ pub(super) fn job_route(
             crate::build_log::window(&context.root, job, from)
         }
         "log" => crate::http_logs::window_stream(
-            file,
+            file.as_ref(),
             number(query, "from", 0)?,
             number(query, "count", 100)?.min(2000),
             None,
             &log_filter(query)?,
         ),
         "log/search" => crate::http_logs::search(
-            file,
+            file.as_ref(),
             query.get("q").map_or("", String::as_str),
             usize::try_from(number(query, "limit", 200)?.min(1000))?,
         ),
@@ -168,7 +168,7 @@ fn attempt_log_route(
             let version = wrq_runner::attempt_version_readonly(&attempts_root, &attempt_id)
                 .ok_or_else(|| fault(404, "missing or legacy"))?;
             let mut page = crate::http_logs::window_stream(
-                Some(crate::http_logs::LogSource::Db {
+                Some(&crate::http_logs::LogSource::Db {
                     attempts: attempts_root,
                     id: attempt_id,
                     version,
@@ -523,7 +523,7 @@ pub(super) fn scan_view_log(
 ) {
     match file {
         Ok(Some(file)) => {
-            let facts = crate::http_logs::scan(file, |index, line| {
+            let facts = crate::http_logs::scan_reusing(&file, |index, line| {
                 let Some(steps) = value
                     .get_mut("steps")
                     .and_then(serde_json::Value::as_array_mut)
@@ -532,7 +532,7 @@ pub(super) fn scan_view_log(
                     return Ok(());
                 };
                 let Some(marker) =
-                    wrq_runner::parse_step(&line).filter(|marker| marker.status == "started")
+                    wrq_runner::parse_step(line).filter(|marker| marker.status == "started")
                 else {
                     return Ok(());
                 };

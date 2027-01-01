@@ -1,5 +1,6 @@
 //! Durable claims for prepared images at the Compose start boundary.
 use crate::runner::{Error, Result};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -54,6 +55,109 @@ pub struct ClaimSnapshot {
     pub claims: BTreeMap<String, ImageClaim>,
 }
 
+impl ClaimSnapshot {
+    fn write(&self, db: &rusqlite::Connection) -> rusqlite::Result<()> {
+        db.execute_batch(
+            "CREATE TABLE watermark (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                issued INTEGER NOT NULL, claim_count INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE claim (
+                attempt TEXT PRIMARY KEY, instance TEXT NOT NULL, number INTEGER NOT NULL UNIQUE,
+                phase TEXT NOT NULL CHECK(phase IN ('ready','starting','released')),
+                image_count INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE claimed_image (
+                attempt TEXT NOT NULL REFERENCES claim(attempt), build_key TEXT NOT NULL,
+                image_id TEXT NOT NULL, PRIMARY KEY(attempt,build_key)
+            ) STRICT, WITHOUT ROWID;",
+        )?;
+        db.execute(
+            "INSERT INTO watermark VALUES (1,?,?)",
+            params![self.number.cast_signed(), self.claims.len()],
+        )?;
+        let mut claim = db.prepare("INSERT INTO claim VALUES (?,?,?,?,?)")?;
+        let mut image = db.prepare("INSERT INTO claimed_image VALUES (?,?,?)")?;
+        for (attempt, record) in &self.claims {
+            let phase = match record.phase {
+                ClaimPhase::Ready => "ready",
+                ClaimPhase::Starting => "starting",
+                ClaimPhase::Released => "released",
+            };
+            claim.execute(params![
+                attempt,
+                record.token.instance,
+                record.token.number.cast_signed(),
+                phase,
+                record.images.len()
+            ])?;
+            for (key, id) in &record.images {
+                image.execute(params![attempt, key, id])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read(db: &rusqlite::Connection) -> rusqlite::Result<Self> {
+        // Missing rows must not silently turn a protected image into a deletion candidate.
+        let (number, count) = db.query_row(
+            "SELECT issued, claim_count FROM watermark WHERE singleton=1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?.cast_unsigned(),
+                    row.get::<_, usize>(1)?,
+                ))
+            },
+        )?;
+        let mut claims = BTreeMap::new();
+        let mut query =
+            db.prepare("SELECT attempt, instance, number, phase, image_count FROM claim")?;
+        let mut by_attempt =
+            db.prepare("SELECT build_key, image_id FROM claimed_image WHERE attempt=?")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let attempt: String = row.get(0)?;
+            let token = ClaimToken {
+                instance: row.get(1)?,
+                number: row.get::<_, i64>(2)?.cast_unsigned(),
+            };
+            let phase = match row.get_ref(3)?.as_str()? {
+                "ready" => ClaimPhase::Ready,
+                "starting" => ClaimPhase::Starting,
+                "released" => ClaimPhase::Released,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
+            let images = by_attempt
+                .query_map([&attempt], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<BTreeMap<String, String>>>()?;
+            if token.number == 0
+                || token.number > number
+                || images.len() != row.get::<_, usize>(4)?
+                || (phase == ClaimPhase::Released && !images.is_empty())
+                || images.values().any(|id| {
+                    !id.strip_prefix("sha256:")
+                        .is_some_and(crate::image_build::build_key)
+                })
+            {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            claims.insert(
+                attempt,
+                ImageClaim {
+                    token,
+                    phase,
+                    images,
+                },
+            );
+        }
+        if claims.len() != count {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(Self { number, claims })
+    }
+}
+
 /// Result of trying to reserve an image for removal.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Removal {
@@ -95,8 +199,9 @@ impl Claims {
     }
 
     fn load(&self) -> Result<ClaimSnapshot> {
-        match fs::read(self.root.join("image-claims.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        match crate::snapshot_db::load(&self.root.join("image-claims.sqlite"), ClaimSnapshot::read)
+        {
+            Ok(snapshot) => Ok(snapshot),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(ClaimSnapshot::default())
             }
@@ -105,12 +210,9 @@ impl Claims {
     }
 
     fn save(&self, snapshot: &ClaimSnapshot) -> Result<()> {
-        let file = tempfile::NamedTempFile::new_in(&self.root)?;
-        serde_json::to_writer(file.as_file(), snapshot)?;
-        file.as_file().sync_all()?;
-        file.persist(self.root.join("image-claims.json"))
-            .map_err(|error| error.error)?;
-        fs::File::open(&self.root)?.sync_all()?;
+        crate::snapshot_db::publish(&self.root.join("image-claims.sqlite"), |db| {
+            snapshot.write(db)
+        })?;
         Ok(())
     }
 

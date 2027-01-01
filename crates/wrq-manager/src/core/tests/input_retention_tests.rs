@@ -93,10 +93,11 @@ fn archive_sweep_uses_age_and_keeps_a_queued_jobs_old_input() {
         age,
     )
     .unwrap();
-    assert!(report_sweep(Some(Removed::default()), early).is_none());
-    let removed = prune_archives(root.path(), &needed, UNIX_EPOCH + age, age).unwrap();
-    assert_eq!(removed.entries, 1);
-    assert!(report_sweep(Some(Removed::default()), removed)
+    assert_eq!(early.next_expiry, Some(UNIX_EPOCH + age));
+    assert!(report_sweep(Some(Removed::default()), early.removed).is_none());
+    let sweep = prune_archives(root.path(), &needed, UNIX_EPOCH + age, age).unwrap();
+    assert_eq!(sweep.removed.entries, 1);
+    assert!(report_sweep(Some(Removed::default()), sweep.removed)
         .unwrap()
         .contains("1 archive entries"));
     assert!(report_sweep(None, Removed::default()).is_none());
@@ -111,6 +112,111 @@ fn archive_sweep_uses_age_and_keeps_a_queued_jobs_old_input() {
     .contains("skipped on split host"));
     assert!(present(&queued) && recent.is_file());
     assert!(!old.exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_pool_reconciles_external_archives_and_checkpoints_after_a_minute() {
+    use crate::pool_service::{refresh, Tasks};
+    use std::time::Duration;
+
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = Manager::open_pool(
+        SqliteStore::open(&root.path().join("state.sqlite")).unwrap(),
+        root.path().into(),
+        crate::pool_config_tests::pool(&["linux/amd64"]),
+        120_000,
+    )
+    .unwrap();
+    let remotes = crate::runner_transport::Runners::new();
+    let mut check = || refresh(&mut coordinator, &remotes, &mut Tasks::new()).unwrap();
+    check();
+    let stale = root.path().join("archives/stale");
+    let checkpoint = root.path().join("attempts/checkpoints/stale");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::create_dir_all(&checkpoint).unwrap();
+    age_archive(&stale);
+    tokio::time::advance(Duration::from_secs(59)).await;
+    check();
+    assert!(stale.exists() && checkpoint.exists());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    check();
+    assert!(!stale.exists() && !checkpoint.exists());
+}
+
+#[test]
+fn idle_retention_follows_paused_references_and_replaced_jobs_without_waiting() {
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = open(root.path());
+    let tree = submit(&mut coordinator, "job-1");
+    age_archive(&tree);
+    let checkpoint = root.path().join("attempts/checkpoints/job-1");
+    std::fs::create_dir_all(&checkpoint).unwrap();
+    let job = coordinator.state.jobs.get_mut("job-1").unwrap();
+    job.phase = Phase::Paused;
+    job.checkpoint = Some(wrq_runner::Checkpoint {
+        attempt: "job-1".into(),
+        recovery: wrq_runner::Recovery {
+            cpus: 1,
+            fingerprint: None,
+        },
+    });
+    let at = Some(wrq_runner::clock::std_instant());
+    let now = std::time::SystemTime::now();
+    coordinator.retain_archives_at(at, now).unwrap();
+    assert!(present(&tree) && checkpoint.exists());
+    coordinator.state.jobs.get_mut("job-1").unwrap().checkpoint = None;
+    let _published = coordinator.state.jobs.take_dirty();
+    coordinator.retain_archives_at(at, now).unwrap();
+    assert!(present(&tree) && !checkpoint.exists());
+
+    let paused = coordinator.state.jobs.clone();
+    let job = coordinator.state.jobs.remove("job-1").unwrap();
+    coordinator.retain_archives_at(at, now).unwrap();
+    assert!(!tree.exists());
+    std::fs::create_dir_all(&checkpoint).unwrap();
+    coordinator.state.jobs.insert("job-1".into(), job);
+    coordinator.retain_archives_at(at, now).unwrap();
+    assert!(!checkpoint.exists());
+    std::fs::create_dir_all(&checkpoint).unwrap();
+    coordinator.state.jobs = paused;
+    coordinator.retain_archives_at(at, now).unwrap();
+    assert!(!checkpoint.exists());
+}
+
+#[test]
+fn idle_retention_honors_archive_expiry_and_retries_failed_sweeps() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut coordinator = open(root.path());
+    let stale = root.path().join("archives/stale");
+    std::fs::create_dir_all(&stale).unwrap();
+    age_archive(&stale);
+    let at = Some(wrq_runner::clock::std_instant());
+    let age = coordinator.state.ledger.config().retention.archives;
+    let expiry = UNIX_EPOCH + age;
+    let early = expiry - Duration::from_secs(1);
+    coordinator.retain_archives_at(at, early).unwrap();
+    assert!(stale.exists());
+    coordinator.retain_archives_at(at, expiry).unwrap();
+    assert!(!stale.exists());
+
+    let checkpoint = root.path().join("attempts/checkpoints/broken");
+    std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
+    std::fs::write(&checkpoint, "not a directory").unwrap();
+    let mut config = coordinator.state.ledger.config().clone();
+    config.retention.archives = Duration::ZERO;
+    coordinator.state.ledger.reload(config.clone());
+    coordinator.retain_archives_at(at, expiry).unwrap_err();
+    std::fs::remove_file(&checkpoint).unwrap();
+    std::fs::create_dir(&checkpoint).unwrap();
+    config.retention.archives = age;
+    coordinator.state.ledger.reload(config);
+    coordinator.retain_archives_at(at, expiry).unwrap();
+    assert!(
+        !checkpoint.exists(),
+        "a failure invalidates the last good sweep"
+    );
 }
 
 // r[verify storage.log-expiry]

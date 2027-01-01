@@ -1,6 +1,7 @@
 //! Multi-machine manager ↔ runner transport over `noq` QUIC + TLS 1.3 with `postcard` framing.
 //!
-//! Wire framing on every stream is `[u32 BE length][postcard payload]` (max 96 MiB).
+//! Bidirectional streams use `[u32 BE length][postcard payload]` (max 96 MiB).
+//! The optional inventory stream sends one byte per invalidation, without payload.
 //! Stream 0 carries the [`Hello`] → [`Welcome`] handshake with protocol version and capability
 //! bitflags; subsequent manager-initiated bidirectional streams carry versioned [`ManagerMsg`]
 //! instructions and [`RunnerMsg`] replies.
@@ -30,6 +31,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
+pub(crate) mod load;
 mod transport;
 pub(crate) use transport::generate_ed25519_cert;
 use transport::{build_client_config, build_server_config, read_frame, write_frame};
@@ -47,6 +49,7 @@ pub const PROTOCOL_VERSION: u16 = 2;
 pub const CAP_EXEC_V1: u64 = 1 << 0;
 /// Capability flag: runner supports sequenced telemetry streams.
 pub const CAP_TELEMETRY_V1: u64 = 1 << 1;
+pub(crate) const CAP_INVENTORY: u64 = 1 << 3;
 
 /// Maximum frame size in bytes (96 MiB: covers 64 MiB base64-encoded archives and 16 MiB logs).
 pub(crate) const MAX_FRAME_BYTES: usize = 96 * 1024 * 1024;
@@ -195,6 +198,8 @@ impl RunnerConnection {
 pub(crate) struct PeerEntry {
     pub(crate) connection: RunnerConnection,
     pub(crate) info: ConnectedRunner,
+    load: Option<load::Inbox>,
+    inventory: Option<Arc<AtomicBool>>,
 }
 
 /// Manager-side QUIC/iroh listener and multi-runner connection registry.
@@ -542,6 +547,24 @@ impl QuicRunnerHub {
             .is_some_and(|entry| entry.connection.is_open())
     }
 
+    pub(crate) fn inventory_changes(&self, host: &str) -> Option<Arc<AtomicBool>> {
+        let peers = self
+            .peers
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let peer = peers.get(host).filter(|peer| peer.connection.is_open())?;
+        peer.inventory.clone()
+    }
+
+    pub(crate) fn load_stream(&self, host: &str) -> Option<load::Inbox> {
+        let peers = self
+            .peers
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let peer = peers.get(host).filter(|peer| peer.connection.is_open())?;
+        peer.load.clone()
+    }
+
     /// Send a liveness ping to a connected runner and verify the echoed nonce.
     pub async fn ping(&self, host: &str, nonce: u64) -> Result<()> {
         let reply = self
@@ -604,7 +627,7 @@ async fn accept_runner(
 ) -> Result<()> {
     let remote_addr = incoming.remote_address();
     let connection = incoming.await?;
-    let (mut send, mut recv) = connection.accept_bi().await?;
+    let (send, mut recv) = connection.accept_bi().await?;
     let hello: Hello = read_frame(&mut recv).await?;
     ensure!(
         hello.protocol_version == PROTOCOL_VERSION,
@@ -625,15 +648,15 @@ async fn accept_runner(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.get(&hello.host).copied().unwrap_or(0)
     };
-    let negotiated = hello.capabilities & (CAP_EXEC_V1 | CAP_TELEMETRY_V1);
+    let negotiated =
+        hello.capabilities & (CAP_EXEC_V1 | CAP_TELEMETRY_V1 | load::CAP_LOAD | CAP_INVENTORY);
     let welcome = Welcome {
         protocol_version: PROTOCOL_VERSION,
         capabilities: negotiated,
         manager_id: manager_id.to_owned(),
         ack_event_seq: prior_ack,
     };
-    write_frame(&mut send, &welcome).await?;
-    send.finish()?;
+    let load = load::welcome(send, recv, &welcome).await?;
 
     let host_config = hello
         .host_config_json
@@ -658,6 +681,7 @@ async fn accept_runner(
         &registration_epoch,
         RunnerConnection::Noq(connection),
         info,
+        load,
     );
     tokio::spawn(receive_telemetry_loop(
         host_name,
@@ -673,17 +697,50 @@ pub(crate) fn register_runner_connection(
     registration_epoch: &Arc<AtomicU64>,
     connection: RunnerConnection,
     info: ConnectedRunner,
+    load: Option<load::Inbox>,
 ) {
     let host = info.host.clone();
+    // A replacement connection starts dirty. A delayed hint on the old connection
+    // can never clear or modify the new peer's snapshot.
+    let inventory = (info.capabilities & CAP_INVENTORY != 0).then(|| {
+        let changed = Arc::new(AtomicBool::new(true));
+        tokio::spawn(receive_inventory(connection.clone(), changed.clone()));
+        changed
+    });
     let previous = {
         let mut guard = peers
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.insert(host, PeerEntry { connection, info })
+        guard.insert(
+            host,
+            PeerEntry {
+                connection,
+                info,
+                load,
+                inventory,
+            },
+        )
     };
     registration_epoch.fetch_add(1, Ordering::Release);
     if let Some(old) = previous {
+        if let Some(changed) = old.inventory {
+            changed.store(true, Ordering::Release);
+        }
         old.connection.close(0, b"replaced by reconnect");
+    }
+}
+
+async fn receive_inventory(connection: RunnerConnection, changed: Arc<AtomicBool>) {
+    let stream = match &connection {
+        RunnerConnection::Noq(conn) => conn.accept_uni().await,
+        RunnerConnection::Iroh(conn) => conn.accept_uni().await,
+    };
+    if let Ok(mut recv) = stream {
+        while let Ok(Some(_)) = recv.read(&mut [0; 64]).await {
+            changed.store(true, Ordering::Release);
+        }
+        // Never keep treating a broken stream as evidence of an unchanged runner.
+        connection.close(0, b"inventory stream ended");
     }
 }
 

@@ -6,6 +6,9 @@ use crate::{
 use std::{collections::BTreeSet, fmt::Write, time::Duration};
 use wrq_core::UnixMillis;
 
+#[path = "adoption_preview.rs"]
+mod approval;
+
 fn matching(reference: &str) -> bool {
     let name = reference.strip_prefix("localhost/").unwrap_or(reference);
     let repository = name.rsplit_once(':').map_or(name, |(name, _)| name);

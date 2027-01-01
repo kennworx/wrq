@@ -60,10 +60,11 @@ fn compose_image_receipt_uses_the_refreshed_id_at_create_and_launch() {
     // The durable roster retains the earlier create time.
     let receipt_path = runner
         .directory("acceptance")
-        .join("compose-image-roster.json");
-    let receipt: serde_json::Value =
-        serde_json::from_slice(&fs::read(receipt_path).unwrap()).unwrap();
-    let created = receipt["used_ms"].as_i64().unwrap();
+        .join("compose-image-roster.sqlite");
+    let created: i64 = wrq_runner::snapshot_db::load(&receipt_path, |db| {
+        db.query_row("SELECT used_ms FROM compose_create", [], |row| row.get(0))
+    })
+    .unwrap();
     assert!(exact_use(dir.path(), &new).unwrap() > created);
     assert!(exact_use(dir.path(), &sidecar).unwrap() > created);
     assert_eq!(pending_image_uses(dir.path()), 0);
@@ -83,7 +84,13 @@ fn compose_image_receipt_launch_after_restart_records_backing_ids_and_engine_tim
 
 #[test]
 fn compose_image_receipt_launch_keeps_unverified_rosters_unknown() {
-    for case in ["missing-receipt", "short-receipt", "unowned", "partial"] {
+    for case in [
+        "missing-receipt",
+        "short-receipt",
+        "wrong-service",
+        "unowned",
+        "partial",
+    ] {
         check_launch_image_receipt(case);
     }
 }
@@ -136,28 +143,28 @@ fn check_launch_image_receipt(case: &str) {
     assert_eq!(pending_image_uses(dir.path()), 0);
     docker(&["tag", "local:db", "local:main"]);
     let runner = Runner::open_combined(dir.path(), config).unwrap();
-    let _ready = mark_placement_enforcer_ready(dir.path());
+    let _ready = mark_placement_enforcer_ready(dir.path(), runner.instance());
     let receipt_path = runner
         .directory("acceptance")
-        .join("compose-image-roster.json");
+        .join("compose-image-roster.sqlite");
     if case == "missing-receipt" {
         fs::remove_file(&receipt_path).unwrap();
     }
-    if case == "short-receipt" {
-        let mut receipt: serde_json::Value =
-            serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
-        receipt
-            .pointer_mut("/roster")
-            .and_then(serde_json::Value::as_object_mut)
-            .unwrap()
-            .remove(prepared.main_container_id.as_deref().unwrap());
-        fs::write(&receipt_path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    if matches!(case, "short-receipt" | "wrong-service") {
+        let sql = if case == "short-receipt" {
+            "DELETE FROM compose_roster WHERE container_id=?1"
+        } else {
+            "UPDATE compose_roster SET service='other' WHERE container_id=?1"
+        };
+        let db = rusqlite::Connection::open(&receipt_path).unwrap();
+        let id = prepared.main_container_id.as_deref().unwrap();
+        assert_eq!(db.execute(sql, [id]).unwrap(), 1);
     }
     if case == "disk-error" {
         coverage_db(dir.path())
             .execute_batch(
                 "CREATE TRIGGER fail_launch BEFORE DELETE ON pending
-             BEGIN SELECT RAISE(ABORT, 'cannot write launch evidence'); END;",
+            BEGIN SELECT RAISE(ABORT, 'cannot write launch evidence'); END;",
             )
             .unwrap();
     }
@@ -194,11 +201,12 @@ fn check_launch_image_receipt(case: &str) {
     }
 }
 
-fn mark_placement_enforcer_ready(root: &Path) -> fs::File {
+ fn mark_placement_enforcer_ready(root: &Path, instance: &str) -> fs::File {
     let expiry = root.join("placement-expiry");
     fs::create_dir_all(&expiry).unwrap();
     let ready = expiry.join("settlement-ready");
-    fs::write(&ready, docker(&["info", "--format", "{{.DockerRootDir}}"])).unwrap();
+    let engine = docker(&["info", "--format", "{{.DockerRootDir}}"]);
+    fs::write(&ready, format!("{instance}\n{engine}")).unwrap();
     let ready = fs::OpenOptions::new().write(true).open(ready).unwrap();
     ready.try_lock().unwrap();
     ready

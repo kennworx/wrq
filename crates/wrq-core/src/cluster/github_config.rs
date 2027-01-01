@@ -17,7 +17,7 @@ pub struct GithubConfig {
     pub auth: GithubAuth,
     /// Which repositories will be eligible for intake.
     pub scope: GithubScope,
-    /// The required `runs-on` label.
+    /// Routing label for the ordinary runner. The optional KVM route adds `-kvm`.
     pub job_label: String,
     /// CPU counts offered by sizing labels.
     pub cpu_values: Vec<NonZeroU32>,
@@ -29,6 +29,9 @@ pub struct GithubConfig {
     pub default_memory_gib: NonZeroU32,
     /// Image containing the GitHub Actions runner.
     pub image: String,
+    /// Dedicated runner image allowed to use `/dev/kvm` for the separate KVM route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kvm_image: Option<String>,
     /// An additional container network for the runner.
     pub network: Option<String>,
     /// Extra host mappings for connecting to the forge.
@@ -268,6 +271,7 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GithubConfig, Conf
     let scope = raw.scope();
     let job_label = raw.word("job_label")?;
     let image = raw.word("image")?;
+    let kvm_image = raw.word("kvm_image")?;
     let api_url = raw.api_url()?;
     let cpu_values = raw
         .take("cpu_values")?
@@ -320,6 +324,7 @@ pub(super) fn parse(name: &str, table: toml::Table) -> Result<GithubConfig, Conf
         default_cpus,
         default_memory_gib,
         image: image.ok_or_else(|| raw.error("image", "is required"))?,
+        kvm_image,
         network,
         extra_hosts,
         ca_file,

@@ -17,8 +17,8 @@ fn gitea_poll_projects_pages_to_waiting_jobs_even_when_the_server_clamps_the_lim
         );
     }
     assert_eq!(
-        Gitea::poll_credentials(&settings).as_deref(),
-        Some("secret-gitea-token")
+        Gitea::poll_credentials(&settings).unwrap(),
+        "secret-gitea-token"
     );
     assert_eq!(
         Gitea::poll_interval(&settings),

@@ -84,7 +84,7 @@ The writer rejects incompatible ClickHouse columns, table engines or sort keys b
 
 #### `storage.fresh-ledger`
 
-Schema 22 requires a fresh ledger. SQLite refuses older, unversioned nonempty and newer ledgers without modifying them or checkpointing an old write-ahead log.
+Schema 23 requires a fresh ledger. SQLite refuses older, unversioned nonempty and newer ledgers without modifying them or checkpointing an old write-ahead log.
 
 #### `storage.postgres-compatibility`
 
@@ -97,6 +97,14 @@ A combined service or pool manager checks its local databases before creating an
 #### `storage.runner-preflight`
 
 A standalone runner rejects incompatible attempt and volume reservation databases before opening its socket or creating an event log. A managed runner also refuses an incompatible event log without modifying it.
+
+The attempt database (`attempts.sqlite`, schema 3) holds accepted starts, their sequence numbers and the manager's retention snapshot alongside attempt facts and logs. A repeated snapshot leaves unchanged rows alone.
+
+**Use fresh state when upgrading from attempt schema 1 or 2.** Drain the queue, finish or cancel paused jobs and verify cleanup before stopping the services. Follow [Switching from an older database format](pool-operator.md#switching-from-an-older-database-format). The manager, launcher, runners, watchdogs and model supervisors must agree on the new formats. There is no import of old files.
+
+Startup reports, update decisions, placement leases, image records, forge registrations and supervisor results use typed SQLite columns and related rows. Keep the watchdog and runner on the same private lease directory. Copy a published checkpoint as a unit, including its databases and the generation they name.
+
+Regenerate any image adoption approval with `wrq images prune --adopt-unlabelled --preview-file approval.sqlite` before using `--from-preview`. The `--json` option still prints JSON.
 
 ### Splitting compatible state
 
@@ -138,12 +146,12 @@ If an update fails after publishing a schema the launcher cannot read, the launc
 
 Check the launcher’s message before restarting:
 
-- **`committed fallback could not start`**: the launcher can’t use the image’s runner while this fallback is active. If the selected runner is too old for the ledger, install an eligible volume runner that supports the committed schema and honors any known-good build pins. Choose a version at or above the active fallback’s `ordering_boundary` in `startup-fallback.json`. Successive fallbacks keep the original boundary, not the most recent failed version. Restart with the compatible launcher.
+- **`committed fallback could not start`**: the launcher can’t use the image’s runner while this fallback is active. If the selected runner is too old for the ledger, install an eligible volume runner that supports the committed schema and honors any known-good build pins. Choose a version at or above the active fallback’s `ordering_boundary` in `startup-fallback.sqlite`. Successive fallbacks keep the original boundary, not the most recent failed version. Restart with the compatible launcher.
 - **`does not match predecessor schema`** with exit status 70: the launcher recorded the refusal and closed the runner update intent. Start the service again to select a compatible runner.
 
 ### Choosing a procedure
 
-The launcher safeguards do not convert an older ledger to schema 22. Use the [offline cutover](pool-operator.md#switching-from-an-older-database-format) for old state, or [split a combined state](pool-operator.md#split-a-combined-state) to change only the layout. See [manual rollback](runner-maintenance.md#stopped-runner-backup-and-manual-rollback) before restoring a backup and [telemetry and disk limits](scheduling.md#admission-by-measured-demand-and-pool-load) for sample retention settings.
+The launcher safeguards do not convert an older ledger to schema 23. Use the [offline cutover](pool-operator.md#switching-from-an-older-database-format) for old state, or [split a combined state](pool-operator.md#split-a-combined-state) to change only the layout. See [manual rollback](runner-maintenance.md#stopped-runner-backup-and-manual-rollback) before restoring a backup and [telemetry and disk limits](scheduling.md#admission-by-measured-demand-and-pool-load) for sample retention settings.
 
 ## Checkpoints and input retention
 
@@ -163,15 +171,23 @@ Once the manager explicitly retires the attempt after final observation, histori
 
 #### `storage.log-expiry`
 
-The runner expires logs only for old, cleaned attempts whose end the manager has confirmed. Expiry preserves the attempt's exit and step records.
+The runner expires logs only for old, cleaned attempts whose end the manager has confirmed. It commits exit and step records to `expired.sqlite` before removing the live attempt and logs. A missing live attempt alone does not prove expiry.
 
 #### `storage.retention-refresh`
 
 A late log-expiration update cannot change a paused job's checkpoint or undo a final outcome, including cancellation followed by a manager restart.
 
+The manager checks retention every five seconds. When a runner has no live attempts and its retention snapshot is unchanged, the manager resends the snapshot once a minute to detect late log changes and expiry. A changed snapshot, a failed delivery or a new runner instance triggers a retry at the next check.
+
+The manager skips retention snapshots and log refreshes for disconnected QUIC and Iroh runners. It continues checking other hosts and resumes at the next check after a runner reconnects.
+
+If a runner loses a completed or paused attempt after a storage rebuild, the manager keeps its local copy and logs. It checks for the missing record in the regular retention batch instead of repeatedly fetching the full attempt. It checks again when the record returns, the runner changes or the runner publishes an expiry marker. A missing record alone never expires logs or releases a reservation.
+
 ### Input archives
 
 Archive publication and pruning exclude each other. Other attempts can still be observed during an image build.
+
+An idle pool manager rechecks unchanged input archives and checkpoints once a minute. It scans sooner if job references or retention settings change, an input reaches its retention age or the previous scan failed.
 
 #### `storage.archive-sharing`
 

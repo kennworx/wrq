@@ -62,7 +62,7 @@ fn pool_image_probe_waits_for_a_committed_host_pin() {
     let mut coordinator = crate::Manager::open_pool(
         crate::SqliteStore::open(&path).unwrap(),
         root.path().into(),
-        crate::pool_config_tests::pool(&["linux/amd64", "linux/amd64"]),
+        crate::pool_config_tests::pool(&["linux/amd64"; 9]),
         120_000,
     )
     .unwrap();
@@ -125,17 +125,11 @@ fn pool_image_probe_waits_for_a_committed_host_pin() {
         receive.recv_timeout(Duration::from_secs(2)).unwrap(),
         "runner-image-check"
     );
-    assert_eq!(
-        coordinator
-            .store
-            .load()
-            .unwrap()
-            .unwrap()
-            .pool
-            .unwrap()
-            .pinned_host(&id),
-        None
-    );
+    let persisted = coordinator.store.load().unwrap().unwrap();
+    assert_eq!(persisted.pool.unwrap().pinned_host(&id), Some("0"));
+    assert_eq!(persisted.jobs["job-1"].host.as_deref(), Some("0"));
+    assert_eq!(persisted.jobs["job-1"].phase, wrq_runner::Phase::Queued);
+    assert!(persisted.jobs["job-1"].admitted.is_none());
     let saved = coordinator.saved_ms;
     crate::pool_service::tick(&mut coordinator, &remotes, &mut tasks, now + 2).unwrap();
     let state = &mut coordinator.state;
@@ -151,19 +145,18 @@ fn pool_image_probe_waits_for_a_committed_host_pin() {
     );
     let view = crate::jobs::ListViewCache::default().publish(state, "0");
     let waits = &view.waiting["job-1"];
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].host, "0");
     assert_eq!(waits[0].full, expected);
-    assert_ne!(waits[1].full, expected);
+    let list = crate::manager::snapshot_ls(&view, &crate::Request::new("ls")).unwrap();
+    assert!(!list.jobs[0].waiting_truncated);
     assert!(view.head_waiting.as_deref().unwrap().contains(expected));
     let (_, detail) = crate::http::HttpServer::bind("127.0.0.1:0", root.path(), "0")
         .unwrap()
         .parity_detail_at(state, &view, "job-1", now + 2)
         .unwrap();
-    let reason = detail["waiting_for"].as_str().unwrap();
-    assert!(
-        reason.contains("waiting for first image check on 0"),
-        "{reason}"
-    );
-    assert!(!reason.contains("pinned to 0"), "{reason}");
+    assert_eq!(detail["host"], "0");
+    assert_eq!(detail["waiting_for"], "waiting for first image check on 0");
     assert_eq!(
         coordinator.saved_ms, saved,
         "the in-flight probe is not another urgent save"

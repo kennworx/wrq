@@ -4,82 +4,18 @@
 pub(super) mod tests;
 
 use super::{bad_at, candidates, diagnostic, older_schema, preserves_pins, record_failure, Path};
-use serde::{Deserialize, Serialize};
-use std::{fs, io, time::Duration};
+use std::{io, time::Duration};
 use wrq_core::version_order as order;
-use wrq_manager::{
-    launcher_facts, startup_fallback_committed, FallbackPins, STARTUP_FALLBACK_FILE,
-};
+use wrq_manager::{launcher_facts, FallbackDecision as Decision, FallbackHistory as History};
 
 const LIMIT: u8 = 3;
 const WINDOW: Duration = Duration::from_secs(90);
 pub(super) const GOOD_AFTER: Duration = Duration::from_secs(300);
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
-struct History {
-    good: FallbackPins,
-    failing: String,
-    count: u8,
-    message: Option<String>,
-    fallback: Option<Decision>,
-    previous_fallback: Option<Decision>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-struct Decision {
-    source: String,
-    target: String,
-    message: String,
-    ordering_boundary: String,
-}
-
-impl Decision {
-    fn committed(&self, root: &Path) -> bool {
-        startup_fallback_committed(root, &self.source, &self.message)
-    }
-}
-
-impl History {
-    fn read(root: &Path) -> io::Result<Self> {
-        match fs::read(root.join(STARTUP_FALLBACK_FILE)) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn save(&self, root: &Path) -> io::Result<()> {
-        let temp = tempfile::NamedTempFile::new_in(root)?;
-        serde_json::to_writer(temp.as_file(), self)?;
-        temp.as_file().sync_all()?;
-        temp.persist(root.join(STARTUP_FALLBACK_FILE))?;
-        Ok(())
-    }
-
-    fn committed_fallback(&self, root: &Path) -> Option<&Decision> {
-        self.fallback
-            .iter()
-            .chain(&self.previous_fallback)
-            .find(|decision| decision.committed(root))
-    }
-
-    fn reset(&mut self) {
-        self.failing.clear();
-        self.count = 0;
-        self.message = None;
-    }
-
-    fn failed(&mut self, version: &str, elapsed: Duration) -> u8 {
-        if self.failing != version || elapsed > WINDOW {
-            self.reset();
-        }
-        if elapsed <= WINDOW {
-            version.clone_into(&mut self.failing);
-            self.count = self.count.saturating_add(1).min(LIMIT);
-        }
-        self.count
-    }
+fn reset(history: &mut History) {
+    history.failing.clear();
+    history.count = 0;
+    history.message = None;
 }
 
 pub(super) fn ready(root: &Path, version: &str, good: bool) -> io::Result<()> {
@@ -91,7 +27,7 @@ pub(super) fn ready(root: &Path, version: &str, good: bool) -> io::Result<()> {
     if !good && history.count == 0 && !retired {
         return Ok(());
     }
-    history.reset();
+    reset(&mut history);
     if retired {
         history.fallback = None;
         history.previous_fallback = None;
@@ -138,7 +74,14 @@ pub(super) fn retry_exit(
 
 fn failed(root: &Path, version: &str, elapsed: Duration, reason: &str) -> anyhow::Result<bool> {
     let mut history = History::read(root)?;
-    let count = history.failed(version, elapsed);
+    if history.failing != version || elapsed > WINDOW {
+        reset(&mut history);
+    }
+    if elapsed <= WINDOW {
+        version.clone_into(&mut history.failing);
+        history.count = history.count.saturating_add(1).min(LIMIT);
+    }
+    let count = history.count;
     let mut message = format!(
         "version {version} exited before readiness ({count}/{LIMIT} rapid failures): {reason}"
     );
@@ -163,7 +106,7 @@ fn failed(root: &Path, version: &str, elapsed: Duration, reason: &str) -> anyhow
                 continue;
             }
             let message = format!("{message}; falling back to known-good version {name}");
-            history.reset();
+            reset(&mut history);
             // Keep the committed decision readable until the replacement marker is written.
             history.previous_fallback = history.committed_fallback(root).cloned();
             history.fallback = Some(Decision {

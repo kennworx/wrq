@@ -10,13 +10,26 @@ struct Gauge {
     max: f64,
 }
 
-fn gauge(values: impl Iterator<Item = f64>) -> Option<Gauge> {
-    let (sum, count, max) = values.fold(
-        (0.0, 0_u32, f64::NEG_INFINITY),
-        |(sum, count, max), value| (sum + value, count + 1, max.max(value)),
-    );
+// Equal idle readings share one record. Each still counts once towards the mean.
+type Reading = (AllocationRecord, usize);
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "metric figures are approximate gauges"
+)]
+fn gauge(rows: &[Reading], value: impl Fn(&AllocationRecord) -> Option<f64>) -> Option<Gauge> {
+    let mut sum = 0.0;
+    let mut count = 0;
+    let mut max = f64::NEG_INFINITY;
+    for (row, n) in rows {
+        if let Some(v) = value(row) {
+            sum += v * *n as f64;
+            count += n;
+            max = max.max(v);
+        }
+    }
     (count > 0).then(|| Gauge {
-        mean: sum / f64::from(count),
+        mean: sum / count as f64,
         max,
     })
 }
@@ -29,21 +42,21 @@ fn utc(millis: i64) -> anyhow::Result<String> {
     clippy::cast_precision_loss,
     reason = "metric figures are approximate gauges"
 )]
-fn allocation(rows: &[AllocationRecord]) -> anyhow::Result<Option<serde_json::Value>> {
-    let Some((first, last)) = rows.first().zip(rows.last()) else {
+fn allocation(rows: &[Reading]) -> anyhow::Result<Option<serde_json::Value>> {
+    let Some(((first, _), (last, _))) = rows.first().zip(rows.last()) else {
         return Ok(None);
     };
     let since = utc(i64::try_from(first.ts_ms)?)?;
     let delta = |first: u64, last: u64| if last < first { last } else { last - first };
     Ok(Some(serde_json::json!({
         "host": first.host_name, "scope": first.scope, "since": since,
-        "used_cpu_millis": gauge(rows.iter().map(|r| r.figures.used_cpu_millis as f64)),
-        "used_memory": gauge(rows.iter().map(|r| r.figures.used_memory as f64)),
-        "declared_cpus": gauge(rows.iter().map(|r| r.figures.declared_cpus as f64)),
-        "declared_memory_mib": gauge(rows.iter().map(|r| r.figures.declared_memory_mib as f64)),
-        "ratio": gauge(rows.iter().filter_map(|r| r.figures.ratio)),
-        "cpu_waiting": gauge(rows.iter().filter_map(|r| r.cpu_waiting.map(|v| v as f64))),
-        "memory_waiting": gauge(rows.iter().filter_map(|r| r.memory_waiting.map(|v| v as f64))),
+        "used_cpu_millis": gauge(rows, |r| Some(r.figures.used_cpu_millis as f64)),
+        "used_memory": gauge(rows, |r| Some(r.figures.used_memory as f64)),
+        "declared_cpus": gauge(rows, |r| Some(r.figures.declared_cpus as f64)),
+        "declared_memory_mib": gauge(rows, |r| Some(r.figures.declared_memory_mib as f64)),
+        "ratio": gauge(rows, |r| r.figures.ratio),
+        "cpu_waiting": gauge(rows, |r| r.cpu_waiting.map(|v| v as f64)),
+        "memory_waiting": gauge(rows, |r| r.memory_waiting.map(|v| v as f64)),
         "reclaims": delta(first.figures.reclaims, last.figures.reclaims),
         "failed_reclaims": delta(first.figures.failed_reclaims, last.figures.failed_reclaims),
         "brake_held_ms": delta(first.figures.brake_held_ms, last.figures.brake_held_ms),
@@ -61,10 +74,12 @@ fn allocation(rows: &[AllocationRecord]) -> anyhow::Result<Option<serde_json::Va
 )]
 pub(crate) fn apply(
     store: &SqliteSampleStore,
+    idle: &crate::telemetry::idle::History,
     result: &mut serde_json::Value,
     from: u64,
     now: u64,
 ) -> anyhow::Result<()> {
+    let (idle_since, idle_rows) = idle.allocations(from, now);
     let from = i64::try_from(from).unwrap_or(i64::MAX);
     let now = i64::try_from(now).unwrap_or(i64::MAX);
     let (totals, pool_totals, (samples_since, allocations_since), sample_hosts, records) = store
@@ -83,16 +98,23 @@ pub(crate) fn apply(
             utc(since_ms).map(|since| serde_json::json!({ "host": host, "since": since }))
         })
         .collect::<anyhow::Result<_>>()?;
-    let mut groups = BTreeMap::<(String, String), Vec<AllocationRecord>>::new();
-    for record in records {
+    let allocations_since = allocations_since
+        .into_iter()
+        .chain(idle_since.map(i64::try_from).transpose()?)
+        .min();
+    let mut groups = BTreeMap::<(String, String), Vec<Reading>>::new();
+    for (record, count) in records.into_iter().map(|r| (r, 1)).chain(idle_rows) {
         groups
             .entry((record.host_name.clone(), record.scope.clone()))
             .or_default()
-            .push(record);
+            .push((record, count));
     }
     let allocations: Vec<_> = groups
-        .values()
-        .filter_map(|rows| allocation(rows).transpose())
+        .values_mut()
+        .filter_map(|rows| {
+            rows.sort_unstable_by_key(|(r, _)| r.ts_ms);
+            allocation(rows).transpose()
+        })
         .collect::<anyhow::Result<_>>()?;
     result["totals"]["used_cpu_h"] =
         serde_json::json!(totals.iter().map(|t| t.cpu_hours).sum::<f64>());

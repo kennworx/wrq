@@ -52,14 +52,14 @@ fn stats_window_uses_retained_samples_and_allocation_records() {
             ..Default::default()
         };
         store
-            .record_allocation(&AllocationSnapshot {
+            .record_allocation(&[AllocationSnapshot {
                 ts_ms: time,
                 host_name: "fixture".into(),
                 host: figures.clone(),
                 pool: Some(figures),
                 cpu_waiting: 2,
                 memory_waiting: 3,
-            })
+            }])
             .unwrap();
     }
     for (ts_ms, pool) in [
@@ -67,14 +67,14 @@ fn stats_window_uses_retained_samples_and_allocation_records() {
         (timestamp + 5000, Some(AllocationFigures::default())),
     ] {
         store
-            .record_allocation(&AllocationSnapshot {
+            .record_allocation(&[AllocationSnapshot {
                 ts_ms,
                 host_name: "later".into(),
                 host: AllocationFigures::default(),
                 pool,
                 cpu_waiting: 0,
                 memory_waiting: 0,
-            })
+            }])
             .unwrap();
     }
     let (_, body) = fixture.get("/api/v1/stats?window=all");
@@ -375,7 +375,7 @@ fn allocation_windows_report_missing_and_reset_counters() {
         (now - 5_000, 4, 1.5, 3, 9, 6, 40),
     ] {
         store
-            .record_allocation(&AllocationSnapshot {
+            .record_allocation(&[AllocationSnapshot {
                 ts_ms: ts,
                 host_name: "fixture".into(),
                 host: AllocationFigures {
@@ -396,7 +396,7 @@ fn allocation_windows_report_missing_and_reset_counters() {
                 }),
                 cpu_waiting: 2,
                 memory_waiting: 3,
-            })
+            }])
             .unwrap();
     }
     let (_, body) = fixture.get("/api/v1/stats?window=all");
@@ -419,14 +419,14 @@ fn allocation_windows_report_missing_and_reset_counters() {
     assert_eq!(pool["overbooked_ms"], 5000);
     assert_eq!(pool["overbooked_admissions"], 1);
     store
-        .record_allocation(&AllocationSnapshot {
+        .record_allocation(&[AllocationSnapshot {
             ts_ms: now - 7_200_000,
             host_name: "old".into(),
             host: AllocationFigures::default(),
             pool: None,
             cpu_waiting: 0,
             memory_waiting: 0,
-        })
+        }])
         .unwrap();
     let (_, hour) = fixture.get("/api/v1/stats?window=1h");
     assert_metric_time(&hour["metrics"]["allocations_since"], now - 7_200_000);

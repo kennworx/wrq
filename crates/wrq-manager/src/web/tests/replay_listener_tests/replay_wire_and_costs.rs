@@ -59,8 +59,7 @@ fn direct_replay_matches_legacy_gap_attempt_build_verdict_and_fault_bytes() {
     assert_eq!(build.text, "building\n");
     let _missing = read("missing", 0, 1, "", 404);
     let attempts = fixture.root.path().join("attempts");
-    std::fs::create_dir_all(attempts.join("expired")).unwrap();
-    std::fs::write(attempts.join("expired/job-1"), "").unwrap();
+    wrq_runner::expired::save(&attempts, &crate::pool_service_tests::ended_attempt()).unwrap();
     wrq_runner::delete_attempt_from_db(&attempts, "job-1").unwrap();
     let _expired = read("job-1", 4097, 1, "", 410);
     fixture.configure(|coordinator| {

@@ -99,5 +99,19 @@ fn launch_page(status: &str, jobs: &[(u64, &[&str])]) -> (String, &'static str, 
     )
 }
 
+#[test]
+fn gitea_polls_keep_alive_across_token_rotation() {
+    crate::forge::poll_http_tests::check_keep_alive(
+        "authorization: token ",
+        r#"{"jobs":[],"total_count":0}"#,
+        1,
+        false,
+        |base, token| {
+            let gitea = Gitea::new(&format!("{base}/api/v1"), token);
+            move || assert!(gitea.queued_jobs().unwrap().1)
+        },
+    );
+}
+
 include!("gitea_tests/launch_and_claim.rs");
 include!("gitea_tests/polling_and_diagnostics.rs");

@@ -7,7 +7,7 @@ use super::{
 use axum::{
     body::Body,
     extract::{Extension, State as AxumState},
-    response::Response,
+    response::{IntoResponse, Response},
     Router,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -86,6 +86,13 @@ pub(super) async fn handle_http(
     let path = request.uri().path().to_owned();
     let query = request.uri().query().map(ToOwned::to_owned);
     let method = request.method().clone();
+
+    // A forge authenticates its delivery independently of browser and client sessions.
+    if let Some(name) = path.strip_prefix("/hooks/forges/") {
+        return super::webhook::receive(&app, name, request)
+            .await
+            .into_response();
+    }
 
     if path == "/.well-known/oauth-protected-resource" || path.starts_with("/auth/") {
         let Ok(_auth_slot) = Arc::clone(&app.active_slots).try_acquire_owned() else {

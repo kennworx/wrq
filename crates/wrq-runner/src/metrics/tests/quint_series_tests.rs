@@ -115,7 +115,7 @@ fn engines(root: &Path, tlx_body: &str, quint_body: &str) -> PathBuf {
 }
 
 fn rows(job: &Path) -> Vec<(u64, LevelRecord)> {
-    crate::series::read_facts(&job.join("state/series.facts.jsonl"))
+    crate::series::read_facts(&job.join("state/series.sqlite"))
         .unwrap()
         .into_iter()
         .map(|RunnerFact::Level { sequence, record }| (sequence, record))
@@ -131,9 +131,9 @@ fn attempt(
 ) -> (PathBuf, Vec<(u64, LevelRecord)>, ExecFacts) {
     let job = root.join(name);
     fs::create_dir_all(job.join("model")).unwrap();
-    fs::write(job.join("exec.json"), serde_json::to_vec(request).unwrap()).unwrap();
+    request.publish(&job.join("exec.sqlite")).unwrap();
     crate::exec(&job, engines).unwrap();
-    let facts = serde_json::from_slice(&fs::read(job.join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&job.join("state/facts.sqlite")).unwrap();
     (job.clone(), rows(&job), facts)
 }
 
@@ -281,12 +281,12 @@ fn a_quint_job_stops_preparing_if_recording_fails() {
     let engines = engines(
         root.path(),
         LEVELS,
-        "touch quint-ran\nmkdir state/series.facts.jsonl\nsleep 2\ntouch quint-continued",
+        "touch quint-ran\nmkdir state/series.sqlite\nsleep 2\ntouch quint-continued",
     );
     let job = root.path().join("quint");
     fs::create_dir_all(job.join("model")).unwrap();
     let request = request(Kind::Quint, 60);
-    fs::write(job.join("exec.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    request.publish(&job.join("exec.sqlite")).unwrap();
     assert!(crate::exec(&job, &engines).is_err());
     crate::clock::sleep_blocking(std::time::Duration::from_millis(2200));
     assert!(job.join("quint-ran").exists());

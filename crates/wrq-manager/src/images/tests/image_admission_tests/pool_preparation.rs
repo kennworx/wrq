@@ -242,6 +242,9 @@ fn pool_stale_prepared_start(
         declare_fixture_base(&mut submission);
     }
     crate::fixtures::submit(&mut coordinator, submission, 1).unwrap();
+    let pool = coordinator.state.pool.as_mut().unwrap();
+    assert!(pool.admit_selected(|_, _| false).is_none());
+    coordinator.state.jobs.get_mut(id).unwrap().host = Some("0".into());
     let runner_root = root.join("runner");
     let runner = wrq_runner::Runner::open(
         runner_root.join("attempts"),
@@ -276,15 +279,16 @@ fn pool_stale_prepared_start(
         reserve.image_reservation = Some("epoch".into());
         reserve.expected_host = Some("0".into());
         remote.call(&reserve).unwrap();
-        crate::image_fence::record(
-            &root.join("pool-image-intake.json"),
-            &serde_json::json!({(id): {"epochs": {"0": "epoch"}}}),
-        )
-        .unwrap();
+        crate::pool_image_fence::seed_binding(&root, id, &[("0", "epoch")], false);
         coordinator.pool_fence = crate::pool_image_fence::PoolFence::load(&root).unwrap();
     }
     if reply_fault == Some("prior-acceptance") {
-        crate::runner_service::protect_attempt(&remote.root, id).unwrap();
+        remote
+            .runner
+            .retention_store()
+            .unwrap()
+            .number_start(id)
+            .unwrap();
     }
     let mut tasks = crate::pool_service::Tasks::new();
     let component = if base { "job-base-image" } else { "job" };
@@ -321,7 +325,11 @@ fn pool_stale_prepared_start(
             assert_eq!(fake.docker(&["image", "rm", &tag]).code, 0);
         }
         if reservation == Some(false) {
-            fs::remove_file(root.join("image-fence/pool-epoch")).unwrap();
+            crate::image_fence::Fence::lock()
+                .unwrap()
+                .db
+                .execute("DELETE FROM pool_reservation WHERE token='epoch'", [])
+                .unwrap();
         }
         let now = u64::from(n) * 2;
         crate::pool_service::tick(&mut coordinator, &remotes, &mut tasks, now).unwrap();
@@ -375,6 +383,7 @@ fn pool_stale_prepared_start(
             let saved = coordinator.store.load().unwrap().unwrap();
             assert_eq!(saved.jobs[id].phase, Phase::Queued);
             assert_eq!(saved.jobs[id].prepared_start_retries, Some(n));
+            assert_eq!(saved.jobs[id].host.as_deref(), Some("0"));
             assert_eq!(
                 super::waiting(&saved.jobs[id]).as_deref(),
                 Some(super::STALE_CLAIM_WAIT)

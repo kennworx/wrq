@@ -154,19 +154,7 @@ fn a_stalled_archive_copy_is_killed_and_reaped_at_the_deadline() {
 }
 
 #[test]
-fn a_pointer_without_format_is_legacy_and_format_2_is_new() {
-    assert!(
-        crate::state_archive::pointer_is_legacy(br#"{"generation":1,"elapsed_ms":2}"#).unwrap()
-    );
-    assert!(!crate::state_archive::pointer_is_legacy(
-        br#"{"generation":1,"elapsed_ms":2,"format":2}"#
-    )
-    .unwrap());
-    assert!(crate::state_archive::pointer_is_legacy(br#"{"generation":1,"format":9}"#).is_err());
-}
-
-#[test]
-fn a_legacy_snapshot_is_filtered_in_two_passes() {
+fn an_archive_with_a_link_index_is_filtered_in_two_passes() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let input = root.path().join("archive.tar");
     let calls = root.path().join("calls");
@@ -186,7 +174,7 @@ fn a_legacy_snapshot_is_filtered_in_two_passes() {
         "c:/job/state",
         &output,
         selected("snapshot-1", "snapshot-1"),
-        None,
+        true,
         100,
         Duration::from_secs(3),
     )
@@ -207,7 +195,7 @@ fn the_legacy_index_uses_at_most_a_third_of_the_deadline() {
         "c:/job/state",
         root.path(),
         selected("snapshot-1", "snapshot-1"),
-        None,
+        true,
         100,
         Duration::from_millis(1200),
     )
@@ -221,7 +209,7 @@ fn the_legacy_index_uses_at_most_a_third_of_the_deadline() {
 }
 
 #[test]
-fn a_new_format_snapshot_is_filtered_in_one_pass() {
+fn an_archive_without_a_link_index_is_filtered_in_one_pass() {
     let fake = crate::MockEngine::install();
     assert_eq!(
         fake.docker(&["create", "--name", "c", "alpine:3.20"]).code,
@@ -246,7 +234,7 @@ fn a_new_format_snapshot_is_filtered_in_one_pass() {
         "c:/job/state",
         &output,
         selected("snapshot-1", "snapshot-1"),
-        Some(br#"{"generation":1,"format":2}"#),
+        false,
         100,
         Duration::from_secs(3),
     )
@@ -287,7 +275,7 @@ fn second_pass_deadline(first_delay: &str) {
         "c:/job/state",
         &output,
         selected("snapshot-1", "snapshot-1"),
-        None,
+        true,
         100,
         Duration::from_millis(1500),
     )
@@ -300,7 +288,7 @@ fn second_pass_deadline(first_delay: &str) {
         start.elapsed()
     );
     assert_eq!(fs::read_to_string(previous).unwrap(), "previous");
-    assert!(!output.join("state/snapshot.json").exists());
+    assert!(!output.join("state/snapshot.sqlite").exists());
 }
 
 #[test]

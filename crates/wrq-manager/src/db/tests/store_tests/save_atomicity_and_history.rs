@@ -81,9 +81,9 @@ fn enrollment_reader_handles_each_stage_of_database_initialization() {
     value.enrolled_hosts.hosts.insert(host.host.clone(), host);
     store.save(&value).unwrap();
     assert_eq!(read(), value.enrolled_hosts);
-    drop(store);
-    remove_registration_columns(&path);
     value.enrolled_hosts.hosts.get_mut("worker").unwrap().host_config = registration_config(false);
+    store.save(&value).unwrap();
+    drop(store);
     assert_eq!(read(), value.enrolled_hosts);
     let store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.load().unwrap().unwrap().enrolled_hosts, value.enrolled_hosts);

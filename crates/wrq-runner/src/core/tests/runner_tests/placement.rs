@@ -4,7 +4,7 @@ fn start_confirmation_deadline_file_faults_are_not_treated_as_absence() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let runner = Runner::open(dir.path().join("attempts"), RunnerConfig::default()).unwrap();
     let id = "deadline-io";
-    let installed = runner.directory(id).join("start-confirm-deadline.json");
+    let installed = runner.directory(id).join("start-confirm-deadline.sqlite");
     std::fs::create_dir_all(&installed).unwrap();
     std::fs::write(runner.staged_start_confirmation(id), "1").unwrap();
 
@@ -15,6 +15,24 @@ fn start_confirmation_deadline_file_faults_are_not_treated_as_absence() {
     assert!(matches!(
         runner.check_start_confirmation(id),
         Err(Error::Io(_))
+    ));
+}
+
+#[test]
+fn start_confirmation_retry_cannot_renew_a_staged_deadline() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let runner = crate::Runner::open(dir.path().join("attempts"), Default::default()).unwrap();
+    let id = "unconfirmed";
+    let received = runner.start_clock.1;
+    runner.stage_start_confirmation(id, received, 0).unwrap();
+    runner
+        .stage_start_confirmation(id, received, u64::MAX)
+        .unwrap();
+    std::fs::create_dir(runner.directory(id)).unwrap();
+    runner.install_start_confirmation(id).unwrap();
+    assert!(matches!(
+        runner.check_start_confirmation(id),
+        Err(crate::Error::Invalid(_))
     ));
 }
 
@@ -156,9 +174,13 @@ fn placement_prepare_creates_without_starting_and_survives_restart() {
     let ready = expiry.join("settlement-ready");
     std::fs::write(
         &ready,
-        fake.docker(&["info", "--format", "{{.DockerRootDir}}"])
-            .text()
-            .trim(),
+        format!(
+            "{}\n{}",
+            runner.instance(),
+            fake.docker(&["info", "--format", "{{.DockerRootDir}}"])
+                .text()
+                .trim()
+        ),
     )
     .unwrap();
     let ready = std::fs::OpenOptions::new().write(true).open(ready).unwrap();
@@ -353,12 +375,15 @@ fn placement_prepare_refuses_legacy_attempts_grants_and_foreign_tools_probes() {
 
     let expiry = root.join("placement-expiry");
     std::fs::create_dir(&expiry).unwrap();
-    let grant = serde_json::json!({
-        "host": runner.config().host,
-        "instance": runner.instance(),
-        "deadline_ms": crate::runner::now() + 60_000,
-    });
-    std::fs::write(expiry.join("granted.json"), grant.to_string()).unwrap();
+    Runner::write_placement_lease_fixture(
+        &expiry,
+        "granted",
+        &runner.config().host,
+        runner.instance(),
+        "/engine",
+        crate::runner::now() + 60_000,
+    )
+    .unwrap();
     let calls = fake.calls();
     assert!(runner
         .prepare_placement(request("granted"), crate::runner::now() + 60_000)
@@ -387,38 +412,39 @@ fn placement_launch_race(during_start: bool, expected_error: &str) {
     let runner = Runner::new(root.join("attempts"), Default::default()).unwrap();
     let expiry = root.join("placement-expiry");
     fs::create_dir(&expiry).unwrap();
-    let lease = expiry.join("leased.json");
     let engine = fake.docker(&["info", "--format", "{{.DockerRootDir}}"]);
     assert_eq!(engine.code, 0);
     let ready_path = expiry.join("settlement-ready");
-    fs::write(&ready_path, engine.text().trim()).unwrap();
+    fs::write(
+        &ready_path,
+        format!("{}\n{}", runner.instance(), engine.text().trim()),
+    )
+    .unwrap();
     let ready = fs::OpenOptions::new()
         .write(true)
         .open(&ready_path)
         .unwrap();
     ready.try_lock().unwrap();
-    let mut record = serde_json::json!({"host": runner.config().host, "instance": runner.instance(), "deadline_ms": now() + 30_000, "engine": engine.text().trim()});
-    fs::write(&lease, record.to_string()).unwrap();
-    record["deadline_ms"] = 1.into();
-    record["sealed"] = true.into();
-    record["verified_ms"] = 2.into();
-    let proof = root.join("stop-proof");
-    fs::write(&proof, record.to_string()).unwrap();
-    let start_error = root.join("start-error");
+    let lease = Runner::write_placement_lease_fixture(
+        &expiry,
+        "leased",
+        &runner.config().host,
+        runner.instance(),
+        engine.text().trim(),
+        now() + 30_000,
+    )
+    .unwrap();
     let action = if during_start { " start " } else { " create " };
-    let proof_hook = proof.clone();
     let lease_hook = lease.clone();
-    let start_error_hook = start_error.clone();
     fake.on_call(move |engine, op| {
         if op.starts_with("compose ") && op.contains(action) {
             if during_start {
                 let _ = engine.docker(&["container", "rm", "--force", "wrq-leased-job-1"]);
             }
-            let _ = fs::rename(&proof_hook, &lease_hook);
-            let _ = fs::write(
-                &start_error_hook,
-                "service \"job\" has no container to start",
-            );
+            crate::snapshot_db::update(&lease_hook, |db| {
+                db.execute_batch("UPDATE placement_lease SET deadline_ms=1, sealed=1, verified_ms=2")
+            })
+            .unwrap();
         }
         None
     });
@@ -444,8 +470,15 @@ fn placement_launch_race(during_start: bool, expected_error: &str) {
     if attempt.outcome.is_none() {
         runner.cancel("leased").unwrap();
     }
-    assert!(
-        !proof.exists(),
+    let verified = crate::snapshot_db::load(&lease, |db| {
+        db.query_row("SELECT verified_ms FROM placement_lease", [], |row| {
+            row.get::<_, Option<i64>>(0)
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        verified,
+        Some(2),
         "Compose {action} did not reach the simulated expiry"
     );
     assert!(
@@ -453,7 +486,6 @@ fn placement_launch_race(during_start: bool, expected_error: &str) {
         "{attempt:?}"
     );
     if during_start {
-        let failure = fs::read_to_string(start_error).unwrap();
-        assert!(failure.contains("has no container to start"), "{failure}");
+        assert!(runner.resources("leased").unwrap().is_empty());
     }
 }

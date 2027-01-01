@@ -21,7 +21,7 @@ fn image_previews_refuse_missing_metadata_and_yes_never_contacts_runner() {
 fn an_old_coordinator_preview_prints_but_cannot_be_confirmed() {
     let fixture = Fixture::new();
     let root = fixture.root();
-    let preview = root.join("old-preview.json");
+    let preview = root.join("old-preview.sqlite");
     let response = wrq_manager::Response {
         version: wrq_core::PROTOCOL_VERSION,
         image_inventory: Some("old inventory\n".into()),
@@ -104,7 +104,7 @@ fn legacy_hostless_preview_is_refused() {
 fn hostless_preview_cannot_be_confirmed_on_another_service() {
     let first = Fixture::new();
     let second = Fixture::new();
-    let path = first.root().join("preview.json");
+    let path = first.root().join("preview.sqlite");
     let preview = first
         .cmd(&[
             "images",
@@ -144,7 +144,7 @@ fn a_preview_remembers_its_host() {
         "client-{}",
         fixture.root().file_name().unwrap().to_string_lossy()
     );
-    let path = fixture.root().join("host-preview.json");
+    let path = fixture.root().join("host-preview.sqlite");
     let output = fixture
         .cmd(&[
             "images",
@@ -162,18 +162,21 @@ fn a_preview_remembers_its_host() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let preview: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(preview["host"], host);
+    let preview = wrq_runner::AdoptionPreview::load(&path).unwrap();
+    assert_eq!(preview.host.as_deref(), Some(host.as_str()));
 }
 
 #[test]
 fn yes_with_a_preview_of_another_host_is_refused() {
     let fixture = Fixture::new();
-    let path = fixture.root().join("host-preview.json");
-    fs::write(
-        &path,
-        r#"{"min_age_s":86400,"dangling":false,"images":[],"host":"first"}"#,
-    )
+    let path = fixture.root().join("host-preview.sqlite");
+    wrq_runner::AdoptionPreview {
+        host: Some("first".into()),
+        min_age_s: 86400,
+        dangling: false,
+        images: vec![],
+    }
+    .save(&path)
     .unwrap();
     for args in [vec!["--host", "second"], vec![]] {
         let mut command = fixture.cmd(&[
@@ -198,7 +201,7 @@ fn without_yes_nothing_is_removed() {
     let fixture = Fixture::new();
     let fake = fixture.docker.as_ref().unwrap();
     fake.image("wrq-old:latest", &fixture.root());
-    let preview = fixture.root().join("approved.json");
+    let preview = fixture.root().join("approved.sqlite");
     let preview = preview.to_str().unwrap();
     let output = fixture
         .cmd(&[
@@ -243,7 +246,7 @@ fn without_yes_nothing_is_removed() {
 fn an_image_that_appeared_after_the_preview_is_not_removed() {
     let fixture = Fixture::new();
     let fake = fixture.docker.as_ref().unwrap();
-    let file = fixture.root().join("preview.json");
+    let file = fixture.root().join("preview.sqlite");
     let file = file.to_str().unwrap();
     fake.image("wrq-before:latest", &fixture.root());
     let preview = fixture
@@ -299,7 +302,7 @@ fn an_image_that_became_eligible_after_the_preview_is_not_removed() {
     let fake = fixture.docker.as_ref().unwrap();
     fake.image("wrq-used:latest", &fixture.root());
     let container = fake.docker(&["create", "wrq-used:latest"]);
-    let file = fixture.root().join("preview.json");
+    let file = fixture.root().join("preview.sqlite");
     let path = file.to_str().unwrap();
     let preview = fixture
         .cmd(&[
@@ -339,7 +342,7 @@ fn an_image_that_became_eligible_after_the_preview_is_not_removed() {
 #[test]
 fn invalid_preview_files_are_refused() {
     let fixture = Fixture::new();
-    let file = fixture.root().join("preview.json");
+    let file = fixture.root().join("preview.sqlite");
     let path = file.to_str().unwrap();
     let run = || {
         fixture
@@ -355,14 +358,26 @@ fn invalid_preview_files_are_refused() {
             .unwrap()
     };
     assert!(!run().status.success());
-    fs::write(&file, "not json").unwrap();
+    fs::write(&file, "not a database").unwrap();
     assert!(!run().status.success());
-    fs::write(
-        &file,
-        r#"{"min_age_s":86400,"dangling":false,"images":[{"id":"","names":["wrq-a"]}]}"#,
-    )
+    fs::remove_file(&file).unwrap();
+    wrq_runner::AdoptionPreview {
+        host: Some("host".into()),
+        min_age_s: 86400,
+        dangling: false,
+        images: vec![wrq_runner::PreviewImage {
+            id: String::new(),
+            names: vec!["wrq-a".into()],
+        }],
+    }
+    .save(&file)
     .unwrap();
-    assert!(!run().status.success());
+    assert!(String::from_utf8_lossy(&run().stderr).contains("malformed preview file"));
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute("DELETE FROM names", []).unwrap();
+    wrq_runner::AdoptionPreview::load(&file).unwrap_err();
+    db.execute("DELETE FROM images", []).unwrap();
+    wrq_runner::AdoptionPreview::load(&file).unwrap_err();
 }
 
 #[test]
@@ -378,7 +393,7 @@ fn yes_without_a_preview_file_is_refused() {
 #[test]
 fn a_changed_policy_is_refused() {
     let fixture = Fixture::new();
-    let file = fixture.root().join("preview.json");
+    let file = fixture.root().join("preview.sqlite");
     let file = file.to_str().unwrap();
     assert!(fixture
         .cmd(&[
@@ -414,7 +429,7 @@ fn a_changed_policy_is_refused() {
 #[test]
 fn an_existing_preview_file_is_not_overwritten() {
     let fixture = Fixture::new();
-    let file = fixture.root().join("preview.json");
+    let file = fixture.root().join("preview.sqlite");
     fs::write(&file, "untouched").unwrap();
     let output = fixture
         .cmd(&[

@@ -1,9 +1,7 @@
 //! Image build, retention previews and unlabelled adoption commands.
-//! Requests and approval files retain the existing transport and rendering behavior.
+//! Save local approvals as SQLite while keeping the wire and printed formats independent.
 
-use super::{
-    fs, transport, Context, ImageBuildCommand, ImagesCommand, Path, Request, Result, Write,
-};
+use super::{transport, Context, ImageBuildCommand, ImagesCommand, Path, Request, Result, Write};
 
 fn image_build(
     command: &ImageBuildCommand,
@@ -116,12 +114,10 @@ fn adoption_files(
     from_preview: Option<&Path>,
     out: &mut impl Write,
 ) -> Result<u8> {
-    use std::os::unix::fs::OpenOptionsExt;
     let (ids, preview_host) = if yes {
         let path = from_preview.context("--yes requires --from-preview")?;
-        let preview: wrq_runner::AdoptionPreview =
-            serde_json::from_reader(fs::File::open(path).context("cannot open preview file")?)
-                .context("malformed preview file")?;
+        let preview = wrq_runner::AdoptionPreview::load(path)
+            .context("cannot read approval database; regenerate the preview with this client")?;
         let preview_host = preview
             .host
             .as_deref()
@@ -162,13 +158,7 @@ fn adoption_files(
                 .take()
                 .context("unsupported: runner does not support preview files")?;
             preview.host = response.host.clone();
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)
-                .context("cannot create preview file")?;
-            serde_json::to_writer(file, &preview).context("cannot write preview file")?;
+            preview.save(path).context("cannot create preview file")?;
         }
         Ok(response)
     })

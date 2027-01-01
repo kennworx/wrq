@@ -71,7 +71,7 @@ pub(crate) fn refresh<S: Store>(
                     lent: true,
                 });
                 let remote = remote.clone();
-                wrq_runner::spawn_named("pool-grow", move || remote.call(&request))
+                wrq_runner::spawn_named("pool-grow", move || remote.call(&request)).into()
             });
         }
     }

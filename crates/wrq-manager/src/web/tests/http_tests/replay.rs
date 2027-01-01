@@ -323,8 +323,7 @@ fn replay_reuses_the_published_job_and_indexes_each_immutable_log_once() {
     assert_eq!(ended["exit_code"], 0);
 
     let attempts = fixture.root.path().join("attempts");
-    std::fs::create_dir_all(attempts.join("expired")).unwrap();
-    std::fs::write(attempts.join("expired/job-1"), "").unwrap();
+    wrq_runner::expired::save(&attempts, &crate::pool_service_tests::ended_attempt()).unwrap();
     wrq_runner::delete_attempt_from_db(&attempts, "job-1").unwrap();
     let (_, expired) = fixture.get(path);
     assert_eq!(expired["stream"], "marker");

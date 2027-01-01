@@ -37,12 +37,13 @@ fn placement_lease_restarted_runner_refuses_expired_reports() {
     let runner = wrq_runner::Runner::open(attempts.clone(), Default::default()).unwrap();
     let expiry = root.path().join("placement-expiry");
     fs::create_dir(&expiry).unwrap();
-    fs::write(
-        expiry.join("leased.json"),
-        serde_json::json!({
-            "host": runner.config().host, "instance": runner.instance(), "deadline_ms": 1
-        })
-        .to_string(),
+    let record = wrq_runner::Runner::write_placement_lease_fixture(
+        &expiry,
+        "leased",
+        &runner.config().host,
+        runner.instance(),
+        "/engine",
+        1,
     )
     .unwrap();
     drop(runner);
@@ -59,9 +60,15 @@ fn placement_lease_restarted_runner_refuses_expired_reports() {
         assert!(reply["attempt"].is_null());
         assert_eq!(reply["safe_to_release"], false);
     }
-    fs::write(expiry.join("leased.json"), serde_json::json!({
-        "host": runner.config().host, "instance": "another-instance", "deadline_ms": crate::service::now() + 60_000
-    }).to_string()).unwrap();
+    wrq_runner::Runner::write_placement_lease_fixture(
+        &expiry,
+        "leased",
+        &runner.config().host,
+        "another-instance",
+        "/engine",
+        crate::service::now() + 60_000,
+    )
+    .unwrap();
     let reply = placement_wire_call(root.path(), &runner, "runner-poll", serde_json::json!({}));
     assert!(
         reply["error"]
@@ -70,8 +77,20 @@ fn placement_lease_restarted_runner_refuses_expired_reports() {
             .contains("placement lease owner mismatch"),
         "{reply}"
     );
+    // A read-only history miss needs no evidence about the previous owner's resources.
+    let history = placement_wire_call(
+        root.path(),
+        &runner,
+        "runner-recover",
+        serde_json::json!({"retention_refresh": true}),
+    );
+    assert!(history["error"].is_null(), "{history}");
+    assert_eq!(history["missing_attempt"], "leased");
+    assert_eq!(history["safe_to_release"], false);
+    assert_eq!(history["expired"], false);
+    assert!(history["attempt"].is_null());
     // An unreadable lease must not be mistaken for a legacy attempt without a lease.
-    fs::write(expiry.join("leased.json"), "not JSON").unwrap();
+    fs::write(record, "corrupt lease").unwrap();
     let reply = placement_wire_call(root.path(), &runner, "runner-poll", serde_json::json!({}));
     assert!(reply["error"].is_string(), "{reply}");
     assert!(reply["attempt"].is_null());
@@ -86,12 +105,13 @@ fn placement_history_stays_readable_after_expiry_without_a_live_report() {
         wrq_runner::Runner::open(root.path().join("attempts"), Default::default()).unwrap();
     let expiry = root.path().join("placement-expiry");
     fs::create_dir(&expiry).unwrap();
-    fs::write(
-        expiry.join("leased.json"),
-        serde_json::json!({
-            "host": runner.config().host, "instance": runner.instance(), "deadline_ms": 1
-        })
-        .to_string(),
+    wrq_runner::Runner::write_placement_lease_fixture(
+        &expiry,
+        "leased",
+        &runner.config().host,
+        runner.instance(),
+        "/engine",
+        1,
     )
     .unwrap();
     let mut attempt = crate::pool_service_tests::ended_attempt();
@@ -155,16 +175,23 @@ fn placement_cleanup_proves_absence_without_an_expired_report() {
     assert_eq!(call(1)["placement_cleaned"], true, "unused expired grant");
     let expiry = dir.path().join("placement-expiry");
     fs::create_dir(&expiry).unwrap();
-    let record = expiry.join("leased.json");
     let store = fake
         .docker(&["info", "--format", "{{.DockerRootDir}}"])
         .stdout;
-    let mut lease = serde_json::json!({"host": runner.config().host, "instance": runner.instance(),
-        "deadline_ms": 1, "engine": "wrong store"});
-    fs::write(&record, lease.to_string()).unwrap();
+    let grant = |engine| {
+        wrq_runner::Runner::write_placement_lease_fixture(
+            &expiry,
+            "leased",
+            &runner.config().host,
+            runner.instance(),
+            engine,
+            1,
+        )
+        .unwrap();
+    };
+    grant("/wrong/store");
     assert!(call(1)["error"].is_string());
-    lease["engine"] = std::str::from_utf8(&store).unwrap().trim().into();
-    fs::write(&record, lease.to_string()).unwrap();
+    grant(std::str::from_utf8(&store).unwrap().trim());
     let reply = call(1);
     assert_eq!(reply["placement_cleaned"], true, "{reply}");
     assert!(reply["attempt"].is_null() && reply["placement_deadline"].is_null());

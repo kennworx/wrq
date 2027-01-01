@@ -16,19 +16,6 @@ use std::{
 };
 
 #[cfg(test)]
-pub(crate) fn pointer_is_legacy(pointer: &[u8]) -> io::Result<bool> {
-    let pointer: serde_json::Value = serde_json::from_slice(pointer)?;
-    match pointer.get("format") {
-        None => Ok(true),
-        Some(value) if value.as_u64() == Some(2) => Ok(false),
-        Some(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported snapshot format",
-        )),
-    }
-}
-
-#[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct Selection {
     pub confirmed: Option<PathBuf>,
@@ -193,7 +180,7 @@ fn safe_archive_path(path: &Path) -> bool {
 /// Copy a state archive without buffering it in memory, with a deadline shared by Docker and extraction.
 #[cfg(test)]
 pub(crate) fn copy_state(source: &str, output: &Path, cap: u64, bound: Duration) -> io::Result<()> {
-    copy_selected(source, output, Selection::preserve_all(), None, cap, bound)
+    copy_selected(source, output, Selection::preserve_all(), false, cap, bound)
 }
 
 #[cfg(test)]
@@ -201,7 +188,7 @@ pub(crate) fn copy_selected(
     source: &str,
     output: &Path,
     selection: Selection,
-    pointer: Option<&[u8]>,
+    index_links: bool,
     cap: u64,
     bound: Duration,
 ) -> io::Result<()> {
@@ -209,9 +196,7 @@ pub(crate) fn copy_selected(
     let deadline = start
         .checked_add(bound)
         .ok_or_else(|| io::Error::other("state copy deadline overflow"))?;
-    let legacy = !selection.preserve_everything
-        && pointer.map(pointer_is_legacy).transpose()?.unwrap_or(true);
-    let index = if legacy {
+    let index = if index_links {
         let scan_deadline = start
             .checked_add(bound / 3)
             .ok_or_else(|| io::Error::other("state copy deadline overflow"))?;
@@ -224,7 +209,7 @@ pub(crate) fn copy_selected(
     };
     let target = output.to_owned();
     run_stream(source, deadline, move |stdout, deadline| {
-        if legacy {
+        if index_links {
             filter_indexed(stdout, &target, &selection, &index, cap, deadline)
         } else {
             filter(stdout, &target, &selection, cap, deadline)

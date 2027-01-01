@@ -71,7 +71,7 @@ pub(super) fn refresh_images<S: Store>(
     )?;
     coordinator.contact_tick_at(now)?;
     let pool = coordinator.state.pool.as_mut().context("missing pool")?;
-    let released = pool.clear_direct_container_pins();
+    let released = pool.release_ineligible_image_pins();
     let unavailable_hosts: Vec<String> = pool
         .hosts
         .keys()
@@ -87,7 +87,7 @@ pub(super) fn refresh_images<S: Store>(
         coordinator.unsaved = true;
         coordinator.urgent_unsaved = true;
     }
-    let mut cleared_ids: Vec<String> = released.iter().map(ToString::to_string).collect();
+    let mut cleared_ids = Vec::new();
     for host in &unavailable_hosts {
         cleared_ids.extend(coordinator.image_checks.release_host(host));
     }
@@ -98,14 +98,7 @@ pub(super) fn refresh_images<S: Store>(
                 pool.host_accepts_waiting(host, &wrq_core::JobId::new(id))
             }),
     );
-    for id in &released {
-        coordinator.image_checks.release_placement(&id.to_string());
-    }
-    for id in &cleared_ids {
-        if let Some(job) = coordinator.state.jobs.get_mut(id) {
-            job.progress = None;
-        }
-    }
+    clear_image_waits(coordinator, &released, cleared_ids);
     Ok(!released.is_empty())
 }
 
@@ -114,13 +107,30 @@ pub(super) fn clear_host_image_checks<S: Store>(
     host: &str,
     released: &[wrq_core::JobId],
 ) {
-    let mut cleared: Vec<String> = released.iter().map(ToString::to_string).collect();
+    let cleared = coordinator.image_checks.release_host(host);
+    clear_image_waits(coordinator, released, cleared);
+}
+
+fn clear_image_waits<S: Store>(
+    coordinator: &mut Manager<S>,
+    released: &[wrq_core::JobId],
+    cleared: Vec<String>,
+) {
     for id in released {
-        coordinator.image_checks.release_placement(&id.to_string());
+        let key = id.to_string();
+        coordinator.image_checks.release_placement(&key);
+        if let Some(job) = coordinator.state.jobs.get_mut(&key) {
+            job.sync_queued_host(coordinator.state.pool.as_ref(), id);
+            job.progress = None;
+        }
     }
-    cleared.extend(coordinator.image_checks.release_host(host));
-    for id in &cleared {
-        if let Some(job) = coordinator.state.jobs.get_mut(id) {
+    for id in cleared {
+        if let Some(job) = coordinator
+            .state
+            .jobs
+            .get_mut(&id)
+            .filter(|job| job.phase == wrq_runner::Phase::Queued)
+        {
             job.progress = None;
         }
     }

@@ -1,7 +1,21 @@
 use crate::image_retention::{
-    observe_configured, observe_start, observe_version, versions, Schedule,
+    load, observe_configured, observe_start, observe_version, versions, Schedule,
 };
 use wrq_core::UnixMillis;
+
+fn record(root: &std::path::Path, version: &str, id: &str) {
+    wrq_runner::MockEngine::record_version_images(
+        root,
+        version,
+        id,
+        &[
+            ("wrq-job:current", id),
+            ("wrq-tla:1", id),
+            ("wrq-quint:1", id),
+        ],
+    )
+    .unwrap();
+}
 
 fn config(keep: usize, names: &[String]) -> wrq_runner::RunnerConfig {
     wrq_runner::RunnerConfig {
@@ -20,7 +34,7 @@ fn the_newest_versions_include_unusable_records_and_unrecorded_directories() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     std::fs::create_dir_all(root.path().join("versions/1.0.0")).unwrap();
     std::fs::create_dir_all(root.path().join("versions/not-a-version")).unwrap();
-    std::fs::write(root.path().join("versions/2.0.0.json"), "invalid").unwrap();
+    std::fs::write(root.path().join("versions/2.0.0.sqlite"), "invalid").unwrap();
     assert_eq!(
         versions(root.path(), "3.0.0", 4).unwrap(),
         ["3.0.0", "2.0.0", "1.0.0"]
@@ -37,9 +51,7 @@ fn a_missing_record_among_the_kept_versions_skips_the_whole_prune() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     std::fs::create_dir_all(root.path().join("versions/1.0.0")).unwrap();
     let id = format!("sha256:{}", "a".repeat(64));
-    let expected = ["wrq-job:current", "wrq-tla:1", "wrq-quint:1"];
-    let needed = serde_json::json!({"wrq-job:current": id, "wrq-tla:1": id, "wrq-quint:1": id, "wrq-launcher": id});
-    std::fs::write(root.path().join("versions/2.0.0.json"), serde_json::json!({"format":2,"expected":expected,"version":"2.0.0","recorded_at":1,"needed":needed}).to_string()).unwrap();
+    record(root.path(), "2.0.0", &id);
     let before = fake.calls();
     run(
         root.path(),
@@ -49,7 +61,7 @@ fn a_missing_record_among_the_kept_versions_skips_the_whole_prune() {
         86_400_000,
     );
     assert_eq!(fake.calls(), before);
-    let saved = std::fs::read(root.path().join("versions/image-prune-schedule")).unwrap();
+    let saved = std::fs::read(root.path().join("versions/image-prune-schedule.sqlite")).unwrap();
     run(
         root.path(),
         "2.0.0",
@@ -58,7 +70,7 @@ fn a_missing_record_among_the_kept_versions_skips_the_whole_prune() {
         86_400_001,
     );
     assert_eq!(
-        std::fs::read(root.path().join("versions/image-prune-schedule")).unwrap(),
+        std::fs::read(root.path().join("versions/image-prune-schedule.sqlite")).unwrap(),
         saved
     );
 }
@@ -73,9 +85,7 @@ fn the_daily_schedule_survives_restart_and_only_runs_when_due() {
     let deploy = "1.0.0-abcdef1-20261216T000010Z";
     let legacy = "1.0.0-9";
     for version in [image, deploy, legacy] {
-        let expected = ["wrq-job:current", "wrq-tla:1", "wrq-quint:1"];
-        let needed = serde_json::json!({"wrq-job:current": id, "wrq-tla:1": id, "wrq-quint:1": id, "wrq-launcher": id});
-        std::fs::write(root.path().join(format!("versions/{version}.json")), serde_json::json!({"format":2,"expected":expected,"version":version,"recorded_at":1,"needed":needed}).to_string()).unwrap();
+        record(root.path(), version, &id);
     }
     let staged = root.path().join("versions/1.0.0-abcdef1-20261216T000011Z");
     std::fs::create_dir(&staged).unwrap();
@@ -141,34 +151,45 @@ fn only_a_configured_runner_records_its_version() {
     observe_configured(root.path(), "1.0.0", &[]).unwrap();
     assert!(!root.path().join("versions").exists());
     observe_configured(root.path(), "1.0.0", &["wrq-job:current".into()]).unwrap();
-    assert!(root.path().join("versions/image-prune-schedule").is_file());
+    assert!(root
+        .path()
+        .join("versions/image-prune-schedule.sqlite")
+        .is_file());
 }
 
 #[test]
 fn an_existing_schedule_without_pending_tracks_the_next_switch() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     std::fs::create_dir(root.path().join("versions")).unwrap();
-    let path = root.path().join("versions/image-prune-schedule");
-    std::fs::write(&path, r#"{"version":"1.0.0","last_ms":123}"#).unwrap();
+    observe_version(root.path(), "1.0.0").unwrap();
+    let path = root.path().join("versions/image-prune-schedule.sqlite");
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute("UPDATE schedule SET last_ms=123", [])
+        .unwrap();
     observe_start(root.path(), "2.0.0", None).unwrap();
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(state["last_ms"], 123);
-    assert_eq!(state["pending"], serde_json::json!(["2.0.0"]));
+    let state = load(root.path()).unwrap();
+    assert_eq!(state.last_ms.as_millis(), 123);
+    assert_eq!(state.pending, ["2.0.0"]);
 }
 
 #[test]
 fn unreadable_schedule_or_failed_persistence_refuses_start() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     std::fs::create_dir(root.path().join("versions")).unwrap();
-    let schedule = root.path().join("versions/image-prune-schedule");
+    let schedule = root.path().join("versions/image-prune-schedule.sqlite");
     std::fs::write(&schedule, "invalid").unwrap();
     assert!(observe_start(root.path(), "1.0.0", None).is_err());
     std::fs::remove_file(&schedule).unwrap();
     std::fs::create_dir(&schedule).unwrap();
     assert!(observe_start(root.path(), "1.0.0", None).is_err());
     std::fs::remove_dir(&schedule).unwrap();
-    std::fs::create_dir(root.path().join("versions/image-prune-schedule.new")).unwrap();
-    assert!(observe_start(root.path(), "1.0.0", None).is_err());
+    observe_start(root.path(), "2.0.0", Some("1.0.0")).unwrap();
+    rusqlite::Connection::open(schedule)
+        .unwrap()
+        .execute("DELETE FROM pending_switch", [])
+        .unwrap();
+    assert!(observe_start(root.path(), "3.0.0", None).is_err());
 }
 
 #[test]
@@ -183,31 +204,22 @@ fn a_skipped_pass_keeps_the_pending_switch() {
         &["wrq-job:current".into()],
         86_400_000,
     );
-    let state: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(root.path().join("versions/image-prune-schedule")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(state["pending"], serde_json::json!(["2.0.0"]));
+    assert_eq!(load(root.path()).unwrap().pending, ["2.0.0"]);
 }
 
 #[test]
 fn a_first_switch_without_schedule_keeps_the_pending_pass() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     observe_start(root.path(), "2.0.0", Some("1.0.0")).unwrap();
-    let state: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(root.path().join("versions/image-prune-schedule")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(state["pending"], serde_json::json!(["2.0.0"]));
+    assert_eq!(load(root.path()).unwrap().pending, ["2.0.0"]);
     observe_start(root.path(), "2.0.0", Some("1.0.0")).unwrap();
-    let again: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(root.path().join("versions/image-prune-schedule")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(again["pending"], serde_json::json!(["2.0.0"]));
+    assert_eq!(load(root.path()).unwrap().pending, ["2.0.0"]);
     let fresh = tempfile::tempdir_in("../../tmp").unwrap();
     observe_start(fresh.path(), "1.0.0", Some("1.0.0")).unwrap();
-    assert!(fresh.path().join("versions/image-prune-schedule").is_file());
+    assert!(fresh
+        .path()
+        .join("versions/image-prune-schedule.sqlite")
+        .is_file());
 }
 
 #[test]
@@ -217,9 +229,7 @@ fn pending_switches_survive_restart_until_each_daily_pass() {
     std::fs::create_dir(root.path().join("versions")).unwrap();
     let id = format!("sha256:{}", "a".repeat(64));
     for version in ["1.0.0", "2.0.0", "3.0.0"] {
-        let expected = ["wrq-job:current", "wrq-tla:1", "wrq-quint:1"];
-        let needed = serde_json::json!({"wrq-job:current": id, "wrq-tla:1": id, "wrq-quint:1": id, "wrq-launcher": id});
-        std::fs::write(root.path().join(format!("versions/{version}.json")), serde_json::json!({"format":2,"expected":expected,"version":version,"recorded_at":1,"needed":needed}).to_string()).unwrap();
+        record(root.path(), version, &id);
     }
     let names = vec!["wrq-job:current".into()];
     observe_version(root.path(), "1.0.0").unwrap();
@@ -228,21 +238,15 @@ fn pending_switches_survive_restart_until_each_daily_pass() {
     observe_version(root.path(), "2.0.0").unwrap();
     observe_version(root.path(), "3.0.0").unwrap();
     observe_version(root.path(), "3.0.0").unwrap();
-    let state = || -> serde_json::Value {
-        serde_json::from_slice(
-            &std::fs::read(root.path().join("versions/image-prune-schedule")).unwrap(),
-        )
-        .unwrap()
-    };
-    assert_eq!(state()["pending"], serde_json::json!(["2.0.0", "3.0.0"]));
+    assert_eq!(load(root.path()).unwrap().pending, ["2.0.0", "3.0.0"]);
     run(root.path(), "3.0.0", 1, &names, 86_400_001);
     assert_eq!(fake.calls(), first);
     run(root.path(), "3.0.0", 1, &names, 172_800_000);
-    assert_eq!(state()["pending"], serde_json::json!(["3.0.0"]));
+    assert_eq!(load(root.path()).unwrap().pending, ["3.0.0"]);
     let second = fake.calls();
     assert!(second.len() > first.len());
     run(root.path(), "3.0.0", 1, &names, 259_200_000);
-    assert_eq!(state()["pending"], serde_json::json!([]));
+    assert!(load(root.path()).unwrap().pending.is_empty());
     assert!(fake.calls().len() > second.len());
 }
 

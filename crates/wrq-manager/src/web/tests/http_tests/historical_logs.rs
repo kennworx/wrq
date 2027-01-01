@@ -249,80 +249,50 @@ fn http_jobs_match_the_prototype_without_private_submission_data() {
 }
 
 #[test]
-fn reused_log_scan_preserves_records_and_errors() {
-    let fixture = Fixture::new();
-    log(&fixture, &[], true);
-    let path = fixture.root.path().join("attempts/job-tail-fixture.json");
-    for (data, valid) in [
-        ("null", false),
-        (r#"{"phase":"Ended","log":{}}"#, false),
-        (
-            r#"{"phase":"Ended","next_log_sequence":5,"log":[{"sequence":1,"newline":true,"timestamp":"1970-01-01T00:00:00.003Z","service":"one","stream":"Stdout","text":"hello"},{"sequence":4,"newline":false,"timestamp":"1970-01-01T00:00:00.008Z","service":"two","stream":"Stderr","text":"escaped \\\"text\\\""}]}"#,
-            true,
-        ),
-        (
-            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp":"1970-01-01T00:00:00.003Z","service":"one","stream":"Stdout"}]}"#,
-            false,
-        ),
-        (
-            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp":"bad","service":"one","stream":"Stdout","text":"hi"}]}"#,
-            false,
-        ),
-        (
-            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp_ms":3,"service":"one","stream":"Stdout","text":"hi"}]}"#,
-            false,
-        ),
-        (
-            r#"{"phase":"Ended","log":[{"sequence":1,"newline":true,"timestamp":"1970-01-01T00:00:00.003Z","service":"one","stream":"Stdout","text":"hi"},{"sequence":2,"newline":true,"timestamp":"1970-01-01T00:00:00.004Z","service":"two","stream":"Stdout"}]}"#,
-            false,
-        ),
-    ] {
-        std::fs::write(&path, data).unwrap();
-        let mut old = Vec::new();
-        let a = crate::http_logs::scan(
-            crate::http_logs::LogSource::File(std::fs::File::open(&path).unwrap()),
-            |i, line| {
-                old.push((i, line));
-                Ok(())
-            },
-        );
-        let mut new = Vec::new();
-        let b = crate::http_logs::scan_reusing(
-            crate::http_logs::LogSource::File(std::fs::File::open(&path).unwrap()),
-            |i, line| {
-                new.push((i, line.clone()));
-                Ok(())
-            },
-        );
-        assert_eq!(a.is_ok(), valid);
-        assert_eq!(b.is_ok(), valid);
-        assert_eq!(old, new);
-        if let (Ok(a), Ok(b)) = (a, b) {
-            assert_eq!((a.total, a.ended), (4, true));
-            assert_eq!((a.total, a.ended), (b.total, b.ended));
-            assert_eq!(
-                new.iter()
-                    .map(|(_, line)| (line.sequence, line.stream, line.text.as_str(), line.newline))
-                    .collect::<Vec<_>>(),
-                [
-                    (1, wrq_runner::Stream::Stdout, "hello", true),
-                    (
-                        3,
-                        wrq_runner::Stream::Marker,
-                        "wrq: output omitted by retention",
-                        true
-                    ),
-                    (4, wrq_runner::Stream::Stderr, "escaped \\\"text\\\"", false),
-                    (
-                        5,
-                        wrq_runner::Stream::Marker,
-                        "wrq: output omitted by retention",
-                        true
-                    ),
-                ]
-            );
-        }
-    }
+fn failure_tail_preserves_streams_and_rejects_missing_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines = [
+        wrq_runner::LogLine {
+            sequence: 1,
+            newline: true,
+            timestamp_ms: 3,
+            service: "one".into(),
+            stream: wrq_runner::Stream::Stdout,
+            text: "hello".into(),
+        },
+        wrq_runner::LogLine {
+            sequence: 2,
+            newline: false,
+            timestamp_ms: 8,
+            service: "two".into(),
+            stream: wrq_runner::Stream::Stderr,
+            text: "escaped \"text\"".into(),
+        },
+    ];
+    crate::build_log::save_tail(dir.path(), "job-tail", &lines, None).unwrap();
+    let scan = || {
+        let source = crate::http_logs::open(dir.path(), "job-tail")
+            .unwrap()
+            .unwrap();
+        let mut seen = Vec::new();
+        let facts = crate::http_logs::scan_reusing(&source, |_, line| {
+            seen.push(line.clone());
+            Ok(())
+        })?;
+        Ok::<_, anyhow::Error>((facts, seen))
+    };
+    let (facts, seen) = scan().unwrap();
+    assert!(facts.ended);
+    assert_eq!(facts.total, 2);
+    assert_eq!(seen, lines);
+    let path = dir
+        .path()
+        .join("attempts/image-builds/job-tail.job-tail.sqlite");
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute("DELETE FROM line WHERE sequence=2", [])
+        .unwrap();
+    assert!(scan().is_err());
 }
 
 // r[verify api.log-search]
@@ -461,8 +431,7 @@ fn http_retention_reconnect_expiration_and_bad_requests() {
         fixture.json("DELETE", "/api/v1/jobs/job-1/log/raw", "").0,
         405
     );
-    std::fs::create_dir_all(attempts.join("expired")).unwrap();
-    std::fs::write(attempts.join("expired/job-1"), "expired").unwrap();
+    wrq_runner::expired::save(&attempts, &crate::pool_service_tests::ended_attempt()).unwrap();
     assert_eq!(fixture.get("/api/v1/jobs/job-1/log").0, 410);
     assert_eq!(fixture.get("/api/v1/jobs/job-1/log/raw").0, 410);
     assert_eq!(fixture.get("/api/v1/jobs/job-1/tail").0, 410);

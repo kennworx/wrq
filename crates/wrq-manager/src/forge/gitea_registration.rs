@@ -1,8 +1,9 @@
 //! Registers a repository runner and validates an idle identity before reuse.
 //! Recheck the queued job before issuing the host a one-job offer.
 
-use super::{agent, decode, registration, Gitea, LaunchPlan, Registration, SecretBytes};
+use super::{agent, decode, registration, Gitea, LaunchPlan, Registration};
 use anyhow::{Context, Result};
+use registration::gitea::Runner as RegisteredRunner;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -21,28 +22,6 @@ struct RegisterRequest<'a> {
 #[derive(Deserialize)]
 struct RegisterResponse {
     runner: RegisteredRunner,
-}
-
-#[derive(Deserialize, Serialize)]
-struct RegisteredRunner {
-    // Connect encodes int64 as a decimal string. The daemon expects a number.
-    #[serde(deserialize_with = "runner_id")]
-    id: u64,
-    #[serde(skip_deserializing)]
-    address: String,
-    uuid: String,
-    name: String,
-    token: String,
-    labels: Vec<String>,
-    // Connect's protobuf JSON omits the default false value.
-    #[serde(default)]
-    ephemeral: bool,
-}
-
-fn runner_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    String::deserialize(deserializer)?
-        .parse()
-        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize)]
@@ -132,7 +111,7 @@ impl LaunchPlan {
         name: &str,
         job_image: &str,
         ephemeral: bool,
-    ) -> Result<(u64, SecretBytes)> {
+    ) -> Result<RegisteredRunner> {
         let address = gitea
             .api_url
             .strip_suffix("/api/v1")
@@ -186,6 +165,6 @@ impl LaunchPlan {
             label.push_str(":docker://");
             label.push_str(job_image);
         }
-        Ok((runner.id, SecretBytes(serde_json::to_vec(&runner)?)))
+        Ok(runner)
     }
 }

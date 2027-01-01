@@ -14,6 +14,9 @@ use std::{
 };
 use wrq_manager::LEDGER_SCHEMA;
 
+include!("launcher/intent.rs");
+include!("launcher/history.rs");
+
 fn build(root: &Path, version: &str, body: &str) {
     build_at_schema(root, version, LEDGER_SCHEMA, body);
 }
@@ -29,32 +32,24 @@ fn build_at_schema(root: &Path, version: &str, schema: u32, body: &str) {
         ),
     )
     .unwrap();
-    fs::write(dir.join("wrq"), format!(r#"#!/bin/sh
+    fs::write(
+        dir.join("wrq"),
+        format!(
+            r#"#!/bin/sh
 check_pin_support() {{
     if [ "$1" = version ]; then
         printf '%s\n' '{{"protocol":{},"ledger_schema":{schema},"retention_pins":true}}'
         exit 0
     fi
 }}
-step() {{
-    id=null
-    if [ -n "$WRQ_HANDOVER_ID" ]; then id=$(printf '"%s"' "$WRQ_HANDOVER_ID"); fi
-    printf '{{"pid":%s,"token":"%s","version":"%s","step":"%s","count":%s,"since":"1970-01-01T00:00:00.001Z","handover_id":%s}}' "$$" "$WRQ_STARTUP_TOKEN" "$WRQ_VERSION" "$1" "$2" "$id" > "$WRQ_ROOT/startup.tmp"
-    [ -f "$WRQ_ROOT/startup.tmp" ] && mv "$WRQ_ROOT/startup.tmp" "$WRQ_ROOT/startup.json"
-}}
-handover() {{
-    journal="$WRQ_ROOT/handover.json"
-    record=$(printf '{{"format":1,"token":"%s","pid":%s,"id":"%s","source":"%s","target":"%s"}}' "$WRQ_STARTUP_TOKEN" "$$" "$2" "$WRQ_VERSION" "$1")
-    if [ -z "$WRQ_HANDOVER_ID" ]; then
-        printf '[%s]\n' "$record" > "$journal.tmp"
-    else
-        jq --argjson record "$record" '. + [$record]' "$journal" > "$journal.tmp"
-    fi
-    mv "$journal.tmp" "$journal"
-    export WRQ_VERSION="$1" WRQ_HANDOVER_ID="$2"
-}}
+{}
 {body}
-"#, wrq_core::PROTOCOL_VERSION)).unwrap();
+"#,
+            wrq_core::PROTOCOL_VERSION,
+            include_str!("launcher/reports.sh")
+        ),
+    )
+    .unwrap();
     fs::set_permissions(dir.join("wrq"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -197,19 +192,19 @@ const APPLY_FAILURE: &str = "health deadline expired during migration";
 
 fn failed_apply_fixture(root: &Path, previous_schema: u32) -> wrq_manager::SqliteStore {
     let store = wrq_manager::SqliteStore::open(&root.join("state.sqlite")).unwrap();
-    fs::write(
-        root.join("update-switch.json"),
-        serde_json::json!({"previous": "1.0.0", "target": "2.0.0", "schema": previous_schema, "admitted": []})
-            .to_string(),
-    )
-    .unwrap();
+    write_intent(
+        &root.join("update-switch.sqlite"),
+        "1.0.0",
+        "2.0.0",
+        previous_schema,
+    );
     build_at_schema(
         root,
         "1.0.0",
         previous_schema,
         r#"
 touch "$WRQ_ROOT/predecessor-ran"
-test ! -e "$WRQ_ROOT/update-switch.json" || exit 39
+test ! -e "$WRQ_ROOT/update-switch.sqlite" || exit 39
 step 'service up' null
 exit 37
 "#,
@@ -236,7 +231,7 @@ fn launcher_settles_failed_apply_before_the_legacy_predecessor_starts() {
     let output = run(root, "1", "5", false);
     assert_eq!(output.status.code(), Some(37), "{output:?}");
     assert!(root.join("predecessor-ran").exists());
-    assert!(!root.join("update-switch.json").exists());
+    assert!(!root.join("update-switch.sqlite").exists());
     let record = store.runner_version("2.0.0").unwrap().unwrap();
     assert_eq!(record.replaces.as_deref(), Some("1.0.0"));
     assert!(
@@ -258,7 +253,7 @@ fn launcher_settles_failed_apply_but_refuses_an_older_legacy_predecessor() {
     let output = run(root, "1", "5", false);
     assert_eq!(output.status.code(), Some(70), "{output:?}");
     assert!(!root.join("predecessor-ran").exists());
-    assert!(!root.join("update-switch.json").exists());
+    assert!(!root.join("update-switch.sqlite").exists());
     let refusal = store
         .runner_version("2.0.0")
         .unwrap()
@@ -290,23 +285,14 @@ fn committed_fallback_needs_an_eligible_runner_to_settle_a_failed_apply() {
     let store = failed_apply_fixture(root, LEDGER_SCHEMA - 1);
     build(root, "1.5.0", "exit 13");
     fs::write(root.join("versions/1.5.0/failed"), "fallback committed\n").unwrap();
-    fs::write(
-        root.join("startup-fallback.json"),
-        serde_json::json!({
-            "good": ["1.0.0"],
-            "fallback": {
-                "source": "1.5.0", "target": "1.0.0",
-                "message": "fallback committed", "ordering_boundary": "1.5.0"
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let mut fallback = history(&["1.0.0"], "", 0);
+    fallback.fallback = Some(decision("1.5.0", "1.0.0", "fallback committed", "1.5.0"));
+    fallback.save(root).unwrap();
 
     let blocked = run(root, "1", "5", false);
     assert_eq!(blocked.status.code(), Some(70), "{blocked:?}");
     assert!(String::from_utf8_lossy(&blocked.stderr).contains("committed fallback could not start"));
-    assert!(root.join("update-switch.json").exists());
+    assert!(root.join("update-switch.sqlite").exists());
     assert!(store.runner_version("2.0.0").unwrap().is_none());
 
     build(
@@ -317,7 +303,7 @@ fn committed_fallback_needs_an_eligible_runner_to_settle_a_failed_apply() {
     let settled = run(root, "1", "5", false);
     assert_eq!(settled.status.code(), Some(70), "{settled:?}");
     assert!(String::from_utf8_lossy(&settled.stderr).contains("does not match predecessor schema"));
-    assert!(!root.join("update-switch.json").exists());
+    assert!(!root.join("update-switch.sqlite").exists());
     let restarted = run(root, "1", "5", false);
     assert_eq!(restarted.status.code(), Some(39), "{restarted:?}");
     assert!(!root.join("predecessor-ran").exists());
@@ -343,7 +329,7 @@ fn launcher_resumes_apply_past_a_skipped_newer_candidate() {
         let output = run(root, "1", "5", false);
         assert_eq!(output.status.code(), Some(38), "{output:?}");
         assert!(output.stdout.is_empty());
-        assert!(root.join("update-switch.json").exists());
+        assert!(root.join("update-switch.sqlite").exists());
         assert!(!marker(root).exists());
         assert!(store.runner_version("2.0.0").unwrap().is_none());
     }
@@ -428,7 +414,7 @@ echo '{exit_reason}' >&2
     let output = run(root, "1", "5", false);
     assert_eq!(output.status.code(), Some(70), "{output:?}");
     assert!(!root.join("predecessor-ran").exists());
-    assert!(root.join("update-switch.json").exists());
+    assert!(root.join("update-switch.sqlite").exists());
     assert!(String::from_utf8_lossy(&output.stderr)
         .contains(&format!("rollback refused: ledger schema {next}")));
     let backup = root.join("backup-pre-schema-1");
@@ -464,7 +450,7 @@ fn launcher_does_not_settle_or_start_a_predecessor_while_the_state_is_locked() {
     assert_eq!(output.status.code(), Some(70), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr)
         .contains("another coordinator owns this state directory"));
-    assert!(root.join("update-switch.json").exists());
+    assert!(root.join("update-switch.sqlite").exists());
     assert!(!root.join("predecessor-ran").exists());
     assert!(store.runner_version("2.0.0").unwrap().is_none());
 }
@@ -520,11 +506,7 @@ exit 38
         "1.0.0",
         "check_pin_support \"$@\"; rmdir \"$WRQ_ROOT/startup.tmp\"; step 'service up' null; exit 37",
     );
-    fs::write(
-        root.join("startup-fallback.json"),
-        r#"{"good":["1.0.0"],"failing":"2.0.0","count":2}"#,
-    )
-    .unwrap();
+    history(&["1.0.0"], "2.0.0", 2).save(root).unwrap();
     assert_eq!(run(root, "1", "5", false).status.code(), Some(37));
     let tail = fs::read_to_string(root.join("versions/2.0.0/failed")).unwrap();
     assert!(tail.contains("cannot publish startup readiness"), "{tail}");
@@ -843,12 +825,12 @@ exec "$WRQ_ROOT/versions/1.0.0/wrq"
         "1.0.0",
         r#"
 if [ -n "$WRQ_HANDOVER_ID" ]; then
-    mv "$WRQ_ROOT/stale" "$WRQ_ROOT/startup.json"
+    mv "$WRQ_ROOT/stale" "$WRQ_ROOT/startup.sqlite"
     sleep 2
     exit 39
 fi
 step 'service up' null
-cp "$WRQ_ROOT/startup.json" "$WRQ_ROOT/stale"
+cp "$WRQ_ROOT/startup.sqlite" "$WRQ_ROOT/stale"
 sleep 0.2
 mv "$WRQ_ROOT/staged" "$WRQ_ROOT/versions/2.0.0"
 handover 2.0.0 78ed675e-2960-4617-80d1-f1c6ccdbe35b

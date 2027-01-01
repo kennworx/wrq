@@ -211,7 +211,7 @@ fn github_start_launches_jit_runner_and_reads_conclusion_with_retry_and_cleanup(
     assert!(github_launch::start(&runner, &job, make_req(), &admitted, None).is_err());
     let mut execution = job.clone();
     github_launch::prepare(&mut execution).unwrap();
-    assert_eq!(bootstrap::recorded::<u64>(&job), Some(88));
+    assert_eq!(bootstrap::recorded(&job), Some(88));
     assert!(job.github_ci.as_ref().unwrap().bootstrap.is_none());
     let ci = execution.github_ci.as_ref().unwrap();
     assert!(format!("{ci:?}").contains("<redacted>"));
@@ -278,7 +278,7 @@ fn github_start_launches_jit_runner_and_reads_conclusion_with_retry_and_cleanup(
         .unwrap()
         .unwrap();
     assert!(matches!(ambiguous.outcome, Some(Outcome::Error(_))));
-    assert_eq!(bootstrap::recorded::<u64>(&job), Some(88));
+    assert_eq!(bootstrap::recorded(&job), Some(88));
 
     // Unclaimed attempt cleans up persisted runner ID and turns exit-0 Passed into Error.
     let mut unclaimed = crate::pool_service_tests::ended_attempt();
@@ -298,10 +298,10 @@ fn github_start_launches_jit_runner_and_reads_conclusion_with_retry_and_cleanup(
     bad_tree_job.github_ci.as_mut().unwrap().token_file.clear();
     bad_tree_job.tree = dir.path().join("no-such-tree");
     assert!(github_launch::start(&runner, &bad_tree_job, make_req(), &admitted, None).is_err());
-    assert_eq!(bootstrap::recorded::<u64>(&job), Some(89));
+    assert_eq!(bootstrap::recorded(&job), Some(89));
     assert!(github_launch::prepare(&mut job.clone()).is_err());
     bootstrap::failed_start(&job);
-    assert_eq!(bootstrap::recorded::<u64>(&job), Some(89));
+    assert_eq!(bootstrap::recorded(&job), Some(89));
     bootstrap::failed_start(&job);
     assert!(!bootstrap::path(&job).exists());
 
@@ -327,7 +327,7 @@ fn github_start_launches_jit_runner_and_reads_conclusion_with_retry_and_cleanup(
     assert!(github_launch::start(&runner, &execution, make_req(), &admitted, None).is_err());
 
     // Missing token turns exit-0 Passed into Error.
-    bootstrap::record(&job, &90_u64).unwrap();
+    bootstrap::record(&job, 90, None).unwrap();
     fs::remove_file(&token).unwrap();
     let mut no_tok = crate::pool_service_tests::ended_attempt();
     no_tok.phase = Phase::Ended;

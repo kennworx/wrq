@@ -79,7 +79,7 @@ fn service(root: &Path, runner_only: bool, keep: usize, ready_seconds: &str, ear
             .map(|_| ())
         }
     });
-    let schedule = root.join("versions/image-prune-schedule");
+    let schedule = root.join("versions/image-prune-schedule.sqlite");
     wait_until(|| schedule.exists());
     if early {
         wrq_runner::clock::sleep_blocking(Duration::from_millis(300));

@@ -4,33 +4,26 @@ use crate::{
     image_prune::NeededImages,
     runner::{Error, Result},
 };
-use serde::{Deserialize, Serialize};
+use rusqlite::params;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
-    io::Write,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::mpsc::Sender,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Serialize, Deserialize)]
 struct Record {
-    #[serde(default)]
-    format: u32,
-    #[serde(default)]
     expected: Vec<String>,
-    version: String,
-    recorded_at: u64,
-    needed: BTreeMap<String, Option<String>>,
+    ids: BTreeSet<String>,
 }
 
 fn path(root: &Path, version: &str) -> Result<PathBuf> {
     if !wrq_core::is_runner_version(version) {
         return Err(Error::Invalid("invalid image record version".into()));
     }
-    Ok(root.join("versions").join(format!("{version}.json")))
+    Ok(root.join("versions").join(format!("{version}.sqlite")))
 }
 
 /// A candidate launcher container ID verified against the process's runtime evidence.
@@ -111,24 +104,22 @@ fn record_with_launcher(
     identity: &LauncherIdentity,
 ) -> Result<()> {
     let target = path(root, version)?;
-    if target.exists() {
+    if target.try_exists()? {
         return expected_for_version(root, version).map(|_| ());
     }
     let images = docker.list_images()?;
-    let mut needed: BTreeMap<String, Option<String>> = names
+    let resolved = names
         .iter()
         .map(|name| {
-            let id = images
-                .iter()
-                .find(|image| {
-                    image.repo_tags.iter().any(|tag| {
-                        tag == name || tag.strip_prefix("localhost/") == Some(name.as_str())
-                    })
-                })
-                .map(|image| image.id.clone());
-            (name.clone(), id)
+            let image = images.iter().find(|image| {
+                image
+                    .repo_tags
+                    .iter()
+                    .any(|tag| tag == name || tag.strip_prefix("localhost/") == Some(name.as_str()))
+            })?;
+            Some((name.as_str(), image.id.as_str()))
         })
-        .collect();
+        .collect::<Option<Vec<_>>>();
     let launcher = if let Some(id) = identity.0.as_deref() {
         let inspected = docker.inspect("container", id)?;
         inspected
@@ -144,32 +135,74 @@ fn record_with_launcher(
     } else {
         None
     };
-    needed.insert("wrq-launcher".into(), launcher);
-    let record = Record {
-        format: 2,
-        expected: names.to_vec(),
-        version: version.into(),
-        recorded_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .try_into()
-            .unwrap_or(u64::MAX),
-        needed,
+    let (Some(launcher), Some(resolved)) = (launcher, resolved) else {
+        return Err(incomplete(version));
     };
-    validate_record(&record, names)?;
-    let dir = target.parent().expect("record has parent");
-    fs::create_dir_all(dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut file, &record)?;
-    file.write_all(b"\n")?;
-    file.as_file().sync_all()?;
-    match file.persist_noclobber(&target) {
-        Ok(_) => fs::File::open(dir)?.sync_all()?,
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => (),
-        Err(error) => return Err(error.error.into()),
+    save_record(root, version, &launcher, &resolved)
+}
+
+fn incomplete(version: &str) -> Error {
+    Error::Invalid(format!(
+        "image record for {version} has missing names or invalid identities"
+    ))
+}
+
+fn save_record(root: &Path, version: &str, launcher: &str, images: &[(&str, &str)]) -> Result<()> {
+    let target = path(root, version)?;
+    if !complete_names(images.iter().map(|(name, _)| *name))
+        || !canonical_image_id(launcher)
+        || images.iter().any(|(_, id)| !canonical_image_id(id))
+    {
+        return Err(incomplete(version));
     }
-    Ok(())
+    fs::create_dir_all(root.join("versions"))?;
+    let recorded_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(i64::MAX);
+    let result = crate::snapshot_db::publish_noclobber(&target, |db| {
+        db.execute_batch(
+            "CREATE TABLE version_record (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                version TEXT NOT NULL, recorded_ms INTEGER NOT NULL,
+                launcher_id TEXT NOT NULL, image_count INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE version_image (
+                position INTEGER PRIMARY KEY, name TEXT NOT NULL, image_id TEXT NOT NULL
+            ) STRICT;",
+        )?;
+        db.execute(
+            "INSERT INTO version_record VALUES (1,?,?,?,?)",
+            params![version, recorded_ms, launcher, images.len()],
+        )?;
+        let mut insert = db.prepare("INSERT INTO version_image VALUES (?,?,?)")?;
+        for (position, (name, id)) in images.iter().enumerate() {
+            insert.execute(params![position, name, id])?;
+        }
+        Ok(())
+    });
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Validate the concurrent winner; its original inventory remains authoritative.
+            load_record(root, version).map(|_| ())
+        }
+        other => Ok(other?),
+    }
+}
+
+#[cfg(feature = "test-http")]
+impl crate::MockEngine {
+    /// Publish an inspected inventory for retention tests without running Docker.
+    pub fn record_version_images(
+        root: &Path,
+        version: &str,
+        launcher: &str,
+        images: &[(&str, &str)],
+    ) -> Result<()> {
+        save_record(root, version, launcher, images)
+    }
 }
 
 // Only a full runtime ID in the current cgroup or the runtime's hostname mount is evidence.
@@ -225,37 +258,69 @@ fn canonical_image_id(id: &str) -> bool {
     })
 }
 
+fn load_record(root: &Path, version: &str) -> Result<Record> {
+    let record = crate::snapshot_db::load(&path(root, version)?, |db| {
+        let (launcher, count) = db.query_row(
+            "SELECT launcher_id, image_count FROM version_record WHERE singleton=1 AND version=?",
+            [version],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?)),
+        )?;
+        let mut ids = BTreeSet::from([launcher]);
+        let mut expected = Vec::new();
+        let mut query =
+            db.prepare("SELECT position, name, image_id FROM version_image ORDER BY position")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, usize>(0)? != expected.len() {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            expected.push(row.get(1)?);
+            ids.insert(row.get(2)?);
+        }
+        if expected.len() != count {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(Record { expected, ids })
+    })?;
+    if !complete_names(record.expected.iter().map(String::as_str))
+        || record.ids.iter().any(|id| !canonical_image_id(id))
+    {
+        return Err(incomplete(version));
+    }
+    Ok(record)
+}
+
 /// Return the authoritative names of a usable version record.
 pub fn expected_for_version(root: &Path, version: &str) -> Result<Vec<String>> {
-    let record: Record = serde_json::from_slice(&fs::read(path(root, version)?)?)?;
-    if record.version != version || record.format != 2 {
-        return Err(Error::Invalid(format!(
-            "image record for {version} has an unsupported format"
-        )));
-    }
-    validate_record(&record, &record.expected)?;
-    Ok(record.expected)
+    Ok(load_record(root, version)?.expected)
 }
 
 /// List versions whose records contain usable authoritative identities.
 pub fn recorded_versions(root: &Path) -> Result<BTreeSet<String>> {
+    let mut versions = BTreeSet::new();
+    visit_records(root, |version, _| {
+        versions.insert(version.into());
+    })?;
+    Ok(versions)
+}
+
+fn visit_records(root: &Path, mut visit: impl FnMut(&str, Record)) -> Result<()> {
     let entries = match fs::read_dir(root.join("versions")) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let mut versions = BTreeSet::new();
     for entry in entries {
         let entry = entry?;
         let file = entry.file_name();
-        let Some(version) = file.to_str().and_then(|name| name.strip_suffix(".json")) else {
+        let Some(version) = file.to_str().and_then(|name| name.strip_suffix(".sqlite")) else {
             continue;
         };
-        if expected_for_version(root, version).is_ok() {
-            versions.insert(version.to_owned());
+        if let Ok(record) = load_record(root, version) {
+            visit(version, record);
         }
     }
-    Ok(versions)
+    Ok(())
 }
 
 /// Load retained identities and eligibility from each version's own recorded names.
@@ -270,16 +335,12 @@ pub fn retention_records(
     }
     let mut needed = NeededImages::default();
     for version in keep {
-        let one = expected_for_version(root, version)
-            .and_then(|expected| {
-                needed_for_versions(root, std::slice::from_ref(version), &expected)
-            })
-            .map_err(|error| {
-                Error::Invalid(format!(
-                    "image_prune skipped=no-record version={version}: {error}"
-                ))
-            })?;
-        needed.by_version.extend(one.by_version);
+        let one = load_record(root, version).map_err(|error| {
+            Error::Invalid(format!(
+                "image_prune skipped=no-record version={version}: {error}"
+            ))
+        })?;
+        needed.by_version.insert(version.clone(), one.ids);
     }
     needed.current = keep.first().cloned().unwrap_or_default();
     needed.previous = keep.get(1).cloned();
@@ -287,40 +348,21 @@ pub fn retention_records(
         keep: keep.iter().cloned().collect(),
         ..Default::default()
     };
-    for version in recorded_versions(root)? {
-        let expected = expected_for_version(root, &version)?;
-        let one = needed_for_versions(root, std::slice::from_ref(&version), &expected)?;
-        eligibility.recorded_versions.extend(one.by_version);
-    }
+    visit_records(root, |version, record| {
+        eligibility
+            .recorded_versions
+            .insert(version.into(), record.ids);
+    })?;
     Ok((needed, eligibility))
 }
 
-fn has_model_check_images(expected: &[String]) -> bool {
-    expected
-        .iter()
-        .any(|name| name.starts_with("ghcr.io/martynovs/wrq-model-check:"))
-        || (expected.iter().any(|name| name.starts_with("wrq-tla:"))
-            && expected.iter().any(|name| name.starts_with("wrq-quint:")))
-}
-
-fn validate_record(record: &Record, expected: &[String]) -> Result<()> {
-    if !expected.iter().any(|name| name == "wrq-job:current")
-        || !has_model_check_images(expected)
-        || !record.needed.contains_key("wrq-launcher")
-        || expected
-            .iter()
-            .any(|name| !record.needed.contains_key(name))
-        || record
-            .needed
-            .values()
-            .any(|id| id.as_deref().is_none_or(|id| !canonical_image_id(id)))
-    {
-        return Err(Error::Invalid(format!(
-            "image record for {} has missing names or invalid identities",
-            record.version
-        )));
-    }
-    Ok(())
+fn complete_names<'a>(mut names: impl Iterator<Item = &'a str> + Clone) -> bool {
+    names.clone().any(|name| name == "wrq-job:current")
+        && (names
+            .clone()
+            .any(|name| name.starts_with("ghcr.io/martynovs/wrq-model-check:"))
+            || (names.clone().any(|name| name.starts_with("wrq-tla:"))
+                && names.any(|name| name.starts_with("wrq-quint:"))))
 }
 
 /// Load records only when they contain all expected names and valid image identities.
@@ -331,27 +373,20 @@ pub fn needed_for_versions(
     versions: &[String],
     expected: &[String],
 ) -> Result<NeededImages> {
-    if versions.is_empty()
-        || !expected.iter().any(|name| name == "wrq-job:current")
-        || !has_model_check_images(expected)
-    {
+    if versions.is_empty() || !complete_names(expected.iter().map(String::as_str)) {
         return Err(Error::Invalid(
             "image versions or required expected names are missing".into(),
         ));
     }
     let mut needed = NeededImages::default();
     for version in versions {
-        let record: Record = serde_json::from_slice(&fs::read(path(root, version)?)?)?;
-        if record.version != *version || record.format != 2 || record.expected != expected {
+        let record = load_record(root, version)?;
+        if record.expected != expected {
             return Err(Error::Invalid(
-                "image record version, format or expected names mismatch".into(),
+                "image record expected names mismatch".into(),
             ));
         }
-        validate_record(&record, expected)?;
-        needed.by_version.insert(
-            version.clone(),
-            record.needed.into_values().flatten().collect(),
-        );
+        needed.by_version.insert(version.clone(), record.ids);
     }
     needed.current = versions.first().cloned().unwrap_or_default();
     needed.previous = versions.get(1).cloned();

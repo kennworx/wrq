@@ -17,6 +17,12 @@ fn journal_appends_in_order_and_supersedes_only_the_latest_exec() {
     let mut b = record("2", "3");
     a.publish(root, None).unwrap();
     b.publish(root, Some("stale")).unwrap_err();
+    let mut foreign_child = record("2", "3");
+    foreign_child.pid += 1;
+    foreign_child.publish(root, Some(&a.id)).unwrap_err();
+    foreign_child.pid = a.pid;
+    foreign_child.token = "restarted".into();
+    foreign_child.publish(root, Some(&a.id)).unwrap_err();
     b.publish(root, Some(&a.id)).unwrap();
     b.exec_failed = Some("exec failed".into());
     b.publish(root, Some(&b.id)).unwrap();
@@ -25,6 +31,12 @@ fn journal_appends_in_order_and_supersedes_only_the_latest_exec() {
     assert_eq!(records[0].id, a.id);
     assert_eq!(records[1].id, b.id);
     assert_eq!(records[1].exec_failed, b.exec_failed);
+    Connection::open(root.join(JOURNAL))
+        .unwrap()
+        .execute("DELETE FROM handovers WHERE seq=1", [])
+        .unwrap();
+    assert!(Handover::read(root).is_err());
+    record("3", "4").publish(root, Some(&b.id)).unwrap_err();
     record("1", "4").publish(root, None).unwrap();
     assert_eq!(Handover::read(root).unwrap().len(), 1);
 }

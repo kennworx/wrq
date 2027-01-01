@@ -5,20 +5,22 @@ impl Fixture {
         let binary = self.root().join("state/versions").join(version).join("wrq");
         fs::create_dir_all(binary.parent().unwrap()).unwrap();
         let staged = binary.with_file_name("wrq.new");
-        if fs::hard_link(env!("CARGO_BIN_EXE_wrq"), &staged).is_err() {
-            fs::copy(env!("CARGO_BIN_EXE_wrq"), &staged).unwrap();
-            fs::File::open(&staged).unwrap().sync_all().unwrap();
+        let executable = env!("CARGO_BIN_EXE_wrq");
+        if let Err(error) = fs::hard_link(executable, &staged) {
+            // CI mounts tmp and target separately. Copy at most once per fixture.
+            assert_eq!(error.kind(), std::io::ErrorKind::CrossesDevices);
+            let local = self.root().join("bin/version-source");
+            if !local.exists() {
+                fs::copy(executable, &local).unwrap();
+            }
+            fs::hard_link(local, &staged).unwrap();
         }
         fs::rename(&staged, &binary).unwrap();
         // Renaming two hard links to the same inode is a no-op.
         if staged.exists() {
             fs::remove_file(&staged).unwrap();
         }
-        let said = Command::new(&binary)
-            .args(["version", "--check"])
-            .output()
-            .unwrap();
-        let facts: wrq_manager::Facts = serde_json::from_slice(&said.stdout).unwrap();
+        let facts = wrq_manager::Facts::of_this_build();
         fs::write(
             binary.with_file_name("manifest.toml"),
             format!(
@@ -133,12 +135,12 @@ fn local_version_reports_handover_only_under_a_capable_launcher() {
 
 #[test]
 fn reload_does_not_select_an_uncooperative_schema_raise_refused_by_launcher() {
-    let fixture = Fixture::with_env(Fixture::DEFAULT_HOST, "2", &[("WRQ_VERSION", "998.0.0")]);
+    let mut fixture = Fixture::new();
     let root = fixture.root().join("state");
-    let predecessor = fixture.place_version("998.0.0");
-    fs::remove_file(&predecessor).unwrap();
-    fs::write(&predecessor, "#!/bin/sh\nprintf '{\"pid\":%s,\"token\":\"%s\",\"version\":\"998.0.0\",\"step\":\"service up\",\"since\":\"1970-01-01T00:00:00.001Z\"}' \"$$\" \"$WRQ_STARTUP_TOKEN\" > \"$WRQ_ROOT/startup.json\"\necho predecessor\nsleep 0.1\n").unwrap();
-    fs::set_permissions(&predecessor, fs::Permissions::from_mode(0o755)).unwrap();
+    // Release the initialized ledger so the launcher can start the real predecessor.
+    Fixture::signal(&fixture.server, "-TERM");
+    assert!(fixture.server.wait().unwrap().success());
+    fixture.place_version("998.0.0");
     let candidate = fixture.place_version("999.0.0");
     let protocol = wrq_core::PROTOCOL_VERSION;
     let schema = wrq_manager::LEDGER_SCHEMA + 1;
@@ -151,13 +153,17 @@ fn reload_does_not_select_an_uncooperative_schema_raise_refused_by_launcher() {
     fs::write(&candidate, format!("#!/bin/sh\nif [ \"$1\" = version ]; then echo '{{\"protocol\":{protocol},\"ledger_schema\":{schema},\"handover\":true}}'; else touch \"$WRQ_ROOT/migration-started\"; fi\n")).unwrap();
     fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(root.join("backup-pre-schema-1"), "operator file").unwrap();
-    let boot = fixture
-        .cmd(&["serve", "--config", "not-read-by-fixture"])
-        .output()
-        .unwrap();
-    assert!(boot.status.success(), "{boot:?}");
-    assert_eq!(boot.stdout, b"predecessor\n");
-    // Call the real reload handler on the same state directory after the launcher refusal.
+    fixture.spawn_server_as(false);
+    fixture.wait_ready();
+    let startup = wrq_manager::Startup::read(&root).unwrap();
+    assert_eq!(startup.version, "998.0.0");
+    assert_eq!(startup.step, "service up");
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        fs::read_link(format!("/proc/{}/exe", startup.pid)).unwrap(),
+        root.join("versions/998.0.0/wrq")
+    );
+    // The predecessor must respect the launcher's refusal on reload.
     let reload = fixture.cmd(&["reload"]).output().unwrap();
     assert!(reload.status.success(), "{reload:?}");
     assert_eq!(reload.stdout, b"host config reloaded\n");

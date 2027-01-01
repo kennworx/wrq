@@ -100,7 +100,11 @@ A `304` reuses only a previously validated page and its paging links. The poller
 
 #### `ci.github-backoff`
 
-The poller pauses on exhausted primary limits and secondary throttling, honoring `Retry-After` when supplied. A permission denial alone does not trigger rate-limit backoff.
+The poller pauses on exhausted primary limits and secondary throttling, honoring `Retry-After` when supplied. A `403` permission denial alone does not trigger rate-limit backoff.
+
+After a `401` the manager waits at least a minute before it retries the same
+credential. It reports the rejection during that wait. Replacing the token
+lets the next poll use the new credential immediately.
 
 #### `ci.github-advisory`
 
@@ -109,6 +113,29 @@ Even a successful paginated GitHub listing is advisory. Absence from the combine
 #### `ci.github-jit`
 
 By default, after admission the manager requests one just-in-time registration at the configured repository or organization scope with the selected runner group. GitHub JIT registrations are single-use, not shared between jobs. The manager saves the numeric runner ID before launch. A missing configuration or unexpected runner identity prevents startup.
+
+#### `ci.github-kvm`
+
+Only a configured `kvm_image` enables the `<job_label>-kvm` route. A job
+must request exactly one route. Only sizing and priority labels may
+accompany the KVM label. Only this route exposes `/dev/kvm` to the runner.
+Ordinary jobs never inherit it, even at the same CPU size.
+
+Use `repositories` for KVM. An organization registration could accept a job
+from another repository after the manager has mounted the first repository's
+caches, so wrq skips KVM jobs on organization-scoped forges.
+
+The KVM route runs only on the host whose forge table enables it. Changing
+that forge table or the host's accept list withdraws queued KVM requests on
+reload or restart. A fresh poll must check eligibility again, including
+both actors on a rerun. If the host caps memory below the requested size,
+the manager refuses the start before registering a runner.
+
+The KVM route mounts `wrq-tools` and gives the Cargo registry, sccache and
+nested gate disk persistent volume keys scoped to the GitHub instance and
+repository. Ordinary jobs do not inherit these mounts. Enable this route
+only for workflows trusted to write the host's shared tools and the
+project's caches.
 
 #### `ci.github-bootstrap`
 
@@ -121,6 +148,40 @@ The manager retries a pending job after the local attempt ends. It accepts a rec
 #### `ci.github-cleanup`
 
 For JIT only, the manager requests removal by numeric ID after a definitive start failure or when every check after local cleanup reports the job queued without a runner. A lost registration reply does not authorize another registration. A lost start reply alone does not authorize removal. Reusable registrations are never deleted by these checks.
+
+## Running the E2E VM
+
+The same manager polls both routes. On the forge's Linux AMD64 job host,
+use a rootless engine with KVM access to build the VM image from the
+existing Actions runner image. The
+runner base must provide the wrq job tools, `./run.sh` in its working
+directory and no embedded credentials. To show step output in wrq, the
+listener image must forward the Actions runner's **masked job log** to
+container stdout. Without that bridge, wrq captures only listener messages.
+Never forward raw diagnostic traces or unmasked command output.
+The guest uses the host's promoted
+[generic job image](job-host-operator.md), not the Actions runner filesystem.
+
+```sh
+docker build --target vm -f docker.compose/e2e.Dockerfile \
+  --build-arg CI_BASE_IMAGE="$GATE_RUNNER_IMAGE" -t wrq-github-kvm:current .
+```
+
+Set these keys in the existing GitHub forge table before enabling the
+workflow. Only enable the route for repositories where every workflow
+that could claim the registration is trusted to access KVM. Labels alone
+are not an authorization boundary.
+
+```toml
+job_label = "wrq-ci"
+kvm_image = "wrq-github-kvm:current"
+cpu_values = [4, 8]
+memory_values_gib = [8]
+```
+
+The E2E step checks out the pushed commit and boots the VM in the same
+container. It needs no wrq client, manager URL or host engine socket.
+Without `kvm_image` the manager leaves `wrq-ci-kvm` jobs unclaimed.
 
 ## Launch: admit first, then register
 
@@ -162,13 +223,14 @@ The following rules apply to GitHub Actions.
    runner name before the create request; persist the returned numeric runner
    ID before starting the listener. The launch ID remains the local attempt,
    log and filtered socket owner even if a different job takes the grant.
-5. Offer only the admitted job's validated custom labels: `wrq-ci`, `cpu-N`,
-   `mem-N`, `priority-high` or `priority-low`, and `freeze-ready` when requested.
+5. Offer only the admitted job's validated custom labels: one route (`wrq-ci`
+   or `wrq-ci-kvm`), `cpu-N`, `mem-N` and `priority-high` or `priority-low`.
+   Only the ordinary route accepts `freeze-ready`.
    Never combine candidates' labels or add an extra per-job label. The
    [Main gate](https://github.com/martynovs/wrq/blob/main/.github/workflows/gate-main.yml)
-   uses `wrq-ci` and `priority-high` for both jobs. The gate requests `cpu-4`,
-   `mem-8`; the E2E client requests `cpu-1`, `mem-2` and submits a separate
-   [VM job](../development/acceptance.md#what-blocks-a-main-build) to the manager.
+   requests `wrq-ci`, `cpu-4`, `mem-8` for the gate and `wrq-ci-kvm`,
+   `cpu-8`, `mem-8` for the [VM job](../development/acceptance.md#what-blocks-a-main-build).
+   Each requests `priority-high`.
    Both queue at priority `200`. Do not add `freeze-ready` or freeze either job
    by default. Priority and freezing are wrq policies, not GitHub ordering or
    pause controls. Check the effective label set. The API

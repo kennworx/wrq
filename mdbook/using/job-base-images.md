@@ -86,6 +86,8 @@ The host reuses a cached image with the same name and version. Otherwise, reques
 
 #### `jobs.image-quota`
 
+In a pool, the manager saves the selected host before asking it to check or build images. Only that host builds and starts the job. A change in load does not move it. If the host loses contact, drains or no longer accepts the job, the manager can select a replacement.
+
 Builds use the host's `[build] cpus` and `memory` (defaults: 4 CPUs and 8 GiB). Jobs waiting for a build remain queued before admission, without using their own CPUs, memory or timeout.
 
 #### `jobs.image-idle`

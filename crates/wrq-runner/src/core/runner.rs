@@ -9,8 +9,6 @@ use compose::{apply_images, load_compose, persistent, write_compose_files};
 #[cfg(test)]
 pub(crate) use compose::{checkpoint_files, persistent_volume_name};
 mod store;
-#[cfg(test)]
-pub(crate) use store::write_attempt_state;
 
 use crate::{
     docker,
@@ -76,12 +74,6 @@ pub enum Error {
 }
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
-
-#[derive(serde::Deserialize, serde::Serialize)]
-struct StartReceipt {
-    process: String,
-    expires: Duration,
-}
 
 #[derive(Clone, Copy)]
 enum StartMode {

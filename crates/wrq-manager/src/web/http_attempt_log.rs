@@ -234,7 +234,7 @@ pub(crate) fn maintain_http_cache(
 const HTTP_CACHE_ENTRIES: usize = 32;
 const HTTP_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 const HTTP_SNAPSHOT_BYTES: u64 = 128 * 1024 * 1024;
-// At most two escaped 4096-byte host names, temporary metadata, and the age file.
+// Allow for two verification rows with 4096-byte host names, their journal and the age file.
 const HTTP_METADATA_RESERVE: u64 = 128 * 1024;
 
 fn directory_size(path: &std::path::Path) -> std::io::Result<u64> {

@@ -9,12 +9,24 @@ use std::{
 };
 
 /// The coordinator's jobs. Mutable access records which views must be rebuilt.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct Jobs {
     jobs: BTreeMap<String, Arc<Job>>,
     #[serde(skip)]
     dirty: BTreeSet<String>,
+    #[serde(skip)]
+    version: Option<u64>,
+}
+
+impl Clone for Jobs {
+    fn clone(&self) -> Self {
+        Self {
+            jobs: self.jobs.clone(),
+            dirty: self.dirty.clone(),
+            version: None,
+        }
+    }
 }
 
 impl Deref for Jobs {
@@ -42,7 +54,7 @@ impl<'a> IntoIterator for &'a mut Jobs {
         fn((&'a String, &'a mut Arc<Job>)) -> (&'a String, &'a mut Job),
     >;
     fn into_iter(self) -> Self::IntoIter {
-        self.dirty.extend(self.jobs.keys().cloned());
+        self.mark_all_dirty();
         self.jobs
             .iter_mut()
             .map(|(id, job)| (id, Arc::make_mut(job)))
@@ -50,8 +62,23 @@ impl<'a> IntoIterator for &'a mut Jobs {
 }
 
 impl Jobs {
+    /// Identifies this working set until the next mutable access, independently of
+    /// list publication consuming `dirty`. Clones and reloads get fresh versions.
+    pub(crate) fn version(&mut self) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        *self
+            .version
+            .get_or_insert_with(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn mark_all_dirty(&mut self) {
+        self.version = None;
+        self.dirty.extend(self.jobs.keys().cloned());
+    }
+
     /// Insert or replace a job.
     pub fn insert(&mut self, id: String, job: Job) -> Option<Job> {
+        self.version = None;
         self.dirty.insert(id.clone());
         self.jobs
             .insert(id, Arc::new(job))
@@ -62,6 +89,7 @@ impl Jobs {
         &mut self,
         id: String,
     ) -> std::collections::btree_map::Entry<'_, String, Arc<Job>> {
+        self.version = None;
         self.dirty.insert(id.clone());
         self.jobs.entry(id)
     }
@@ -72,6 +100,7 @@ impl Jobs {
         Q: Ord + ?Sized,
     {
         let (key, _) = self.jobs.get_key_value(id)?;
+        self.version = None;
         self.dirty.insert(key.clone());
         self.jobs.get_mut(id).map(Arc::make_mut)
     }
@@ -82,30 +111,31 @@ impl Jobs {
         Q: Ord + ?Sized,
     {
         let (key, _) = self.jobs.get_key_value(id)?;
+        self.version = None;
         self.dirty.insert(key.clone());
         self.jobs.remove(id).map(Arc::unwrap_or_clone)
     }
     /// Access all jobs for mutation.
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Job> {
-        self.dirty.extend(self.jobs.keys().cloned());
+        self.mark_all_dirty();
         self.jobs.values_mut().map(Arc::make_mut)
     }
     /// Iterate through all jobs for mutation.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut Job)> {
-        self.dirty.extend(self.jobs.keys().cloned());
+        self.mark_all_dirty();
         self.jobs
             .iter_mut()
             .map(|(id, job)| (id, Arc::make_mut(job)))
     }
     /// Retain selected jobs; the predicate can mutate them.
     pub fn retain(&mut self, f: impl FnMut(&String, &mut Job) -> bool) {
-        self.dirty.extend(self.jobs.keys().cloned());
+        self.mark_all_dirty();
         let mut f = f;
         self.jobs.retain(|id, job| f(id, Arc::make_mut(job)));
     }
     /// Remove every job.
     pub fn clear(&mut self) {
-        self.dirty.extend(self.jobs.keys().cloned());
+        self.mark_all_dirty();
         self.jobs.clear();
     }
     /// The jobs as a shared immutable snapshot.
@@ -137,6 +167,7 @@ impl Jobs {
     }
 
     pub(crate) fn restore(&mut self, id: String, before: (Option<Arc<Job>>, bool)) {
+        self.version = None;
         match before.0 {
             Some(job) => {
                 self.jobs.insert(id.clone(), job);
@@ -169,10 +200,10 @@ pub(crate) struct ListSnapshot {
     captured_at: std::time::Instant,
     publication: u64,
     pub(crate) jobs: Arc<BTreeMap<String, Arc<ListView>>>,
-    pub(crate) client_jobs: Vec<Arc<Job>>,
+    pub(crate) client_jobs: Arc<Vec<Arc<Job>>>,
     pub(crate) replay_jobs: BTreeMap<String, Arc<Job>>,
     /// The jobs not supplied by SQLite. None means the whole client snapshot.
-    pub(crate) http_indices: Option<Vec<usize>>,
+    pub(crate) http_indices: Option<Arc<[usize]>>,
     pub(crate) recovering: Option<usize>,
     pub(crate) recovery_checked: Option<usize>,
     pub(crate) ledger: wrq_core::Ledger,
@@ -215,6 +246,17 @@ impl ListSnapshot {
         )
     }
 
+    pub(crate) fn has_work(&self) -> bool {
+        let busy = |ledger: &wrq_core::Ledger| {
+            !ledger.running().is_empty() || ledger.frozen().next().is_some()
+        };
+        self.waiting_count() != 0
+            || self.pool.as_ref().map_or_else(
+                || busy(&self.ledger),
+                |pool| pool.hosts.values().any(|host| busy(&host.ledger)),
+            )
+    }
+
     pub(crate) fn selected_pool_ledger(&self, host: Option<&str>) -> Option<&wrq_core::Ledger> {
         self.pool
             .as_ref()?
@@ -253,8 +295,9 @@ impl ListSnapshot {
         };
         all.iter().chain(
             self.http_indices
+                .as_deref()
+                .unwrap_or_default()
                 .iter()
-                .flatten()
                 .filter_map(|&index| self.client_jobs.get(index)),
         )
     }
@@ -534,8 +577,6 @@ pub(crate) struct ListViewCache {
 
 impl ListViewCache {
     pub(crate) fn publish(&mut self, state: &mut crate::State, host: &str) -> ListSnapshot {
-        static PUBLICATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let captured_at = std::time::Instant::now();
         let dirty = if self.initialized {
             state.jobs.take_dirty()
         } else {
@@ -552,8 +593,32 @@ impl ListViewCache {
                 views.remove(&id);
             }
         }
-        let drain =
-            crate::drain_view::DrainSnapshot::capture(state).map_err(|error| error.to_string());
+        self.capture(state, host, None)
+    }
+
+    /// Host load, contact and queue state change independently of the job rows.
+    pub(crate) fn capture(
+        &self,
+        state: &crate::State,
+        host: &str,
+        idle: Option<&ListSnapshot>,
+    ) -> ListSnapshot {
+        static PUBLICATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let captured_at = std::time::Instant::now();
+        let (client_jobs, replay_jobs, http_indices, drain) = if let Some(previous) = idle {
+            debug_assert!(previous.replay_jobs.is_empty());
+            (
+                Arc::clone(&previous.client_jobs),
+                BTreeMap::new(),
+                previous.http_indices.clone(),
+                previous.drain.clone(),
+            )
+        } else {
+            let (client, replay) = client_and_replay_jobs(&state.jobs);
+            let drain =
+                crate::drain_view::DrainSnapshot::capture(state).map_err(|error| error.to_string());
+            (Arc::new(client), replay, None, drain)
+        };
         let waiting = crate::client_waiting::capture(state, host, &drain, crate::service::now());
         let mut service_waits = state.service_waits.clone();
         if let Some(pool) = &state.pool {
@@ -569,7 +634,6 @@ impl ListViewCache {
         let head_memory_split = order.first().and_then(|id| {
             crate::model::queued_memory_split(&state.ledger, state.pool.as_ref(), id)
         });
-        let (client_jobs, replay_jobs) = client_and_replay_jobs(&state.jobs);
         ListSnapshot {
             captured_at,
             publication: PUBLICATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -588,7 +652,7 @@ impl ListViewCache {
             jobs: self.views.clone(),
             client_jobs,
             replay_jobs,
-            http_indices: None,
+            http_indices,
             recovering: None,
             recovery_checked: None,
             ledger: state.ledger.clone(),

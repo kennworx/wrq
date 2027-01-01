@@ -68,6 +68,43 @@ fn retention_rolls_complete_minutes_atomically_and_reads_mixed_ranges() {
 }
 
 #[test]
+fn retention_does_not_write_between_expirations() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let path = dir.path().join("samples.sqlite");
+    let store = SqliteSampleStore::open(&path).unwrap();
+    let mut old = sample("old", None);
+    old.ts_ms = 60_000;
+    store.write(&old).unwrap();
+    store
+        .0
+        .execute(
+            "INSERT INTO runner_usage VALUES (60000,'test',42,NULL,1,NULL,0,1)",
+            [],
+        )
+        .unwrap();
+    let day = crate::runner_usage::DAY_MS;
+    store.retain(day + 120_000, day, 2 * day).unwrap();
+    let observer = rusqlite::Connection::open(&path).unwrap();
+    let version = || {
+        observer
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    for tick in 3..=5 {
+        SqliteSampleStore::open(&path)
+            .unwrap()
+            .retain(day + tick * 60_000, day, 2 * day)
+            .unwrap();
+    }
+    assert_eq!(version(), before);
+    assert_eq!(store.read_rollups(&old.container, 0, day).unwrap().len(), 1);
+    store.retain(3 * day, day, 2 * day).unwrap();
+    assert_ne!(version(), before);
+    assert_eq!(store.read_rollups(&old.container, 0, day).unwrap(), []);
+}
+
+#[test]
 fn retention_keeps_signed_cutoffs_and_pre_epoch_minutes() {
     let store = SqliteSampleStore::open(std::path::Path::new(":memory:")).unwrap();
     let mut before_cutoff = sample("one", None);
@@ -291,7 +328,10 @@ fn retention_resumes_after_a_panicked_worker() {
     );
     task.unwrap().join().unwrap();
     assert_eq!(store.read(&value.container, 0, 1000).unwrap(), []);
-    assert_eq!(store.read_rollups(&value.container, 0, 1000).unwrap().len(), 1);
+    assert_eq!(
+        store.read_rollups(&value.container, 0, 1000).unwrap().len(),
+        1
+    );
 }
 
 #[test]

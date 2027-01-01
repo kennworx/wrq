@@ -47,11 +47,7 @@ fn quint_preparation_completes_when_output_reader_is_blocked() {
         coverage: None,
         env: std::collections::BTreeMap::new(),
     };
-    fs::write(
-        root.join("exec.json"),
-        serde_json::to_vec(&request).unwrap(),
-    )
-    .unwrap();
+    request.publish(&root.join("exec.sqlite")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_wrq"))
         .arg("exec")
         .arg(&root)
@@ -76,8 +72,7 @@ fn quint_preparation_completes_when_output_reader_is_blocked() {
         status.is_some_and(|status| status.success()),
         "blocked output prevented preparation"
     );
-    let facts: ExecFacts =
-        serde_json::from_slice(&fs::read(root.join("state/facts.json")).unwrap()).unwrap();
+    let facts = ExecFacts::load(&root.join("state/facts.sqlite")).unwrap();
     assert!(facts.output_truncated);
     assert_eq!(facts.exit_status, Some(0));
 }
@@ -116,11 +111,7 @@ fn exec_enforces_cap_with_a_blocked_output_reader() {
         coverage: None,
         env: std::collections::BTreeMap::new(),
     };
-    fs::write(
-        root.join("exec.json"),
-        serde_json::to_vec(&request).unwrap(),
-    )
-    .unwrap();
+    request.publish(&root.join("exec.sqlite")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_wrq"))
         .arg("exec")
         .arg(&root)
@@ -152,8 +143,7 @@ fn exec_enforces_cap_with_a_blocked_output_reader() {
         ended.is_some_and(|status| status.success()),
         "blocked output held the supervisor beyond its one-second cap"
     );
-    let facts: ExecFacts =
-        serde_json::from_slice(&fs::read(root.join("state/facts.json")).unwrap()).unwrap();
+    let facts = ExecFacts::load(&root.join("state/facts.sqlite")).unwrap();
     assert!(facts.cap_exhausted);
     assert!(facts.output_truncated);
     assert_eq!(facts.signal, Some(9));
@@ -205,11 +195,7 @@ fn exec_checks_identity_and_records_child_status_for_both_engines() {
             coverage: None,
             env: std::collections::BTreeMap::new(),
         };
-        fs::write(
-            root.join("exec.json"),
-            serde_json::to_vec(&request).unwrap(),
-        )
-        .unwrap();
+        request.publish(&root.join("exec.sqlite")).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
             .arg("exec")
             .arg(&root)
@@ -226,8 +212,7 @@ fn exec_checks_identity_and_records_child_status_for_both_engines() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let facts: ExecFacts =
-            serde_json::from_slice(&fs::read(root.join("state/facts.json")).unwrap()).unwrap();
+        let facts = ExecFacts::load(&root.join("state/facts.sqlite")).unwrap();
         assert_eq!(facts.exit_status, Some(12));
         assert!(String::from_utf8_lossy(&output.stdout).contains("-checkpoint\n1\n"));
         let log = String::from_utf8_lossy(&output.stdout);
@@ -236,17 +221,12 @@ fn exec_checks_identity_and_records_child_status_for_both_engines() {
             "EXTENDS directories must keep their numeric package order: {log}"
         );
     }
-    fs::remove_file(root.join("state/facts.json")).unwrap();
+    fs::remove_file(root.join("state/facts.sqlite")).unwrap();
     fs::write(engines.join("tlx.rev"), "changed").unwrap();
-    let mut request: ExecRequest =
-        serde_json::from_slice(&fs::read(root.join("exec.json")).unwrap()).unwrap();
+    let mut request = ExecRequest::load(&root.join("exec.sqlite")).unwrap();
     request.engine = Engine::Tlx;
     request.identity = "tlx pinned".into();
-    fs::write(
-        root.join("exec.json"),
-        serde_json::to_vec(&request).unwrap(),
-    )
-    .unwrap();
+    request.publish(&root.join("exec.sqlite")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_wrq"))
         .arg("exec")
         .arg(&root)
@@ -256,5 +236,5 @@ fn exec_checks_identity_and_records_child_status_for_both_engines() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("identity differs"));
-    assert!(!root.join("state/facts.json").exists());
+    assert!(!root.join("state/facts.sqlite").exists());
 }

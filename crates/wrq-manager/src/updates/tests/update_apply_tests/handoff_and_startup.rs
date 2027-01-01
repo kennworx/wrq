@@ -66,12 +66,13 @@ fn legacy_handoff(health_failure: bool) {
         ..VersionRecord::default()
     })
     .unwrap();
-    let journal = root.join("update-switch.json");
-    fs::write(
-        &journal,
-        serde_json::json!({"previous": PREVIOUS, "target": TARGET, "schema": crate::LEDGER_SCHEMA, "admitted": []}).to_string(),
-    )
-    .unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    let admitted: &[&str] = if health_failure {
+        &["missing-job"]
+    } else {
+        &[]
+    };
+    write_intent(root, PREVIOUS, TARGET, crate::LEDGER_SCHEMA, admitted);
 
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
@@ -79,7 +80,6 @@ fn legacy_handoff(health_failure: bool) {
         .env(ROOT, root)
         .env("WRQ_VERSION", PREVIOUS);
     if health_failure {
-        fs::write(&journal, serde_json::json!({"previous": PREVIOUS, "target": TARGET, "schema": crate::LEDGER_SCHEMA, "admitted": ["missing-job"]}).to_string()).unwrap();
         command
             .env("WRQ_CONTAINER_SOCKET", "")
             .env("WRQ_VERSION", TARGET)
@@ -114,9 +114,8 @@ fn competing_start_cannot_settle_the_owners_apply() {
     let target = switch::running_version();
     let db = SqliteStore::open(&root.join("state.sqlite")).unwrap();
     install(root, &target, crate::LEDGER_SCHEMA, true);
-    let journal = root.join("update-switch.json");
-    let intent = serde_json::json!({"previous":"1.2.3", "target":target, "schema": crate::LEDGER_SCHEMA, "admitted": []});
-    fs::write(&journal, intent.to_string()).unwrap();
+    let journal = root.join(SWITCH_INTENT);
+    let intent = write_intent(root, "1.2.3", &target, crate::LEDGER_SCHEMA, &[]);
     let _owner = crate::service::claim(root).unwrap();
     let config = wrq_core::HostConfig::parse(
         "[cpus]\ntla=[0]\ngeneral=[1]\n[memory]\ntotal='8GiB'\nreserve='1GiB'",
@@ -134,10 +133,7 @@ fn competing_start_cannot_settle_the_owners_apply() {
     .err()
     .unwrap();
     assert!(error.to_string().contains("another coordinator owns"));
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&fs::read(journal).unwrap()).unwrap(),
-        intent
-    );
+    assert_eq!(OpenApply::read_at(&journal).unwrap().unwrap(), intent);
     assert!(db.runner_version(&target).unwrap().is_none());
     assert!(version_history::is_staged(
         &root.join("versions").join(target)
@@ -208,20 +204,10 @@ fn ledger_deadline_exits_without_exec_and_rechecks_committed_schema() {
         )
         .unwrap();
         fs::set_permissions(&previous, fs::Permissions::from_mode(0o755)).unwrap();
-        let journal = root.join("update-switch.json");
+        let journal = root.join(SWITCH_INTENT);
         // The recovering build understands the committed ledger, not necessarily its predecessor.
         let schema = crate::LEDGER_SCHEMA - u32::from(migrated);
-        serde_json::to_writer(
-            File::create(&journal).unwrap(),
-            &OpenApply {
-                previous: PREVIOUS.into(),
-                target: TARGET.into(),
-                schema,
-                interrupted: false,
-                admitted: vec![],
-            },
-        )
-        .unwrap();
+        write_intent(root, PREVIOUS, TARGET, schema, &[]);
         OpenApply::activate(root, PREVIOUS, TARGET).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "updates::update_apply::tests::ledger_deadline_exits_without_exec_and_rechecks_committed_schema"])
@@ -258,7 +244,7 @@ fn ledger_deadline_exits_without_exec_and_rechecks_committed_schema() {
         assert!(!journal.exists() && marker.exists());
         if migrated {
             assert!(!exec.exists());
-            fs::write(&journal, serde_json::json!({"previous":PREVIOUS, "target":TARGET, "schema": schema, "admitted": []}).to_string()).unwrap();
+            write_intent(root, PREVIOUS, TARGET, schema, &[]);
             let exited = child
                 .env_remove("WRQ_TEST_RESTART_AFTER_DEADLINE")
                 .env("WRQ_TEST_POST_OPEN_DEADLINE", "1")

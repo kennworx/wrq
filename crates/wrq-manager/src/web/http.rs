@@ -156,6 +156,7 @@ pub(crate) struct ContextData {
     ended_reader: Arc<dyn crate::storage::EndedJobReader>,
     historical: Arc<dyn crate::http_attempt_log::HistoricalLogSource + Send + Sync>,
     figures_store: Option<Mutex<crate::sample_store::SqliteSampleStore>>,
+    idle: Arc<crate::telemetry::idle::History>,
     figures_error_logged: AtomicBool,
     pub(crate) host: String,
     pub(crate) host_snapshot: Arc<arc_swap::ArcSwapOption<crate::jobs::ListSnapshot>>,
@@ -168,6 +169,7 @@ pub(crate) struct ContextData {
     loaded_ms: wrq_core::UnixMillis,
     send: mpsc::Sender<Operation>,
     pub(crate) wake: mpsc::Sender<()>,
+    forge_wakes: Mutex<std::collections::BTreeSet<String>>,
     stop: AtomicBool,
     /// How many running jobs the start is still reconciling, plus one; zero when it is not.
     pub(crate) recovering: AtomicUsize,
@@ -203,6 +205,7 @@ pub(crate) use server::{list_snapshots, publish_list_snapshot, publish_list_snap
 mod context;
 mod response;
 mod transport;
+mod webhook;
 pub(crate) use response::{
     log_http_error, page_path, request_not_accepted, slow_read_line, timing_value, HttpError,
     SLOW_READ_THRESHOLD,

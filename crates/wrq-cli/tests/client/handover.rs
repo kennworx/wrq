@@ -61,7 +61,7 @@ fn handover_exec_refuses_an_unpublishable_record_and_records_exec_failure() {
         );
         let root = fixture.root().join("state");
         let binary = fixture.place_version("999.0.0");
-        let record = root.join("handover.json");
+        let record = root.join("handover.sqlite");
         if obstructed {
             fs::create_dir(&record).unwrap();
         } else {
@@ -80,15 +80,19 @@ fn handover_exec_refuses_an_unpublishable_record_and_records_exec_failure() {
         assert!(fixture.cmd(&["reload"]).output().unwrap().status.success());
         assert!(!fixture.server.wait().unwrap().success());
         if obstructed {
-            assert!(fixture.log().contains("cannot publish handover.json"));
+            assert!(fixture.log().contains("cannot publish handover.sqlite"));
             assert!(binary.is_file());
             let fallback = fixture.place_version("1.0.0");
             fs::remove_file(&fallback).unwrap();
-            fs::write(&fallback, r#"#!/bin/sh
-printf '{"pid":%s,"token":"%s","version":"1.0.0","step":"service up","since":"1970-01-01T00:00:00.001Z"}' "$$" "$WRQ_STARTUP_TOKEN" > "$WRQ_ROOT/fallback.tmp"
-mv "$WRQ_ROOT/fallback.tmp" "$WRQ_ROOT/startup.json"
-exit 37
-"#).unwrap();
+            fs::write(
+                &fallback,
+                concat!(
+                    "#!/bin/sh\n",
+                    include_str!("../launcher/reports.sh"),
+                    "\nready\nexit 37\n"
+                ),
+            )
+            .unwrap();
             fs::set_permissions(&fallback, fs::Permissions::from_mode(0o755)).unwrap();
             // Simulate the unit restarting the launcher after the predecessor exits.
             let output = fixture

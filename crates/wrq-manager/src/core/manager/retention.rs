@@ -2,8 +2,17 @@
 //! Keeps referenced inputs and checkpoints while applying configured retention ages.
 
 use super::{Manager, Phase, Result, Store};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 use wrq_core::UnixMillis;
+
+/// Only a successful idle pool sweep can be reused. File ages follow the
+/// filesystem clock; the bound on discovering external changes is monotonic.
+pub(super) struct IdleSweep {
+    at: Instant,
+    jobs: u64,
+    age: Duration,
+    next_expiry: Option<SystemTime>,
+}
 
 impl<S: Store> Manager<S> {
     /// Evict oldest ended jobs above `keep` from in-memory `state.jobs` (SQLite retains them).
@@ -27,7 +36,7 @@ impl<S: Store> Manager<S> {
     }
 
     /// Remove the inputs of ended jobs once job `id` has ended and its ending was saved.
-    pub(super) fn drop_input_of_ended(&self, id: &str) {
+    pub(super) fn drop_input_of_ended(&mut self, id: &str) {
         if self
             .state
             .jobs
@@ -65,14 +74,16 @@ impl<S: Store> Manager<S> {
     /// Remove the input of every job that has ended. Call it only after the state that ended the
     /// job was saved, so a crash in between never leaves a paused job without its input. A failure
     /// is logged: the next maintenance pass repeats it.
-    pub(crate) fn drop_ended_inputs(&self) {
+    pub(crate) fn drop_ended_inputs(&mut self) {
+        self.last_archive_sweep = None;
         if self.defer_artifact_pruning {
             return;
         }
-        if let Err(error) = self.retain_input_archives().map(|removed| {
-            if let Some(line) =
-                crate::archive::report_sweep(Some(crate::archive::Removed::default()), removed)
-            {
+        if let Err(error) = self.retain_input_archives(SystemTime::now()).map(|sweep| {
+            if let Some(line) = crate::archive::report_sweep(
+                Some(crate::archive::Removed::default()),
+                sweep.removed,
+            ) {
                 eprintln!("{line}");
             }
         }) {
@@ -82,17 +93,17 @@ impl<S: Store> Manager<S> {
 
     /// Startup retention may have evicted logs after recovery published the outcome.
     pub(crate) fn invalidate_expired_logs(&mut self) -> Result<()> {
-        let expired = self.root.join("attempts/expired");
+        let attempts = self.root.join("attempts");
         let mut changed = self
             .state
             .forget_ended_beyond(crate::model::ended_kept(), Some(&self.root))
             != 0;
         for job in self.state.jobs.values_mut() {
-            let marker = expired.join(job.attempt_id());
+            let id = job.attempt_id();
             let Some(attempt) = job.attempt.as_mut() else {
                 continue;
             };
-            if attempt.log_lines.is_some() && marker.try_exists()? {
+            if attempt.log_lines.is_some() && wrq_runner::expired::contains(&attempts, &id)? {
                 attempt.log_lines = None;
                 changed = true;
             }
@@ -103,39 +114,70 @@ impl<S: Store> Manager<S> {
         Ok(())
     }
 
-    pub(super) fn retain_input_archives(&self) -> Result<crate::archive::Removed> {
+    fn retain_input_archives(&self, now: SystemTime) -> Result<crate::archive::ArchiveSweep> {
         let needed = self.needed_inputs()?;
-        let now = std::time::SystemTime::now();
         let age = self.state.ledger.config().retention.archives;
-        let mut removed = crate::archive::prune_archives(&self.root, &needed, now, age)?;
+        let mut sweep = crate::archive::prune_archives(&self.root, &needed, now, age)?;
         let snapshots = self.root.join(crate::forgejo_job::REGISTRATION_SNAPSHOTS);
         if snapshots.try_exists()? {
             crate::forgejo_job::check_snapshot_directory(&snapshots)?;
-            let registrations = crate::archive::prune_directory(&snapshots, &needed, now, age)?;
-            removed.entries += registrations.entries;
-            removed.bytes = removed.bytes.saturating_add(registrations.bytes);
+            sweep.prune_directory(&snapshots, &needed, now, age)?;
         }
-        Ok(removed)
+        Ok(sweep)
     }
 
     /// Sweep expired state on the coordinator, which can confirm local attempts synchronously.
     pub(crate) fn retain_archives(&mut self) -> Result<()> {
-        if self.defer_artifact_pruning {
-            return Ok(());
-        }
-        let timing = crate::upkeep_journal::Timing::start("retention tail");
-        let mut lock_ms = 0;
-        let retained = self.retain_artifacts(&mut lock_ms);
-        timing.finish(lock_ms);
-        retained
+        self.retain_archives_at(None, SystemTime::now())
     }
 
-    pub(super) fn retain_artifacts(&mut self, lock_ms: &mut u128) -> Result<()> {
-        let archives = self.retain_input_archives()?;
+    /// Inventory supplies `idle_at` only without scheduling work or image input pins.
+    /// Always run local attempt retention, including retries after a busy admission lock.
+    pub(crate) fn retain_archives_at(
+        &mut self,
+        idle_at: Option<Instant>,
+        now: SystemTime,
+    ) -> Result<()> {
+        if self.defer_artifact_pruning {
+            self.last_archive_sweep = None;
+            return Ok(());
+        }
+        let idle_at = idle_at.filter(|_| self.local_runner.is_none());
+        let age = self.state.ledger.config().retention.archives;
+        if let (Some(at), Some(last)) = (idle_at, &self.last_archive_sweep) {
+            if last.jobs == self.state.jobs.version()
+                && last.age == age
+                && last.next_expiry.is_none_or(|expiry| now < expiry)
+                && at.saturating_duration_since(last.at) < Duration::from_mins(1)
+            {
+                return Ok(());
+            }
+        }
+        self.last_archive_sweep = None;
+        let timing = crate::upkeep_journal::Timing::start("retention tail");
+        let mut lock_ms = 0;
+        let retained = self.retain_artifacts(now, &mut lock_ms);
+        timing.finish(lock_ms);
+        let next_expiry = retained?;
+        self.last_archive_sweep = idle_at.map(|at| IdleSweep {
+            at,
+            jobs: self.state.jobs.version(),
+            age,
+            next_expiry,
+        });
+        Ok(())
+    }
+
+    fn retain_artifacts(
+        &mut self,
+        now: SystemTime,
+        lock_ms: &mut u128,
+    ) -> Result<Option<SystemTime>> {
+        let sweep = self.retain_input_archives(now)?;
         let (attempts, held_ms) = self.retain_local_attempts(crate::service::now());
         *lock_ms = held_ms;
         let pruned = attempts.entries != 0;
-        if let Some(line) = crate::archive::report_sweep(Some(attempts), archives) {
+        if let Some(line) = crate::archive::report_sweep(Some(attempts), sweep.removed) {
             eprintln!("{line}");
         }
         if pruned {
@@ -149,7 +191,8 @@ impl<S: Store> Manager<S> {
                         .kept_checkpoint()
                         .is_some_and(|checkpoint| name == checkpoint.attempt.as_str())
             })
-        })
+        })?;
+        Ok(sweep.next_expiry)
     }
 
     pub(crate) fn retain_local_attempts(&self, now: u64) -> (crate::archive::Removed, u128) {

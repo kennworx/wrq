@@ -69,9 +69,9 @@ fn resume_request_keeps_model_kind() {
             assert!(expansion.compose.contains("ghcr.io/martynovs/wrq-model-check:"));
         }
         expansion.exec.cap_secs = 0;
-        std::fs::write(attempt_dir.join("exec.json"), serde_json::to_vec(&expansion.exec).unwrap()).unwrap();
+        expansion.exec.publish(&attempt_dir.join("exec.sqlite")).unwrap();
         wrq_runner::exec(&attempt_dir, &engine_dir).unwrap();
-        let facts: wrq_runner::ExecFacts = serde_json::from_slice(&std::fs::read(attempt_dir.join("state/facts.json")).unwrap()).unwrap();
+        let facts = wrq_runner::ExecFacts::load(&attempt_dir.join("state/facts.sqlite")).unwrap();
         assert_eq!(facts.exit_status, Some(0));
         coordinator.state.ledger.finish(&JobId::new(&job.id));
     }

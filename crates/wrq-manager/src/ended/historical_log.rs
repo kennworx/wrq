@@ -61,7 +61,7 @@ pub fn classify(
     match crate::http_logs::open(root, &job.attempt_id_at(number)) {
         Ok(Some(file)) => {
             let mut omitted = false;
-            crate::http_logs::scan(file, |_, line| {
+            crate::http_logs::scan_reusing(&file, |_, line| {
                 omitted |= line.stream == wrq_runner::Stream::Marker;
                 Ok(())
             })?;

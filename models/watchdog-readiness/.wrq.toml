@@ -1,0 +1,19 @@
+[jobs.model-watchdog-readiness]
+kind = "quint"
+model = "watchdog-readiness.qnt"
+module = "watchdog_readiness"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"
+
+[jobs.model-watchdog-readiness-tla]
+kind = "tla"
+model_dir = "tla"
+spec = "WatchdogRecovery"
+cfgs = ["WatchdogRecovery.cfg", "WatchdogRecovery_reach_blind.cfg", "WatchdogRecovery_reach_foreign.cfg", "WatchdogRecovery_reach_interrupted.cfg", "WatchdogRecovery_reach_recovered.cfg"]
+engine = "tlc"
+size = "small"
+timeout = "5m"

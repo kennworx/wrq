@@ -109,9 +109,8 @@ pub(crate) fn prune_with(
         if is_dir && build(&entry.path(), &name) {
             builds.push(name);
         } else if !(kind.as_ref().is_ok_and(fs::FileType::is_file)
-            && (name.strip_suffix(".json").is_some_and(version)
-                || name == "image-prune-schedule"
-                || name == "image-prune-schedule.new"))
+            && (name.strip_suffix(".sqlite").is_some_and(version)
+                || name == "image-prune-schedule.sqlite"))
         {
             let _written = writeln!(log, "versions: kept {name} (unrecognized)");
         }

@@ -420,7 +420,7 @@ fn runner_usage_stats_read_numeric_samples_and_rollups() {
     assert!(old.get("runner_usage").is_none());
     let _: Stats = serde_json::from_value(old).unwrap();
     let db = rusqlite::Connection::open(root.path().join(crate::sample_store::FILE)).unwrap();
-    let minute = i64::try_from(crate::service::now() / 60_000 * 60_000).unwrap() - 60_000;
+    let minute = i64::try_from(crate::service::now() / 60_000 * 60_000).unwrap() - 120_000;
     db.execute(
         "INSERT INTO runner_usage VALUES (?1, 'fixture', 4000, 128, 4, NULL, NULL, NULL)",
         [minute],
@@ -481,6 +481,22 @@ fn runner_usage_stats_read_numeric_samples_and_rollups() {
     assert_eq!(latest.open_connections, None);
     assert_eq!(latest.thread_groups.first().unwrap().threads, 4);
     assert_eq!(latest.paths.first().unwrap().p99_us, 7);
+
+    let snapshots = crate::http::list_snapshots(Some(&http), "fixture");
+    let mut live = latest;
+    live.sampled_at = wrq_core::format_utc_millis(minute + 60_000).unwrap();
+    live.build = "idle".into();
+    let idle = std::sync::Arc::clone(&snapshots.lock().unwrap().idle);
+    idle.minute(minute + 60_000, live);
+    let (status, version) = request(&address, "GET", "/api/v1/client/version", "");
+    assert_eq!(status, 200);
+    assert_eq!(version["runner_usage_minute"]["build"], "idle");
+    let (status, result) = request(&address, "GET", "/api/v1/stats?window=24h", "");
+    assert_eq!(status, 200);
+    let combined: Stats = serde_json::from_value(result).unwrap();
+    let hour = combined.runner_usage.unwrap().hour;
+    assert_eq!((hour.minutes, hour.process_cpu_ms), (2, 8000));
+    assert_eq!(hour.top_paths[0].cpu_us, 500);
 }
 
 #[test]

@@ -63,6 +63,24 @@ fn gitlab_config(api_url: &str, token_file: &std::path::Path, scope: GitlabScope
 }
 
 #[test]
+fn gitlab_polls_keep_alive_across_304_and_token_rotation() {
+    crate::forge::poll_http_tests::check_keep_alive(
+        "private-token: ",
+        "[]",
+        1,
+        true,
+        |base, token| {
+            let gitlab = Gitlab::new(gitlab_config(
+                &format!("{base}/api/v4"),
+                token,
+                GitlabScope::Projects(vec!["a/b".into()]),
+            ));
+            move || assert!(gitlab.pending_jobs().unwrap().is_empty())
+        },
+    );
+}
+
+#[test]
 fn gitlab_api_pagination_etag_rate_limit_and_crud() {
     assert_eq!(
         gitlab_api::encode_path("group/sub/repo"),
@@ -129,8 +147,8 @@ fn gitlab_api_pagination_etag_rate_limit_and_crud() {
         std::time::Duration::from_secs(5)
     );
     assert_eq!(
-        Gitlab::poll_credentials(&poller).as_deref(),
-        Some("glpat-test-token")
+        Gitlab::poll_credentials(&poller).unwrap(),
+        "glpat-test-token"
     );
 
     // First poll: 2 pages, 1 pending job.

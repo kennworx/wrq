@@ -4,6 +4,164 @@ fn ids(names: &[&str]) -> Vec<String> {
 
 const MIB: u64 = 1 << 20;
 
+fn listings(fake: &crate::MockEngine) -> usize {
+    fake.calls()
+        .iter()
+        .filter(|op| op.starts_with("list_containers"))
+        .count()
+}
+
+#[test]
+fn host_cpu_pressure_uses_the_load_snapshot_and_clears_after_a_missing_stat() {
+    let _fake = crate::MockEngine::install();
+    let dir = tree();
+    let proc = dir.path();
+    let runner =
+        crate::Runner::open(proc.join("attempts"), crate::RunnerConfig::default()).unwrap();
+    fs::create_dir(proc.join("pressure")).unwrap();
+    fs::write(proc.join("pressure/cpu"), "some avg10=1 avg60=2 total=4\n").unwrap();
+    fs::write(proc.join("loadavg"), "6.00 0.00 0.00\n").unwrap();
+    fs::write(
+        proc.join("stat"),
+        "cpu 1\ncpu0 1 0 0 4 0 0 0 0\ncpu3 unreadable\n",
+    )
+    .unwrap();
+    let online = runner.sample_cpu_load(proc);
+    fs::remove_file(proc.join("stat")).unwrap();
+    runner.sample_cpu_pressure(proc, online);
+    assert_eq!(runner.cpu_pressure().map(|p| p.load1_per_cpu), Some(3.0));
+    runner.sample_cpu_pressure(proc, runner.sample_cpu_load(proc));
+    assert!(runner.cpu_pressure().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_sampling_reconciles_untracked_containers_even_without_a_stall_limit() {
+    let fake = crate::MockEngine::install();
+    let root = tree();
+    let config = crate::RunnerConfig {
+        engine_stall_after: Duration::ZERO,
+        ..Default::default()
+    };
+    let runner = crate::Runner::open(root.path().into(), config).unwrap();
+    let before = listings(&fake);
+    runner.sample_stats();
+    assert_eq!(listings(&fake), before + 1, "always reconcile at startup");
+    fake.docker(&[
+        "create",
+        "--name",
+        "untracked",
+        "--label",
+        &format!("wrq.runner={}", runner.instance()),
+        "--label",
+        "wrq.job=untracked",
+        "alpine:3.20",
+    ]);
+    fake.join_network("untracked", "stats-test-network", &[]);
+    fake.set_memory_use("untracked", MIB);
+    let id = crate::docker::inspect(&ids(&["untracked"]))
+        .unwrap()
+        .remove(0)
+        .id;
+    let memory = || {
+        runner.sampled_job("untracked", std::slice::from_ref(&id)).0[0]
+            .1
+            .memory
+    };
+    let idle = listings(&fake);
+    for _ in 1..10 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        runner.sample_stats();
+    }
+    assert_eq!(listings(&fake), idle);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    runner.sample_stats();
+    assert_eq!(memory(), MIB);
+    fake.set_memory_use("untracked", 2 * MIB);
+    runner.sample_stats();
+    assert_eq!(memory(), 2 * MIB);
+    fake.docker(&["rm", "-f", "untracked"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_listing_failure_retries_without_renewing_engine_health() {
+    let fake = crate::MockEngine::install();
+    let root = tree();
+    let limit = Duration::from_secs(4);
+    let config = crate::RunnerConfig {
+        engine_stall_after: limit,
+        ..Default::default()
+    };
+    let runner = crate::Runner::open(root.path().into(), config).unwrap();
+    runner.sample_stats();
+    let (attempt, attempts) = std::sync::mpsc::channel();
+    fake.on_call(move |_, op| {
+        op.starts_with("list_containers").then(|| {
+            attempt.send(()).unwrap();
+            Err(std::io::Error::other("listing failed"))
+        })
+    });
+    let reason = || runner.sampled_job("unlisted", &[]).1;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    runner.sample_stats();
+    assert_eq!(reason(), Some("not sampled yet"));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    runner.sample_stats();
+    assert_eq!(reason(), Some("container listing failed"));
+    attempts.try_recv().unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    runner.sample_stats();
+    attempts.try_recv().expect("retry every pass after failure");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(runner.engine_poll_stalled(limit), Some(limit));
+    fake.clear_hook();
+    runner.sample_stats();
+    assert_eq!(runner.engine_poll_stalled(limit), None);
+    assert_eq!(reason(), Some("not sampled yet"));
+}
+
+#[test]
+fn idle_sampling_resumes_for_a_recovered_job_but_not_an_expired_poll() {
+    let fake = crate::MockEngine::install();
+    let root = tree();
+    let runner = crate::Runner::open(root.path().into(), crate::RunnerConfig::default()).unwrap();
+    let observed = |age| {
+        runner.sampled.poll_inventory.lock().unwrap().insert(
+            "recovered".into(),
+            crate::runner::PollInventory {
+                started: crate::clock::now_unix(),
+                observed: Instant::now().checked_sub(age).unwrap(),
+                ids: ids(&["container"]),
+            },
+        );
+    };
+    runner.sample_stats();
+    let before = listings(&fake);
+    observed(Duration::ZERO);
+    runner.sample_stats();
+    assert_eq!(listings(&fake), before + 1);
+    observed(crate::runner::POLL_INVENTORY_AGE + Duration::from_secs(1));
+    runner.sample_stats();
+    assert_eq!(listings(&fake), before + 1);
+}
+
+#[test]
+fn idle_sampling_tracks_launch_until_cleanup_even_before_containers_appear() {
+    let fake = crate::MockEngine::install();
+    let root = tree();
+    let runner = crate::Runner::open(root.path().into(), crate::RunnerConfig::default()).unwrap();
+    runner.sample_stats();
+    runner.sampled.start("one");
+    runner.sampled.start("two");
+    runner.sample_stats();
+    runner.sampled.finish("one");
+    let before = listings(&fake);
+    runner.sample_stats();
+    assert_eq!(listings(&fake), before + 1, "two is still launching");
+    runner.sampled.finish("two");
+    runner.sample_stats();
+    assert_eq!(listings(&fake), before + 1, "both cleaned");
+}
+
 #[tokio::test(start_paused = true)]
 async fn forgejo_live_cpu_reading_follows_the_task_across_sample_passes() {
     let fake = crate::MockEngine::install();

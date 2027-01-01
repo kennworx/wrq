@@ -82,7 +82,7 @@ pub enum ImagesCommand {
         /// Include Docker-reported dangling images.
         #[arg(long, requires = "adopt_unlabelled")]
         dangling: bool,
-        /// Write a new approval file from the dry run.
+        /// Write a new SQLite approval file from the dry run.
         #[arg(long, requires = "adopt_unlabelled", conflicts_with_all = ["yes", "from_preview"])]
         preview_file: Option<PathBuf>,
         /// Approve the identities from this preview file.

@@ -9,3 +9,5 @@ include!("pool_service_tests/placement_and_coverage.rs");
 include!("pool_service_tests/reclaim.rs");
 include!("pool_service_tests/load.rs");
 include!("pool_service_tests/telemetry.rs");
+#[path = "pool_service_tests/inventory.rs"]
+mod inventory;

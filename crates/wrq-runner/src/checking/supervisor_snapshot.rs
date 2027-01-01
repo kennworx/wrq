@@ -1,5 +1,5 @@
 //! Preserve tlx's immutable committed directory before a layout restart unlinks it.
-use serde::{Deserialize, Serialize};
+use crate::snapshot_db;
 use std::{
     collections::BTreeMap,
     fs,
@@ -13,10 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const POINTER: &str = "snapshot.json";
-const fn pointer_format() -> u8 {
-    2
-}
+pub(crate) const POINTER: &str = "snapshot.sqlite";
 /// The settlement deadline matches the state-copy limit in openspec/specs/tla-execution/spec.md.
 pub(crate) const CHECKPOINT_COPY_DEADLINE: Duration = Duration::from_secs(600);
 
@@ -28,27 +25,9 @@ pub(crate) static COPY_TIMEOUT_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(CHECKPOINT_COPY_DEADLINE.as_secs() * 1000);
 
 #[cfg(test)]
-static PUBLISH_HOOK: std::sync::Mutex<Option<PublishHook>> = std::sync::Mutex::new(None);
-#[cfg(test)]
 struct PublishHook {
-    events: std::sync::mpsc::Sender<&'static str>,
-    release: Option<std::sync::mpsc::Receiver<()>>,
-}
-#[cfg(test)]
-fn publish_step(step: &'static str) {
-    let release = {
-        let mut hook = PUBLISH_HOOK.lock().unwrap();
-        let Some(hook) = hook.as_mut() else { return };
-        hook.events.send(step).unwrap();
-        if step == "temp" {
-            hook.release.take()
-        } else {
-            None
-        }
-    };
-    if let Some(release) = release {
-        let _received = release.recv();
-    }
+    events: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,35 +61,74 @@ impl FileStamp {
 }
 
 /// The pointer is committed only after the copied inventory is verified and synced.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct Snapshot {
-    #[serde(default = "pointer_format")]
-    format: u8,
     generation: u64,
     elapsed_ms: u64,
+}
+
+/// Write a committed checkpoint pointer for container integration fixtures.
+#[cfg(feature = "test-fixture")]
+pub fn publish_test_snapshot(path: &Path, generation: u64) -> io::Result<()> {
+    Snapshot::publish(path, Some(Snapshot::new(generation, Duration::ZERO)))
 }
 
 impl Snapshot {
     pub(crate) fn new(generation: u64, elapsed: Duration) -> Self {
         Self {
-            format: pointer_format(),
             generation,
             elapsed_ms: millis(elapsed),
         }
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> io::Result<Option<Self>> {
-        let snapshot: Option<Self> = serde_json::from_slice(bytes)?;
-        if snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.format != pointer_format())
-        {
-            return Err(io::Error::new(
+    // A TLX attempt starts with a durable empty pointer, distinct from an absent
+    // file (which permits scratch discovery). Never interpret a missing row as empty.
+    pub(crate) fn publish(path: &Path, snapshot: Option<Self>) -> io::Result<()> {
+        snapshot_db::publish(path, |db| {
+            db.execute_batch(
+                "CREATE TABLE checkpoint_pointer (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    generation INTEGER CHECK (generation <> 0),
+                    elapsed_ms INTEGER,
+                    CHECK ((generation IS NULL) = (elapsed_ms IS NULL))
+                ) STRICT;",
+            )?;
+            let (generation, elapsed_ms) = snapshot
+                .map(|s| (s.generation.cast_signed(), s.elapsed_ms.cast_signed()))
+                .unzip();
+            db.execute(
+                "INSERT INTO checkpoint_pointer (singleton, generation, elapsed_ms) VALUES (1, ?1, ?2)",
+                [generation, elapsed_ms],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn load(path: &Path) -> io::Result<Option<Self>> {
+        let row = snapshot_db::load(path, |db| {
+            db.query_one(
+                "SELECT singleton, generation, elapsed_ms FROM checkpoint_pointer",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                },
+            )
+        })?;
+        match row {
+            (1, None, None) => Ok(None),
+            (1, Some(generation), Some(elapsed_ms)) if generation != 0 => Ok(Some(Self {
+                generation: generation.cast_unsigned(),
+                elapsed_ms: elapsed_ms.cast_unsigned(),
+            })),
+            _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "unsupported checkpoint pointer format",
-            ));
+                "invalid checkpoint pointer",
+            )),
         }
-        Ok(snapshot)
     }
 
     pub(crate) fn directory(&self) -> PathBuf {
@@ -118,10 +136,9 @@ impl Snapshot {
     }
 
     pub(crate) fn read(state: &Path) -> io::Result<Option<Self>> {
-        match fs::read(state.join(POINTER)) {
-            Ok(bytes) => Self::decode(&bytes),
+        match Self::load(&state.join(POINTER)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
+            result => result,
         }
     }
 
@@ -144,14 +161,13 @@ pub(crate) struct Snapshots {
     generation: u64,
     recovering: bool,
     recovery_manifest: Option<fs::File>,
+    #[cfg(test)]
+    publish_hook: Option<PublishHook>,
 }
 
 impl Snapshots {
     pub(crate) fn start(state: &Path, recovering: bool) -> io::Result<Self> {
-        let marker = fs::File::create(state.join(POINTER))?;
-        (&marker).write_all(b"null")?;
-        marker.sync_all()?;
-        fs::File::open(state)?.sync_all()?;
+        Snapshot::publish(&state.join(POINTER), None)?;
         // The copied input is not a newly completed checkpoint. Refused recovery
         // must not publish it as this attempt's checkpoint; its host copy stays kept.
         let manifest = if recovering {
@@ -221,19 +237,16 @@ impl Snapshots {
         fs::rename(staging, state.join(snapshot.directory()))?;
         fs::File::open(state)?.sync_all()?;
         #[cfg(test)]
-        publish_step("temp");
-        let pointer = fs::File::create(state.join("snapshot.json.new"))?;
-        serde_json::to_writer(&pointer, &snapshot)?;
-        #[cfg(test)]
-        publish_step("fsync");
-        pointer.sync_all()?;
-        #[cfg(test)]
-        publish_step("rename");
-        fs::rename(state.join("snapshot.json.new"), state.join(POINTER))?;
-        #[cfg(test)]
-        publish_step("directory fsync");
-        fs::File::open(state)?.sync_all()?;
+        if let Some(hook) = &self.publish_hook {
+            hook.events.send(()).unwrap();
+            hook.release.recv().unwrap();
+        }
+        Snapshot::publish(&state.join(POINTER), Some(snapshot))?;
         confirmed(self.generation);
+        #[cfg(test)]
+        if let Some(hook) = self.publish_hook.take() {
+            hook.events.send(()).unwrap();
+        }
         self.manifest = Some(manifest);
         drop(self.recovery_manifest.take());
         // Keep the previous generation until the next is confirmed. A worker may

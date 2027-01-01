@@ -251,17 +251,17 @@ fn apply_settlement_watchdog_wins_before_success() {
 #[test]
 fn readiness_publication_failure_leaves_start_unannounced() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    crate::Startup::report(dir.path(), "reconcile", Some(1));
-    fs::create_dir(
-        dir.path()
-            .join(format!("startup.{}.tmp", std::process::id())),
-    )
-    .unwrap();
+    // A directory at the published name prevents the final atomic rename, even as root.
+    fs::create_dir(dir.path().join("startup.sqlite")).unwrap();
     let mut announced = false;
     let error = crate::switch_guard::ready_once(&mut announced, true, dir.path()).unwrap_err();
     assert_eq!(error.to_string(), "cannot publish startup readiness");
     assert!(!announced);
-    assert_eq!(crate::Startup::read(dir.path()).unwrap().step, "reconcile");
+    assert!(crate::Startup::read(dir.path()).is_none());
+    fs::remove_dir(dir.path().join("startup.sqlite")).unwrap();
+    crate::switch_guard::ready_once(&mut announced, true, dir.path()).unwrap();
+    assert!(announced);
+    assert_eq!(crate::Startup::read(dir.path()).unwrap().step, "service up");
 }
 
 #[test]

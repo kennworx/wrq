@@ -9,7 +9,7 @@ use crate::{
         Hello, QuicRunnerClient, QuicRunnerHub, CAP_EXEC_V1, CAP_TELEMETRY_V1, PROTOCOL_VERSION,
     },
     runner_service::{run_quic_bridge, IrohRunnerOptions, QuicRunnerOptions},
-    runner_transport::{QuicRemote, Remote, RunnerClient, RunnerReply, RunnerRequest},
+    runner_transport::{QuicRemote, RunnerClient, RunnerReply, RunnerRequest},
 };
 use iroh_base::SecretKey;
 use std::{
@@ -124,17 +124,14 @@ async fn iroh_runner_handshake_exec_telemetry_and_rejections() {
     assert_eq!(welcome.manager_id, "mgr-iroh");
     assert_eq!(welcome.protocol_version, PROTOCOL_VERSION);
 
-    let stop = Arc::new(AtomicBool::new(false));
     let client = Arc::new(client);
     let serve_client = Arc::clone(&client);
-    let serve_stop = Arc::clone(&stop);
     let handler = Arc::new(|req: Vec<u8>| {
         let mut out = b"iroh-reply:".to_vec();
         out.extend_from_slice(&req);
         Ok(out)
     });
-    let serve_task =
-        tokio::spawn(async move { serve_client.serve_loop(handler, serve_stop).await });
+    let serve_task = tokio::spawn(async move { serve_client.serve_loop(handler).await });
 
     for _ in 0..50 {
         if hub.is_connected("cloud-a") {
@@ -177,7 +174,6 @@ async fn iroh_runner_handshake_exec_telemetry_and_rejections() {
     .unwrap();
     replacement.close();
 
-    stop.store(true, Ordering::Relaxed);
     client.close();
     let _ = serve_task.await;
     hub.shutdown();
@@ -224,18 +220,15 @@ async fn iroh_and_noq_quic_coexist_concurrently_on_one_hub() {
     .await
     .unwrap();
 
-    let stop = Arc::new(AtomicBool::new(false));
     let noq_client = Arc::new(noq_client);
     let iroh_client = Arc::new(iroh_client);
     let t1 = {
         let c = Arc::clone(&noq_client);
-        let s = Arc::clone(&stop);
-        tokio::spawn(async move { c.serve_loop(Arc::new(|b| Ok(b)), s).await })
+        tokio::spawn(async move { c.serve_loop(Arc::new(Ok)).await })
     };
     let t2 = {
         let c = Arc::clone(&iroh_client);
-        let s = Arc::clone(&stop);
-        tokio::spawn(async move { c.serve_loop(Arc::new(|b| Ok(b)), s).await })
+        tokio::spawn(async move { c.serve_loop(Arc::new(Ok)).await })
     };
 
     for _ in 0..50 {
@@ -257,7 +250,6 @@ async fn iroh_and_noq_quic_coexist_concurrently_on_one_hub() {
         b"via-iroh"
     );
 
-    stop.store(true, Ordering::Relaxed);
     noq_client.close();
     iroh_client.close();
     let _ = tokio::join!(t1, t2);
@@ -333,6 +325,18 @@ fn iroh_bridge_and_pool_config_round_trip() {
         "mgr-iroh-only",
     )
     .unwrap();
+    let remote = QuicRemote {
+        host: "cloud-c".into(),
+        hub: Arc::clone(&hub),
+    };
+    assert!(remote.disconnected());
+    let error = remote
+        .call(&RunnerRequest::new("runner-info", "info"))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "runner `cloud-c` is not connected over QUIC"
+    );
 
     let opts = QuicRunnerOptions {
         manager_addr: None,
@@ -348,12 +352,21 @@ fn iroh_bridge_and_pool_config_round_trip() {
         platform: "linux/amd64".into(),
         kinds: vec![wrq_core::JobKind::Container],
     };
-    let stop_bridge = Arc::clone(&stop);
+    let (stop_bridge, cancelled) = tokio::sync::oneshot::channel();
     let sock_clone = sock_path.clone();
     let event_path = sock_path.with_file_name("runner-events.sqlite");
     let event_log = RunnerEventLog::open(&event_path).unwrap();
+    let (inventory, changes) = tokio::sync::watch::channel(());
     let bridge_thread = std::thread::spawn(move || {
-        run_quic_bridge(&sock_clone, "cloud-c", &opts, &stop_bridge, event_log);
+        run_quic_bridge(
+            &sock_clone,
+            "cloud-c",
+            &opts,
+            cancelled,
+            event_log,
+            None,
+            changes,
+        );
     });
 
     for _ in 0..100 {
@@ -364,18 +377,22 @@ fn iroh_bridge_and_pool_config_round_trip() {
     }
     assert!(hub.is_connected("cloud-c"));
 
-    let remote = QuicRemote {
-        host: "cloud-c".into(),
-        hub: Arc::clone(&hub),
-        fallback: Remote {
-            context: "unused".into(),
-            container: "unused".into(),
-        },
-    };
+    assert!(!remote.disconnected());
     let reply = remote
         .call(&RunnerRequest::new("runner-info", "info"))
         .unwrap();
     assert_eq!(reply.host.as_deref(), Some("cloud-c"));
+    let changed = remote.inventory_changes().unwrap();
+    assert!(changed.swap(false, Ordering::AcqRel));
+    inventory.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !changed.load(Ordering::Acquire) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing inventory change"
+        );
+        wrq_runner::clock::sleep_blocking(Duration::from_millis(10));
+    }
 
     // Dual-mode start_quic_hub (both noq + iroh).
     let dual_hub = start_quic_hub(
@@ -395,14 +412,14 @@ fn iroh_bridge_and_pool_config_round_trip() {
     assert!(dual_hub.iroh_endpoint_id().is_some());
     dual_hub.shutdown();
 
+    drop(stop_bridge);
+    bridge_thread.join().unwrap();
     stop.store(true, Ordering::Relaxed);
     hub.shutdown();
-    bridge_thread.join().unwrap();
     let _ = sock_thread.join();
 
     // Exercise iroh connect failure and unconfigured bridge branches cleanly.
-    let stop_err = Arc::new(AtomicBool::new(false));
-    let stop_err_bg = Arc::clone(&stop_err);
+    let (stop_err, stop_err_bg) = tokio::sync::oneshot::channel();
     let sock_err = sock_path.clone();
     let bad_iroh_opts = QuicRunnerOptions {
         manager_addr: None,
@@ -424,16 +441,17 @@ fn iroh_bridge_and_pool_config_round_trip() {
             &sock_err,
             "cloud-err",
             &bad_iroh_opts,
-            &stop_err_bg,
+            stop_err_bg,
             event_log,
+            None,
+            tokio::sync::watch::channel(()).1,
         );
     });
     wrq_runner::clock::sleep_blocking(Duration::from_millis(80));
-    stop_err.store(true, Ordering::Relaxed);
+    stop_err.send(()).unwrap();
     err_thread.join().unwrap();
 
-    let stop_none = Arc::new(AtomicBool::new(false));
-    let stop_none_bg = Arc::clone(&stop_none);
+    let (stop_none, stop_none_bg) = tokio::sync::oneshot::channel();
     let sock_none = sock_path;
     let empty_opts = QuicRunnerOptions {
         manager_addr: None,
@@ -450,12 +468,14 @@ fn iroh_bridge_and_pool_config_round_trip() {
             &sock_none,
             "cloud-none",
             &empty_opts,
-            &stop_none_bg,
+            stop_none_bg,
             event_log,
+            None,
+            tokio::sync::watch::channel(()).1,
         );
     });
     wrq_runner::clock::sleep_blocking(Duration::from_millis(80));
-    stop_none.store(true, Ordering::Relaxed);
+    stop_none.send(()).unwrap();
     none_thread.join().unwrap();
 
     // Pure endpoint builder and custom relay helper cover all relay modes without network I/O.

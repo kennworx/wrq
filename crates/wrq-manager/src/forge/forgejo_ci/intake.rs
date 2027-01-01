@@ -70,6 +70,16 @@ impl<S: Store> Manager<S> {
         forget_after: Duration,
     ) -> Result<Option<anyhow::Error>> {
         self.state.assign_legacy_ci();
+        if waiting.is_empty()
+            && self.state.ci_handles.is_empty()
+            && (!complete
+                || self
+                    .deferred_intake
+                    .as_ref()
+                    .is_none_or(|pending| pending.forgejo_handle.is_none()))
+        {
+            return Ok(None);
+        }
         let Some((config, pin)) = A::settings_for(&self.state, name) else {
             return Ok(None);
         };
@@ -92,27 +102,27 @@ impl<S: Store> Manager<S> {
                 .as_ref()
                 .map_or_else(|| handle.to_owned(), |prefix| format!("{prefix}{handle}"))
         };
-        let present: HashSet<String> = waiting
-            .iter()
-            .map(|(_, job)| key_for(&job.handle))
-            .collect();
-        let omitted = |handle: &str| own_handle(handle) && !present.contains(handle);
-        let missing: Vec<String> = self
-            .state
-            .ci_handles
-            .iter()
-            .filter(|(handle, known)| {
-                omitted(handle)
-                    && self
-                        .state
-                        .jobs
-                        .get(&known.job)
-                        .is_some_and(|job| job.phase == Phase::Queued)
-            })
-            .map(|(_, known)| known.job.clone())
-            .collect();
         let mut changed = false;
         if complete {
+            let present: HashSet<String> = waiting
+                .iter()
+                .map(|(_, job)| key_for(&job.handle))
+                .collect();
+            let omitted = |handle: &str| own_handle(handle) && !present.contains(handle);
+            let missing: Vec<String> = self
+                .state
+                .ci_handles
+                .iter()
+                .filter(|(handle, known)| {
+                    omitted(handle)
+                        && self
+                            .state
+                            .jobs
+                            .get(&known.job)
+                            .is_some_and(|job| job.phase == Phase::Queued)
+                })
+                .map(|(_, known)| known.job.clone())
+                .collect();
             if self
                 .deferred_intake
                 .as_ref()
@@ -225,6 +235,21 @@ impl<S: Store> Manager<S> {
         Ok(problem)
     }
 
+    /// A saved launch request is not permission to keep using a revoked device.
+    /// Withdraw it like an omitted job so a later authorized poll can replace it.
+    pub(crate) fn withdraw_revoked_kvm_jobs(
+        &mut self,
+        revoked: Vec<String>,
+        now: UnixMillis,
+    ) -> Result<()> {
+        for id in revoked {
+            self.withdraw_omitted_ci_job(&id, now)?;
+            self.unsaved = true;
+            self.urgent_unsaved = true;
+        }
+        Ok(())
+    }
+
     fn withdraw_omitted_ci_job(&mut self, id: &str, now: UnixMillis) -> Result<()> {
         self.cancel(id, now.as_millis())?;
         self.state
@@ -322,7 +347,11 @@ impl<S: Store> Manager<S> {
                     source: Some(source.for_pool(Some((&metadata, named)))),
                     request: demand,
                     platforms: platforms.clone(),
-                    volumes: std::collections::BTreeSet::new(),
+                    volumes: github_launch
+                        .iter()
+                        .flat_map(crate::github_launch::GithubCiRequest::cache_mounts)
+                        .map(|(key, _)| crate::pool_config::volume_id(&source, &key))
+                        .collect(),
                     pinned: host.clone(),
                     requires_privileged: false,
                     tmpfs_mib: 0,

@@ -7,15 +7,19 @@ use wrq_api::types::{
     RunnerUsageWindow, StatsRunnerUsage,
 };
 
-pub(crate) fn stats(db: &Connection, now: u64) -> rusqlite::Result<Option<StatsRunnerUsage>> {
+pub(crate) fn stats(
+    db: &Connection,
+    now: u64,
+    idle: &crate::telemetry::idle::History,
+) -> rusqlite::Result<Option<StatsRunnerUsage>> {
     let tx = db.unchecked_transaction()?;
     let end = i64::try_from(now / 60_000 * 60_000).unwrap_or(i64::MAX);
-    let day = window(&tx, end - crate::runner_usage::DAY_MS, end)?;
+    let day = window(&tx, end - crate::runner_usage::DAY_MS, end, idle)?;
     let usage = if day.minutes == 0 {
         None
     } else {
         Some(StatsRunnerUsage {
-            hour: window(&tx, end - 3_600_000, end)?,
+            hour: window(&tx, end - 3_600_000, end, idle)?,
             day,
         })
     };
@@ -37,9 +41,14 @@ fn unsigned_value(i: usize, value: i64) -> rusqlite::Result<u64> {
     u64::try_from(value).map_err(|_error| rusqlite::Error::IntegralValueOutOfRange(i, value))
 }
 
-fn window(db: &Connection, start: i64, end: i64) -> rusqlite::Result<RunnerUsageWindow> {
+fn window(
+    db: &Connection,
+    start: i64,
+    end: i64,
+    idle: &crate::telemetry::idle::History,
+) -> rusqlite::Result<RunnerUsageWindow> {
     // Skip pre-upgrade rollups that cross the start; their minute totals cannot be split.
-    let (minutes, process_cpu_ms) = db.query_row(
+    let (mut minutes, mut process_cpu_ms) = db.query_row(
         "SELECT coalesce(sum(minutes), 0), coalesce(sum(cpu), 0) FROM (
             SELECT 1 AS minutes, process_cpu_ms AS cpu FROM runner_usage WHERE ts_ms >= ?1 AND ts_ms < ?2
             UNION ALL
@@ -51,35 +60,48 @@ fn window(db: &Connection, start: i64, end: i64) -> rusqlite::Result<RunnerUsage
             SELECT thread, cpu_ms FROM runner_thread_usage WHERE ts_ms >= ?1 AND ts_ms < ?2
             UNION ALL
             SELECT thread, cpu_ms FROM runner_thread_usage_rollups WHERE hour_ms >= ?1 AND hour_ms < ?2
-        ) GROUP BY thread ORDER BY cpu DESC, thread",
+        ) GROUP BY thread",
     )?;
-    let thread_groups = threads
+    let mut groups = threads
         .query_map([start, end], |row| {
-            Ok(RunnerThreadCpu {
-                thread: row.get(0)?,
-                cpu_ms: unsigned(row, 1)?,
-            })
+            Ok((row.get::<_, String>(0)?, unsigned(row, 1)?))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let exited_cpu_ms = thread_groups
-        .iter()
-        .find(|row| row.thread == "exited")
-        .map_or(0, |row| row.cpu_ms);
+        .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
     let mut paths = db.prepare_cached(
         "SELECT path, sum(cpu_us) AS cpu FROM (
             SELECT path, cpu_us FROM runner_path_usage WHERE ts_ms >= ?1 AND ts_ms < ?2
             UNION ALL
             SELECT path, cpu_us FROM runner_path_usage_rollups WHERE hour_ms >= ?1 AND hour_ms < ?2
-        ) GROUP BY path ORDER BY cpu DESC, path LIMIT 5",
+        ) GROUP BY path",
     )?;
-    let top_paths = paths
+    let mut routes = paths
         .query_map([start, end], |row| {
-            Ok(RunnerPathCpu {
-                path: row.get(0)?,
-                cpu_us: unsigned(row, 1)?,
-            })
+            Ok((row.get::<_, String>(0)?, unsigned(row, 1)?))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
+    // Rank after combining both sources: a sixth-place route can lead the combined window.
+    for minute in idle.minutes(start, end) {
+        minutes += 1;
+        process_cpu_ms += minute.process_cpu_ms;
+        for row in &minute.thread_groups {
+            *groups.entry(row.thread.clone()).or_default() += row.cpu_ms;
+        }
+        for row in &minute.paths {
+            *routes.entry(row.route.clone()).or_default() += row.cpu_us;
+        }
+    }
+    let exited_cpu_ms = groups.get("exited").copied().unwrap_or_default();
+    let mut thread_groups: Vec<_> = groups
+        .into_iter()
+        .map(|(thread, cpu_ms)| RunnerThreadCpu { thread, cpu_ms })
+        .collect();
+    thread_groups.sort_by_key(|row| std::cmp::Reverse(row.cpu_ms));
+    let mut top_paths: Vec<_> = routes
+        .into_iter()
+        .map(|(path, cpu_us)| RunnerPathCpu { path, cpu_us })
+        .collect();
+    top_paths.sort_by_key(|row| std::cmp::Reverse(row.cpu_us));
+    top_paths.truncate(5);
     Ok(RunnerUsageWindow {
         minutes,
         process_cpu_ms,

@@ -13,7 +13,13 @@ struct Failure {
 
 impl DockerRetry {
     pub(crate) fn due(&self, now: Instant) -> bool {
-        self.0.as_ref().is_none_or(|failure| now >= failure.next)
+        self.delay(now).is_zero()
+    }
+
+    pub(crate) fn delay(&self, now: Instant) -> Duration {
+        self.0.as_ref().map_or(Duration::ZERO, |failure| {
+            failure.next.saturating_duration_since(now)
+        })
     }
 
     pub(crate) fn failures(&self) -> Option<usize> {

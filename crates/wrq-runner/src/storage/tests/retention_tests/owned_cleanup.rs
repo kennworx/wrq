@@ -56,9 +56,15 @@ fn the_sweep_still_removes_this_runners_own_orphans() {
         id: "image-legacy",
         labels: image_labels(None, "host1", "gone"),
     });
-    std::fs::write(root.path().join("live-attempts.json"), r#"["active"]"#).unwrap();
+    let runner = runner_of(&root, ME);
+    let empty = BTreeSet::new();
+    runner
+        .retention_store()
+        .unwrap()
+        .save_retention(&empty, &["active".into()].into(), &empty, None)
+        .unwrap();
     let daemon = Fake::new(true, objects);
-    runner_of(&root, ME).sweep_with(&daemon, &[]).unwrap();
+    runner.sweep_with(&daemon, &[]).unwrap();
     // The images are ambiguous without an attempt that built them, so they are left in place.
     assert_eq!(
         daemon.removed(),

@@ -15,7 +15,7 @@ use crate::{Manager, Request, Response as Reply, State, Store};
 use anyhow::Result;
 use axum::Router;
 #[cfg(test)]
-use std::{collections::BTreeMap, sync::atomic::AtomicUsize};
+use std::{collections::BTreeMap, sync::atomic::AtomicUsize, time::Duration};
 use std::{
     path::Path,
     sync::{
@@ -23,7 +23,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tokio::sync::{oneshot, Semaphore};
 
@@ -434,27 +434,10 @@ impl HttpServer {
 
     pub(crate) fn poll<S: Store>(&mut self, coordinator: &mut Manager<S>) -> Result<()> {
         self.request_costs.clear();
-        let wake = self.wake.as_ref().expect("pool retains its wake receiver");
-        while wake.try_recv().is_ok() {}
-        self.poll_limit(coordinator, usize::MAX)
-    }
-
-    pub(crate) fn poll_pool_idle<S: Store>(
-        &mut self,
-        coordinator: &mut Manager<S>,
-        duration: Duration,
-    ) -> Result<()> {
-        let deadline = Instant::now() + duration;
-        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-            let wake = self.wake.as_ref().expect("pool retains its wake receiver");
-            if wake.recv_timeout(remaining).is_err() {
-                break;
-            }
-            if crate::service::coalesce_wakes(wake, &self.context.wake, deadline) {
-                self.poll_bounded(coordinator)?;
-            }
+        if let Some(wake) = &self.wake {
+            while wake.try_recv().is_ok() {}
         }
-        Ok(())
+        self.poll_limit(coordinator, usize::MAX)
     }
 
     pub(crate) fn poll_bounded<S: Store>(&mut self, coordinator: &mut Manager<S>) -> Result<()> {
@@ -492,6 +475,13 @@ impl HttpServer {
     }
 
     fn poll_limit<S: Store>(&mut self, coordinator: &mut Manager<S>, limit: usize) -> Result<()> {
+        coordinator.forge_wakes.append(
+            &mut self
+                .context
+                .forge_wakes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         self.context.recovering.store(
             coordinator.recovering.map_or(0, |jobs| jobs + 1),
             Ordering::Relaxed,

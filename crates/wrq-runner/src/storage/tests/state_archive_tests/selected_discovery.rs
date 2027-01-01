@@ -59,11 +59,15 @@ fn selected_transfer_preserves_staging_when_copy_is_unreaped() {
     );
     fake.mark_exited("c");
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let input = root.path().join("snapshot.json");
-    fs::write(&input, "12345").unwrap();
+    let input = root.path().join("snapshot.sqlite");
+    publish_pointer(&input, Some(1));
     assert_eq!(
-        fake.docker(&["cp", input.to_str().unwrap(), "c:/job/state/snapshot.json"])
-            .code,
+        fake.docker(&[
+            "cp",
+            input.to_str().unwrap(),
+            "c:/job/state/snapshot.sqlite"
+        ])
+        .code,
         0
     );
     let out = root.path().join("out");
@@ -91,8 +95,8 @@ fn selected_transfer_accepts_empty_records_and_retains_confirmed_recovery() {
     let state = root.path().join("source");
     fs::create_dir_all(state.join("recover/checkpoint")).unwrap();
     fs::write(state.join("recover/checkpoint/MANIFEST"), "data").unwrap();
-    fs::write(state.join("snapshot.json"), "null").unwrap();
-    fs::write(state.join("facts.json"), "{}").unwrap();
+    publish_pointer(&state.join("snapshot.sqlite"), None);
+    publish_facts(&state.join("facts.sqlite"), None);
     assert_eq!(
         fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
             .code,
@@ -101,20 +105,17 @@ fn selected_transfer_accepts_empty_records_and_retains_confirmed_recovery() {
     crate::state_select::copy(
         "c:/job/state",
         &root.path().join("empty"),
-        4096,
+        RECORD_COPY_CAP,
         Duration::from_secs(3),
     )
     .unwrap();
-    fs::write(
-        state.join("facts.json"),
-        r#"{"tla":{"checkpoint":"recover"}}"#,
-    )
-    .unwrap();
+    assert!(!root.path().join("empty/state/recover").exists());
+    publish_facts(&state.join("facts.sqlite"), Some("recover"));
     assert_eq!(
         fake.docker(&[
             "cp",
-            state.join("facts.json").to_str().unwrap(),
-            "c:/job/state/facts.json"
+            state.join("facts.sqlite").to_str().unwrap(),
+            "c:/job/state/facts.sqlite"
         ])
         .code,
         0
@@ -122,7 +123,7 @@ fn selected_transfer_accepts_empty_records_and_retains_confirmed_recovery() {
     crate::state_select::copy(
         "c:/job/state",
         &root.path().join("recover"),
-        4096,
+        RECORD_COPY_CAP,
         Duration::from_secs(3),
     )
     .unwrap();
@@ -142,10 +143,10 @@ fn facts_copy_retries_silent_failures_and_reports_exhaustion() {
         0
     );
     fake.mark_exited("c");
-    let facts = root.path().join("facts.json");
-    fs::write(&facts, "{}").unwrap();
+    let facts = root.path().join("facts.sqlite");
+    publish_facts(&facts, None);
     assert_eq!(
-        fake.docker(&["cp", facts.to_str().unwrap(), "c:/job/state/facts.json"])
+        fake.docker(&["cp", facts.to_str().unwrap(), "c:/job/state/facts.sqlite"])
             .code,
         0
     );
@@ -160,11 +161,11 @@ fn facts_copy_retries_silent_failures_and_reports_exhaustion() {
             }
             None
         });
-        let mut left = 100;
+        let mut left = RECORD_COPY_CAP;
         let result = crate::state_select::fetch(
             "c:/job/state",
             root.path(),
-            "facts.json",
+            "facts.sqlite",
             Instant::now() + Duration::from_secs(4),
             &mut left,
         );
@@ -239,7 +240,7 @@ fn clearly_missing_facts_are_not_retried() {
     assert!(!crate::state_select::fetch(
         "c:/job/state",
         root.path(),
-        "facts.json",
+        "facts.sqlite",
         Instant::now() + Duration::from_secs(3),
         &mut left
     )
@@ -247,7 +248,7 @@ fn clearly_missing_facts_are_not_retried() {
     assert_eq!(
         fake.calls()[before..]
             .iter()
-            .filter(|call| call.contains(":/job/state/facts.json"))
+            .filter(|call| call.contains(":/job/state/facts.sqlite"))
             .count(),
         1
     );

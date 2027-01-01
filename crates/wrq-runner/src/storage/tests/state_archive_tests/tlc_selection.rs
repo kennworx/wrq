@@ -12,18 +12,20 @@ fn selected_transfer_uses_tlc_pointer_not_abandoned_staging() {
     fs::create_dir_all(state.join("tlc-snapshot.new.2")).unwrap();
     fs::write(state.join("snapshot-1/queue.chkpt"), "complete").unwrap();
     fs::write(state.join("tlc-snapshot.new.2/queue.chkpt"), "partial").unwrap();
-    fs::write(
-        state.join("tlc-snapshot.json"),
-        r#"{"format":2,"generation":1,"elapsed_ms":1}"#,
-    )
-    .unwrap();
+    publish_pointer(&state.join("tlc-snapshot.sqlite"), Some(1));
     assert_eq!(
         fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
             .code,
         0
     );
     let out = root.path().join("out");
-    crate::state_select::copy("c:/job/state", &out, 1000, Duration::from_secs(2)).unwrap();
+    crate::state_select::copy(
+        "c:/job/state",
+        &out,
+        RECORD_COPY_CAP,
+        Duration::from_secs(2),
+    )
+    .unwrap();
     assert_eq!(
         crate::supervisor::checkpoint(&out.join("state")).unwrap(),
         Some("snapshot-1".into())
@@ -48,23 +50,21 @@ fn tlc_pointer_takes_precedence_over_final_scratch_facts() {
     let state = root.path().join("source");
     fs::create_dir_all(state.join("snapshot-7")).unwrap();
     fs::write(state.join("snapshot-7/queue.chkpt"), "complete").unwrap();
-    fs::write(
-        state.join("facts.json"),
-        r#"{"tla":{"checkpoint":"scratch/run"}}"#,
-    )
-    .unwrap();
-    fs::write(
-        state.join("tlc-snapshot.json"),
-        r#"{"format":2,"generation":7,"elapsed_ms":1}"#,
-    )
-    .unwrap();
+    publish_facts(&state.join("facts.sqlite"), Some("scratch/run"));
+    publish_pointer(&state.join("tlc-snapshot.sqlite"), Some(7));
     assert_eq!(
         fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
             .code,
         0
     );
     let out = root.path().join("out");
-    crate::state_select::copy("c:/job/state", &out, 1000, Duration::from_secs(2)).unwrap();
+    crate::state_select::copy(
+        "c:/job/state",
+        &out,
+        RECORD_COPY_CAP,
+        Duration::from_secs(2),
+    )
+    .unwrap();
     assert_eq!(
         crate::supervisor::checkpoint(&out.join("state")).unwrap(),
         Some("snapshot-7".into())
@@ -268,5 +268,5 @@ fn a_deadline_during_the_filtered_copy_publishes_nothing_and_keeps_the_previous_
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert_eq!(fs::read_to_string(retained).unwrap(), "previous");
-    assert!(!staging.join("state/snapshot.json").exists());
+    assert!(!staging.join("state/snapshot.sqlite").exists());
 }

@@ -80,7 +80,7 @@ owners = [\"sergey\"]
 }
 
 #[test]
-fn http_logs_source_clone_rewind_and_db_omitted_markers() {
+fn http_logs_repeated_reads_and_db_omitted_markers() {
     let dir = tempfile::tempdir().unwrap();
     let attempts = dir.path().join("attempts");
     std::fs::create_dir_all(&attempts).unwrap();
@@ -107,13 +107,11 @@ fn http_logs_source_clone_rewind_and_db_omitted_markers() {
         &lines,
     )
     .unwrap();
-    let mut db_source = crate::http_logs::open(dir.path(), "db-log")
+    let db_source = crate::http_logs::open(dir.path(), "db-log")
         .unwrap()
         .unwrap();
-    let cloned = db_source.try_clone().unwrap();
-    db_source.rewind().unwrap();
     let mut seen = Vec::new();
-    let facts = crate::http_logs::scan_reusing(cloned, |_, line| {
+    let facts = crate::http_logs::scan_reusing(&db_source, |_, line| {
         seen.push(line.text.clone());
         Ok(())
     })
@@ -123,18 +121,20 @@ fn http_logs_source_clone_rewind_and_db_omitted_markers() {
     assert_eq!(seen[1], "hello");
     assert!(seen[2].contains("omitted"));
 
-    // Image-build file source clone + rewind.
-    std::fs::create_dir_all(attempts.join("image-builds")).unwrap();
-    std::fs::write(
-        attempts.join("image-builds/file-log.job-tail"),
-        serde_json::to_vec(&attempt).unwrap(),
-    )
-    .unwrap();
-    let mut file_source = crate::http_logs::open(dir.path(), "file-log")
-        .unwrap()
-        .unwrap();
-    let _cloned_file = file_source.try_clone().unwrap();
-    file_source.rewind().unwrap();
+    let mut tail = lines;
+    tail[0].sequence = 1;
+    crate::build_log::save_tail(dir.path(), "file-log", &tail, None).unwrap();
+    let source = crate::http_logs::open(dir.path(), "file-log").unwrap().unwrap();
+    crate::build_log::save_tail(dir.path(), "file-log", &[], None).unwrap();
+    for _ in 0..2 {
+        let facts = crate::http_logs::scan_reusing(&source, |_, line| {
+            assert_eq!(line.text, "hello");
+            Ok(())
+        }).unwrap();
+        assert_eq!(facts.total, 1);
+        assert!(facts.ended);
+    }
+    assert_eq!(crate::http_logs::count(dir.path(), "file-log"), Some(0));
 
     // Cover pool-level critical allowlist check in Manager::check_critical_allowed.
     let pdir = tempfile::tempdir().unwrap();

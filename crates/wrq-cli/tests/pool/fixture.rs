@@ -7,11 +7,14 @@ fn a_preview_of_another_host_is_refused() {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    let file = fixture.root().join("preview.json");
-    fs::write(
-        &file,
-        format!(r#"{{"host":"a-{suffix}","min_age_s":86400,"dangling":false,"images":[]}}"#),
-    )
+    let file = fixture.root().join("preview.sqlite");
+    wrq_runner::AdoptionPreview {
+        host: Some(format!("a-{suffix}")),
+        min_age_s: 86400,
+        dangling: false,
+        images: vec![],
+    }
+    .save(&file)
     .unwrap();
     let output = fixture
         .command(&[

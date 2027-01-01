@@ -207,12 +207,14 @@ impl Runner {
             attempt.level_facts = crate::series::read_facts(
                 &self
                     .directory(&attempt.id)
-                    .join("outputs/state/series.facts.jsonl"),
+                    .join("outputs/state/series.sqlite"),
             )?;
-            let path = self.directory(&attempt.id).join("outputs/state/facts.json");
-            let missing = fs::read(&path);
+            let path = self
+                .directory(&attempt.id)
+                .join("outputs/state/facts.sqlite");
+            let facts = crate::ExecFacts::load(&path);
             let early_failure = if outputs_complete
-                && missing
+                && facts
                     .as_ref()
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
                 && matches!(outcome, Outcome::Passed | Outcome::Failed(_))
@@ -225,10 +227,7 @@ impl Runner {
             } else {
                 None
             };
-            match missing
-                .map_err(crate::Error::from)
-                .and_then(|bytes| Ok(serde_json::from_slice::<crate::ExecFacts>(&bytes)?))
-            {
+            match facts {
                 Ok(facts) => {
                     if matches!(outcome, Outcome::Passed | Outcome::Failed(_)) {
                         outcome = settle_tla_facts(&facts, expected, attempt.timeout());

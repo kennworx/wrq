@@ -2,11 +2,17 @@
 fn model_state_copy_cap_counts_tar_hard_links() {
     use wrq_runner::ExecRequest;
     let fake = wrq_runner::MockEngine::install();
-    let (dir, original, mut job) = fixture(
-        "mkdir -p state; printf '%s' '{\"format\":2,\"generation\":1,\"elapsed_ms\":0}' > state/snapshot.json; echo done",
-    );
+    let (dir, original, mut job) = fixture("mkdir -p state; echo done");
+    let pointer = dir.path().join("snapshot.sqlite");
+    wrq_runner::publish_test_snapshot(&pointer, 1).unwrap();
+    let mut pointer_archive = tar::Builder::new(Vec::new());
+    pointer_archive
+        .append_path_with_name(&pointer, "snapshot.sqlite")
+        .unwrap();
+    let pointer_bytes = pointer_archive.into_inner().unwrap();
     let mut config = original.config().clone();
-    config.state_copy_max_bytes = 24;
+    // The regular file fits, but the additional eight bytes of its hard link do not.
+    config.state_copy_max_bytes = fs::metadata(pointer).unwrap().len() + 15;
     let runner = Runner::open(dir.path().join("attempts"), config).unwrap();
     fs::write(
         dir.path().join("tree/compose.yml"),
@@ -70,6 +76,9 @@ fn model_state_copy_cap_counts_tar_hard_links() {
     }
     let archive_bytes = fs::read(&archive).unwrap();
     fake.on_copy(move |_engine, _c, path| {
+        if path == "/job/state/snapshot.sqlite" {
+            return Some(Ok(pointer_bytes.clone()));
+        }
         if path == "/job/state/snapshot-1" {
             return Some(Ok(archive_bytes.clone()));
         }

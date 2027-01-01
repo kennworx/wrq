@@ -80,11 +80,7 @@ fn a_schema_incompatible_good_version_does_not_replace_the_current_version() {
     );
     pin_aware_version(dir.path(), "2.0.0", wrq_core::PROTOCOL_VERSION, "exit 1");
     let root = dir.path();
-    fs::write(
-        root.join("startup-fallback.json"),
-        r#"{"good":["1.0.0"],"failing":"2.0.0","count":2}"#,
-    )
-    .unwrap();
+    history(&["1.0.0"], "2.0.0", 2).save(root).unwrap();
     let schema = wrq_manager::LEDGER_SCHEMA;
     for (name, version_schema) in [("1.0.0", schema - 1), ("2.0.0", schema)] {
         fs::write(
@@ -146,6 +142,12 @@ fn launcher_settles_manual_rollback_only_after_predecessor_readiness() {
             ..Default::default()
         })
         .unwrap();
+        write_intent(
+            &root.join("pending-rollback.sqlite"),
+            SOURCE,
+            TARGET,
+            schema,
+        );
         version(
             &root,
             SOURCE,
@@ -156,36 +158,34 @@ if [ -e "$WRQ_ROOT/fallback" ]; then
     ready; echo fallback
     if [ -e "$WRQ_ROOT/busy" ]; then
         for attempt in $(seq 1 40); do
-            [ -e "$WRQ_ROOT/update-rollback.json" ] || exit 0
+            [ -e "$WRQ_ROOT/update-rollback.sqlite" ] || exit 0
             sleep 0.1
         done
     fi
     exit 0
 fi
 [ "$WRQ_HANDOVER_ROLLBACK" = 1 ] || exit 75
-printf '{{"previous":"{SOURCE}","target":"{TARGET}","schema":{schema},"admitted":[]}}' > "$WRQ_ROOT/update-rollback.json"
-printf '[{{"format":1,"token":"%s","pid":%s,"id":"{ID}","source":"{SOURCE}","target":"{TARGET}","exec_failed":null}}]' "$WRQ_STARTUP_TOKEN" "$$" > "$WRQ_ROOT/pending.json"
-mv "$WRQ_ROOT/pending.json" "$WRQ_ROOT/handover.json"
+mv "$WRQ_ROOT/pending-rollback.sqlite" "$WRQ_ROOT/update-rollback.sqlite"
+handover {TARGET} {ID}
 exec "$WRQ_ROOT/versions/{TARGET}/wrq"
 "#
             ),
         );
         let script = if healthy {
             format!(
-                r#"printf '{{"pid":%s,"token":"%s","version":"{TARGET}","step":"service up","since":"1970-01-01T00:00:00.001Z","handover_id":"{ID}"}}' "$$" "$WRQ_STARTUP_TOKEN" > "$WRQ_ROOT/startup.json"
+                r#"ready
 echo predecessor
 if [ -e "$WRQ_ROOT/second-handover" ]; then
     for attempt in $(seq 1 40); do
         [ ! -e "$WRQ_ROOT/versions/{SOURCE}/failed" ] || break
         sleep 0.025
     done
-    printf '[{{"format":1,"token":"%s","pid":%s,"id":"{NEXT_ID}","source":"{TARGET}","target":"{NEXT}","exec_failed":null}}]' "$WRQ_STARTUP_TOKEN" "$$" > "$WRQ_ROOT/pending.json"
-    mv "$WRQ_ROOT/pending.json" "$WRQ_ROOT/handover.json"
+    handover {NEXT} {NEXT_ID}
     exec "$WRQ_ROOT/versions/{NEXT}/wrq"
 fi
 if [ -e "$WRQ_ROOT/busy" ]; then
     for attempt in $(seq 1 75); do
-        [ -e "$WRQ_ROOT/update-rollback.json" ] || exit 0
+        [ -e "$WRQ_ROOT/update-rollback.sqlite" ] || exit 0
         sleep 0.1
     done
 fi"#
@@ -200,16 +200,14 @@ fi"#
                 &root,
                 NEXT,
                 wrq_core::PROTOCOL_VERSION,
-                &format!(
-                    r#"
-printf '{{"pid":%s,"token":"%s","version":"{NEXT}","step":"service up","since":"1970-01-01T00:00:00.001Z","handover_id":"{NEXT_ID}"}}' "$$" "$WRQ_STARTUP_TOKEN" > "$WRQ_ROOT/startup.json"
+                r#"
+ready
 touch "$WRQ_ROOT/next-serving"
 for attempt in $(seq 1 40); do
-    [ -e "$WRQ_ROOT/update-rollback.json" ] || exit 0
+    [ -e "$WRQ_ROOT/update-rollback.sqlite" ] || exit 0
     sleep 0.1
 done
-"#
-                ),
+"#,
             );
         }
         for name in [SOURCE, TARGET, NEXT]
@@ -228,11 +226,9 @@ done
         }
         if interrupted {
             fs::write(root.join("fallback"), "").unwrap();
-            fs::write(
-                root.join("update-rollback.json"),
-                format!(
-                    r#"{{"previous":"{SOURCE}","target":"{TARGET}","schema":{schema},"admitted":[]}}"#
-                ),
+            fs::rename(
+                root.join("pending-rollback.sqlite"),
+                root.join("update-rollback.sqlite"),
             )
             .unwrap();
         }
@@ -279,7 +275,7 @@ done
                     wrq_runner::clock::sleep_blocking(std::time::Duration::from_millis(10));
                 }
             }
-            assert!(root.join("update-rollback.json").exists());
+            assert!(root.join("update-rollback.sqlite").exists());
             writer.execute_batch("ROLLBACK").unwrap();
             child.wait_with_output().unwrap()
         } else {
@@ -290,7 +286,7 @@ done
             String::from_utf8_lossy(&output.stdout).trim(),
             if healthy { "predecessor" } else { "fallback" }
         );
-        assert!(!root.join("update-rollback.json").exists());
+        assert!(!root.join("update-rollback.sqlite").exists());
         assert_eq!(
             root.join(format!("versions/{SOURCE}/failed")).exists(),
             healthy
@@ -306,7 +302,7 @@ done
                 wrq_manager::AppliedOutcome::Applied
             ));
             assert!(record.apply_failure.unwrap().contains(if interrupted {
-                assert!(!root.join("handover.json").exists());
+                assert!(!root.join("handover.sqlite").exists());
                 assert!(!root.join(format!("versions/{TARGET}/failed")).exists());
                 "runner restarted before the switch completed"
             } else {

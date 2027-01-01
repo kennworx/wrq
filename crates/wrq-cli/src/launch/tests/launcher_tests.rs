@@ -74,7 +74,7 @@ fn launcher_refuses_to_start_if_stop_handler_setup_fails() {
         Err(io::Error::other("fixture stop handler failure").into())
     });
     assert_eq!(code, Some(70));
-    assert!(!root.path().join("startup.json").exists());
+    assert!(!root.path().join("startup.sqlite").exists());
 }
 
 #[test]

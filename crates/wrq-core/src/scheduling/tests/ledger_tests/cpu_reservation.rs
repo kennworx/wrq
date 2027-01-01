@@ -136,11 +136,11 @@ fn cpu_reservation_bypass_keeps_memory_and_log_room_for_the_head() {
         state
             .submit_inner(
                 container("handbook", 2, memory_gib),
-                None,
+                crate::ledger::QueuePolicy {
+                    log_reserve_mib: log_mib,
+                    ..Default::default()
+                },
                 false,
-                false,
-                0,
-                log_mib,
             )
             .unwrap();
         refresh_cpu_reservation(&mut state, 660_001, tests_load, 0.0);

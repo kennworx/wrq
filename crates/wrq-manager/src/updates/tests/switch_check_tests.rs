@@ -120,10 +120,7 @@ fn known_good_enrollment_requires_the_child_to_advertise_retention_pins() {
     pins.enroll("2.0.0", &aware);
     pins.enroll("4.0.0", &aware);
     pins.enroll("1.0.0", &legacy);
-    assert_eq!(
-        serde_json::to_string(&pins).unwrap(),
-        r#"["4.0.0","2.0.0"]"#
-    );
+    assert_eq!(pins.versions(), ["4.0.0", "2.0.0"]);
 }
 
 #[test]
@@ -135,9 +132,16 @@ fn live_switch_requires_pin_support_when_history_cannot_prove_no_pins() {
     facts.retention_pins = false;
     good(root, version, &facts);
     crate::switch_check::check(root, version).unwrap();
-    let history = root.join(crate::STARTUP_FALLBACK_FILE);
-    for text in [r#"{"good":["1.0.0"]}"#, r#"{"goood":[]}"#] {
-        fs::write(&history, text).unwrap();
+    let mut history = crate::FallbackHistory::default();
+    history.good.enroll("1.0.0", &crate::Facts::of_this_build());
+    history.save(root).unwrap();
+    for corrupt in [false, true] {
+        if corrupt {
+            rusqlite::Connection::open(root.join(crate::STARTUP_FALLBACK_FILE))
+                .unwrap()
+                .execute("DROP TABLE pins", [])
+                .unwrap();
+        }
         let error = crate::switch_check::check(root, version).unwrap_err();
         assert!(
             error

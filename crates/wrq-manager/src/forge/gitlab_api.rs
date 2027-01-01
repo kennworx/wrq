@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use std::{
     collections::VecDeque,
     io::Read,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
@@ -16,6 +16,13 @@ use url::Url;
 const MAX_PAGES: usize = 100;
 const MAX_BODY: u64 = 2 * 1024 * 1024;
 const LIMIT_FALLBACK: Duration = Duration::from_secs(60);
+
+static POLL_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    crate::forge::poll_http::agent_builder()
+        .timeout(Duration::from_secs(5))
+        .redirects(0)
+        .build()
+});
 
 /// Percent-encode a GitLab project or group path (`group/sub/project` -> `group%2Fsub%2Fproject`).
 pub(crate) fn encode_path(path: &str) -> String {
@@ -48,15 +55,14 @@ struct Page {
 pub(super) struct Poll<'a> {
     api: &'a mut Api,
     base: Url,
-    agent: ureq::Agent,
     requests: usize,
 }
 
 impl Api {
-    pub(super) fn poll(&mut self, base: &str, token: String) -> Result<Poll<'_>> {
+    pub(super) fn poll(&mut self, base: &str, token: &str) -> Result<Poll<'_>> {
         if token != self.token {
             *self = Self {
-                token,
+                token: token.to_owned(),
                 ..Self::default()
             };
         }
@@ -64,10 +70,6 @@ impl Api {
             api: self,
             base: Url::parse(&format!("{}/", base.trim_end_matches('/')))
                 .context("invalid GitLab API URL")?,
-            agent: crate::http_tls::agent_builder()
-                .timeout(Duration::from_secs(5))
-                .redirects(0)
-                .build(),
             requests: 0,
         })
     }
@@ -119,8 +121,7 @@ impl Poll<'_> {
             .pages
             .iter()
             .find_map(|(key, page)| (key == url).then_some(page));
-        let mut request = self
-            .agent
+        let mut request = POLL_AGENT
             .get(url.as_str())
             .set("Accept", "application/json")
             .set("User-Agent", "wrq")
@@ -354,11 +355,9 @@ pub(crate) fn find_runner(
         id: u64,
         description: Option<String>,
     }
-    let runners: Vec<Summary> = Api::default()
-        .poll(base, token.to_owned())?
-        .pages(&format!(
-            "projects/{project_id}/runners?type=project_type&per_page=100"
-        ))?;
+    let runners: Vec<Summary> = Api::default().poll(base, token)?.pages(&format!(
+        "projects/{project_id}/runners?type=project_type&per_page=100"
+    ))?;
     let mut matching = runners
         .into_iter()
         .filter(|r| r.description.as_deref() == Some(description));

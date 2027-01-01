@@ -67,9 +67,7 @@ fn automatic_update_skips_build_request_during_a_manual_apply() {
     let root = dir.path();
     let store = SqliteStore::open(&root.join("state.sqlite")).unwrap();
     config.autoupdate = true;
-    fs::write(root.join("update-switch.json"), json!({
-        "previous": OLD_VERSION, "target": "2.0.0", "schema": crate::LEDGER_SCHEMA, "admitted": []
-    }).to_string()).unwrap();
+    crate::update_apply::tests::write_intent(root, OLD_VERSION, "2.0.0", crate::LEDGER_SCHEMA, &[]);
     checked(
         &mut Updates::default(),
         root,
@@ -283,7 +281,7 @@ fn staged(schema: u32, missing_predecessor: bool, change_policy: bool) {
     assert!(restarted.switching_to.is_none());
     assert!(queue.automatic().unwrap().target.is_none());
     assert!(status(root, Some(&config)).unwrap().is_none());
-    assert!(!root.join("update-switch.json").exists());
+    assert!(!root.join("update-switch.sqlite").exists());
 }
 
 #[test]

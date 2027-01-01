@@ -280,6 +280,14 @@ fn engine_poll_stalled_tracks_fresh_listings_and_failures() {
     // Before the first sample pass, or with zero limit, never reports stalled.
     assert!(runner.engine_poll_stalled(limit).is_none());
     assert!(runner.engine_poll_stalled(Duration::ZERO).is_none());
+    assert_eq!(
+        runner.engine_stall_in(limit, crate::clock::std_instant()),
+        limit
+    );
+    assert_eq!(
+        runner.engine_stall_in(Duration::ZERO, crate::clock::std_instant()),
+        Duration::MAX
+    );
 
     // First sample fails to list containers: anchor falls back to started timestamp.
     fake.on_call(|_, op| {
@@ -296,12 +304,22 @@ fn engine_poll_stalled_tracks_fresh_listings_and_failures() {
         .engine_poll_stalled_at(limit, t0_after + limit)
         .unwrap();
     assert!(stalled >= limit);
+    assert_eq!(
+        runner.engine_stall_in(limit, t0_after + limit),
+        Duration::ZERO
+    );
 
     // Once container listing succeeds, the anchor advances and clears the stall.
     fake.on_call(|_, _| None);
     let t1_before = crate::clock::std_instant();
     runner.sample_stats();
     let t1_after = crate::clock::std_instant();
+    let recheck = t1_after + Duration::from_secs(10);
+    assert!(runner.engine_stall_in(limit, recheck) <= Duration::from_secs(20));
+    assert!(
+        runner.engine_stall_in(limit, t1_before + Duration::from_secs(10))
+            >= Duration::from_secs(20)
+    );
     assert!(runner
         .engine_poll_stalled_at(limit, t1_before + Duration::from_secs(10))
         .is_none());

@@ -36,7 +36,7 @@ fn run(request: &ExecRequest, root: &Path, script: &str) -> ExecFacts {
     let mut command = Command::new("sh");
     command.args(["-c", script]);
     supervise(request, root, &mut command).unwrap();
-    serde_json::from_slice(&fs::read(root.join("state/facts.json")).unwrap()).unwrap()
+    crate::ExecFacts::load(&root.join("state/facts.sqlite")).unwrap()
 }
 
 /// A complete checkpoint, as the engine's log and files show it.
@@ -361,7 +361,7 @@ fn quint_preparation_stops_at_the_cap_with_an_error() {
         temporal: None,
         constraint: None,
     });
-    fs::write(job.join("exec.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    request.publish(&job.join("exec.sqlite")).unwrap();
     crate::supervisor::SHORT_HEARTBEAT.set(Some(Duration::from_millis(100)));
     let error = crate::exec(&job, &engines).unwrap_err().to_string();
     assert_eq!(

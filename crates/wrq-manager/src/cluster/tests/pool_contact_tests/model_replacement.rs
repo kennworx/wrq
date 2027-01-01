@@ -149,13 +149,7 @@ fn prove_fenced_non_start(rig: &mut Rig) {
     // Inject a journaled binding and the replies to its release, independently of the fake's
     // observation stream. The runner-side test exercises how the epoch produces this proof.
     let root = rig.root.path();
-    crate::image_fence::record(
-        &root.join("pool-image-intake.json"),
-        &serde_json::json!({
-            "borrower": {"epochs": {"0": "epoch"}}
-        }),
-    )
-    .unwrap();
+    crate::pool_image_fence::seed_binding(root, "borrower", &[("0", "epoch")], false);
     let fence = &mut rig.coordinator.pool_fence;
     *fence = crate::pool_image_fence::PoolFence::load(root).unwrap();
     let key = crate::pool_image_fence::RELEASE_TASK;

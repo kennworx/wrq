@@ -216,7 +216,7 @@ fn assert_local_close(pending_create: bool) {
     let calls = BTreeMap::from([("job-1".into(), start_call)]);
     super::request_local_start_proofs(&mut coordinator, &runner, &calls, 121_000);
     assert!(coordinator.start_proofs.is_empty());
-    assert!(!root.path().join("closed-start-job-1").exists());
+    assert!(!crate::runner_service::start_closed(root.path(), "job-1").unwrap());
     done.send(()).unwrap();
     let (_, start_call) = calls.into_iter().next().unwrap();
     assert!(start_call.join().unwrap().is_err());
@@ -231,7 +231,7 @@ fn assert_local_close(pending_create: bool) {
         coordinator.collect_start_proofs(121_000).unwrap(),
         ["job-1"]
     );
-    assert!(root.path().join("closed-start-job-1").is_file());
+    assert!(crate::runner_service::start_closed(root.path(), "job-1").unwrap());
     assert!(coordinator.state.ledger.running().is_empty());
     assert_eq!(coordinator.state.jobs["job-1"].attempt_id(), "job-1-1");
 }
@@ -448,7 +448,7 @@ fn fail_start_and_claim_release() {
     };
     let compose = job.tree.join("compose.yml");
     fs::remove_file(&compose).unwrap();
-    let claims = runner_root.join("image-claims.json");
+    let claims = runner_root.join("image-claims.sqlite");
     let backup = claims.with_extension("backup");
     fs::rename(&claims, &backup).unwrap();
     fs::create_dir(&claims).unwrap();

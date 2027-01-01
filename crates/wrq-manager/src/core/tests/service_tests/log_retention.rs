@@ -22,10 +22,13 @@ fn docker_wait_preserves_outcome_after_age_eviction() {
         response.jobs[0].outcome,
         Some(wrq_runner::Outcome::Failed(23))
     );
-    let facts: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("attempts/expired/job-1")).unwrap()).unwrap();
-    assert_eq!(facts["log"], serde_json::json!([]));
     let runner = wrq_runner::Runner::new(root.join("attempts"), config).unwrap();
+    assert!(wrq_runner::expired::contains(&root.join("attempts"), "job-1").unwrap());
+    assert!(runner
+        .recover_attempt("job-1")
+        .unwrap()
+        .log_lines()
+        .is_empty());
     let declaration = crate::manager_tests::submission().job_file;
     let file = wrq_core::JobFile::parse(&declaration).unwrap();
     let error = runner

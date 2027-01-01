@@ -45,8 +45,9 @@ use wrq_runner::clock;
 
 const CHILD: &str = "WRQ_LAUNCHER_CHILD";
 const WORKING_LEDGER: &str = "WRQ_WORKING_LEDGER";
-// Schema 22 changed timestamp units without a migration. Later raises may still stage copies.
-const FIRST_TYPED_TIME_SCHEMA: u32 = 22;
+// Neither the timestamp change (22) nor the forge layout (23) has a migration.
+// Other schema changes may still stage private copies.
+const FRESH_LEDGER_SCHEMAS: std::ops::RangeInclusive<u32> = 22..=23;
 
 type Diagnostic = (Vec<u8>, Option<mpsc::Sender<()>>);
 // A blocked sink must never delay a startup decision or a fallback.
@@ -424,7 +425,7 @@ fn prepare_start(
     let prepared = if let Some(schema) = ledger_schema(root)?.filter(|schema| *schema < target) {
         // A ledger mismatch is not a failed build. Do not mark the candidate unusable.
         anyhow::ensure!(
-            schema >= FIRST_TYPED_TIME_SCHEMA || target < FIRST_TYPED_TIME_SCHEMA,
+            schema >= *FRESH_LEDGER_SCHEMAS.end() || target < *FRESH_LEDGER_SCHEMAS.start(),
             "ledger schema {schema} is not supported; use a fresh database (expected schema {target})"
         );
         prepare_isolated(root, version, binary, (schema, target), stop, clock).map(|work| {

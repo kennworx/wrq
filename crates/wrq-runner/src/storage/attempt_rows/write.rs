@@ -33,17 +33,17 @@ fn write_texts(db: &Connection, id: &str, table: &Table, items: &[String]) -> ru
     })
 }
 
-pub(in super::super) fn write(db: &Connection, a: &Attempt) -> rusqlite::Result<()> {
+pub(in super::super) fn write(db: &Connection, a: &Attempt, replay: bool) -> rusqlite::Result<()> {
     db.execute("DELETE FROM attempt_facts WHERE attempt_id = ?1", [&a.id])?;
-    write_facts(db, a)?;
+    write_facts(db, a, replay)?;
     write_outcomes(db, a)?;
     write_supervisor(db, a)?;
     write_containers(db, a)?;
     write_usage(db, a)?;
-    write_log_positions(db, a)
+    write_log_positions(db, a, replay)
 }
 
-fn write_facts(db: &Connection, a: &Attempt) -> rusqlite::Result<()> {
+fn write_facts(db: &Connection, a: &Attempt, replay: bool) -> rusqlite::Result<()> {
     let id = a.id.as_str();
     let claim = a.prepared_claim.as_ref();
     let task = a.forgejo_task.as_ref();
@@ -98,7 +98,7 @@ fn write_facts(db: &Connection, a: &Attempt) -> rusqlite::Result<()> {
             a.last_output_ms.map(Unsigned),
             a.truncated_lines.map(Unsigned),
             Unsigned(a.next_log_sequence),
-            Unsigned(a.omitted),
+            Unsigned(if replay { a.omitted } else { 0 }),
             task.map(|(id, _)| Unsigned(*id)),
             task.map(|(_, repo)| repo),
             checkpoint.map(|c| &c.attempt),
@@ -343,7 +343,7 @@ fn write_usage(db: &Connection, a: &Attempt) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn write_log_positions(db: &Connection, a: &Attempt) -> rusqlite::Result<()> {
+fn write_log_positions(db: &Connection, a: &Attempt, replay: bool) -> rusqlite::Result<()> {
     let id = a.id.as_str();
     write_list(db, id, &STEPS, &a.steps, |table, db, id, idx, step| {
         table.put(
@@ -359,6 +359,9 @@ fn write_log_positions(db: &Connection, a: &Attempt) -> rusqlite::Result<()> {
         )
     })?;
     write_texts(db, id, &DIAGNOSTICS, &a.diagnostics)?;
+    if !replay {
+        return Ok(());
+    }
     for (name, [out, err]) in &a.seen {
         SEEN.put(db, params![id, name, size(*out), size(*err)])?;
     }
@@ -389,41 +392,10 @@ fn write_level(
     sequence: Option<u64>,
     r: &LevelRecord,
 ) -> rusqlite::Result<()> {
-    let c = r.counts;
-    let b = r.level_baseline;
-    let resources = &r.resources;
-    LEVELS.put(
+    crate::series::rows::put(
         db,
-        params![
-            id,
-            series,
-            size(idx),
-            sequence.map(Unsigned),
-            r.kind,
-            Unsigned(r.from_depth),
-            Unsigned(r.to_depth),
-            Unsigned(r.size),
-            Unsigned(c.depth),
-            Unsigned(c.generated),
-            Unsigned(c.distinct),
-            Unsigned(c.queue),
-            Unsigned(b.depth),
-            Unsigned(b.generated),
-            Unsigned(b.distinct),
-            Unsigned(b.queue),
-            r.counts_known,
-            Unsigned(r.running_ms),
-            Unsigned(r.resolution_ms),
-            r.coarse,
-            r.merged,
-            Unsigned(r.resumes),
-            Unsigned(r.wall_ms),
-            resources.memory_current.map(Unsigned),
-            resources.memory_peak.map(Unsigned),
-            resources.engine_rss.map(Unsigned),
-            resources.engine_accounted.map(Unsigned),
-            Unsigned(resources.disk_bytes),
-            resources.disk_incomplete
-        ],
+        LEVELS.insert,
+        params![id, series, size(idx), sequence.map(Unsigned)],
+        r,
     )
 }

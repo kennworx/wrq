@@ -249,7 +249,7 @@ fn attempt_carries_observed_level_series() {
     let mut a = attempt();
     assert_eq!(a.level_series, []);
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let mut db = crate::series::Series::open(&root.path().join("series"), 10).unwrap();
+    let mut db = crate::series::Series::open(&root.path().join("series.sqlite")).unwrap();
     db.level(
         crate::Counts {
             depth: 1,
@@ -261,7 +261,7 @@ fn attempt_carries_observed_level_series() {
         std::time::Duration::from_secs(10),
     )
     .unwrap();
-    a.level_series = crate::series::read_facts(&root.path().join("series.facts.jsonl"))
+    a.level_series = crate::series::read_facts(&root.path().join("series.sqlite"))
         .unwrap()
         .into_iter()
         .map(|f| match f {
@@ -276,8 +276,8 @@ fn attempt_carries_observed_level_series() {
 #[test]
 fn settled_spool_is_read_without_a_live_checker() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = root.path().join("series");
-    let mut db = crate::series::Series::open(&path, 10).unwrap();
+    let path = root.path().join("series.sqlite");
+    let mut db = crate::series::Series::open(&path).unwrap();
     db.level(
         crate::Counts {
             depth: 3,
@@ -290,7 +290,7 @@ fn settled_spool_is_read_without_a_live_checker() {
     )
     .unwrap();
     drop(db);
-    let rows = crate::series::read_facts(&path.with_extension("facts.jsonl")).unwrap();
+    let rows = crate::series::read_facts(&path).unwrap();
     assert!(
         matches!(&rows[0], crate::RunnerFact::Level { record, .. } if (record.to_depth, record.resolution_ms) == (3, 60_000))
     );

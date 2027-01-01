@@ -3,18 +3,17 @@
 
 use std::{
     fs,
-    io::{ErrorKind, Read},
-    os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{symlink, PermissionsExt},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 use anyhow::{ensure, Context, Result};
-use serde::Deserialize;
 use url::Url;
 
 use super::{github_api, registration, GithubCiRequest, Job, SecretBytes};
+use registration::github::Runner as ConfiguredRunner;
 
 #[cfg(test)]
 #[path = "tests/github_registration_tests.rs"]
@@ -42,6 +41,7 @@ pub(super) fn acquire(
             let install =
                 install.context("GitHub registration reuse requires WRQ_GITHUB_RUNNER_DIR")?;
             create(ci, token, name, install, &std::env::temp_dir())
+                .map(|runner| registration::Identity::Github(Box::new(runner)))
         },
     )
 }
@@ -73,7 +73,7 @@ fn create(
     name: &str,
     install: &Path,
     temp: &Path,
-) -> Result<(u64, SecretBytes)> {
+) -> Result<ConfiguredRunner> {
     let url = registration_url(ci)?;
     ensure!(
         ci.labels.iter().all(|label| !label.contains(',')),
@@ -121,7 +121,8 @@ fn create(
         github_api::registration_token(&ci.api_url, token, &ci.scope_prefix)?,
     );
     configure(command, Duration::from_secs(60))?;
-    let (id, secret) = bundle(root.path(), name, ci.runner_group_id, url.as_str())?;
+    let runner = ConfiguredRunner::read(root.path(), name, ci.runner_group_id, url.as_str())?;
+    let (id, _) = runner.identity();
     root.close()
         .context("cannot remove GitHub configuration directory")?;
     ensure!(
@@ -131,7 +132,7 @@ fn create(
         ),
         "cannot verify newly configured GitHub runner"
     );
-    Ok((id, secret))
+    Ok(runner)
 }
 
 fn isolated_runner(install: &Path, temp: &Path) -> Result<tempfile::TempDir> {
@@ -188,69 +189,4 @@ fn configure(mut command: Command, timeout: Duration) -> Result<()> {
         }
         wrq_runner::clock::sleep_blocking(Duration::from_millis(25));
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Settings {
-    agent_id: u64,
-    agent_name: String,
-    pool_id: u64,
-    git_hub_url: String,
-    #[serde(default)]
-    ephemeral: bool,
-}
-
-fn bundle(root: &Path, name: &str, group: u64, url: &str) -> Result<(u64, SecretBytes)> {
-    let mut archive = tar::Builder::new(Vec::new());
-    let mut id = None;
-    for file in [
-        ".runner",
-        ".credentials",
-        ".credentials_rsaparams",
-        ".runner_migrated",
-        ".credentials_migrated",
-    ] {
-        let mut input = match fs::File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(root.join(file))
-        {
-            Err(e) if file.ends_with("_migrated") && e.kind() == ErrorKind::NotFound => continue,
-            result => result.with_context(|| format!("cannot open GitHub runner {file}"))?,
-        };
-        let meta = input.metadata()?;
-        ensure!(
-            meta.is_file() && meta.len() > 0,
-            "invalid GitHub runner {file}"
-        );
-        let mut header = tar::Header::new_ustar();
-        header.set_mode(0o600);
-        header.set_size(meta.len());
-        if file.starts_with(".runner") {
-            let mut data = Vec::new();
-            input.read_to_end(&mut data)?;
-            // Runner's IOUtil.SaveObject writes UTF-8 with a byte order mark.
-            let json = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
-            let settings: Settings = serde_json::from_slice(json)
-                .map_err(|_decode| anyhow::anyhow!("invalid GitHub runner settings"))?;
-            ensure!(
-                settings.agent_id != 0
-                    && id.is_none_or(|id| id == settings.agent_id)
-                    && settings.agent_name == name
-                    && settings.pool_id == group
-                    && settings.git_hub_url == url
-                    && !settings.ephemeral,
-                "unexpected configured GitHub runner identity"
-            );
-            id = Some(settings.agent_id);
-            archive.append_data(&mut header, file, data.as_slice())?;
-        } else {
-            archive.append_data(&mut header, file, input)?;
-        }
-    }
-    Ok((
-        id.context("missing GitHub runner ID")?,
-        SecretBytes(archive.into_inner()?),
-    ))
 }

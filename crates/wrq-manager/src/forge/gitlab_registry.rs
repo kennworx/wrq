@@ -1,12 +1,12 @@
-//! Manager-only GitLab project registrations. Each exact tag set has its own file lock
-//! and private, atomically replaced record. Persist a unique description before creating
-//! a runner so an interrupted request can be reconciled without knowing its token.
+//! Manager-only GitLab project registrations. Each exact tag set has its own lock and
+//! keyed row. Persist a unique description before creating a runner so an interrupted
+//! request can be reconciled without knowing its token.
 
-use super::registration_store::{self, lock, save};
+use super::registration_store;
 use std::{fs::File, path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -14,19 +14,21 @@ use crate::{
     gitlab_launch::GitlabCiRequest,
 };
 
-// Borrow strings when saving and own them when reading. Keep serialization of runner
-// credentials private to this module; the API token is never part of either state.
-#[derive(Serialize, Deserialize)]
-struct Record<S> {
-    key: S,
-    description: S,
-    state: State<S>,
-}
+const SCHEMA: &str = "
+CREATE TABLE gitlab_registration (
+    pool_key TEXT PRIMARY KEY,
+    description TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL,
+    runner_id INTEGER,
+    token TEXT,
+    CHECK ((state='intent' AND runner_id IS NULL AND token IS NULL)
+        OR (state='ready' AND runner_id IS NOT NULL AND runner_id <> 0
+            AND token IS NOT NULL AND length(trim(token)) > 0))
+) STRICT;";
 
-#[derive(Serialize, Deserialize)]
-enum State<S> {
-    Intent,
-    Ready { runner_id: u64, token: S },
+struct Record {
+    description: String,
+    runner: Option<GitlabRunnerToken>,
 }
 
 /// Acquire a project registration for an admitted job. The lock spans lookup, any
@@ -46,28 +48,26 @@ pub(crate) fn acquire(
     serde_json::to_writer(&mut digest, &(&ci.forge_name, base, ci.project_id, &tags))?;
     let key = format!("{:x}", digest.finalize());
     let dir = root.join("gitlab-runners");
-    let _lock = lock(&dir, &key).context("lock GitLab registration")?;
-    let path = dir.join(format!("{key}.json"));
+    let _lock = registration_store::lock(&dir, &key).context("lock GitLab registration")?;
+    let db = registration_store::open(&dir, SCHEMA)?;
     let api = RunnerApi::new(base, api_token);
-    let description = match load(&path, &key)? {
+    let description = match load(&db, &key)? {
         Some(Record {
             description,
-            state: State::Ready { runner_id, token },
-            ..
+            runner: Some(GitlabRunnerToken { runner_id, token }),
         }) => {
             if api.check_scope(runner_id, &description, ci.project_id, &tags)? {
                 // The registry verifies under its own stable system ID, never a job's claim ID.
                 if api.verify(runner_id, &token, &format!("r_{key:.12}"))? {
                     return Ok(GitlabRunnerToken { runner_id, token });
                 }
-                return publish(&path, &key, &description, api.reset(runner_id)?);
+                return publish(&db, &key, &description, api.reset(runner_id)?);
             }
-            new_intent(&path, &key)?
+            new_intent(&db, &key)?
         }
         Some(Record {
             description,
-            state: State::Intent,
-            ..
+            runner: None,
         }) => {
             // GitLab has no idempotency key. This assumes a completed POST is visible
             // in the project list. A late commit after an empty list can leave an extra
@@ -77,13 +77,11 @@ pub(crate) fn acquire(
                     api.check_scope(id, &description, ci.project_id, &tags)?,
                     "GitLab runner disappeared during reconciliation"
                 );
-                return publish(&path, &key, &description, api.reset(id)?);
+                return publish(&db, &key, &description, api.reset(id)?);
             }
-            // A prior save may have failed between rename and directory sync.
-            File::open(&dir)?.sync_all()?;
             description
         }
-        None => new_intent(&path, &key)?,
+        None => new_intent(&db, &key)?,
     };
     // Persist the directory entry even if another registration won the mkdir race.
     File::open(root)?.sync_all()?;
@@ -96,7 +94,7 @@ pub(crate) fn acquire(
         Duration::from_secs(ci.ci_cap_secs),
     )?;
     let id = created.runner_id;
-    match publish(&path, &key, &description, created) {
+    match publish(&db, &key, &description, created) {
         Ok(runner) => Ok(runner),
         Err(error) => {
             // Only a new registration is ours to undo. A failed reset save is retried
@@ -109,52 +107,70 @@ pub(crate) fn acquire(
     }
 }
 
-fn load(path: &Path, key: &str) -> Result<Option<Record<String>>> {
-    let Some(record) = registration_store::load::<Record<String>>(path)? else {
-        return Ok(None);
-    };
-    ensure!(record.key == key, "GitLab registration key mismatch");
-    ensure!(
-        record
-            .description
-            .strip_prefix("wrq-")
-            .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok()),
-        "invalid GitLab registration description"
-    );
-    Ok(Some(record))
+fn load(db: &Connection, key: &str) -> Result<Option<Record>> {
+    let record = db
+        .query_row(
+            "SELECT description, state, runner_id, token FROM gitlab_registration WHERE pool_key=?",
+            [key],
+            |row| {
+                let runner = match row.get_ref(1)?.as_str()? {
+                    "intent" => None,
+                    "ready" => Some(GitlabRunnerToken {
+                        runner_id: row.get::<_, i64>(2)?.cast_unsigned(),
+                        token: row.get(3)?,
+                    }),
+                    _ => return Err(rusqlite::Error::InvalidQuery),
+                };
+                Ok(Record {
+                    description: row.get(0)?,
+                    runner,
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| anyhow::anyhow!("invalid GitLab registration"))?;
+    if let Some(record) = &record {
+        ensure!(
+            record
+                .description
+                .strip_prefix("wrq-")
+                .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok()),
+            "invalid GitLab registration description"
+        );
+    }
+    Ok(record)
 }
 
-fn new_intent(path: &Path, key: &str) -> Result<String> {
+fn new_intent(db: &Connection, key: &str) -> Result<String> {
     let description = format!("wrq-{}", uuid::Uuid::new_v4());
-    save(
-        path,
-        &Record {
-            key,
-            description: &description,
-            state: State::Intent,
-        },
+    db.execute(
+        "INSERT INTO gitlab_registration(pool_key,description,state) VALUES (?,?,'intent')
+         ON CONFLICT(pool_key) DO UPDATE SET description=excluded.description,
+             state='intent',runner_id=NULL,token=NULL",
+        [key, &description],
     )?;
     Ok(description)
 }
 
 fn publish(
-    path: &Path,
+    db: &Connection,
     key: &str,
     description: &str,
     runner: GitlabRunnerToken,
 ) -> Result<GitlabRunnerToken> {
-    let state = State::Ready {
-        runner_id: runner.runner_id,
-        token: runner.token.as_str(),
-    };
-    save(
-        path,
-        &Record {
-            key,
-            description,
-            state,
-        },
-    )
-    .context("save GitLab runner credentials")?;
+    ensure!(
+        db.execute(
+            "UPDATE gitlab_registration SET state='ready',runner_id=?,token=?
+             WHERE pool_key=? AND description=?",
+            params![
+                runner.runner_id.cast_signed(),
+                runner.token,
+                key,
+                description
+            ],
+        )
+        .is_ok_and(|changed| changed == 1),
+        "save GitLab runner credentials"
+    );
     Ok(runner)
 }

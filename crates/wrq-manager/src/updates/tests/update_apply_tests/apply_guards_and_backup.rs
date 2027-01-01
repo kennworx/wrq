@@ -117,11 +117,9 @@ fn apply_and_manual_rollback_refuse_pin_unaware_target_before_backup() {
             ..VersionRecord::default()
         })
         .unwrap();
-    fs::write(
-        root.join(crate::STARTUP_FALLBACK_FILE),
-        r#"{"good":["1.0.0"]}"#,
-    )
-    .unwrap();
+    let mut history = crate::FallbackHistory::default();
+    history.good.enroll("1.0.0", &crate::Facts::of_this_build());
+    history.save(root).unwrap();
     for prepared in [
         PreparedApply::prepare(root, Some("4.0.0"), false),
         PreparedApply::rollback(root),
@@ -149,7 +147,12 @@ fn backup_has_a_consistent_ledger_and_retains_the_newest_three() {
         db.version_build_db()
             .execute_batch(&format!("CREATE TABLE canary{i}(value INT);"))
             .unwrap();
-        let path = backup(root, &format!("1.0.{i}"), wrq_core::UnixMillis::from_millis(100)).unwrap();
+        let path = backup(
+            root,
+            &format!("1.0.{i}"),
+            wrq_core::UnixMillis::from_millis(100),
+        )
+        .unwrap();
         assert!(path.join("state.sqlite").is_file());
     }
     let mut backups = fs::read_dir(root.join("ledger-backups"))

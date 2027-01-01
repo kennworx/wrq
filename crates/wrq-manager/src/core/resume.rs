@@ -132,13 +132,10 @@ impl<S: Store> Manager<S> {
                 .get(id)
                 .and_then(|job| job.host.clone())
                 .context("resume job has no host")?;
-            let host = pool
-                .hosts
+            pool.hosts
                 .get(&name)
                 .context("resume host is absent from pool")?;
-            let client = self.runners.get(&name).cloned().unwrap_or_else(|| {
-                std::sync::Arc::new(crate::runner_transport::Remote::from(host))
-            });
+            let client = self.runner_client(&name)?;
             let result = client.call(&crate::runner_transport::RunnerRequest::new(
                 "runner-checkpoint",
                 &checkpoint.attempt,

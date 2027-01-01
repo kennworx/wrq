@@ -8,8 +8,8 @@ fn ms(value: u64) -> Duration {
 #[tokio::test(start_paused = true)]
 async fn series_records_virtual_utc_and_saturates_numeric_milliseconds() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = root.path().join("series");
-    let mut series = Series::open(&path, 10).unwrap();
+    let path = root.path().join("series.sqlite");
+    let mut series = Series::open(&path).unwrap();
     let before = crate::clock::now_unix();
     tokio::time::advance(Duration::from_secs(2)).await;
     series
@@ -26,70 +26,85 @@ async fn series_records_virtual_utc_and_saturates_numeric_milliseconds() {
 }
 
 #[test]
-fn series_writes_only_the_fact_spool() {
+fn series_stores_nullable_measurements_and_full_width_counts() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let path = root.path().join("series.sqlite");
-    let mut series = Series::open(&path, 10).unwrap();
-    series.heartbeat(ms(10_000), ms(10_000)).unwrap();
-    assert_eq!(
-        crate::series::read_facts(&path.with_extension("facts.jsonl"))
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(!path.exists());
-    assert!(!path.with_extension("snapshot.sqlite").exists());
+    let mut series = Series::open(&path).unwrap();
+    let resources = crate::LevelResources {
+        memory_current: Some(0),
+        memory_peak: Some(u64::MAX),
+        engine_rss: None,
+        engine_accounted: Some(15),
+        disk_bytes: 4096,
+        disk_incomplete: true,
+    };
+    let counts = Counts {
+        depth: 9,
+        generated: u64::MAX,
+        distinct: 42,
+        queue: 17,
+    };
+    series.set_resources(resources.clone());
+    series.level(counts, ms(100), ms(60_000)).unwrap();
+    let db = crate::snapshot_db::open(&path).unwrap();
+    let sample: (i64, i64, Option<i64>, bool) = db
+        .query_row(
+            "SELECT distinct_states, memory_current, engine_rss, disk_incomplete
+             FROM levels WHERE sequence = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(sample, (42, 0, None, true));
+    let row = &read_records(&path)[0];
+    assert_eq!(row.counts, counts);
+    assert_eq!(row.level_baseline, counts);
+    assert_eq!(row.resources, resources);
 }
 
 #[test]
-fn sequenced_facts_ignore_a_partial_line_and_reject_corrupt_complete_lines() {
-    use std::{fs, io::Write};
+fn series_rejects_broken_sequences_and_corrupt_snapshots_on_read_and_restart() {
+    use crate::series::read_facts;
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let path = root.path().join("series.sqlite");
-    let spool = path.with_extension("facts.jsonl");
-    assert_eq!(crate::series::read_facts(&spool).unwrap(), Vec::new());
-    let mut series = Series::open(&path, 10).unwrap();
+    assert_eq!(read_facts(&path).unwrap(), Vec::new());
+    let mut series = Series::open(&path).unwrap();
     series.heartbeat(ms(10_000), ms(60_000)).unwrap();
     series.heartbeat(ms(20_000), ms(60_000)).unwrap();
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&spool)
+    rusqlite::Connection::open(&path)
         .unwrap()
-        .write_all(b"{\"kind\":")
+        .execute("DELETE FROM levels WHERE sequence = 1", [])
         .unwrap();
-    let facts = crate::series::read_facts(&spool).unwrap();
-    assert_eq!(facts.len(), 2);
-    assert!(
-        matches!(&facts[1], crate::RunnerFact::Level { sequence: 2, record } if record.kind == "heartbeat" && record.resolution_ms == 60_000)
-    );
-    fs::write(&spool, "invalid\n").unwrap();
-    crate::series::read_facts(&spool).unwrap_err();
-    crate::series::read_facts(root.path()).unwrap_err();
-    crate::series::read_facts(&spool.join("child")).unwrap_err();
+    read_facts(&path).unwrap_err();
+    assert!(Series::open(&path).is_err());
+    series.heartbeat(ms(30_000), ms(60_000)).unwrap_err();
+    std::fs::write(&path, b"not a database").unwrap();
+    read_facts(&path).unwrap_err();
+    assert!(Series::open(&path).is_err());
+    read_facts(root.path()).unwrap_err();
+    read_facts(&path.join("child")).unwrap_err();
 }
 
 #[test]
-fn append_after_a_torn_tail_keeps_the_spool_readable() {
-    use std::{fs, io::Write};
+fn live_copy_keeps_the_committed_prefix_while_a_restart_continues_the_series() {
+    use std::fs::File;
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = root.path().join("series");
-    let spool = path.with_extension("facts.jsonl");
-    let mut series = Series::open(&path, 10).unwrap();
-    series.heartbeat(ms(10_000), ms(10_000)).unwrap();
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&spool)
-        .unwrap()
-        .write_all(b"{\"Level\":{\"seq")
-        .unwrap();
-    // The supervisor restarts after being killed mid-write.
-    let mut again = Series::open(&path, 10).unwrap();
-    again.heartbeat(ms(20_000), ms(10_000)).unwrap();
-    let facts = crate::series::read_facts(&spool).unwrap();
-    assert_eq!(facts.len(), 2);
+    let path = root.path().join("series.sqlite");
+    let copy = root.path().join("copy.sqlite");
+    let mut series = Series::open(&path).unwrap();
+    series.heartbeat(ms(10_000), ms(60_000)).unwrap();
+    let mut source = File::open(&path).unwrap();
+    series.heartbeat(ms(20_000), ms(60_000)).unwrap();
+    drop(series);
+    let mut again = Series::open(&path).unwrap();
+    again.resume(ms(30_000), ms(60_000)).unwrap();
+    std::io::copy(&mut source, &mut File::create(&copy).unwrap()).unwrap();
+    let prefix = crate::series::read_facts(&copy).unwrap();
+    let facts = crate::series::read_facts(&path).unwrap();
+    assert_eq!(prefix, facts[..1]);
     assert!(matches!(
-        &facts[1],
-        crate::RunnerFact::Level { sequence: 2, .. }
+        &facts[2],
+        crate::RunnerFact::Level { sequence: 3, record } if record.kind == "resume"
     ));
 }
 
@@ -97,7 +112,7 @@ fn append_after_a_torn_tail_keeps_the_spool_readable() {
 fn spool_retains_sequenced_levels() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let path = root.path().join("series.sqlite");
-    let mut series = Series::open(&path, 2).unwrap();
+    let mut series = Series::open(&path).unwrap();
     for depth in 1..=3 {
         series
             .level(
@@ -124,7 +139,7 @@ fn spool_retains_sequenced_levels() {
 fn heartbeat_and_resume_keep_the_previous_level_baseline() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let path = root.path().join("series.sqlite");
-    let mut series = Series::open(&path, 100).unwrap();
+    let mut series = Series::open(&path).unwrap();
     series
         .level(
             Counts {
@@ -151,7 +166,7 @@ fn heartbeat_and_resume_keep_the_previous_level_baseline() {
         .unwrap();
     series.heartbeat(ms(200), ms(10_000)).unwrap();
     drop(series);
-    let mut series = Series::open(&path, 100).unwrap();
+    let mut series = Series::open(&path).unwrap();
     series.resume(ms(300), ms(10_000)).unwrap();
     series
         .level(
@@ -216,7 +231,7 @@ fn resource_walk_reports_missing_memory_and_symlinks() {
 #[test]
 fn spool_keeps_resume_count() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let mut series = Series::open(&root.path().join("series"), 2).unwrap();
+    let mut series = Series::open(&root.path().join("series.sqlite")).unwrap();
     series
         .level(
             Counts {
@@ -243,7 +258,7 @@ fn spool_keeps_resume_count() {
             ms(10_000),
         )
         .unwrap();
-    let rows = read_records(&root.path().join("series"));
+    let rows = read_records(&root.path().join("series.sqlite"));
     assert_eq!(rows.iter().map(|row| row.resumes).sum::<u64>(), 1);
 }
 
@@ -275,9 +290,9 @@ fn tlx_accounted_memory_uses_the_reported_unit() {
 #[test]
 fn heartbeat_before_first_progress_marks_counters_unknown() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let mut series = Series::open(&root.path().join("series"), 10).unwrap();
+    let mut series = Series::open(&root.path().join("series.sqlite")).unwrap();
     series.heartbeat(ms(10_000), ms(10_000)).unwrap();
-    let rows = read_records(&root.path().join("series"));
+    let rows = read_records(&root.path().join("series.sqlite"));
     assert!(!rows[0].counts_known);
     series
         .level(
@@ -291,13 +306,13 @@ fn heartbeat_before_first_progress_marks_counters_unknown() {
             ms(10_000),
         )
         .unwrap();
-    assert!(read_records(&root.path().join("series"))[1].counts_known);
+    assert!(read_records(&root.path().join("series.sqlite"))[1].counts_known);
 }
 
 #[test]
 fn coordinator_series_seeds_the_level_baseline() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let mut original = Series::open(&root.path().join("original"), 2).unwrap();
+    let mut original = Series::open(&root.path().join("original.sqlite")).unwrap();
     original
         .level(
             Counts {
@@ -312,8 +327,8 @@ fn coordinator_series_seeds_the_level_baseline() {
         .unwrap();
     original.heartbeat(ms(200), ms(10_000)).unwrap();
     original.heartbeat(ms(300), ms(10_000)).unwrap();
-    let rows = read_records(&root.path().join("original"));
-    let mut resumed = Series::open(&root.path().join("resumed"), 3).unwrap();
+    let rows = read_records(&root.path().join("original.sqlite"));
+    let mut resumed = Series::open(&root.path().join("resumed.sqlite")).unwrap();
     resumed.seed(&rows);
     resumed.resume(ms(400), ms(10_000)).unwrap();
     resumed
@@ -328,7 +343,7 @@ fn coordinator_series_seeds_the_level_baseline() {
             ms(10_000),
         )
         .unwrap();
-    let rows = read_records(&root.path().join("resumed"));
+    let rows = read_records(&root.path().join("resumed.sqlite"));
     let last = rows.last().unwrap();
     assert!(last.counts_known);
     assert_eq!((last.from_depth, last.to_depth, last.size), (5, 7, 6));
@@ -337,21 +352,21 @@ fn coordinator_series_seeds_the_level_baseline() {
 #[test]
 fn seed_does_not_move_back_the_baseline_of_a_spool_that_has_facts() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let path = root.path().join("series");
+    let path = root.path().join("series.sqlite");
     let counts = |depth: u64| Counts {
         depth,
         distinct: depth * 10,
         generated: depth * 20,
         queue: depth,
     };
-    let mut earlier = Series::open(&root.path().join("earlier"), 10).unwrap();
+    let mut earlier = Series::open(&root.path().join("earlier.sqlite")).unwrap();
     earlier.level(counts(1), ms(100), ms(10_000)).unwrap();
-    let prior = read_records(&root.path().join("earlier"));
-    let mut first = Series::open(&path, 10).unwrap();
+    let prior = read_records(&root.path().join("earlier.sqlite"));
+    let mut first = Series::open(&path).unwrap();
     first.seed(&prior);
     first.level(counts(5), ms(200), ms(10_000)).unwrap();
     // The supervisor restarts inside the same attempt: the prior series must not win.
-    let mut again = Series::open(&path, 10).unwrap();
+    let mut again = Series::open(&path).unwrap();
     again.seed(&prior);
     again.level(counts(5), ms(300), ms(10_000)).unwrap();
     again.level(counts(6), ms(400), ms(10_000)).unwrap();
@@ -367,14 +382,14 @@ fn seed_does_not_move_back_the_baseline_of_a_spool_that_has_facts() {
 fn empty_seed_is_a_noop() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let path = root.path().join("series.sqlite");
-    let mut series = Series::open(&path, 10).unwrap();
+    let mut series = Series::open(&path).unwrap();
     series.seed(&[]);
     assert_eq!(read_records(&path), []);
     assert!(!path.exists());
 }
 
 fn read_records(path: &std::path::Path) -> Vec<crate::series::Record> {
-    crate::series::read_facts(&path.with_extension("facts.jsonl"))
+    crate::series::read_facts(path)
         .unwrap()
         .into_iter()
         .map(|fact| match fact {

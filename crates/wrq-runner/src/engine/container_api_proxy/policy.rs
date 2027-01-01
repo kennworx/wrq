@@ -1,7 +1,7 @@
 //! CI container-create request policy.
 //! Canonicalizes fields and enforces placement, ownership labels and allowed mounts.
 
-use super::{fs, io, GithubProxyPolicy, Map, Path, Value, GITHUB_POLICY, TASK_OWNER_LABEL};
+use super::{fs, GithubProxyPolicy, Map, Path, Value, TASK_OWNER_LABEL};
 
 pub(super) fn canonicalize_fields(
     object: &mut Map<String, Value>,
@@ -100,14 +100,10 @@ pub(super) fn go_fold(key: &str) -> String {
         .collect()
 }
 
-pub(super) fn enforce_github_policy(dir: &Path, host: &Value) -> Result<(), String> {
-    let bytes = match fs::read(dir.join(GITHUB_POLICY)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("cannot read GitHub CI policy: {error}")),
-    };
-    let policy: GithubProxyPolicy = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("invalid GitHub CI policy: {error}"))?;
+pub(super) fn enforce_github_policy(
+    policy: &GithubProxyPolicy,
+    host: &Value,
+) -> Result<(), String> {
     let Some(map) = host.as_object() else {
         return Ok(());
     };
@@ -130,8 +126,8 @@ pub(super) fn enforce_github_policy(dir: &Path, host: &Value) -> Result<(), Stri
             ));
         }
     }
-    validate_github_binds(map, &policy)?;
-    validate_github_mounts(map, &policy)?;
+    validate_github_binds(map, policy)?;
+    validate_github_mounts(map, policy)?;
     Ok(())
 }
 

@@ -24,6 +24,10 @@ pub(super) fn service_command(
     out: &mut impl Write,
     stop: &AtomicBool,
 ) -> Result<u8> {
+    let shutdown = wrq_manager::ServiceShutdown {
+        flag: stop,
+        signals: &[signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM],
+    };
     match command {
         Command::Exec { directory, engines } => {
             wrq_runner::exec(directory, engines)?;
@@ -67,7 +71,7 @@ pub(super) fn service_command(
                 archive_limits(*archive_cap),
                 quic,
                 peer,
-                stop,
+                shutdown,
             )?;
             Ok(0)
         }
@@ -114,7 +118,7 @@ pub(super) fn service_command(
                 ),
                 archive_limits(*archive_cap),
                 quic,
-                stop,
+                shutdown,
             )?;
             Ok(0)
         }

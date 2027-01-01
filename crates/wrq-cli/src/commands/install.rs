@@ -31,14 +31,17 @@ fn over_http(url: &str) -> Result<Client> {
     let agent = wrq_manager::http_tls::agent_builder()
         .timeout(timeout)
         .build();
-    let get = |path: &str| {
-        agent
-            .get(&format!("{base}{path}"))
-            .call()
-            .with_context(|| format!("GET {base}{path}"))
+    let get = |path: &str| match agent.get(&format!("{base}{path}")).call() {
+        Err(ureq::Error::Status(412, _)) => Ok(None),
+        result => result
+            .map(Some)
+            .with_context(|| format!("GET {base}{path}")),
     };
-    for attempt in 0..2 {
-        let response = get("/download/wrq.sha256")?;
+    // A switch during either request consumes the same single retry.
+    for _ in 0..2 {
+        let Some(response) = get("/download/wrq.sha256")? else {
+            continue;
+        };
         let identity = response.header("X-Wrq-Client-Identity").map(str::to_owned);
         let sum = response.into_string()?;
         let path = match identity {
@@ -50,9 +53,8 @@ fn over_http(url: &str) -> Result<Client> {
             Some(_) => bail!("invalid client identity from runner"),
             None => "/download/wrq".to_owned(),
         };
-        let reply = match agent.get(&format!("{base}{path}")).call() {
-            Err(ureq::Error::Status(412, _)) if attempt == 0 => continue,
-            result => result.with_context(|| format!("GET {base}{path}"))?,
+        let Some(reply) = get(&path)? else {
+            continue;
         };
         let version = reply.header("X-Wrq-Version").unwrap_or_default().to_owned();
         let mut bytes = Vec::new();

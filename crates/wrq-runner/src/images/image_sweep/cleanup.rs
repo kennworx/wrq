@@ -196,20 +196,34 @@ impl Runner {
             .teardown_images
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was_empty = pending.is_empty();
         pending.extend(ids.map(|id| (id, queued)));
+        if was_empty && !pending.is_empty() {
+            drop(pending);
+            self.waiters.wake_service();
+        }
     }
 
     pub(super) fn teardown_grace(&self) -> Duration {
         Duration::from_secs(self.config().image_teardown_grace_secs)
     }
 
+    /// Time until the oldest pending image leaves its teardown grace period.
+    #[must_use]
+    pub fn teardown_images_in(&self, now: Instant) -> Duration {
+        self.teardown_images
+            .lock()
+            .ok()
+            .and_then(|pending| pending.values().min().copied())
+            .map_or(Duration::MAX, |queued| {
+                self.teardown_grace()
+                    .saturating_sub(now.saturating_duration_since(queued))
+            })
+    }
+
     /// Whether the runner has prepared image cleanup ready to run off the service loop.
     pub fn teardown_images_due(&self, now: Instant) -> bool {
-        self.teardown_images.lock().is_ok_and(|pending| {
-            pending
-                .values()
-                .any(|queued| now.saturating_duration_since(*queued) >= self.teardown_grace())
-        })
+        self.teardown_images_in(now).is_zero()
     }
 
     /// Try the due teardown removals using the same reservation and delete as the sweep.

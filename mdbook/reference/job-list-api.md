@@ -32,6 +32,11 @@ List rows limit display strings to 512 UTF-8 bytes and maps and arrays to 64 ent
 
 Jobs and hosts identify their published snapshot with `X-Wrq-Snapshot`. Bounded job pages also return its age in milliseconds in `X-Wrq-Snapshot-Age-Ms`.
 
+When the queue is idle, the manager can refresh the host readings without
+rebuilding unchanged job rows or waking clients waiting for a job to change
+phase. The snapshot age describes the refresh, not the age of an individual
+CPU reading.
+
 The client list and socket `ls` return optional `snapshot_age_ms`. `wrq ls`
 writes the age on stderr, leaving the JSON array unchanged.
 
@@ -282,12 +287,14 @@ When an earlier attempt’s host is unreachable, the manager marks a cached copy
 
 `GET /download/wrq` serves the Linux binary and `GET /download/wrq.sha256`
 serves its checksum. Both carry `X-Wrq-Version`. Read `X-Wrq-Client-Identity`
-from the checksum response and request `/download/wrq?identity=VALUE`. If
-the file changed, the manager returns 412. A missing binary returns 404.
+from the checksum response and request `/download/wrq?identity=VALUE`.
+If the binary changes while the manager computes the checksum, it reopens the
+current binary and tries once more. A second change or a download that no
+longer matches the requested identity returns 412. A missing binary returns 404.
 
 #### `client.update-checksum`
 
-`wrq self-update` retries the checksum and download pair once on a version change. It refuses mismatched bytes without replacing the installed client.
+`wrq self-update` retries the pair once if either request returns 412. It refuses mismatched bytes without replacing the installed client.
 
 ## Errors
 

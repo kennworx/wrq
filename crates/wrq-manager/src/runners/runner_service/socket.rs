@@ -2,7 +2,7 @@
 //! Bounds active requests and joins the accept and attempt threads during service stop.
 
 use super::{
-    respond_with_restart, thread, Arc, ArchiveLimits, AtomicBool, AttemptLocks, Duration, PathBuf,
+    respond_with_wake, thread, Arc, ArchiveLimits, AtomicBool, AttemptLocks, Duration, PathBuf,
     Polls, Result, Runner, RwLock, UnixListener, UnixStream,
 };
 
@@ -16,6 +16,7 @@ pub(super) struct AcceptContext {
     pub(super) root: PathBuf,
     pub(super) limits: ArchiveLimits,
     pub(super) restart: Arc<AtomicBool>,
+    pub(super) wake: std::sync::mpsc::Sender<()>,
 }
 
 pub(super) struct AcceptLoop {
@@ -121,14 +122,14 @@ fn dispatch_connection(
     let guard = FinishGuard(done_tx.clone());
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        respond_with_restart(
+        respond_with_wake(
             &ctx.root,
             &ctx.runner,
             &ctx.locks,
             &ctx.maintenance,
             socket,
             ctx.limits,
-            Some(&ctx.restart),
+            Some((&ctx.restart, &ctx.wake)),
         );
     });
 }

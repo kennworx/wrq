@@ -239,6 +239,15 @@ fn orphan_sweep_updates_only_the_ended_attempts_proven_images() {
     ended.phase = crate::Phase::Ended;
     ended.ended_ms = Some(1);
     ended.built_images = vec!["removed".into(), "missing".into(), "in-use".into()];
+    ended.next_log_sequence = 1;
+    ended.log.push(crate::LogLine {
+        sequence: 1,
+        timestamp_ms: 1,
+        service: "job".into(),
+        stream: crate::Stream::Stdout,
+        newline: true,
+        text: "retained through image cleanup".into(),
+    });
     std::fs::create_dir(runner.directory(&ended.id)).unwrap();
     runner.save(&ended).unwrap();
     let mut daemon = Fake::new(
@@ -261,6 +270,7 @@ fn orphan_sweep_updates_only_the_ended_attempts_proven_images() {
     assert_eq!(daemon.removed(), ["image removed"]);
     let state = runner.attempt(&ended.id).unwrap();
     assert_eq!(state.built_images, ["in-use"]);
+    assert_eq!(runner.log_page(&ended.id, 0).unwrap().lines, ended.log);
     assert!(state
         .diagnostics
         .iter()

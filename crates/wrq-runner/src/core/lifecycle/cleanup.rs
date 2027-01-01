@@ -216,6 +216,7 @@ impl Runner {
             return Ok(false);
         }
         self.job_logs.release(id)?;
+        self.sampled.finish(id);
         Ok(true)
     }
 

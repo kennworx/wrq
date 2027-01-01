@@ -70,6 +70,80 @@ fn record_test_minutes(samples: &[(u64, i64)]) -> Vec<(i64, i64)> {
 }
 
 #[test]
+fn runner_usage_idle_minutes_are_live_but_only_minutes_with_work_survive_restart() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let mut c = crate::fixtures::basic(dir.path()).unwrap();
+    let empty = wrq_core::Ledger::new(c.state.ledger.config().clone());
+    let queued = std::mem::replace(&mut c.state.ledger, empty);
+    let snapshots = crate::http::ListSnapshots::shared("host");
+    crate::http::publish_list_snapshot(&snapshots, &mut c);
+    let mut recorder = Recorder::new(dir.path(), &snapshots.lock().unwrap());
+    let idle = Arc::clone(&recorder.idle);
+    let store = SqliteSampleStore::open(&recorder.path).unwrap();
+    let db = Connection::open(&recorder.path).unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let start = Instant::now();
+    let mut sample = |minute: u64| {
+        recorder
+            .observe(
+                start + Duration::from_secs(minute * 60),
+                i64::try_from(minute * 60_000).unwrap(),
+                &report(minute * 50, &[("tick", minute * 40)]),
+                &BTreeMap::from([("tick".into(), 1)]),
+            )
+            .unwrap();
+    };
+    let before = version();
+    for minute in 0..=3 {
+        sample(minute);
+    }
+    assert_eq!(version(), before);
+    let latest = idle.latest().unwrap();
+    assert_eq!(latest.sampled_at, "1970-01-01T00:02:00.000Z");
+    assert_eq!(latest.queue_running, Some(0));
+    assert_eq!(latest.thread_groups[0].cpu_ms, 40);
+    let empty = std::mem::replace(&mut c.state.ledger, queued);
+    crate::http::publish_list_snapshot(&snapshots, &mut c);
+    c.state.ledger = empty;
+    crate::http::publish_list_snapshot(&snapshots, &mut c);
+    sample(4);
+    let after_work = version();
+    assert_ne!(before, after_work);
+    sample(5);
+    assert_eq!(version(), after_work);
+    let stats = store.runner_usage_stats(300_000, &idle).unwrap().unwrap();
+    assert_eq!(
+        (
+            stats.hour.minutes,
+            stats.hour.process_cpu_ms,
+            stats.hour.exited_cpu_ms
+        ),
+        (4, 200, 40)
+    );
+    let restarted = store
+        .runner_usage_stats(300_000, &crate::telemetry::idle::History::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (restarted.day.minutes, restarted.day.process_cpu_ms),
+        (1, 50)
+    );
+    assert_eq!(
+        crate::runner_usage_read::latest(dir.path())
+            .unwrap()
+            .unwrap()
+            .sampled_at,
+        "1970-01-01T00:03:00.000Z"
+    );
+    sample(1444);
+    sample(1445);
+    assert_eq!(idle.minutes(0, 300_000), []);
+}
+
+#[test]
 fn runner_usage_boundary_discards_an_initial_55_second_fragment() {
     assert_eq!(
         record_test_minutes(&[(0, 8_000), (55, 63_000), (115, 123_000)]),
@@ -232,7 +306,10 @@ fn runner_usage_stats_keeps_exact_windows_when_job_raw_retention_is_zero() {
                       INSERT INTO runner_path_usage SELECT ts_ms, '/api/v1/jobs', '2xx', 1, 100, 7, 3, 3 FROM runner_usage;").unwrap();
     store.retain(now, 0, 3 * DAY_MS).unwrap();
     let stats = store
-        .runner_usage_stats(u64::try_from(now).unwrap())
+        .runner_usage_stats(
+            u64::try_from(now).unwrap(),
+            &crate::telemetry::idle::History::default(),
+        )
         .unwrap()
         .unwrap();
     for (window, minutes) in [(stats.hour, 60), (stats.day, 1440)] {

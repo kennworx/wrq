@@ -231,6 +231,25 @@ pub struct JobControlReply {
     pub version: u32,
     #[serde(rename = "error", deserialize_with = "required_option")]
     pub error: Option<String>,
+    #[serde(
+        rename = "attempt_version",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub attempt_version: Option<AttemptVersion>,
+    /// The requested settled attempt has neither a row nor an expiry marker. Not evidence of cleanup or non-start.
+    #[serde(
+        rename = "missing_attempt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub missing_attempt: Option<String>,
+    #[serde(
+        rename = "changed_attempts",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub changed_attempts: Option<Vec<String>>,
     #[serde(rename = "attempt")]
     pub attempt: serde_json::Value,
     #[serde(rename = "safe_to_release")]
@@ -291,6 +310,29 @@ pub struct JobControlReply {
     pub unfreeze_ack: Option<bool>,
 }
 
+impl JobControlReply {
+    pub const MISSING_ATTEMPT_DESCRIPTION: &'static str = r#"The requested settled attempt has neither a row nor an expiry marker. Not evidence of cleanup or non-start."#;
+}
+
+/// Runner-local history probe. The timestamp and count are both absent for a missing row. Changing runner instance invalidates either observation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttemptVersion {
+    #[serde(rename = "instance")]
+    pub instance: String,
+    #[serde(
+        rename = "updated_at",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub updated_at: Option<String>,
+    #[serde(rename = "log_count", default, skip_serializing_if = "Option::is_none")]
+    pub log_count: Option<u64>,
+}
+
+impl AttemptVersion {
+    pub const DESCRIPTION: &'static str = r#"Runner-local history probe. The timestamp and count are both absent for a missing row. Changing runner instance invalidates either observation."#;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClosedStart {
     #[serde(rename = "not_started")]
@@ -343,6 +385,26 @@ pub struct JobControlRequest {
     )]
     pub live_attempts: Option<Vec<String>>,
     #[serde(
+        rename = "cached_attempts",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cached_attempts: Option<std::collections::BTreeMap<String, AttemptVersion>>,
+    /// Read only settled history, without requesting launch or cleanup proof.
+    #[serde(
+        rename = "settled_history",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub settled_history: Option<bool>,
+    /// During a history refresh, report a missing attempt separately from a recovery failure.
+    #[serde(
+        rename = "retention_refresh",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub retention_refresh: Option<bool>,
+    #[serde(
         rename = "checkpoint_refs",
         default,
         skip_serializing_if = "Option::is_none"
@@ -366,6 +428,13 @@ pub struct JobControlRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub check_lent_create: Option<bool>,
+}
+
+impl JobControlRequest {
+    pub const SETTLED_HISTORY_DESCRIPTION: &'static str =
+        r#"Read only settled history, without requesting launch or cleanup proof."#;
+    pub const RETENTION_REFRESH_DESCRIPTION: &'static str =
+        r#"During a history refresh, report a missing attempt separately from a recovery failure."#;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

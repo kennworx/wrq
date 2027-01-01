@@ -1,4 +1,4 @@
-use crate::{base_prune_tests::ask, fixtures, Request};
+use crate::{base_prune_tests::ask, fixtures, image_fence::Fence, Request};
 use std::fs;
 use wrq_runner::MockEngine;
 
@@ -12,8 +12,7 @@ fn image_fence_defers_a_late_pin_across_coordinators_and_restart() {
     let mut second = fixtures::basic(state2.path()).unwrap();
     first.local_host = Some("test".into());
     std::env::set_var("WRQ_IMAGE_FENCE_DIR", engine.path());
-    let record = engine.path().join("batch-request");
-    fs::write(&record, r#"{"state":"active","versions":["localhost/checker:old"],"epoch":7,"owner":"first","at_ms":1}"#).unwrap();
+    Fence::seed_batch("request", "localhost/checker:old", "active");
     let mut pin = fixtures::container_submission("late-pin").unwrap();
     pin.archive = crate::archive_tests::archive_files(&[(
         "compose.yml",
@@ -64,7 +63,7 @@ fn image_fence_ambiguous_blocks_opaque_but_not_model_intake() {
     let engine = tempfile::tempdir_in("../../tmp").unwrap();
     let state = tempfile::tempdir_in("../../tmp").unwrap();
     std::env::set_var("WRQ_IMAGE_FENCE_DIR", engine.path());
-    fs::write(engine.path().join("batch-request"), r#"{"state":"ambiguous","versions":["localhost/checker:old"],"epoch":7,"owner":"first","at_ms":1}"#).unwrap();
+    Fence::seed_batch("request", "localhost/checker:old", "ambiguous");
     let config = wrq_core::HostConfig::parse("[cpus]\ntla=[0,1,2,3,4,5,6,7]\ngeneral=[8]\n[memory]\ntotal='64GiB'\nreserve='1GiB'\n[tla]\ntlx_rev='abc'").unwrap();
     let mut coordinator = crate::Manager::open(
         crate::SqliteStore::open(&state.path().join("state.sqlite")).unwrap(),
@@ -87,7 +86,6 @@ fn image_fence_ambiguous_blocks_opaque_but_not_model_intake() {
 
 #[test]
 fn image_fence_stale_release_cannot_clear_new_reservation() {
-    use crate::image_fence::Fence;
     let engine = tempfile::tempdir_in("../../tmp").unwrap();
     std::env::set_var("WRQ_IMAGE_FENCE_DIR", engine.path());
     let fence = Fence::lock().unwrap();
@@ -98,13 +96,11 @@ fn image_fence_stale_release_cannot_clear_new_reservation() {
     drop(fence);
     let reopened = Fence::lock().unwrap();
     reopened.reserve("coordinator", 1, false).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(
-            &fs::read(engine.path().join("live-coordinator")).unwrap()
-        )
-        .unwrap()["live"],
-        true
-    );
+    assert!(reopened
+        .check_intake()
+        .unwrap_err()
+        .to_string()
+        .contains("live-coordinator"));
     reopened.reserve("coordinator", 2, false).unwrap();
     assert!(reopened.reserve("coordinator", 2, true).is_err());
 }
@@ -113,13 +109,29 @@ fn image_fence_stale_release_cannot_clear_new_reservation() {
 fn image_fence_refuses_unreadable_reservation() {
     let engine = tempfile::tempdir_in("../../tmp").unwrap();
     std::env::set_var("WRQ_IMAGE_FENCE_DIR", engine.path());
-    fs::create_dir(engine.path().join("live-coordinator")).unwrap();
-    let error = crate::image_fence::Fence::lock()
+    Fence::lock()
         .unwrap()
         .reserve("coordinator", 1, true)
-        .unwrap_err();
-    assert_eq!(
-        error.downcast_ref::<std::io::Error>().unwrap().kind(),
-        std::io::ErrorKind::IsADirectory
-    );
+        .unwrap();
+    fs::write(engine.path().join("image-fence.sqlite"), b"").unwrap();
+    assert!(Fence::lock().is_err());
+}
+
+#[test]
+fn image_fence_acknowledgement_requires_the_reported_order_after_restart() {
+    let engine = tempfile::tempdir_in("../../tmp").unwrap();
+    std::env::set_var("WRQ_IMAGE_FENCE_DIR", engine.path());
+    let versions = ["z".into(), "a".into(), "z".into()];
+    Fence::lock()
+        .unwrap()
+        .prune("prune", u64::MAX, &versions, || Ok(Default::default()))
+        .unwrap();
+    let reopened = Fence::lock().unwrap();
+    assert!(reopened
+        .acknowledge("prune", u64::MAX, &["a".into(), "z".into(), "z".into()])
+        .is_err());
+    assert!(reopened.acknowledge("prune", 1, &versions).is_err());
+    assert!(reopened.check_batch().is_err());
+    reopened.acknowledge("prune", u64::MAX, &versions).unwrap();
+    reopened.check_batch().unwrap();
 }

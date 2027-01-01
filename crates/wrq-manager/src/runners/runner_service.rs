@@ -4,7 +4,7 @@ use crate::{
     image_build_stop::{RUNNER_STATUS, RUNNER_STOP},
     runner_events::RunnerEventLog,
     runner_transport::{RunnerReply, RunnerRequest, CLOSE_START},
-    ArchiveLimits,
+    ArchiveLimits, ServiceShutdown,
 };
 use anyhow::{ensure, Context, Result};
 use fs2::FileExt;
@@ -32,16 +32,14 @@ mod socket;
 pub(crate) use socket::join_service;
 use socket::{spawn_accept_loop, AcceptContext};
 mod retention;
-pub(crate) use retention::{
-    protect_attempt, retain_archives, retire_attempts, save_checkpoint_references,
-};
-use retention::{retain_with_inputs, save_reference_set};
+pub(crate) use retention::retain_archives;
+use retention::retain_with_inputs;
 mod response;
 #[cfg(test)]
 pub(crate) use response::note_engine_stall;
 #[cfg(test)]
 pub(crate) use response::respond;
-pub(crate) use response::respond_with_restart;
+pub(crate) use response::respond_with_wake;
 mod operations;
 #[cfg(test)]
 pub(crate) use operations::{
@@ -54,9 +52,9 @@ mod start;
 pub(crate) use start::recorded_attempt;
 use start::{
     attempt_error_safe_to_release, check_start_confirmation_request, close_model_start,
-    closed_start_path, saved_preparation_refusal, start,
+    saved_preparation_refusal, start,
 };
-pub(crate) use start::{close_start, settle_lent_create, start_reply};
+pub(crate) use start::{close_start, settle_lent_create, start_closed, start_reply};
 
 #[derive(Default)]
 pub(crate) struct AttemptLocks {
@@ -127,7 +125,13 @@ pub fn serve_runner(
     limits: ArchiveLimits,
     shutdown: &AtomicBool,
 ) -> Result<()> {
-    serve_runner_with_quic(root, config, limits, None, shutdown)
+    serve_runner_with_quic(
+        root,
+        config,
+        limits,
+        None,
+        ServiceShutdown::flag_only(shutdown),
+    )
 }
 
 /// Run one host's execution service, optionally maintaining an outbound `noq` QUIC link to a pool
@@ -138,7 +142,7 @@ pub fn serve_runner_with_quic(
     config: RunnerConfig,
     limits: ArchiveLimits,
     quic: Option<QuicRunnerOptions>,
-    shutdown: &AtomicBool,
+    shutdown: ServiceShutdown<'_>,
 ) -> Result<()> {
     crate::usage::begin();
     crate::service::name_tick();
@@ -160,7 +164,14 @@ pub(crate) fn serve_inner(
     shutdown: &AtomicBool,
     maintenance_interval: Duration,
 ) -> Result<()> {
-    serve_with_interval(root, config, limits, None, shutdown, maintenance_interval)
+    serve_with_interval(
+        root,
+        config,
+        limits,
+        None,
+        ServiceShutdown::flag_only(shutdown),
+        maintenance_interval,
+    )
 }
 
 fn serve_with_interval(
@@ -168,7 +179,7 @@ fn serve_with_interval(
     config: RunnerConfig,
     limits: ArchiveLimits,
     quic: Option<QuicRunnerOptions>,
-    shutdown: &AtomicBool,
+    shutdown: ServiceShutdown<'_>,
     maintenance_interval: Duration,
 ) -> Result<()> {
     let started = Instant::now();
@@ -202,25 +213,38 @@ fn serve_with_interval(
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
     let runner = Arc::new(Runner::open(root.join("attempts"), config)?);
+    let mut publisher = None;
+    let (inventory, changes) = tokio::sync::watch::channel(());
     let _bridge = quic.map(|(opts, event_log)| {
         let sock_path = path.clone();
         let host = runner.config().host.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
+        let (stop, cancelled) = tokio::sync::oneshot::channel();
+        let samples = opts
+            .host_config
+            .as_ref()
+            .and_then(wrq_core::HostConfig::tests_pool)
+            .map(|_| {
+                let (send, receive) = tokio::sync::watch::channel(Arc::default());
+                publisher = Some(send);
+                receive
+            });
         let handle = wrq_runner::spawn_named("wrq-quic-runner", move || {
-            run_quic_bridge(&sock_path, &host, &opts, &flag, event_log);
+            run_quic_bridge(
+                &sock_path, &host, &opts, cancelled, event_log, samples, changes,
+            );
         });
         BridgeGuard {
-            stop,
+            stop: Some(stop),
             handle: Some(handle),
         }
     });
     let mut retry = crate::docker_retry::DockerRetry::default();
-    maintain_until_ready(&runner, &mut retry, shutdown)?;
+    maintain_until_ready(&runner, &mut retry, shutdown.flag)?;
     // As in the combined service: readings every second for the polls and the samples.
-    crate::service::sample_apart(&runner);
+    crate::service::sample_apart(&runner, publisher);
     let (wake_send, wake_receive) = mpsc::channel();
-    runner.set_exit_wake(wake_send);
+    let _signals = shutdown.listen(wake_send.clone())?;
+    runner.set_exit_wake(wake_send.clone());
     let locks = Arc::new(AttemptLocks::default());
     let maintenance = Arc::new(RwLock::new(()));
     let restart = Arc::new(AtomicBool::new(false));
@@ -233,22 +257,28 @@ fn serve_with_interval(
             root: root.to_path_buf(),
             limits,
             restart: Arc::clone(&restart),
+            wake: wake_send,
         },
     )?;
     let mut polls = Polls::new();
+    // Discover attempts left by the previous process before relying on socket notifications.
+    let mut poll_due = true;
     let faults = Arc::new(Mutex::new(PollFaults::default()));
     let mut upkeep = None::<thread::JoinHandle<Result<bool>>>;
     let mut maintained = Instant::now();
     let mut next_probe = maintained;
     let mut image_sweep = crate::image_sweep::ImageSweep::default();
+    let mut stalled = false;
     let mut image_recording = crate::update_startup::ImageRecording::default();
     crate::Startup::report(root, "service up", None);
-    while !shutdown.load(Ordering::Relaxed) && !restart.load(Ordering::Relaxed) {
-        runner.poll_state_volume(root);
+    while !shutdown.flag.load(Ordering::Relaxed) && !restart.load(Ordering::Relaxed) {
+        let pass = Instant::now();
+        let volume_in = runner.poll_state_volume(root);
         image_recording.tick(root, runner.config(), true, false, Instant::now());
         // Expire stale coordinator build keys on every tick, even mid-sweep, so an
         // in-flight image sweep fails closed if the coordinator stops polling.
         let remote_sweep_keys = runner.remote_sweep_keys(Duration::from_secs(60));
+        let sweeping = image_sweep.running();
         image_sweep.tick_when_ready_with_keys(
             &runner,
             root,
@@ -257,18 +287,29 @@ fn serve_with_interval(
             None,
             || Some(remote_sweep_keys),
         );
+        // Reuse existing observations: the hint itself never scans the engine or disk.
+        let stall_in = runner.engine_stall_in(runner.config().engine_stall_after, pass);
+        let engine_stalled = stall_in.is_zero();
+        if (sweeping && !image_sweep.running()) || stalled != engine_stalled {
+            inventory.send_replace(());
+            stalled = engine_stalled;
+        }
         if let Some(task) = upkeep.take_if(|task| task.is_finished()) {
             if finish_maintenance(&mut retry, task)? {
                 maintained = Instant::now();
+                inventory.send_replace(());
             }
+            poll_due = true;
         }
-        poll_attempts(root, &runner, &locks, &maintenance, &mut polls, &faults)?;
+        if poll_due {
+            poll_attempts(root, &runner, &locks, &maintenance, &mut polls, &faults)?;
+        }
         let at = Instant::now();
-        if upkeep.is_none()
-            && at >= next_probe
-            && at.duration_since(maintained) >= maintenance_interval
-            && retry.due(at)
-        {
+        let maintenance_in = maintenance_interval
+            .saturating_sub(at.duration_since(maintained))
+            .max(next_probe.saturating_duration_since(at))
+            .max(retry.delay(at));
+        if upkeep.is_none() && maintenance_in.is_zero() {
             // Pace lock probes regardless of the result, without changing the Docker retry clock.
             next_probe = at + Duration::from_secs(1);
             upkeep = Some(maintain(
@@ -278,7 +319,32 @@ fn serve_with_interval(
                 image_recording.retention_ready(started.elapsed() >= launcher_interval),
             ));
         }
-        wait_for_exit_wake(&wake_receive);
+        let active = !polls.is_empty()
+            || upkeep.is_some()
+            || image_sweep.running()
+            || image_recording.blocks_switch();
+        // Drain only here: a start committed after poll_ids must trigger another pass.
+        let timeout = if active {
+            // Collect background tasks, expire in-flight sweep keys and observe attempts.
+            Duration::from_millis(100)
+        } else {
+            let images_in = image_sweep.next_in(&runner, started.elapsed(), launcher_interval);
+            let remaining = maintenance_in
+                .min(images_in)
+                .min(volume_in.saturating_sub(pass.elapsed()));
+            // During a stall, notice recovery promptly even without a socket request.
+            runner_wait(
+                remaining,
+                stall_in.saturating_sub(pass.elapsed()),
+                stalled || shutdown.signals.is_empty(),
+            )
+        };
+        let woke = wait_for_runner_wake(&wake_receive, timeout);
+        if woke {
+            // Starts and exits can change persistent volumes and free space.
+            inventory.send_replace(());
+        }
+        poll_due = woke || !polls.is_empty();
     }
     drop(image_sweep);
     accept_loop.stop_and_join();
@@ -289,13 +355,13 @@ fn serve_with_interval(
 }
 
 struct BridgeGuard {
-    stop: Arc<AtomicBool>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
 impl Drop for BridgeGuard {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        drop(self.stop.take());
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -337,14 +403,24 @@ pub(crate) fn finish_maintenance(
     }
 }
 
-pub(crate) fn wait_for_exit_wake(wake: &mpsc::Receiver<()>) {
-    if wake.recv_timeout(Duration::from_millis(100)).is_ok() {
-        for _ in 0..31 {
-            if wake.try_recv().is_err() {
-                break;
-            }
+pub(crate) fn runner_wait(upkeep_in: Duration, stall_in: Duration, poll: bool) -> Duration {
+    if poll {
+        upkeep_in.min(Duration::from_millis(500))
+    } else {
+        upkeep_in.min(stall_in)
+    }
+}
+
+pub(crate) fn wait_for_runner_wake(wake: &mpsc::Receiver<()>, timeout: Duration) -> bool {
+    if wake.recv_timeout(timeout).is_err() {
+        return false;
+    }
+    for _ in 0..31 {
+        if wake.try_recv().is_err() {
+            break;
         }
     }
+    true
 }
 
 pub(crate) fn poll_attempts(
@@ -357,25 +433,9 @@ pub(crate) fn poll_attempts(
 ) -> Result<()> {
     polls.retain(|_, task| !task.is_finished());
     // Docker observation runs independently of socket acceptance and snapshot readers.
-    for entry in fs::read_dir(root.join("attempts"))? {
-        let entry = entry?;
-        let id = entry.file_name().to_string_lossy().into_owned();
-        if !runner.has_attempt(&id).unwrap_or(false) {
+    for id in runner.poll_ids()? {
+        if polls.contains_key(&id) || !root.join("attempts").join(&id).exists() {
             continue;
-        }
-        if polls.contains_key(&id) {
-            continue;
-        }
-        if runner.is_ended_and_cleaned(&id) {
-            continue;
-        }
-        if let Ok(attempt) = runner.attempt(&id) {
-            if let Ok(mut faults) = faults.lock() {
-                faults.observe(&entry.path(), false, Instant::now());
-            }
-            if attempt.phase == Phase::Ended && attempt.cleaned {
-                continue;
-            }
         }
         let lock = attempt_lock(locks, &id)?;
         let runner = Arc::clone(runner);

@@ -53,11 +53,7 @@ fn startup_with_pins_skips_a_newer_legacy_pruner() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
     mixed_retention_volume(root, true);
-    fs::write(
-        root.join("startup-fallback.json"),
-        r#"{"good":["2.0.0","1.0.0"]}"#,
-    )
-    .unwrap();
+    history(&["2.0.0", "1.0.0"], "", 0).save(root).unwrap();
     let output = start_mixed_retention_volume(root);
     assert!(
         root.join("versions/1.0.0/wrq").is_file(),
@@ -84,7 +80,7 @@ fn startup_with_no_pins_still_starts_the_legacy_pruner() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let root = dir.path();
     mixed_retention_volume(root, true);
-    fs::write(root.join("startup-fallback.json"), r#"{"good":[]}"#).unwrap();
+    wrq_manager::FallbackHistory::default().save(root).unwrap();
     let output = start_mixed_retention_volume(root);
     assert_eq!(output.status.code(), Some(33));
     assert!(!root.join("versions/1.0.0").exists());
@@ -93,15 +89,17 @@ fn startup_with_no_pins_still_starts_the_legacy_pruner() {
 
 #[test]
 fn startup_with_pins_uses_the_image_when_all_volume_candidates_are_legacy() {
-    for history in [
-        r#"{"good":["2.0.0","1.0.0"]}"#,
-        r#"{"goood":[]}"#,
-        r#"{"good":["2.0.0","1.0.0"],"good":[]}"#,
-    ] {
+    for damage in [None, Some("DROP TABLE pins"), Some("DELETE FROM pins")] {
         let dir = tempfile::tempdir_in("../../tmp").unwrap();
         let root = dir.path();
         mixed_retention_volume(root, false);
-        fs::write(root.join("startup-fallback.json"), history).unwrap();
+        history(&["2.0.0", "1.0.0"], "", 0).save(root).unwrap();
+        if let Some(sql) = damage {
+            rusqlite::Connection::open(root.join(wrq_manager::STARTUP_FALLBACK_FILE))
+                .unwrap()
+                .execute(sql, [])
+                .unwrap();
+        }
         let output = start_mixed_retention_volume(root);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("from the runner image"), "{stderr}");

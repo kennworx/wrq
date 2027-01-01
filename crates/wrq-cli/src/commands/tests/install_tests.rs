@@ -1,34 +1,79 @@
 use super::{beside, check_platform, default_dir, first_writable, standard_dir};
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
+
+fn scripted_download(
+    replies: &[(&str, u16, &str)],
+    delay: Duration,
+) -> anyhow::Result<super::Client> {
+    use wrq_runner::test_http::{Response, Server};
+
+    let server = Server::http("127.0.0.1:0")?;
+    let url = format!("http://{}", server.server_addr());
+    std::thread::scope(|scope| {
+        let peer = scope.spawn(move || -> anyhow::Result<()> {
+            for &(path, status, body) in replies {
+                let request = server
+                    .recv_timeout(Duration::from_secs(2))?
+                    .ok_or_else(|| anyhow::anyhow!("timed out waiting for {path}"))?;
+                anyhow::ensure!(
+                    request.url() == path,
+                    "expected {path}, got {}",
+                    request.url()
+                );
+                if !delay.is_zero() {
+                    wrq_runner::clock::sleep_blocking(delay);
+                }
+                request.respond(Response::from_string(body).with_status_code(status))?;
+            }
+            Ok(())
+        });
+        let result = super::over_http(&url);
+        peer.join()
+            .map_err(|_panic| anyhow::anyhow!("download fixture panicked"))??;
+        result
+    })
+}
 
 #[test]
 fn http_client_download_can_transfer_past_the_ordinary_call_deadline() {
     use crate::http_transport::deadline_fixture::{enable, TICK};
-    use std::{thread, time::Duration};
 
     enable();
-    let server = wrq_runner::test_http::Server::http("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", server.server_addr());
-    let peer = thread::spawn(move || {
-        for (path, body) in [
-            ("/download/wrq.sha256", "test-sum"),
-            ("/download/wrq", "binary"),
-        ] {
-            let request = server
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap()
-                .unwrap();
-            assert_eq!(request.url(), path);
-            wrq_runner::clock::sleep_blocking(TICK * 13);
-            request
-                .respond(wrq_runner::test_http::Response::from_string(body))
-                .unwrap();
-        }
-    });
-    let fetched = super::over_http(&url).unwrap();
+    let fetched = scripted_download(
+        &[
+            ("/download/wrq.sha256", 200, "test-sum"),
+            ("/download/wrq", 200, "binary"),
+        ],
+        TICK * 13,
+    )
+    .unwrap();
     assert_eq!(fetched.sha256, "test-sum");
     assert_eq!(fetched.bytes, b"binary");
-    peer.join().unwrap();
+}
+
+// r[verify client.update-checksum]
+#[test]
+fn checksum_and_download_share_one_retry_when_the_client_changes() {
+    for download_status in [200, 412] {
+        let result = scripted_download(
+            &[
+                ("/download/wrq.sha256", 412, "changed"),
+                ("/download/wrq.sha256", 200, "new-sum"),
+                ("/download/wrq", download_status, "new-client"),
+            ],
+            Duration::ZERO,
+        );
+        if download_status == 200 {
+            let client = result.unwrap();
+            assert_eq!(client.sha256, "new-sum");
+            assert_eq!(client.bytes, b"new-client");
+        } else {
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                "runner client changed during download"
+            );
+        }
+    }
 }
 
 #[test]

@@ -177,12 +177,10 @@ impl<E: PgExecutor> PostgresStore<E> {
             for ddl in relational::STATE.ddl().chain(relational::JOBS.ddl()) {
                 exec.execute(&ddl, &[])?;
             }
-            for (table, column) in relational::registration_columns() {
-                exec.execute(
-                    &format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} BIGINT"),
-                    &[],
-                )?;
-            }
+            // PostgreSQL has no SQLite user_version. Check the required job
+            // column inside the schema transaction, before publishing any DDL.
+            exec.query("SELECT value__github_ci__kvm FROM ledger_job LIMIT 0", &[])
+                .context("incompatible PostgreSQL ledger; use a fresh database")?;
             for ddl in POSTGRES_SCHEMA_SQL {
                 exec.execute(ddl, &[])?;
             }

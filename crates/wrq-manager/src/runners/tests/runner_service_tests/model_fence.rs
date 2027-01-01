@@ -66,7 +66,14 @@ fn runner_model_non_start_is_durable_and_refuses_delayed_start() {
     start.archive = Some(submission.archive);
     let accepted = respond_to(root.path(), &runner, &start);
     assert!(accepted.error.is_none(), "{:?}", accepted.error);
-    std::fs::read(root.path().join(format!("model-dispatch-{}", start.id))).unwrap();
+    let starts = rusqlite::Connection::open(root.path().join("start-fences.sqlite")).unwrap();
+    assert!(starts
+        .query_row(
+            "SELECT accepted FROM model_dispatch WHERE attempt=?1",
+            [&start.id],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap());
     runner.cancel(&start.id).unwrap();
     let db = wrq_runner::SqliteAttemptDb::open(&root.path().join("attempts")).unwrap();
     wrq_runner::AttemptStore::delete_attempt(&db, &start.id).unwrap();
@@ -87,8 +94,10 @@ fn runner_model_non_start_is_durable_and_refuses_delayed_start() {
         assert!(reply.model_never_started.is_none());
         assert_eq!(reply.attempt.unwrap().phase, wrq_runner::Phase::Running);
     }
-    // A pre-fence runner could already have saved this attempt.
-    std::fs::remove_file(root.path().join(format!("model-dispatch-{}", start.id))).unwrap();
+    // An observed attempt is proof even if the dispatch record is lost.
+    starts
+        .execute("DELETE FROM model_dispatch WHERE attempt=?1", [&start.id])
+        .unwrap();
     let observed = respond_to(root.path(), &runner, &close);
     assert!(observed.model_never_started.is_none());
     assert_eq!(observed.attempt.unwrap().phase, wrq_runner::Phase::Running);
@@ -124,8 +133,9 @@ fn a_retain_reply_names_the_instance_and_highest_start_number_and_keeps_the_snap
         wrq_runner::RunnerConfig::default(),
     )
     .unwrap();
+    let store = runner.retention_store().unwrap();
     for id in ["first", "second", "first"] {
-        crate::runner_service::protect_attempt(root.path(), id).unwrap();
+        store.number_start(id).unwrap();
     }
     let mut retain = RunnerRequest::new("runner-retain", "");
     let reply = respond_to(root.path(), &runner, &retain);
@@ -136,12 +146,11 @@ fn a_retain_reply_names_the_instance_and_highest_start_number_and_keeps_the_snap
             number: 2,
         })
     );
-    let saved = root.path().join("attempts/snapshot-coverage.json");
-    assert!(!saved.exists(), "a snapshot without coverage keeps none");
+    assert_eq!(store.retention_state().unwrap().coverage, None);
     retain.coverage = reply.coverage;
     respond_to(root.path(), &runner, &retain);
-    assert!(saved.is_file());
+    assert_eq!(store.retention_state().unwrap().coverage, retain.coverage);
     retain.coverage = None;
     respond_to(root.path(), &runner, &retain);
-    assert!(!saved.exists());
+    assert_eq!(store.retention_state().unwrap().coverage, None);
 }

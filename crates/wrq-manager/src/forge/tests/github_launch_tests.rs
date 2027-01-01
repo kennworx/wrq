@@ -305,8 +305,11 @@ fn github_config_fields_request_rendering_and_conclusions() {
             "mem-8".into(),
             "priority-low".into(),
         ],
-        4,
-        8192,
+        crate::forgejo_job::CiProfile {
+            cpus: 4,
+            memory_mib: 8192,
+        },
+        crate::github::RunnerImage::Ordinary(&cfg_extra.image),
     )
     .unwrap();
     assert_eq!(req.priority, 0);
@@ -401,6 +404,157 @@ fn github_config_fields_request_rendering_and_conclusions() {
 }
 
 include!("github_launch_tests/jit_lifecycle.rs");
+
+fn queue_kvm(manager: &mut Manager<SqliteStore>) {
+    let mut jobs = crate::forge::forgejo_ci_tests::waiting(&["502"]);
+    jobs[0].0 = "martynovs/wrq".into();
+    jobs[0].1.labels = vec!["wrq-ci-kvm".into(), "cpu-4".into()];
+    assert!(manager
+        .apply_named_ci_poll::<Github>(
+            Some("github"),
+            &jobs,
+            false,
+            wrq_core::UnixMillis::from_millis(1_001),
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn github_reload_withdraws_only_revoked_kvm_requests_and_allows_a_fresh_poll() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let token = write_token(dir.path());
+    let toml = github_host_toml("https://api.github.com", &token);
+    let enabled = format!("{toml}kvm_image = 'fixture/kvm:1'\n");
+    let path = dir.path().join("host.toml");
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut manager = Manager::open(
+        store,
+        dir.path().into(),
+        HostConfig::parse(&enabled).unwrap(),
+        30_000,
+    )
+    .unwrap();
+    manager.config_path = Some(path.clone());
+    queue_kvm(&mut manager);
+    let ids = manager.state.waiting_ids();
+    assert_eq!(ids.len(), 1);
+    fs::write(&path, &enabled).unwrap();
+    manager.reload_config().unwrap();
+    assert_eq!(manager.state.waiting_ids(), ids);
+    for changed in [
+        enabled.replace(
+            "accept_actors = [\"martynovs\"]",
+            "accept_actors = [\"other\"]",
+        ),
+        enabled.replace("cpu_values = [1, 2, 4]", "cpu_values = [1, 2]"),
+        format!("{enabled}reuse_registration = true\n"),
+    ] {
+        fs::write(&path, changed).unwrap();
+        manager.reload_config().unwrap();
+        assert!(manager.state.waiting_ids().is_empty());
+        fs::write(&path, &enabled).unwrap();
+        manager.reload_config().unwrap();
+        queue_kvm(&mut manager);
+    }
+    fs::write(&path, toml).unwrap();
+    manager.reload_config().unwrap();
+    assert!(manager.state.waiting_ids().is_empty());
+    assert_eq!(
+        manager.state.jobs[&ids[0].to_string()].outcome,
+        Some(Outcome::Cancelled)
+    );
+    fs::write(&path, enabled).unwrap();
+    manager.reload_config().unwrap();
+    queue_kvm(&mut manager);
+    assert_eq!(manager.state.waiting_ids(), ids);
+}
+
+#[test]
+fn github_kvm_rejects_a_capped_grant_before_registration() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let toml = github_host_toml(
+        "https://api.github.com",
+        &dir.path().join("unreadable-token"),
+    );
+    let config = HostConfig::parse(&format!(
+        "{toml}kvm_image = 'fixture/kvm:1'\n[container]\nmemory_cap = '4GiB'\n"
+    ))
+    .unwrap();
+    let store = SqliteStore::open(&dir.path().join("state.sqlite")).unwrap();
+    let mut manager = Manager::open(store, dir.path().into(), config, 30_000).unwrap();
+    queue_kvm(&mut manager);
+    let grant = manager.state.ledger.admit_next().unwrap();
+    let mut job = manager.state.jobs[&grant.id.to_string()].clone();
+    job.record_admission(&grant, None, None);
+    let error = github_launch::prepare(&mut job).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "KVM requires 8192 MiB but the host granted 4096 MiB"
+    );
+    assert!(!bootstrap::path(&job).exists());
+}
+
+// r[verify ci.github-kvm]
+#[test]
+fn github_kvm_uses_only_the_settings_host_and_rechecks_it_on_restart() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    let toml = github_host_toml("https://api.github.com", &write_token(dir.path()));
+    let mut pool = crate::pool_config_tests::pool(&["linux/amd64"; 2]);
+    for name in ["0", "1"] {
+        let config = if name == "1" {
+            HostConfig::parse(&format!("{toml}kvm_image = 'fixture/kvm:1'\n")).unwrap()
+        } else {
+            HostConfig::parse(toml.split_once("[forges.github]").unwrap().0).unwrap()
+        };
+        pool.hosts.get_mut(name).unwrap().ledger.reload(config);
+    }
+    let open = |pool| {
+        let store = SqliteStore::open(&dir.path().join("pool.sqlite")).unwrap();
+        Manager::open_pool(store, dir.path().into(), pool, 30_000).unwrap()
+    };
+    let mut manager = open(pool.clone());
+    queue_kvm(&mut manager);
+    let queued = &manager.state.pool.as_ref().unwrap().waiting_jobs()[0];
+    assert_eq!(queued.pinned.as_deref(), Some("1"));
+    let job = &manager.state.jobs[&queued.request.id.to_string()];
+    let mut start = crate::runner_transport::RunnerRequest::new("runner-start", &job.attempt_id());
+    crate::pool_service::bind_expected_host(&mut start, job);
+    assert_eq!(start.expected_host.as_deref(), Some("1"));
+    start.job = Some(job.clone());
+    let other = Runner::open(dir.path().join("attempts"), RunnerConfig::default()).unwrap();
+    for host in [Some("1".into()), None] {
+        start.expected_host = host;
+        let reply = crate::runner_service_tests::respond_to(dir.path(), &other, &start);
+        assert!(reply.error.unwrap().contains("runner host mismatch"));
+    }
+    let file = wrq_core::JobFile::parse(&job.job_file).unwrap();
+    let keys = &file.job(&job.name).unwrap().volumes;
+    assert_eq!(
+        queued.volumes,
+        keys.iter()
+            .map(|key| crate::pool_config::volume_id(&job.source, key))
+            .collect()
+    );
+    drop(manager);
+    assert_eq!(open(pool.clone()).state.waiting_ids().len(), 1);
+    let mut restricted = pool.clone();
+    restricted.hosts.get_mut("1").unwrap().accept = Some(PoolAccept {
+        actors: Some(vec!["other".into()]),
+        ..Default::default()
+    });
+    assert!(open(restricted).state.waiting_ids().is_empty());
+    let mut manager = open(pool.clone());
+    queue_kvm(&mut manager);
+    drop(manager);
+    pool.hosts
+        .get_mut("1")
+        .unwrap()
+        .ledger
+        .reload(HostConfig::parse(&toml).unwrap());
+    assert!(open(pool).state.waiting_ids().is_empty());
+}
 
 // r[verify ci.named-pollers]
 #[test]

@@ -249,6 +249,7 @@ impl<S: Store> Manager<S> {
                 .get_mut(&key)
                 .context("expired grant without job")?;
             let stopping = abandon(job, secs);
+            job.sync_queued_host(self.state.pool.as_ref(), &id);
             self.image_checks.release_placement(&key);
             if stopping {
                 self.cancel(&key, now)?;
@@ -290,7 +291,6 @@ fn abandon(job: &mut Job, secs: u32) -> bool {
     job.start_reconciled = false;
     job.attempt = None;
     job.model_dispatch_instance = None;
-    job.host = None;
     job.admitted = None;
     job.admitted_ms = None;
     job.cpu_ids.clear();

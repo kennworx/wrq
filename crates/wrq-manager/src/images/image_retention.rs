@@ -1,15 +1,15 @@
 //! Scheduling for runner image retention.
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fs, io::Write, path::Path, time::Duration};
+use rusqlite::params;
+use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 use wrq_core::UnixMillis;
+use wrq_runner::snapshot_db;
 
 const DAY: Duration = Duration::from_hours(24);
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default)]
 pub(crate) struct Schedule {
     pub(crate) version: String,
     pub(crate) last_ms: UnixMillis,
-    #[serde(default)]
     pub(crate) pending: Vec<String>,
 }
 
@@ -28,27 +28,71 @@ impl Schedule {
     }
 }
 
-fn load(root: &Path) -> anyhow::Result<Schedule> {
-    match fs::read(root.join("versions/image-prune-schedule")) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Schedule {
-            version: String::new(),
-            last_ms: UnixMillis::default(),
-            pending: Vec::new(),
-        }),
-        Err(error) => Err(error.into()),
+pub(crate) fn load(root: &Path) -> anyhow::Result<Schedule> {
+    let path = root.join("versions/image-prune-schedule.sqlite");
+    let db = match snapshot_db::open(&path) {
+        Ok(db) => db,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Schedule::default())
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let (version, last_ms, count) = db.query_row(
+        "SELECT version, last_ms, pending_count FROM schedule WHERE singleton=1",
+        [],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get::<_, i64>(1)?.cast_unsigned(),
+                row.get::<_, usize>(2)?,
+            ))
+        },
+    )?;
+    let mut query = db.prepare("SELECT position, version FROM pending_switch ORDER BY position")?;
+    let mut rows = query.query([])?;
+    let mut pending = Vec::new();
+    while let Some(row) = rows.next()? {
+        anyhow::ensure!(
+            row.get::<_, usize>(0)? == pending.len(),
+            "invalid pending switch order"
+        );
+        pending.push(row.get(1)?);
     }
+    anyhow::ensure!(pending.len() == count, "incomplete image prune schedule");
+    Ok(Schedule {
+        version,
+        last_ms: UnixMillis::from_millis(last_ms),
+        pending,
+    })
 }
 
 fn save(root: &Path, schedule: &Schedule) -> anyhow::Result<()> {
     let dir = root.join("versions");
     fs::create_dir_all(&dir)?;
-    let staging = dir.join("image-prune-schedule.new");
-    let mut file = fs::File::create(&staging)?;
-    file.write_all(&serde_json::to_vec(schedule)?)?;
-    file.sync_all()?;
-    fs::rename(staging, dir.join("image-prune-schedule"))?;
-    fs::File::open(&dir)?.sync_all()?;
+    snapshot_db::publish(&dir.join("image-prune-schedule.sqlite"), |db| {
+        db.execute_batch(
+            "CREATE TABLE schedule (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), version TEXT NOT NULL,
+                last_ms INTEGER NOT NULL, pending_count INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE pending_switch (
+                position INTEGER PRIMARY KEY, version TEXT NOT NULL
+            ) STRICT;",
+        )?;
+        db.execute(
+            "INSERT INTO schedule VALUES (1,?,?,?)",
+            params![
+                schedule.version,
+                schedule.last_ms.as_millis().cast_signed(),
+                schedule.pending.len()
+            ],
+        )?;
+        let mut insert = db.prepare("INSERT INTO pending_switch VALUES (?,?)")?;
+        for (position, version) in schedule.pending.iter().enumerate() {
+            insert.execute(params![position, version])?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -72,6 +116,7 @@ pub(crate) fn observe_start(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn observe_version(root: &Path, version: &str) -> anyhow::Result<()> {
     observe_start(root, version, None)
 }
@@ -102,7 +147,7 @@ pub(crate) fn versions(root: &Path, current: &str, limit: usize) -> anyhow::Resu
         let version = if entry.file_type()?.is_dir() {
             Some(name.as_str())
         } else {
-            name.strip_suffix(".json")
+            name.strip_suffix(".sqlite")
         };
         if let Some(version) = version.filter(|version| {
             wrq_core::is_runner_version(version)
@@ -149,8 +194,11 @@ fn run_inner(
     config: &wrq_runner::RunnerConfig,
     now: UnixMillis,
 ) -> anyhow::Result<()> {
-    observe_version(root, current)?;
     let mut schedule = load(root)?;
+    if schedule.version != current {
+        schedule.observe(current);
+        save(root, &schedule)?;
+    }
     if !schedule.due(now) {
         return Ok(());
     }

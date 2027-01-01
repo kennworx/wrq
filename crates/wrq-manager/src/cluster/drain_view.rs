@@ -79,6 +79,7 @@ pub(crate) fn queue_status_from_snapshot(
 }
 
 /// The immutable inputs needed to refresh a published drain view without the coordinator loop.
+#[derive(Clone)]
 pub(crate) struct DrainSnapshot(
     Vec<(
         DrainJob,

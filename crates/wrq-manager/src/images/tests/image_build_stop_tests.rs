@@ -138,6 +138,15 @@ fn image_build_operator_pool_checks_one_runner_for_both_operations() {
         120_000,
     )
     .unwrap();
+    let mut unregistered = Request::new(STATUS);
+    unregistered.host = Some("1".into());
+    assert!(call(&mut c, &unregistered)
+        .error
+        .unwrap()
+        .contains("no runner registered"));
+    assert!(fake.calls().is_empty());
+
+    c.runners = crate::pool_service::build_remotes(c.state.pool.as_ref().unwrap(), None);
     for (verb, expected, key) in [
         (STATUS, RUNNER_STATUS, "images".into()),
         (STOP, RUNNER_STOP, "b".repeat(64)),

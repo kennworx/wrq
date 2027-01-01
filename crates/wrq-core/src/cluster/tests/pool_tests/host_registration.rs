@@ -45,13 +45,12 @@ fn draining_host_receives_no_placements_even_when_answering_and_tracks_active_wo
         matches!(outlook, Outlook::Waits(ref msg) if msg.contains("which is draining (a draining)")),
         "expected draining outlook, got {outlook:?}"
     );
-    // Clearing direct container pins releases any legacy direct container host pins,
-    // while preserving pinned CI/model jobs.
+    // A drain releases image preparation, not host-local CI.
     let mut ci_pin = job("ci-pin", 1);
     ci_pin.ci = true;
     ci_pin.pinned = Some("a".into());
     pool.submit(ci_pin).unwrap();
-    let released = pool.clear_direct_container_pins();
+    let released = pool.release_ineligible_image_pins();
     assert_eq!(released, vec![JobId::new("img-pin")]);
     assert_eq!(pool.pinned_host(&JobId::new("ci-pin")), Some("a"));
     assert!(pool.withdraw(&JobId::new("ci-pin")));
@@ -131,20 +130,54 @@ fn draining_host_receives_no_placements_even_when_answering_and_tracks_active_wo
 }
 
 #[test]
-fn deferring_unready_container_job_never_pins_it_to_a_host() {
+fn simultaneous_image_assignments_rotate_without_consuming_execution_capacity() {
+    let mut pool = Pool::new(vec![
+        host("a", "linux/amd64"),
+        host("b", "linux/amd64"),
+        host("c", "linux/amd64"),
+    ], 0).unwrap();
+    assert!(pool.start_drain("a"));
+    for id in ["first", "second"] {
+        pool.submit(job(id, 2)).unwrap();
+    }
+    for _ in 0..2 {
+        assert!(pool.admit_selected(|_, _| false).is_none());
+        assert_eq!(pool.pinned_host(&JobId::new("first")), Some("b"));
+        assert_eq!(pool.pinned_host(&JobId::new("second")), Some("c"));
+        assert_eq!(pool.running_count(), 0);
+    }
+    assert_eq!(pool.admit_selected(|_, _| true).unwrap().host, "b");
+    assert_eq!(pool.admit_selected(|_, _| true).unwrap().host, "c");
+}
+
+#[test]
+fn successive_image_jobs_advance_rotation_only_once_each() {
+    let mut pool = Pool::new(vec![host("a", "linux/amd64"), host("b", "linux/amd64")], 0).unwrap();
+    for (id, expected) in [("first", "a"), ("second", "b"), ("third", "a")] {
+        pool.submit(job(id, 2)).unwrap();
+        assert!(pool.admit_selected(|_, _| false).is_none());
+        assert_eq!(pool.pinned_host(&JobId::new(id)), Some(expected));
+        let placed = pool.admit_selected(|_, _| true).unwrap();
+        assert_eq!(placed.host, expected);
+        assert!(pool.finish(&placed.admission.id));
+    }
+}
+
+#[test]
+fn image_preparation_keeps_its_selected_host_until_it_becomes_ineligible() {
     let mut pool = Pool::new(vec![host("a", "linux/amd64"), host("b", "linux/amd64")], 0).unwrap();
     let id = JobId::new("direct-container");
     pool.submit(job("direct-container", 2)).unwrap();
     assert!(pool.admit_selected(|_, _| false).is_none());
-    assert_eq!(pool.pinned_host(&id), None);
+    assert_eq!(pool.pinned_host(&id), Some("a"));
     assert_eq!(pool.waiting_reason("a", &id), None);
-    assert_eq!(pool.waiting_reason("b", &id), None);
+    assert_eq!(pool.waiting_reason("b", &id).as_deref(), Some("pinned to a"));
+    assert!(pool.release_ineligible_image_pins().is_empty());
+    assert_eq!(pool.running_count(), 0);
 
-    // Legacy saved pins on direct container jobs are cleared while CI and model pins stay.
-    let mut legacy = job("legacy-pin", 1);
-    legacy.pinned = Some("a".into());
-    let legacy_id = legacy.request.id.clone();
-    pool.submit(legacy).unwrap();
+    // Even if only the other host offers admission, never start a second build there.
+    assert!(pool.admit_selected_on(|_, host| host == "b", |_, _| panic!("wrong host")).is_none());
+    assert_eq!(pool.clone().admit_selected(|_, _| true).unwrap().host, "a");
     let mut ci = job("ci-pin", 1);
     ci.ci = true;
     ci.pinned = Some("a".into());
@@ -153,11 +186,6 @@ fn deferring_unready_container_job_never_pins_it_to_a_host() {
     let model = tla("model-pin", Some("a"));
     let model_id = model.request.id.clone();
     pool.submit(model).unwrap();
-
-    assert_eq!(pool.clear_direct_container_pins(), vec![legacy_id.clone()]);
-    assert_eq!(pool.pinned_host(&legacy_id), None);
-    assert_eq!(pool.pinned_host(&ci_id), Some("a"));
-    assert_eq!(pool.pinned_host(&model_id), Some("a"));
 
     // host_accepts_waiting tracks up, draining, missing host, missing job, and accept policy.
     assert!(pool.host_accepts_waiting("a", &id));
@@ -171,6 +199,11 @@ fn deferring_unready_container_job_never_pins_it_to_a_host() {
         ..Default::default()
     });
     assert!(!pool.host_accepts_waiting("a", &id));
+    assert_eq!(pool.release_ineligible_image_pins(), vec![id.clone()]);
+    assert_eq!(pool.pinned_host(&id), None);
+    assert_eq!(pool.pinned_host(&ci_id), Some("a"));
+    assert_eq!(pool.pinned_host(&model_id), Some("a"));
+    assert_eq!(pool.admit_selected(|_, _| true).unwrap().host, "b");
 }
 
 #[test]

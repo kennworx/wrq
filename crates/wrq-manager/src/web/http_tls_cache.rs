@@ -1,14 +1,13 @@
-//! A short-lived cache of parsed trust anchors; the system store remains authoritative.
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+//! Cache parsed system trust anchors in an atomically replaced SQLite database.
+//! A stale or damaged cache always falls back to the system store.
+use rusqlite::params;
 use rustls::{
     pki_types::{Der, TrustAnchor},
     RootCertStore,
 };
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -16,18 +15,24 @@ use std::{
 const MAX_AGE: Duration = Duration::from_hours(24);
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize)]
-struct Anchor {
-    subject: String,
-    spki: String,
-    constraints: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Cache {
-    version: u8,
-    anchors: Vec<Anchor>,
-    checksum: String,
+fn checksum(roots: &RootCertStore) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for anchor in &roots.roots {
+        for field in [
+            Some(anchor.subject.as_ref()),
+            Some(anchor.subject_public_key_info.as_ref()),
+            anchor.name_constraints.as_deref(),
+        ] {
+            match field {
+                None => hash.update(u64::MAX.to_le_bytes()),
+                Some(bytes) => {
+                    hash.update((bytes.len() as u64).to_le_bytes());
+                    hash.update(bytes);
+                }
+            }
+        }
+    }
+    hash.finalize().into()
 }
 
 pub(crate) fn cache_path() -> Option<PathBuf> {
@@ -46,35 +51,11 @@ pub(crate) fn cache_path() -> Option<PathBuf> {
             let base = home.join(".cache");
             Some(base)
         })?;
-    Some(base.join("wrq").join("tls-roots-v1.json"))
-}
-
-fn decode(cache: Cache) -> Option<RootCertStore> {
-    if cache.version != 1 || cache.anchors.is_empty() {
-        return None;
-    }
-    let encoded = serde_json::to_vec(&cache.anchors).ok()?;
-    if STANDARD.encode(Sha256::digest(encoded)) != cache.checksum {
-        return None;
-    }
-    let mut roots = Vec::with_capacity(cache.anchors.len());
-    for anchor in cache.anchors {
-        roots.push(TrustAnchor {
-            subject: Der::from(STANDARD.decode(anchor.subject).ok()?),
-            subject_public_key_info: Der::from(STANDARD.decode(anchor.spki).ok()?),
-            name_constraints: anchor
-                .constraints
-                .map(|s| STANDARD.decode(s).map(Der::from))
-                .transpose()
-                .ok()?,
-        });
-    }
-    Some(RootCertStore { roots })
+    Some(base.join("wrq").join("tls-roots.sqlite"))
 }
 
 fn read(path: &Path) -> Option<RootCertStore> {
-    let file = File::open(path).ok()?;
-    let metadata = file.metadata().ok()?;
+    let metadata = fs::symlink_metadata(path).ok()?;
     if !metadata.is_file()
         || metadata.len() > MAX_BYTES
         || SystemTime::now()
@@ -84,59 +65,55 @@ fn read(path: &Path) -> Option<RootCertStore> {
     {
         return None;
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    if u64::try_from(bytes.len()).ok()? > MAX_BYTES {
-        return None;
-    }
-    decode(serde_json::from_slice(&bytes).ok()?)
+    let db = wrq_runner::snapshot_db::open(path).ok()?;
+    let expected: Vec<u8> = db
+        .query_row("SELECT digest FROM integrity", [], |row| row.get(0))
+        .ok()?;
+    let mut statement = db
+        .prepare("SELECT subject,spki,constraints_der FROM anchors ORDER BY ordinal")
+        .ok()?;
+    let anchors = statement
+        .query_map([], |row| {
+            Ok(TrustAnchor {
+                subject: Der::from(row.get::<_, Vec<u8>>(0)?),
+                subject_public_key_info: Der::from(row.get::<_, Vec<u8>>(1)?),
+                name_constraints: row.get::<_, Option<Vec<u8>>>(2)?.map(Der::from),
+            })
+        })
+        .ok()?;
+    let roots = RootCertStore {
+        roots: anchors.collect::<rusqlite::Result<_>>().ok()?,
+    };
+    (!roots.is_empty() && expected == checksum(&roots)).then_some(roots)
 }
 
 fn write(path: &Path, roots: &RootCertStore) -> Option<()> {
     if roots.is_empty() {
         return None;
     }
-    let anchors: Vec<Anchor> = roots
-        .roots
-        .iter()
-        .map(|a| Anchor {
-            subject: STANDARD.encode(a.subject.as_ref()),
-            spki: STANDARD.encode(a.subject_public_key_info.as_ref()),
-            constraints: a
-                .name_constraints
-                .as_ref()
-                .map(|v| STANDARD.encode(v.as_ref())),
-        })
-        .collect();
-    let checksum = STANDARD.encode(Sha256::digest(serde_json::to_vec(&anchors).ok()?));
-    let bytes = serde_json::to_vec(&Cache {
-        version: 1,
-        anchors,
-        checksum,
-    })
-    .ok()?;
-    if u64::try_from(bytes.len()).ok()? > MAX_BYTES {
-        return None;
-    }
     fs::create_dir_all(path.parent()?).ok()?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temp).ok()?;
-    let result = (|| {
-        file.write_all(&bytes).ok()?;
-        fs::rename(&temp, path).ok()?;
-        Some(())
-    })();
-    if result.is_none() {
-        let _removed = fs::remove_file(temp);
-    }
-    result
+    wrq_runner::snapshot_db::publish(path, |db| {
+        let page_size = db.query_row("PRAGMA page_size", [], |row| row.get::<_, i64>(0))?;
+        let limit = MAX_BYTES.cast_signed() / page_size;
+        db.execute_batch(&format!(
+            "PRAGMA max_page_count={limit};
+             CREATE TABLE integrity(digest BLOB NOT NULL) STRICT;
+             CREATE TABLE anchors(ordinal INTEGER PRIMARY KEY, subject BLOB NOT NULL,
+                spki BLOB NOT NULL, constraints_der BLOB) STRICT;"
+        ))?;
+        let mut insert =
+            db.prepare("INSERT INTO anchors(subject,spki,constraints_der) VALUES (?1,?2,?3)")?;
+        for anchor in &roots.roots {
+            insert.execute(params![
+                anchor.subject.as_ref(),
+                anchor.subject_public_key_info.as_ref(),
+                anchor.name_constraints.as_deref()
+            ])?;
+        }
+        db.execute("INSERT INTO integrity VALUES (?1)", [checksum(roots)])?;
+        Ok(())
+    })
+    .ok()
 }
 
 pub(crate) fn load_roots(

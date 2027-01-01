@@ -57,6 +57,17 @@ fn check_lost_load_hold(snapshotless: bool) {
         .is_none());
     let mut attempt = crate::level_facts_tests::attempt_after("newest", 0, &[]);
     attempt.host = "0".into();
+    crate::pool_service::cache(dir.path(), &attempt, false).unwrap();
+    let missing = RunnerReply {
+        host: Some("0".into()),
+        instance: Some("owner".into()),
+        missing_attempt: Some("newest".into()),
+        ..Default::default()
+    };
+    settle_task(&mut c, "~newest", Ok(missing), 632_001).unwrap();
+    assert!(owner_ledger(&mut c).is_frozen(&id));
+    assert!(crate::pool_service::retention_targets(&c).contains(&"newest".into()));
+    assert!(c.cached_attempts.is_empty());
     for (host, phase, cleaned, release) in [
         ("0", Phase::Running, false, false),
         ("0", Phase::Ended, false, false),

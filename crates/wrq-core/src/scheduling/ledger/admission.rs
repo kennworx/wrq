@@ -2,8 +2,8 @@
 //! Commits CPU and memory grants together with pool-start bookkeeping.
 
 use super::{
-    cpu_reservation, demand_of, pool_size, Admission, AdmissionLimit, JobId, JobRequest, Ledger,
-    PinResult, ReservedCpuRoom, SmallestBlocked, StartConfirmation, SubmitError, TestsShare,
+    cpu_reservation, pool_size, Admission, AdmissionLimit, JobId, JobRequest, Ledger, PinResult,
+    QueuePolicy, ReservedCpuRoom, SmallestBlocked, StartConfirmation, SubmitError, TestsShare,
     UnstartedAdmission, Waiting,
 };
 use crate::UnixMillis;
@@ -48,7 +48,7 @@ impl Ledger {
 
     /// Put a job in the queue, or refuse it.
     pub fn submit(&mut self, request: JobRequest) -> Result<(), SubmitError> {
-        self.submit_inner(request, None, false, false, 0, 0)
+        self.submit_named(request, None)
     }
 
     /// Submit with its job-file name for per-job host policy.
@@ -57,7 +57,14 @@ impl Ledger {
         request: JobRequest,
         name: Option<&str>,
     ) -> Result<(), SubmitError> {
-        self.submit_inner(request, name, false, false, 0, 0)
+        self.submit_inner(
+            request,
+            QueuePolicy {
+                name,
+                ..QueuePolicy::default()
+            },
+            false,
+        )
     }
 
     /// Submit a named container job with memory reserved for its tmpfs mounts.
@@ -80,22 +87,21 @@ impl Ledger {
     ) -> Result<(), SubmitError> {
         self.submit_inner(
             request,
-            Some(name),
+            QueuePolicy {
+                name: Some(name),
+                ci: false,
+                tmpfs_mib,
+                log_reserve_mib,
+            },
             false,
-            false,
-            tmpfs_mib,
-            log_reserve_mib,
         )
     }
 
     pub(crate) fn submit_inner(
         &mut self,
         request: JobRequest,
-        name: Option<&str>,
+        policy: QueuePolicy<'_>,
         first: bool,
-        ci: bool,
-        tmpfs_mib: u64,
-        log_reserve_mib: u64,
     ) -> Result<(), SubmitError> {
         let known = |id: &JobId| {
             self.waiting.iter().any(|job| &job.id == id)
@@ -105,24 +111,9 @@ impl Ledger {
         if known(&request.id) {
             return Err(SubmitError::DuplicateId(request.id));
         }
-        let demand = demand_of(&request, tmpfs_mib)?;
-        let waiting = Waiting {
-            first,
-            critical: false,
-            side: request.kind.side(),
-            priority: request
-                .priority
-                .unwrap_or_else(|| request.kind.default_priority()),
-            seq: self.next_seq,
-            id: request.id,
-            name: name.map(str::to_owned),
-            demand,
-            held: false,
-            ci,
-            log_reserve_mib,
-        };
-        self.check_fits(&waiting)?;
-        self.waiting.push(waiting);
+        let demand = self.checked_demand(&request, policy)?;
+        self.waiting
+            .push(policy.entry(request, demand, first, self.next_seq));
         self.next_seq += 1;
         Ok(())
     }
@@ -141,7 +132,16 @@ impl Ledger {
         request: JobRequest,
         name: Option<&str>,
     ) -> Result<(), SubmitError> {
-        self.submit_inner(request, name, false, true, 0, crate::ENGINE_LOG_CAP_MIB)
+        self.submit_inner(
+            request,
+            QueuePolicy {
+                name,
+                ci: true,
+                tmpfs_mib: 0,
+                log_reserve_mib: crate::ENGINE_LOG_CAP_MIB,
+            },
+            false,
+        )
     }
 
     /// Restore the CI marker for a queued job from an older ledger.
@@ -154,7 +154,7 @@ impl Ledger {
     /// Requeue an explicit checkpoint recovery ahead of ordinary waiting jobs. Admission still
     /// obeys CPU, memory, home CPU and lending constraints; running jobs are never interrupted.
     pub fn submit_first(&mut self, request: JobRequest) -> Result<(), SubmitError> {
-        self.submit_inner(request, None, true, false, 0, 0)
+        self.submit_inner(request, QueuePolicy::default(), true)
     }
 
     /// Requeue a named checkpoint recovery ahead of ordinary waiting jobs.
@@ -163,7 +163,15 @@ impl Ledger {
         request: JobRequest,
         name: Option<&str>,
     ) -> Result<(), SubmitError> {
-        self.submit_inner(request, name, true, false, 0, crate::ENGINE_LOG_CAP_MIB)
+        self.submit_inner(
+            request,
+            QueuePolicy {
+                name,
+                log_reserve_mib: crate::ENGINE_LOG_CAP_MIB,
+                ..QueuePolicy::default()
+            },
+            true,
+        )
     }
 
     /// Admit the first waiting job that may start, if any.

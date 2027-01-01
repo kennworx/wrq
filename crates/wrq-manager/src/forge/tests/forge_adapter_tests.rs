@@ -1,18 +1,12 @@
 use crate::forge_adapter::{
-    poller_thread_name, CiPoller, ForgeAdapter, ForgeLifecycle, ForgePolling, ForgeStartup,
-    Forgejo, Pin, Provisioned, Waiting, WaitingJob,
+    CiPoller, ForgeAdapter, ForgeLifecycle, ForgePolling, ForgeStartup, Forgejo, Pin, Provisioned,
+    Waiting, WaitingJob,
 };
 use crate::{Job, State};
 use anyhow::Result;
 use std::time::Duration;
 use wrq_core::{Admission, HostConfig, JobId, UnixMillis};
 use wrq_runner::{Attempt, Outcome, Phase, RunRequest, Runner, RunnerConfig};
-
-#[test]
-fn forge_poller_name_fits_the_kernel_name() {
-    assert_eq!(poller_thread_name("LOCAL_Forge"), "poller-local-fo");
-    assert_eq!(poller_thread_name("pvé\0"), "poller-pv--");
-}
 
 #[tokio::test(start_paused = true)]
 async fn cadence_uses_virtual_elapsed_time_and_handles_oversized_intervals() {
@@ -24,14 +18,35 @@ async fn cadence_uses_virtual_elapsed_time_and_handles_oversized_intervals() {
     cadence.schedule(instant(), Duration::from_secs(1));
     tokio::time::advance(Duration::from_millis(999)).await;
     assert!(!cadence.due(instant()));
+    assert_eq!(
+        cadence.next_poll_in(instant().into_std(), false),
+        Duration::from_millis(1)
+    );
+    assert_eq!(
+        cadence.next_poll_in(instant().into_std(), true),
+        Duration::MAX
+    );
     tokio::time::advance(Duration::from_millis(1)).await;
     assert!(cadence.due(instant()));
+    assert_eq!(
+        cadence.next_poll_in(instant().into_std(), true),
+        Duration::MAX,
+        "an overdue poll must wait for completion without a timer"
+    );
+    assert_eq!(
+        cadence.next_poll_in(instant().into_std(), false),
+        Duration::ZERO
+    );
 
     let oversized = poll_interval_from_secs(u64::MAX);
     assert_eq!(oversized, Duration::from_millis(u64::MAX));
     cadence.schedule(instant(), oversized);
     tokio::time::advance(Duration::from_secs(1)).await;
     assert!(!cadence.due(instant()));
+    assert_eq!(
+        cadence.next_poll_in(instant().into_std(), false),
+        oversized.saturating_sub(Duration::from_secs(1))
+    );
 }
 
 struct FakeForge;
@@ -50,9 +65,11 @@ impl ForgeAdapter for FakeForge {
         Duration::from_secs(1)
     }
 
-    fn poll_credentials((): &()) {}
+    fn poll_credentials((): &()) -> Result<()> {
+        Ok(())
+    }
 
-    fn poll((): &()) -> Result<(Waiting, bool)> {
+    fn poll_with_credentials((): &(), (): &()) -> Result<(Waiting, bool)> {
         Ok((
             vec![(
                 "team/project".into(),

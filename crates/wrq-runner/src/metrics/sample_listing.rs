@@ -1,4 +1,5 @@
 //! Listing and path discovery can block independently of the sampler's own cadence.
+//! A promptly completed empty listing permits a short pause between reconciliations.
 
 use super::{docker, Groups, Sampler};
 use crate::runner::Result;
@@ -11,6 +12,9 @@ use wrq_core::UnixMillis;
 
 /// Healthy listings usually complete in this window. It bounds the pass's wait, not Docker's.
 const LISTING_WAIT: Duration = Duration::from_millis(250);
+
+/// Keep discovering containers that have no corresponding launch or poll in this process.
+const IDLE_RECONCILE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy)]
 pub(super) struct PassTrace(UnixMillis);
@@ -46,6 +50,7 @@ pub(super) fn log(detail: std::fmt::Arguments<'_>) {
 pub(super) struct Listing {
     in_flight: Option<mpsc::Receiver<Result<Inventory>>>,
     last: Arc<[docker::RunningJob]>,
+    idle_since: Option<Instant>,
 }
 
 struct Inventory {
@@ -61,6 +66,18 @@ pub(super) enum InventoryState {
 }
 
 impl Listing {
+    pub(super) fn can_wait(&self, stall_after: Duration) -> bool {
+        let Some(since) = self.idle_since else {
+            return false;
+        };
+        let interval = if stall_after.is_zero() {
+            IDLE_RECONCILE
+        } else {
+            IDLE_RECONCILE.min(stall_after / 2)
+        };
+        crate::clock::std_instant().saturating_duration_since(since) < interval
+    }
+
     pub(super) fn refresh(
         &mut self,
         instance: &str,
@@ -69,6 +86,9 @@ impl Listing {
         clock: &mut crate::cpu_pressure::HostClock,
         trace: PassTrace,
     ) -> (Arc<[docker::RunningJob]>, InventoryState) {
+        // Never defer retries after a failure, a timeout or a result from an earlier pass.
+        self.idle_since = None;
+        let started = self.in_flight.is_none().then(crate::clock::std_instant);
         let receive = self.in_flight.get_or_insert_with(|| {
             fetch(
                 instance.to_owned(),
@@ -81,6 +101,9 @@ impl Listing {
             Ok(Ok(inventory)) => {
                 self.in_flight = None;
                 self.last = inventory.jobs.into();
+                if self.last.is_empty() {
+                    self.idle_since = started;
+                }
                 *groups = inventory.groups;
                 let (total, instant, at) = inventory.pressure;
                 InventoryState::Fresh(clock.observe(total, instant, at))

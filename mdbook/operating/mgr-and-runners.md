@@ -20,6 +20,8 @@ A QUIC runner opens a bidirectional stream and sends `Hello` with its host label
 
 The manager registers an authenticated QUIC runner in a live pool without a restart. Reconnecting replaces the connection for that host without redirecting requests for other hosts.
 
+When the manager listens for LAN QUIC or Iroh connections, it uses that transport for every runner, including hosts listed in `pool.toml`. If a runner disconnects, requests to that host fail until it reconnects. The manager never retries them through a Docker context.
+
 #### `cluster.runner-auth`
 
 LAN QUIC rejects an invalid shared token or incompatible protocol version. A runner configured with `--manager-cert-sha256` refuses a manager whose certificate does not match the pin.
@@ -91,7 +93,8 @@ Volume=/sys/fs/cgroup:/host-cgroup:ro
 Secret=wrq-runner-token,type=mount,mode=0600
 ```
 
-Pair it with `wrq-watchdog.container` (`Exec=watchdog --state-dir /var/lib/wrq/placement-expiry`) so placement leases are enforced even if `wrq-runner` crashes.
+[Bind the lease directory and start the watchdog](pool-operator.md#placement-leases-and-independent-expiry)
+so placement leases are enforced even if `wrq-runner` crashes.
 
 ## Setting up Iroh for remote or cloud runners
 

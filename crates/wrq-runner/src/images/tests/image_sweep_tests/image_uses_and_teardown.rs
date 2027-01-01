@@ -106,8 +106,22 @@ fn teardown_removal_keeps_protected_ids_and_reserves_failed_deletes() {
     *f.runner.try_reload_images().unwrap() = vec!["wrq-job:current".into()];
     let release = f.dir.path().join("inspection-works");
     let stop = Arc::new(AtomicBool::new(false));
+    let (wake, receive) = std::sync::mpsc::channel();
+    f.runner.set_exit_wake(wake);
+    let before = std::time::Instant::now();
+    assert_eq!(
+        f.runner.teardown_images_in(before),
+        std::time::Duration::MAX
+    );
     f.runner
         .queue_teardown_images([id.clone(), protected.clone(), retried.clone()].into_iter());
+    receive
+        .try_recv()
+        .expect("new teardown deadline must wake the service");
+    assert_eq!(
+        f.runner.teardown_images_in(before),
+        f.runner.teardown_grace()
+    );
     let release_clone = release.clone();
     let id_clone = id.clone();
     f.fake.on_call(move |_, op| {

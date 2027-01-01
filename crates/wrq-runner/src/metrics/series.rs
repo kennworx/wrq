@@ -3,14 +3,16 @@
     missing_docs,
     reason = "sample fields and units are documented in the TLA execution guide"
 )]
-use crate::Counts;
+use crate::{snapshot_db, Counts};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
-    io::{BufRead, Write},
+    fs, io,
     path::{Path, PathBuf},
     time::Duration,
 };
+
+#[path = "series_rows.rs"]
+pub(crate) mod rows;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resources {
@@ -175,31 +177,28 @@ pub(crate) struct Series {
     last_level: Counts,
     latest: Counts,
     counts_known: bool,
-    /// The spool already holds this attempt's records, so they are the baseline.
-    spooled: bool,
+    /// Last sequence durably published by this attempt; prior attempts do not count.
+    sequence: u64,
     path: PathBuf,
 }
 
 impl Series {
-    pub fn open(path: &Path, _cap: usize) -> std::io::Result<Self> {
-        drop_torn_tail(&path.with_extension("facts.jsonl"))?;
-        let facts = read_facts(&path.with_extension("facts.jsonl"))?;
-        let (last_level, latest, counts_known) = facts.last().map_or(
-            (Counts::default(), Counts::default(), false),
-            |fact| match fact {
-                Fact::Level { record, .. } => {
-                    (record.level_baseline, record.counts, record.counts_known)
-                }
-            },
-        );
-        Ok(Self {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let mut series = Self {
             resources: Resources::default(),
-            last_level,
-            latest,
-            counts_known,
-            spooled: !facts.is_empty(),
-            path: path.with_extension("facts.jsonl"),
-        })
+            last_level: Counts::default(),
+            latest: Counts::default(),
+            counts_known: false,
+            sequence: 0,
+            path: path.to_owned(),
+        };
+        visit_facts(path, |sequence, record| {
+            series.sequence = sequence;
+            series.last_level = record.level_baseline;
+            series.latest = record.counts;
+            series.counts_known = record.counts_known;
+        })?;
+        Ok(series)
     }
 
     pub fn set_resources(&mut self, resources: Resources) {
@@ -233,8 +232,9 @@ impl Series {
             wall_ms: crate::clock::now_unix().as_millis(),
             resources: self.resources.clone(),
         };
+        self.append(&record)?;
         self.last_level = counts;
-        self.append(record)
+        Ok(())
     }
 
     pub fn heartbeat(&mut self, running: Duration, resolution: Duration) -> std::io::Result<()> {
@@ -276,41 +276,29 @@ impl Series {
             wall_ms: crate::clock::now_unix().as_millis(),
             resources: self.resources.clone(),
         };
-        self.append(record)
+        self.append(&record)
     }
 
-    fn append(&mut self, record: Record) -> std::io::Result<()> {
-        let sequence = read_facts(&self.path)?
-            .last()
-            .map_or(0, |fact| match fact {
-                Fact::Level { sequence, .. } => *sequence,
-            })
-            .saturating_add(1);
-        let mut bytes = serde_json::to_vec(&Fact::Level {
-            sequence,
-            record: record.clone(),
-        })
-        .map_err(std::io::Error::other)?;
-        bytes.push(b'\n');
-        let append = || -> std::io::Result<()> {
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            if let Some(parent) = self.path.parent() {
-                fs::File::open(parent)?.sync_all()?;
-            }
-            Ok(())
-        };
-        append()
+    // Docker copies the file without SQLite locks. Never modify a published inode: a copy
+    // started before this sample must be a complete, readable prefix after we commit it.
+    fn append(&mut self, record: &Record) -> io::Result<()> {
+        let sequence = self.sequence + 1;
+        if self.sequence == 0 {
+            snapshot_db::publish_noclobber(&self.path, |db| {
+                rows::create(db)?;
+                rows::insert(db, sequence, record)
+            })?;
+        } else {
+            snapshot_db::update(&self.path, |db| rows::append(db, sequence, record))?;
+        }
+        self.sequence = sequence;
+        Ok(())
     }
 
     /// Start from the series of earlier attempts, unless this attempt's own spool has records:
     /// after a supervisor restart those are newer, and seeding again would repeat levels.
     pub fn seed(&mut self, rows: &[Record]) {
-        if self.spooled {
+        if self.sequence != 0 {
             return;
         }
         if let Some(last) = rows.last() {
@@ -321,41 +309,41 @@ impl Series {
     }
 }
 
-/// Cut an incomplete last line, left by a kill mid-write, so the next record starts a line of
-/// its own instead of being glued onto the partial text.
-fn drop_torn_tail(path: &Path) -> std::io::Result<()> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+fn visit_facts(path: &Path, accept: impl FnMut(u64, Record)) -> io::Result<()> {
+    let db = match snapshot_db::open(path) {
+        Ok(db) => db,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    if bytes.last().is_none_or(|last| *last == b'\n') {
-        return Ok(());
+    // A live series is first published with its first sample. Only a prior-level seed
+    // inside an execution request may legitimately have a table without rows.
+    if rows::visit(&db, accept).map_err(io::Error::other)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty series snapshot",
+        ));
     }
-    let keep = bytes
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map_or(0, |at| at + 1);
-    let file = fs::OpenOptions::new().write(true).open(path)?;
-    file.set_len(keep as u64)?;
-    file.sync_all()
+    Ok(())
 }
 
-pub(crate) fn read_facts(path: &Path) -> std::io::Result<Vec<Fact>> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let mut reader = std::io::BufReader::new(file);
+pub(crate) fn read_facts(path: &Path) -> io::Result<Vec<Fact>> {
     let mut facts = Vec::new();
-    let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line)? > 0 {
-        if line.last() != Some(&b'\n') {
-            break;
-        }
-        facts.push(serde_json::from_slice(&line)?);
-        line.clear();
-    }
+    visit_facts(path, |sequence, record| {
+        facts.push(Fact::Level { sequence, record })
+    })?;
     Ok(facts)
+}
+
+#[cfg(feature = "test-fixture")]
+impl Fact {
+    /// Stage committed supervisor records in a simulated container.
+    pub fn write_series_fixture(path: &Path, facts: &[Self]) -> io::Result<()> {
+        snapshot_db::publish(path, |db| {
+            rows::create(db)?;
+            for Self::Level { sequence, record } in facts {
+                rows::insert(db, *sequence, record)?;
+            }
+            Ok(())
+        })
+    }
 }

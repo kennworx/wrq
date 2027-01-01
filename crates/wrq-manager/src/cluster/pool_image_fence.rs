@@ -1,12 +1,12 @@
 //! Acknowledged engine bindings outlive job rows and are removed only on runner proof.
 use crate::{
-    image_fence::{read, record},
+    image_fence::journal,
     runner_image_fence::{BIND, RELEASE_KNOWN, RESERVE_BOUND},
     runner_transport::{RunnerReply, RunnerRequest, Runners},
 };
 use crate::{Manager, Store};
-use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
+use anyhow::{ensure, Context, Result};
+use rusqlite::params;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -16,10 +16,9 @@ use std::{
 };
 use wrq_core::UnixMillis;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone)]
 struct Reservation {
     epochs: BTreeMap<String, String>,
-    #[serde(default)]
     unconfirmed: bool,
 }
 
@@ -39,12 +38,74 @@ pub(crate) struct PoolFence {
 }
 
 pub(crate) const RELEASE_TASK: &str = "%image-release";
-const JOURNAL: &str = "pool-image-intake.json";
+const JOURNAL: &str = "pool-image-intake.sqlite";
+const SCHEMA: &str = "
+    CREATE TABLE pool_binding (
+        attempt TEXT PRIMARY KEY,
+        unconfirmed INTEGER NOT NULL CHECK(unconfirmed IN (0,1))
+    ) STRICT;
+    CREATE TABLE pool_epoch (
+        attempt TEXT NOT NULL REFERENCES pool_binding(attempt),
+        host TEXT NOT NULL,
+        token TEXT NOT NULL,
+        PRIMARY KEY(attempt,host)
+    ) STRICT;";
+
+impl Reservation {
+    fn insert(&self, root: &Path, attempt: &str) -> Result<()> {
+        let mut db = journal::open(&root.join(JOURNAL), SCHEMA)?;
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO pool_binding(attempt,unconfirmed) VALUES(?1,?2)",
+            params![attempt, self.unconfirmed],
+        )?;
+        {
+            let mut insert =
+                tx.prepare("INSERT INTO pool_epoch(attempt,host,token) VALUES(?1,?2,?3)")?;
+            for (host, epoch) in &self.epochs {
+                insert.execute([attempt, host, epoch])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn seed_binding(root: &Path, attempt: &str, hosts: &[(&str, &str)], unconfirmed: bool) {
+    Reservation {
+        epochs: hosts
+            .iter()
+            .map(|&(host, epoch)| (host.into(), epoch.into()))
+            .collect(),
+        unconfirmed,
+    }
+    .insert(root, attempt)
+    .unwrap();
+}
 
 impl PoolFence {
     pub(crate) fn load(root: &Path) -> Result<Self> {
+        let Some(db) = journal::existing(&root.join(JOURNAL))? else {
+            return Ok(Self::default());
+        };
+        // Any missing side of a binding is corruption, not permission to start without it.
+        let mut stmt = db.prepare(
+            "SELECT b.attempt,b.unconfirmed,e.host,e.token
+             FROM pool_binding b FULL OUTER JOIN pool_epoch e ON b.attempt=e.attempt",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut entries = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let unconfirmed = row.get(1)?;
+            let entry = entries.entry(row.get(0)?).or_insert_with(|| Reservation {
+                epochs: BTreeMap::new(),
+                unconfirmed,
+            });
+            entry.epochs.insert(row.get(2)?, row.get(3)?);
+        }
         Ok(Self {
-            entries: Arc::new(read(&root.join(JOURNAL))?.unwrap_or_default()),
+            entries: Arc::new(entries),
             ..Self::default()
         })
     }
@@ -121,19 +182,24 @@ impl PoolFence {
         if !ok {
             self.intake = None;
         } else if intake.stage == BIND {
-            let mut next = self.entries.as_ref().clone();
-            next.insert(intake.attempt.clone(), intake.binding.clone());
-            record(&root.join(JOURNAL), &next)?;
-            self.entries = Arc::new(next);
+            intake.binding.insert(root, &intake.attempt)?;
+            Arc::make_mut(&mut self.entries).insert(intake.attempt.clone(), intake.binding.clone());
             intake.stage = RESERVE_BOUND;
             self.call = Some(batch(intake, remotes));
         } else {
-            let mut next = self.entries.as_ref().clone();
-            next.get_mut(&intake.attempt)
+            let db =
+                journal::existing(&root.join(JOURNAL))?.context("missing pool image journal")?;
+            ensure!(
+                db.execute(
+                    "UPDATE pool_binding SET unconfirmed=0 WHERE attempt=?1",
+                    [&intake.attempt]
+                )? == 1,
+                "missing pool image binding"
+            );
+            Arc::make_mut(&mut self.entries)
+                .get_mut(&intake.attempt)
                 .expect("journaled binding")
                 .unconfirmed = false;
-            record(&root.join(JOURNAL), &next)?;
-            self.entries = Arc::new(next);
         }
         Ok(())
     }
@@ -205,7 +271,7 @@ impl PoolFence {
         self.retry_at = Some(now + Duration::from_secs(1));
         tasks.insert(
             RELEASE_TASK.into(),
-            wrq_runner::spawn_named("image-release", move || remote.call(&request)),
+            wrq_runner::spawn_named("image-release", move || remote.call(&request)).into(),
         );
     }
 
@@ -221,14 +287,31 @@ impl PoolFence {
         if !reply.is_ok_and(|reply| reply.host.as_ref() == Some(host) && reply.error.is_none()) {
             return Ok(());
         }
-        let mut next = self.entries.as_ref().clone();
-        let entry = next.get_mut(attempt).expect("active release has a binding");
+        let mut db =
+            journal::existing(&root.join(JOURNAL))?.context("missing pool image journal")?;
+        let tx = db.transaction()?;
+        let epoch = &self.entries[attempt].epochs[host];
+        ensure!(
+            tx.execute(
+                "DELETE FROM pool_epoch WHERE attempt=?1 AND host=?2 AND token=?3",
+                [attempt, host, epoch]
+            )? == 1,
+            "pool image binding changed before release"
+        );
+        tx.execute(
+            "DELETE FROM pool_binding WHERE attempt=?1 AND NOT EXISTS
+                    (SELECT 1 FROM pool_epoch WHERE attempt=?1)",
+            [attempt],
+        )?;
+        tx.commit()?;
+        let entries = Arc::make_mut(&mut self.entries);
+        let entry = entries
+            .get_mut(attempt)
+            .expect("active release has a binding");
         entry.epochs.remove(host);
         if entry.epochs.is_empty() {
-            next.remove(attempt);
+            entries.remove(attempt);
         }
-        record(&root.join(JOURNAL), &next)?;
-        self.entries = Arc::new(next);
         Ok(())
     }
 }

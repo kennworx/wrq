@@ -1,11 +1,9 @@
-//! Durable metadata for historical pool log snapshots.
+//! Cache verification times and retention state separately from historical log rows.
+//! A failed probe never overwrites the last successfully verified snapshot.
 use crate::historical_log::HistoricalLog as AttemptLogState;
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    path::Path,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{fs, path::Path};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Remote {
@@ -66,7 +64,7 @@ impl RunnerCheck for TransportCheck<'_> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CacheMeta {
     pub(crate) verified_at_ms: u64,
     pub(crate) host: String,
@@ -74,20 +72,46 @@ pub(crate) struct CacheMeta {
 }
 
 pub(crate) fn write_meta(dir: &Path, id: &str, meta: &CacheMeta) -> anyhow::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(dir)?;
-    let temp = dir.join(format!(
-        ".{id}.{}.{}.new",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::write(&temp, serde_json::to_vec(meta)?)?;
-    fs::rename(temp, dir.join(format!("{id}.meta.json")))?;
+    let db = Connection::open(dir.join("history.sqlite"))?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS verification(
+            id TEXT PRIMARY KEY, verified_at_ms INTEGER NOT NULL, host TEXT NOT NULL,
+            omitted INTEGER CHECK(omitted IN (0,1))
+        ) STRICT;",
+    )?;
+    let omitted = match meta.state {
+        AttemptLogState::Kept { omitted } => Some(omitted),
+        AttemptLogState::Unreachable => None,
+        _ => return remove_meta(dir, id),
+    };
+    db.execute(
+        "INSERT OR REPLACE INTO verification(id,verified_at_ms,host,omitted) VALUES (?1,?2,?3,?4)",
+        params![id, meta.verified_at_ms.cast_signed(), meta.host, omitted],
+    )?;
     Ok(())
 }
 
 pub(crate) fn read_meta(dir: &Path, id: &str) -> Option<CacheMeta> {
-    serde_json::from_slice(&fs::read(dir.join(format!("{id}.meta.json"))).ok()?).ok()
+    let db =
+        Connection::open_with_flags(dir.join("history.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    db.query_row(
+        "SELECT verified_at_ms,host,omitted FROM verification WHERE id=?1",
+        [id],
+        |row| {
+            Ok(CacheMeta {
+                verified_at_ms: row.get::<_, i64>(0)?.cast_unsigned(),
+                host: row.get(1)?,
+                state: row
+                    .get::<_, Option<bool>>(2)?
+                    .map_or(AttemptLogState::Unreachable, |omitted| {
+                        AttemptLogState::Kept { omitted }
+                    }),
+            })
+        },
+    )
+    .ok()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -98,11 +122,13 @@ pub(crate) struct HistoricalLog {
     pub(crate) stale_as_of: Option<u64>,
 }
 
-fn remove_if_present(path: &Path) -> std::io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
+fn remove_meta(dir: &Path, id: &str) -> anyhow::Result<()> {
+    let path = dir.join("history.sqlite");
+    if path.try_exists()? {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.execute("DELETE FROM verification WHERE id=?1", [id])?;
     }
+    Ok(())
 }
 
 fn attempt_lock(dir: &Path, id: &str) -> &'static std::sync::Mutex<()> {
@@ -121,8 +147,7 @@ fn attempt_lock(dir: &Path, id: &str) -> &'static std::sync::Mutex<()> {
 fn invalidate(dir: &Path, id: &str) -> Result<(), AttemptLogState> {
     wrq_runner::delete_attempt_from_db(&dir.join("attempts"), id)
         .map_err(|_error| AttemptLogState::Unreachable)?;
-    remove_if_present(&dir.join("attempts").join(format!("{id}.meta.json")))
-        .map_err(|_error| AttemptLogState::Unreachable)
+    remove_meta(&dir.join("attempts"), id).map_err(|_error| AttemptLogState::Unreachable)
 }
 
 fn offline_result(dir: &Path, id: &str, host: &str) -> Result<HistoricalLog, AttemptLogState> {
@@ -232,8 +257,7 @@ pub(crate) fn historical_log_limited(
     }
     let check_result = check.check(host, &id);
     if check_result.is_ok() {
-        remove_if_present(&attempts.join(format!("{offline_id}.meta.json")))
-            .map_err(|_error| AttemptLogState::Unreachable)?;
+        remove_meta(&attempts, &offline_id).map_err(|_error| AttemptLogState::Unreachable)?;
     }
     match check_result {
         Ok(Remote::Kept) => (),

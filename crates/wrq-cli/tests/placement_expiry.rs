@@ -1,6 +1,5 @@
 //! The placement expiry enforcer operates on the local engine without the pool runner.
 
-use serde_json::{json, Value};
 use std::{
     ffi::OsString,
     fs,
@@ -119,15 +118,16 @@ fn containers(fake: &ExpiryDockerStub, services: &[(&str, &str)]) {
     }
 }
 
-fn write_lease(dir: &Path, attempt: &str, deadline_ms: u64) {
-    fs::write(
-        dir.join(format!("{attempt}.json")),
-        json!({
-            "host": "pool-host", "instance": "owner", "deadline_ms": deadline_ms,
-        })
-        .to_string(),
+fn write_lease(fake: &ExpiryDockerStub, dir: &Path, attempt: &str, deadline_ms: u64) -> PathBuf {
+    wrq_runner::Runner::write_placement_lease_fixture(
+        dir,
+        attempt,
+        "pool-host",
+        "owner",
+        &fake.engine_root(),
+        deadline_ms,
     )
-    .expect("write lease fixture");
+    .expect("write lease fixture")
 }
 
 fn enforcer(fake: &ExpiryDockerStub, dir: &Path) -> Command {
@@ -147,9 +147,20 @@ fn sweep(fake: &ExpiryDockerStub, dir: &Path) -> Output {
         .expect("run one expiry pass")
 }
 
-fn record(dir: &Path) -> Value {
-    let bytes = fs::read(dir.join("job-1.json")).expect("read the lease record");
-    serde_json::from_slice(&bytes).expect("decode the lease record")
+fn record(path: &Path) -> (bool, Option<u64>) {
+    wrq_runner::snapshot_db::load(path, |db| {
+        db.query_row(
+            "SELECT sealed, verified_ms FROM placement_lease",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get::<_, Option<i64>>(1)?.map(i64::cast_unsigned),
+                ))
+            },
+        )
+    })
+    .expect("read the lease record")
 }
 
 struct Enforcer(Child);
@@ -221,13 +232,13 @@ fn placement_expiry_removes_all_owned_containers_without_a_runner_service() {
     .unwrap();
     fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
     let deadline = now_ms() + 500;
-    write_lease(dir.path(), "job-2", deadline - 350);
-    write_lease(dir.path(), "job-1", deadline);
-    let bad = dir.path().join("bad.json");
+    let blocked_lease = write_lease(&fake, dir.path(), "job-2", deadline - 350);
+    let lease = write_lease(&fake, dir.path(), "job-1", deadline);
+    let bad = dir.path().join("bad.sqlite");
     fs::write(&bad, "broken snapshot").unwrap();
     let mut service = Enforcer(enforcer(&fake, dir.path()).spawn().unwrap());
     let verified = loop {
-        if let Some(verified) = record(dir.path())["verified_ms"].as_u64() {
+        if let (true, Some(verified)) = record(&lease) {
             break verified;
         }
         assert_eq!(service.0.try_wait().unwrap(), None, "enforcer exited");
@@ -237,8 +248,10 @@ fn placement_expiry_removes_all_owned_containers_without_a_runner_service() {
     assert!((deadline + 2_200..=deadline + 5_000).contains(&verified));
     assert!(now_ms() <= deadline + 5_000, "stop was observed late");
     assert!(fake.has_container("placement-blocked-1"));
+    // The directory has leases but no runner-id. Stop work without offering new grants.
+    assert!(!dir.path().join("settlement-ready").exists());
     fs::remove_file(bad).unwrap();
-    fs::remove_file(dir.path().join("job-2.json")).unwrap();
+    fs::remove_file(blocked_lease).unwrap();
     service.terminate();
     assert!(!fake.has_container("placement-main-1"));
     assert!(!fake.has_container("placement-sidecar-1"));
@@ -252,8 +265,8 @@ fn placement_expiry_preserves_a_live_renewed_lease() {
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     containers(&fake, &[("main", "owner")]);
     let deadline = now_ms() + 150;
-    write_lease(dir.path(), "job-1", deadline);
-    write_lease(dir.path(), "job-1", deadline + 60_000);
+    write_lease(&fake, dir.path(), "job-1", deadline);
+    write_lease(&fake, dir.path(), "job-1", deadline + 60_000);
     wrq_runner::clock::sleep_blocking(Duration::from_millis(150));
     checked_sweep(&fake, dir.path());
     assert!(fake.has_container("placement-main-1"));
@@ -264,20 +277,21 @@ fn placement_expiry_preserves_a_live_renewed_lease() {
 fn placement_expiry_never_proves_a_stop_on_a_different_engine() {
     let fake = ExpiryDockerStub::new();
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
-    write_lease(dir.path(), "job-1", now_ms());
-    let path = dir.path().join("job-1.json");
-    let mut lease = record(dir.path());
-    lease["engine"] = json!("different engine");
-    fs::write(&path, lease.to_string()).unwrap();
+    let lease = write_lease(&fake, dir.path(), "job-1", now_ms());
+    let set_engine = |engine: &str| {
+        rusqlite::Connection::open(&lease)
+            .unwrap()
+            .execute("UPDATE placement_lease SET engine=?1", [engine])
+            .unwrap();
+    };
+    set_engine("/different/engine");
     let failure = sweep(&fake, dir.path());
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("placement lease engine mismatch"));
-    assert!(record(dir.path())["verified_ms"].is_null());
-    let mut lease = record(dir.path());
-    lease["engine"] = json!(fake.engine_root());
-    fs::write(&path, lease.to_string()).unwrap();
+    assert_eq!(record(&lease), (true, None));
+    set_engine(&fake.engine_root());
     checked_sweep(&fake, dir.path());
-    assert!(record(dir.path())["verified_ms"].is_u64());
+    assert!(matches!(record(&lease), (true, Some(_))));
 }
 
 // r[verify cluster.placement-stop-proof]
@@ -286,7 +300,7 @@ fn placement_expiry_retries_a_sealed_lease_when_removal_did_not_stop_it() {
     let fake = ExpiryDockerStub::new();
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     containers(&fake, &[("main", "owner")]);
-    write_lease(dir.path(), "job-1", now_ms());
+    let lease = write_lease(&fake, dir.path(), "job-1", now_ms());
     let docker = fake.bin().join("docker");
     let real = fake.bin().join("docker-fake");
     fs::rename(&docker, &real).unwrap();
@@ -302,12 +316,10 @@ fn placement_expiry_retries_a_sealed_lease_when_removal_did_not_stop_it() {
     let failure = sweep(&fake, dir.path());
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("containers still present"));
-    let sealed = record(dir.path());
-    assert_eq!(sealed["sealed"], true);
-    assert!(sealed["verified_ms"].is_null());
+    assert_eq!(record(&lease), (true, None));
     assert!(fake.has_container("placement-main-1"));
     fs::rename(&real, &docker).unwrap();
     checked_sweep(&fake, dir.path());
-    assert!(record(dir.path())["verified_ms"].is_u64());
+    assert!(matches!(record(&lease), (true, Some(_))));
     assert!(!fake.has_container("placement-main-1"));
 }

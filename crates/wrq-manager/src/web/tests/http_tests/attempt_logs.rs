@@ -112,10 +112,9 @@ fn http_tail_starts_at_current_end_and_reports_expiration() {
     let page: serde_json::Value = serde_json::from_str(line.trim_start_matches("data: ")).unwrap();
     assert_eq!(page["sequences"], serde_json::json!([9, 10]));
     assert_eq!(page["reset"], true);
-    std::fs::create_dir_all(fixture.root.path().join("attempts/expired")).unwrap();
-    std::fs::write(
-        fixture.root.path().join("attempts/expired/job-1"),
-        "expired",
+    wrq_runner::expired::save(
+        &fixture.root.path().join("attempts"),
+        &crate::pool_service_tests::ended_attempt(),
     )
     .unwrap();
     wrq_runner::delete_attempt_from_db(&fixture.root.path().join("attempts"), "job-1").unwrap();
@@ -318,8 +317,11 @@ fn local_http_serves_kept_and_expired_attempt_logs() {
     let (status, body) = fixture.get("/api/v1/jobs/job-1/attempts/1/log?from=1&count=1");
     assert_eq!(status, 200);
     assert_eq!(body["lines"], serde_json::json!(["line 1"]));
-    std::fs::create_dir_all(fixture.root.path().join("attempts/expired")).unwrap();
-    std::fs::write(fixture.root.path().join("attempts/expired/job-1"), "").unwrap();
+    wrq_runner::expired::save(
+        &fixture.root.path().join("attempts"),
+        &crate::pool_service_tests::ended_attempt(),
+    )
+    .unwrap();
     let (status, body) = fixture.get("/api/v1/jobs/job-1/attempts/1/log");
     assert_eq!(status, 410);
     assert_eq!(

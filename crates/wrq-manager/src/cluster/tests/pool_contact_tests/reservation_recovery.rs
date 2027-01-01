@@ -50,11 +50,7 @@ fn pool_intake_save_failure_waits_for_release_proof() {
 fn pool_fence_placement_skips_unreserved_hosts_before_pinning() {
     let mut rig = Rig::new(&["linux/amd64", "linux/amd64"]);
     rig.submit(container("job-1"));
-    fs::write(
-        rig.coordinator.root.join("pool-image-intake.json"),
-        r#"{"job-1":{"epochs":{"1":"epoch"}}}"#,
-    )
-    .unwrap();
+    crate::pool_image_fence::seed_binding(&rig.coordinator.root, "job-1", &[("1", "epoch")], false);
     rig.coordinator.pool_fence =
         crate::pool_image_fence::PoolFence::load(&rig.coordinator.root).unwrap();
     rig.step(0);
@@ -68,11 +64,12 @@ fn pool_fence_placement_skips_unreserved_hosts_before_pinning() {
 fn pool_retries_an_orphaned_reservation_until_the_runner_confirms_release() {
     let mut rig = Rig::new(&["linux/amd64", "linux/amd64"]);
     let load = crate::pool_image_fence::PoolFence::load;
-    fs::write(
-        rig.coordinator.root.join("pool-image-intake.json"),
-        r#"{"orphan":{"epochs":{"0":"epoch","1":"other-epoch"}}}"#,
-    )
-    .unwrap();
+    crate::pool_image_fence::seed_binding(
+        &rig.coordinator.root,
+        "orphan",
+        &[("0", "epoch"), ("1", "other-epoch")],
+        false,
+    );
     rig.coordinator.pool_fence = load(&rig.coordinator.root).unwrap();
     rig.silence("0");
     rig.step(1);
@@ -98,11 +95,7 @@ fn pool_retries_an_orphaned_reservation_until_the_runner_confirms_release() {
 fn pool_restart_does_not_dispatch_an_unconfirmed_binding() {
     let mut rig = Rig::new(&["linux/amd64"]);
     rig.submit(container("unknown"));
-    fs::write(
-        rig.coordinator.root.join("pool-image-intake.json"),
-        r#"{"unknown":{"epochs":{"0":"epoch"},"unconfirmed":true}}"#,
-    )
-    .unwrap();
+    crate::pool_image_fence::seed_binding(&rig.coordinator.root, "unknown", &[("0", "epoch")], true);
     rig.coordinator.pool_fence =
         crate::pool_image_fence::PoolFence::load(&rig.coordinator.root).unwrap();
     rig.step(0);
@@ -114,11 +107,7 @@ fn pool_restart_does_not_dispatch_an_unconfirmed_binding() {
 #[test]
 fn a_running_job_on_a_silent_host_is_lost_contact_then_host_lost_after_the_grace() {
     let mut rig = Rig::new(&["linux/amd64"]);
-    fs::write(
-        rig.coordinator.root.join("pool-image-intake.json"),
-        r#"{"job-1":{"epochs":{"0":"epoch"}}}"#,
-    )
-    .unwrap();
+    crate::pool_image_fence::seed_binding(&rig.coordinator.root, "job-1", &[("0", "epoch")], false);
     rig.coordinator.pool_fence =
         crate::pool_image_fence::PoolFence::load(&rig.coordinator.root).unwrap();
     rig.submit(container("job-1"));

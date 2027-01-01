@@ -61,7 +61,7 @@ fn placement_preparation_failure_settles_without_an_execution_grant() {
     let ready = std::fs::File::create(expiry.join("settlement-ready")).unwrap();
     let engine = fake.docker(&["info", "--format", "{{.DockerRootDir}}"]);
     assert_eq!(engine.code, 0);
-    (&ready).write_all(engine.text().trim().as_bytes()).unwrap();
+    write!(&ready, "{}\n{}", runner.instance(), engine.text().trim()).unwrap();
     ready.try_lock().unwrap();
     let local = Arc::new(Local { root, runner });
     rig.remotes.insert("0".into(), local.clone());

@@ -1,14 +1,13 @@
 //! A unique reservation id is an epoch. Its tombstone rejects both late reserves and work.
 use crate::{
-    image_fence::{read, record, Fence},
+    image_fence::Fence,
     runner_service::AttemptLocks,
     runner_transport::{RunnerReply, RunnerRequest, FENCED_CHECK},
 };
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use rusqlite::{params, OptionalExtension};
 use wrq_runner::{Build, Phase, Runner};
 
-#[derive(Serialize, Deserialize)]
 struct Entry {
     instance: String,
     attempt: String,
@@ -16,8 +15,47 @@ struct Entry {
     closed: bool,
     started: bool,
     build_pending: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     cleared_at_ms: Option<u64>,
+}
+
+impl Entry {
+    fn load(fence: &Fence, token: &str) -> Result<Option<Self>> {
+        Ok(fence
+            .db
+            .query_row(
+                "SELECT instance,attempt,live,closed,started,build_pending,cleared_at_ms
+             FROM pool_reservation WHERE token=?1",
+                [token],
+                |row| {
+                    Ok(Self {
+                        instance: row.get(0)?,
+                        attempt: row.get(1)?,
+                        live: row.get(2)?,
+                        closed: row.get(3)?,
+                        started: row.get(4)?,
+                        build_pending: row.get(5)?,
+                        cleared_at_ms: row.get::<_, Option<i64>>(6)?.map(i64::cast_unsigned),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn save(&self, fence: &Fence, token: &str) -> Result<()> {
+        let written = fence.db.execute(
+            "INSERT INTO pool_reservation(token,instance,attempt,live,closed,started,build_pending,cleared_at_ms)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(token) DO UPDATE SET live=excluded.live,closed=excluded.closed,
+                started=excluded.started,build_pending=excluded.build_pending,cleared_at_ms=excluded.cleared_at_ms
+             WHERE instance=excluded.instance AND attempt=excluded.attempt
+               AND closed<=excluded.closed AND started<=excluded.started AND build_pending<=excluded.build_pending
+               AND (cleared_at_ms IS NULL OR cleared_at_ms=excluded.cleared_at_ms)",
+            params![token, self.instance, self.attempt, self.live, self.closed, self.started, self.build_pending,
+                self.cleared_at_ms.map(u64::cast_signed)],
+        )?;
+        ensure!(written == 1, "image reservation changed during operation");
+        Ok(())
+    }
 }
 
 pub(crate) const BIND: &str = "runner-images-bind";
@@ -49,8 +87,7 @@ pub(crate) fn with_reservation(
     };
     crate::manager::valid_id(token)?;
     let fence = Fence::lock()?;
-    let path = fence.dir.join(format!("pool-{token}"));
-    let old: Option<Entry> = read(&path)?;
+    let old = Entry::load(&fence, token)?;
     let existed = old.is_some();
     let mut entry = old.unwrap_or_else(|| Entry {
         instance: runner.instance().into(),
@@ -77,12 +114,12 @@ pub(crate) fn with_reservation(
         }
         "runner-images-release" | RELEASE_KNOWN => {
             entry.closed = true;
-            record(&path, &entry)?;
+            entry.save(&fence, token)?;
             drop(fence);
             settle(runner, locks, token, &entry)?;
-            let _fence = Fence::lock()?;
+            let fence = Fence::lock()?;
             entry.live = false;
-            record(&path, &entry)?;
+            entry.save(&fence, token)?;
             builds(locks)?.remove(token);
             return Ok(RunnerReply {
                 not_accepted: request.verb == RELEASE_KNOWN && !entry.started,
@@ -98,14 +135,14 @@ pub(crate) fn with_reservation(
             let previously_pending = entry.build_pending;
             entry.build_pending |= prepares;
             if prepares {
-                record(&path, &entry)?;
+                entry.save(&fence, token)?;
             }
             drop(fence);
             let mut builds = Vec::new();
             let reply = operation(&mut builds, &mut || {
-                let _fence = Fence::lock().map_err(std::io::Error::other)?;
+                let fence = Fence::lock().map_err(std::io::Error::other)?;
                 entry.started = true;
-                record(&path, &entry).map_err(std::io::Error::other)
+                entry.save(&fence, token).map_err(std::io::Error::other)
             });
             if prepares {
                 remember(locks, token, previously_pending, builds)?;
@@ -113,18 +150,17 @@ pub(crate) fn with_reservation(
             return reply;
         }
     }
-    record(&path, &entry)?;
+    entry.save(&fence, token)?;
     Ok(RunnerReply::default())
 }
 
 // Called with the engine lock and exclusive runner maintenance access.
-pub(crate) fn clear(path: &std::path::Path, instance: Option<&str>) -> Result<()> {
-    ensure!(
-        path.file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("pool-")),
-        "expected a pool-* or build-work-* intake reservation"
-    );
-    let mut entry: Entry = read(path)?.context("no such pool intake reservation on this engine")?;
+pub(crate) fn clear(fence: &Fence, id: &str, instance: Option<&str>) -> Result<()> {
+    let token = id
+        .strip_prefix("pool-")
+        .context("expected a pool-* or build-work-* intake reservation")?;
+    let mut entry =
+        Entry::load(fence, token)?.context("no such pool intake reservation on this engine")?;
     ensure!(
         instance == Some(entry.instance.as_str()),
         "select the runner that owns this reservation"
@@ -137,7 +173,7 @@ pub(crate) fn clear(path: &std::path::Path, instance: Option<&str>) -> Result<()
     entry.closed = true;
     entry.live = false;
     entry.cleared_at_ms = Some(crate::service::now());
-    record(path, &entry)
+    entry.save(fence, token)
 }
 
 pub(crate) fn opaque_work(request: &RunnerRequest) -> bool {

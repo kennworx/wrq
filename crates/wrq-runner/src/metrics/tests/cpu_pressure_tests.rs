@@ -5,17 +5,17 @@ use std::time::Duration;
 fn host_pressure_requires_psi_and_reports_load_per_host_cpu() {
     let proc = tempfile::tempdir().unwrap();
     let root = proc.path();
-    assert!(host(root).is_none());
+    let cpus = online_cpus("cpu 1\ncpu0 1\ncpu2 1\nintr 0\n").unwrap();
+    assert!(host(root, cpus).is_none());
     fs::create_dir(root.join("pressure")).unwrap();
     fs::write(
         root.join("pressure/cpu"),
         "some avg10=10.01 avg60=2.50 avg300=0.00 total=4000000\nfull avg10=99.00 total=1\n",
     )
     .unwrap();
-    assert!(host(root).is_none());
+    assert!(host(root, cpus).is_none());
     fs::write(root.join("loadavg"), "6.00 4.17 3.50 1/700 2\n").unwrap();
-    fs::write(root.join("stat"), "cpu 1\ncpu0 1\ncpu2 1\nintr 0\n").unwrap();
-    let (live, total) = host(root).unwrap();
+    let (live, total) = host(root, cpus).unwrap();
     assert_eq!(
         (live.avg10, live.avg60, live.load1_per_cpu, total),
         (10.01, 2.5, 3.0, 4_000_000)

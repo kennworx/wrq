@@ -3,6 +3,7 @@ pub(crate) mod allocation_snapshot;
 #[cfg(test)]
 #[path = "tests/allocation_snapshot_tests.rs"]
 pub(crate) mod allocation_snapshot_tests;
+pub(crate) mod idle;
 pub(crate) mod live_readings;
 pub(crate) mod meter;
 #[cfg(test)]

@@ -1,8 +1,37 @@
 //! Host capacity checks and exclusive CPU availability.
 //! Validates declarations, memory caps, and topology-aware TLA loans.
 
-use super::{AdmissionLimit, CpuId, HostConfig, Ledger, Resolved, Side, SubmitError, Waiting};
+use super::{
+    demand_of, AdmissionLimit, CpuId, Demand, HostConfig, JobRequest, Ledger, QueuePolicy,
+    Resolved, Side, SubmitError, Waiting,
+};
 use std::collections::BTreeSet;
+
+impl QueuePolicy<'_> {
+    pub(super) fn entry(
+        self,
+        request: JobRequest,
+        demand: Demand,
+        first: bool,
+        seq: u64,
+    ) -> Waiting {
+        Waiting {
+            first,
+            critical: false,
+            side: request.kind.side(),
+            priority: request
+                .priority
+                .unwrap_or_else(|| request.kind.default_priority()),
+            seq,
+            id: request.id,
+            name: self.name.map(str::to_owned),
+            demand,
+            held: false,
+            ci: self.ci,
+            log_reserve_mib: self.log_reserve_mib,
+        }
+    }
+}
 
 impl Ledger {
     /// Upper bounds for a shared or exclusive grant on an otherwise empty host.
@@ -30,12 +59,33 @@ impl Ledger {
         empty
     }
 
+    /// Check the empty host without copying the queue entry on ordinary probes.
+    pub(crate) fn check_capacity(
+        &self,
+        request: &JobRequest,
+        policy: QueuePolicy<'_>,
+    ) -> Result<(), SubmitError> {
+        self.checked_demand(request, policy).map(drop)
+    }
+
     /// Refuse a job the host could not run even when empty.
-    pub(super) fn check_fits(&self, job: &Waiting) -> Result<(), SubmitError> {
-        let resolved = job.demand.resolve(&self.config);
-        self.check_tmpfs_cap(job, &resolved)?;
-        let (shared, exclusive) =
-            self.cpu_limits(job.side, resolved.may_borrow, self.excludes_from_lent(job));
+    pub(super) fn checked_demand(
+        &self,
+        request: &JobRequest,
+        policy: QueuePolicy<'_>,
+    ) -> Result<Demand, SubmitError> {
+        let demand = demand_of(request, policy.tmpfs_mib)?;
+        let resolved = demand.resolve(&self.config);
+        // Only a route-dependent cap needs to simulate pinning a waiting entry.
+        let probe = || policy.entry(request.clone(), demand.clone(), false, self.next_seq);
+        if self.exceeds_any_tmpfs_cap(&resolved) {
+            self.check_tmpfs_cap(&probe(), &resolved)?;
+        }
+        let (shared, exclusive) = self.cpu_limits(
+            request.kind.side(),
+            resolved.may_borrow,
+            self.excludes_from_lent(policy.ci),
+        );
         let cpus = shared.max(exclusive);
         let need = resolved.cpus as usize;
         let memory = match (need <= shared, need <= exclusive) {
@@ -49,7 +99,7 @@ impl Ledger {
         // not just the logical CPU bounds (whole cores, kind policy, and lent-pool eligibility).
         let memory = if memory <= usable
             && larger > usable
-            && self.empty_for_capacity().pin(job, &resolved).is_none()
+            && self.empty_for_capacity().pin(&probe(), &resolved).is_none()
         {
             larger
         } else {
@@ -61,7 +111,7 @@ impl Ledger {
             (
                 "logs reserve",
                 "MiB for logs reserve",
-                job.log_reserve_mib,
+                policy.log_reserve_mib,
                 self.config.reserve_memory_mib(),
             ),
         ];
@@ -72,21 +122,21 @@ impl Ledger {
             Some((field, unit, asked, available)) => {
                 if let ("memory", Some(memory)) = (field, resolved.memory_split()) {
                     return Err(SubmitError::TmpfsCap {
-                        id: job.id.clone(),
+                        id: request.id.clone(),
                         memory,
                         cap_name: "host memory",
                         cap_mib: available,
                     });
                 }
                 Err(SubmitError::NeverFits {
-                    id: job.id.clone(),
+                    id: request.id.clone(),
                     field,
                     unit,
                     asked,
                     available,
                 })
             }
-            None => Ok(()),
+            None => Ok(demand),
         }
     }
 

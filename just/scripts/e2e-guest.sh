@@ -70,6 +70,23 @@ timeout 10 docker context create engine --docker "host=$endpoint"
 systemd-run --unit=e2e-docker --property=Delegate=yes --property=Type=notify \
     dockerd --host="$endpoint" --containerd=/run/containerd/containerd.sock
 engine=(timeout 600 docker --context engine)
+if [[ -f /use-gate-cache ]]; then
+    # Reserve these names before any engine test creates a disposable volume
+    # with the same name. The nested gate's project is "wrq".
+    mount -o noatime,discard LABEL=wrq-gate-cache /mnt
+    for volume in wrq-tools wrq-vol-wrq-{cargo-registry,sccache,pnpm-store}; do
+        mkdir -p "/mnt/$volume"
+        component=job
+        if [[ $volume == wrq-tools ]]; then component=tools; fi
+        "${engine[@]}" volume create --driver local --opt type=none \
+            --label wrq.persistent=true --label wrq.managed=true \
+            --label "wrq.created=$(date +%s%3N)" --label "wrq.component=$component" \
+            --opt "device=/mnt/$volume" --opt o=bind "$volume"
+        [[ $("${engine[@]}" volume inspect -f '{{.Options.device}}' "$volume") == "/mnt/$volume" ]]
+        [[ $("${engine[@]}" volume inspect -f '{{index .Labels "wrq.persistent"}}' "$volume") == true ]]
+    done
+    df -h /mnt
+fi
 pull() {
     local output
     echo "e2e: pulling $1"
@@ -117,6 +134,9 @@ if [[ $selected == all || $selected == gate ]]; then
         bash just/scripts/e2e-ci.sh docker || failed=1
     fi
     proof gate || failed=1
+    if [[ -f /use-gate-cache ]]; then
+        du -sh /mnt/wrq-*
+    fi
 fi
 expected=1
 if [[ $selected == all ]]; then expected=5; fi

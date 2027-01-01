@@ -12,11 +12,16 @@ use rusqlite::{
 };
 use std::{io, path::Path, sync::Mutex, time::Duration};
 
+#[path = "expired.rs"]
+pub mod expired;
+#[path = "retention_rows.rs"]
+mod retention;
 #[path = "attempt_rows.rs"]
 mod rows;
 
 const FILE: &str = "attempts.sqlite";
-const SCHEMA_VERSION: i64 = 1;
+// Earlier stores rely on JSON receipts alongside the database for safe start and recovery.
+const SCHEMA_VERSION: i64 = 3;
 
 /// Summary metadata for one attempt's log stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +35,7 @@ pub struct AttemptLogMeta {
 }
 
 /// Transactional storage for runner attempts and their retained logs.
-pub trait AttemptStore: AttemptLogStore {
+pub trait AttemptStore: AttemptLogStore + crate::RetentionStore {
     /// Commit attempt facts, replay positions and incremental log changes atomically.
     fn save_attempt_with_logs(&self, attempt: &Attempt, updated_ms: u64) -> Result<()>;
     /// Read the attempt and its retained output from one snapshot, or `None` if absent.
@@ -41,10 +46,12 @@ pub trait AttemptStore: AttemptLogStore {
     fn load_attempt(&self, id: &str) -> Result<Option<Attempt>>;
     /// Whether `id` exists in the store.
     fn attempt_exists(&self, id: &str) -> Result<bool>;
-    /// Fast indexed check whether `id` is already ended and cleaned.
-    fn is_ended_and_cleaned(&self, id: &str) -> bool;
     /// List all stored attempt identifiers.
     fn list_attempt_ids(&self) -> Result<Vec<String>>;
+    /// Attempts that still require observation or cleanup.
+    fn poll_ids(&self) -> Result<Vec<String>>;
+    /// Attempts that can still protect an input or a checkpoint.
+    fn archive_ids(&self) -> Result<Vec<String>>;
     /// Remove `id` from relational storage.
     fn delete_attempt(&self, id: &str) -> Result<()>;
 }
@@ -91,12 +98,29 @@ impl SqliteAttemptDb {
                 .map_err(|error| db_error("commit attempt db schema", &path, &error))?;
         }
         db.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;
+             CREATE INDEX IF NOT EXISTS attempts_pending ON attempts(id)
+                 WHERE phase != 'Ended' OR cleaned != 1;
+             CREATE INDEX IF NOT EXISTS attempts_with_checkpoint ON attempt_facts(attempt_id)
+                 WHERE checkpoint_attempt IS NOT NULL;",
         )
         .map_err(|error| db_error("configure attempt db", &path, &error))?;
         db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
             .map_err(|error| db_error("configure attempt db", &path, &error))?;
+        // Reading one attempt spans up to 27 fact tables. Keep their reads and writes
+        // together so a maintenance scan doesn't evict its own statements on every row.
+        db.set_prepared_statement_cache_capacity(64);
         Ok(Self(Mutex::new(db)))
+    }
+
+    fn ids(&self, query: &str) -> Result<Vec<String>> {
+        let db = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt = db.prepare_cached(query)?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 
@@ -126,6 +150,7 @@ fn create_schema(db: &Connection) -> rusqlite::Result<()> {
              CREATE INDEX attempt_logs_seq ON attempt_logs (attempt_id, sequence, idx);",
     )?;
     rows::create(db)?;
+    retention::create(db)?;
     db.pragma_update(None, "user_version", SCHEMA_VERSION)
 }
 
@@ -168,23 +193,6 @@ fn fresh_schema(db: &Connection, path: &Path, allow_empty: bool) -> io::Result<b
             path.display()
         ))),
     }
-}
-
-/// Encode durable attempt facts as numeric JSON, excluding logs kept in separate storage.
-pub fn encode_attempt_record(attempt: &Attempt) -> serde_json::Result<String> {
-    #[derive(serde::Serialize)]
-    struct Record<'a>(
-        #[serde(serialize_with = "crate::model::AttemptRecord::serialize")] &'a Attempt,
-    );
-
-    serde_json::to_string(&Record(attempt))
-}
-
-pub(crate) fn decode_attempt_record(record: &[u8]) -> serde_json::Result<Attempt> {
-    #[derive(serde::Deserialize)]
-    struct Record(#[serde(deserialize_with = "crate::model::AttemptRecord::deserialize")] Attempt);
-
-    serde_json::from_slice::<Record>(record).map(|record| record.0)
 }
 
 #[derive(Clone, Copy)]
@@ -265,33 +273,21 @@ impl AttemptStore for SqliteAttemptDb {
         Ok(exists)
     }
 
-    fn is_ended_and_cleaned(&self, id: &str) -> bool {
-        let db = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.query_row(
-            "SELECT phase = 'Ended' AND cleaned = 1 FROM attempts WHERE id = ?1",
-            [id],
-            |row| row.get::<_, bool>(0),
-        )
-        .ok()
-        .unwrap_or(false)
+    fn list_attempt_ids(&self) -> Result<Vec<String>> {
+        self.ids("SELECT id FROM attempts ORDER BY id")
     }
 
-    fn list_attempt_ids(&self) -> Result<Vec<String>> {
-        let db = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stmt = db
-            .prepare_cached("SELECT id FROM attempts ORDER BY id")
-            .map_err(|error| io::Error::other(format!("prepare list attempts: {error}")))?;
-        let rows = stmt
-            .query_map([], |row| row.get(0))
-            .map_err(|error| io::Error::other(format!("query list attempts: {error}")))?;
-        rows.collect::<rusqlite::Result<Vec<String>>>()
-            .map_err(|error| io::Error::other(format!("collect list attempts: {error}")).into())
+    fn poll_ids(&self) -> Result<Vec<String>> {
+        self.ids("SELECT id FROM attempts WHERE phase != 'Ended' OR cleaned != 1 ORDER BY id")
+    }
+
+    fn archive_ids(&self) -> Result<Vec<String>> {
+        // Missing facts must still fail the subsequent lookup, not authorize deletion.
+        self.ids(
+            "SELECT id FROM attempts
+             WHERE phase != 'Ended' OR id NOT IN (SELECT attempt_id FROM attempt_facts)
+             UNION SELECT attempt_id FROM attempt_facts WHERE checkpoint_attempt IS NOT NULL",
+        )
     }
 
     fn delete_attempt(&self, id: &str) -> Result<()> {
@@ -491,11 +487,17 @@ pub fn read_attempt_readonly(attempts_root: &Path, id: &str) -> Result<Option<At
     rows::read(&tx, id, true).map_err(|error| db_error("read attempt readonly", &path, &error))
 }
 
-/// Read-only existence + version stamp check for `id` in `attempts.sqlite`, surfacing DB errors.
-pub fn try_attempt_version_readonly(attempts_root: &Path, id: &str) -> Result<Option<(u64, u64)>> {
+fn version_reader(attempts_root: &Path) -> Result<Option<Connection>> {
     let path = attempts_root.join(FILE);
-    if !path.is_file() {
-        return Ok(None);
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+        Ok(meta) if !meta.is_file() => {
+            return Err(
+                io::Error::other(format!("not an attempt database: {}", path.display())).into(),
+            );
+        }
+        Ok(_) => {}
     }
     let db = Connection::open_with_flags(
         &path,
@@ -505,20 +507,69 @@ pub fn try_attempt_version_readonly(attempts_root: &Path, id: &str) -> Result<Op
     db.busy_timeout(Duration::from_millis(500))
         .map_err(|error| db_error("configure readonly attempt db timeout", &path, &error))?;
     fresh_schema(&db, &path, false)?;
-    let row: Option<(i64, i64)> = db
-        .query_row(
-            "SELECT updated_ms, log_count FROM attempts WHERE id = ?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+    Ok(Some(db))
+}
+
+const VERSION_QUERY: &str = "SELECT updated_ms, log_count FROM attempts WHERE id = ?1";
+
+fn read_version(query: &mut rusqlite::Statement<'_>, id: &str) -> Result<Option<(u64, u64)>> {
+    let row: Option<(i64, i64)> = query
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()
-        .map_err(|error| db_error("read attempt version readonly", &path, &error))?;
+        .map_err(|error| ro_io("read attempt version readonly", error))?;
     Ok(row.map(|(updated, count)| {
         (
             u64::try_from(updated).unwrap_or(0),
             u64::try_from(count).unwrap_or(0),
         )
     }))
+}
+
+/// Read-only existence + version stamp check for `id` in `attempts.sqlite`, surfacing DB errors.
+pub fn try_attempt_version_readonly(attempts_root: &Path, id: &str) -> Result<Option<(u64, u64)>> {
+    let Some(db) = version_reader(attempts_root)? else {
+        return Ok(None);
+    };
+    let mut query = db
+        .prepare(VERSION_QUERY)
+        .map_err(|e| ro_io("prepare version", e))?;
+    read_version(&mut query, id)
+}
+
+/// Check cached stamps in one read transaction. `None` expects a missing row.
+/// Expiry invalidates either observation, even without an attempt database.
+pub fn changed_attempts<'a>(
+    attempts_root: &Path,
+    versions: impl Iterator<Item = (&'a str, Option<(u64, u64)>)>,
+) -> Result<Vec<String>> {
+    let db = version_reader(attempts_root)?;
+    let tx = db
+        .as_ref()
+        .map(Connection::unchecked_transaction)
+        .transpose()?;
+    let mut query = tx
+        .as_ref()
+        .map(|tx| tx.prepare(VERSION_QUERY))
+        .transpose()?;
+    let expired = expired::reader(attempts_root)?;
+    let mut changed = Vec::new();
+    for (id, version) in versions {
+        crate::runner::valid_id(id)?;
+        let current = match &mut query {
+            Some(query) => read_version(query, id)?,
+            None => None,
+        };
+        if current != version
+            || expired
+                .as_ref()
+                .map(|db| expired::recorded(db, id))
+                .transpose()?
+                .unwrap_or(false)
+        {
+            changed.push(id.to_owned());
+        }
+    }
+    Ok(changed)
 }
 
 /// Read-only existence + version stamp check for `id` in `attempts.sqlite`.
@@ -664,11 +715,12 @@ fn decode_stream(code: i64) -> Stream {
 
 fn write_attempt(db: &Connection, attempt: &Attempt, updated_ms: u64) -> Result<()> {
     // Only write_logs advances an existing stream's counters, after comparing the old prefix.
+    // Two saves in one millisecond must still invalidate a cached snapshot.
     db.execute(
         "INSERT INTO attempts (id, phase, cleaned, next_log_sequence, omitted, updated_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(id) DO UPDATE SET phase = excluded.phase, cleaned = excluded.cleaned,
-             updated_ms = excluded.updated_ms",
+             updated_ms = MAX(attempts.updated_ms + 1, excluded.updated_ms)",
         params![
             &attempt.id,
             rows::phase_name(attempt.phase),
@@ -679,7 +731,7 @@ fn write_attempt(db: &Connection, attempt: &Attempt, updated_ms: u64) -> Result<
         ],
     )
     .map_err(|error| ro_io("upsert attempt metadata", error))?;
-    rows::write(db, attempt).map_err(|error| ro_io("write attempt facts", error))?;
+    rows::write(db, attempt, true).map_err(|error| ro_io("write attempt facts", error))?;
     Ok(())
 }
 

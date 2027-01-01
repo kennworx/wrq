@@ -129,6 +129,74 @@ fn the_poller_places_new_handles_at_its_interval_and_survives_an_api_error() {
     poller.finish();
 }
 
+#[tokio::test(start_paused = true)]
+async fn named_pollers_wake_for_intake_and_metadata_then_wait_for_the_poll_interval() {
+    use crate::forge_adapter::{ForgeLifecycle, Forgejo};
+    use wrq_runner::clock::std_instant;
+
+    let dir = root();
+    let fake = FakeForgejo::start(&["new"]);
+    let config = host(&fake.url, &token_file(dir.path()), "/cfg");
+    let mut coordinator = open(dir.path(), config);
+    let (wake, ready) = std::sync::mpsc::channel();
+    coordinator.background_wake = Some(wake);
+    let mut poller = Forgejo.poller();
+    poller.step(&mut coordinator, 1);
+    // No jobs yet: only the next metadata scan needs a timer.
+    assert_eq!(poller.next_poll_in(std_instant()), Duration::from_secs(1));
+    ready.recv_timeout(Duration::from_secs(4)).unwrap();
+    poller.step(&mut coordinator, 1);
+    assert!(coordinator.state.jobs.contains_key(&ci_job_id("new")));
+    assert_eq!(poller.next_poll_in(std_instant()), Duration::from_secs(1));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(poller.next_poll_in(std_instant()), Duration::ZERO);
+
+    {
+        let _hold_responses = fake.repository.lock().unwrap();
+        poller.step(&mut coordinator, 1001);
+        assert_eq!(poller.next_poll_in(std_instant()), Duration::MAX);
+        assert_eq!(
+            poller.next_poll_in(std_instant() + Duration::from_secs(2)),
+            Duration::MAX
+        );
+    }
+    // Both requests must independently notify the pool.
+    ready.recv_timeout(Duration::from_secs(4)).unwrap();
+    ready.recv_timeout(Duration::from_secs(4)).unwrap();
+    poller.step(&mut coordinator, 1001);
+    assert_eq!(poller.next_poll_in(std_instant()), Duration::from_secs(1));
+    poller.finish();
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacing_a_forge_under_the_same_name_discards_its_old_listing() {
+    use crate::forge_adapter::{ForgeLifecycle, Forgejo};
+
+    let dir = root();
+    let old = FakeForgejo::start(&["obsolete"]);
+    let new = FakeForgejo::start(&["current"]);
+    let token = token_file(dir.path());
+    let mut coordinator = open(dir.path(), host(&old.url, &token, "/cfg"));
+    let (wake, ready) = std::sync::mpsc::channel();
+    coordinator.background_wake = Some(wake);
+    let mut pollers = Forgejo.poller();
+    pollers.step(&mut coordinator, 0);
+    ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    coordinator
+        .state
+        .ledger
+        .reload(host(&new.url, &token, "/cfg"));
+    pollers.step(&mut coordinator, 0);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    drive_named_polls(pollers.as_mut(), &mut coordinator, 1000, |manager| {
+        manager.state.jobs.contains_key(&ci_job_id("current"))
+    });
+    assert!(!coordinator.state.jobs.contains_key(&ci_job_id("obsolete")));
+    assert_eq!(old.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(new.requests.load(Ordering::SeqCst), 1);
+    pollers.finish();
+}
+
 #[test]
 fn named_pollers_retires_removed_forge_and_finishes() {
     use crate::forge_adapter::ForgePolling;
@@ -143,6 +211,10 @@ fn named_pollers_retires_removed_forge_and_finishes() {
     );
     let mut coordinator = open(dir.path(), config);
     let mut pollers = NamedPollers::default();
+    let (wake, ready) = std::sync::mpsc::channel();
+    coordinator.background_wake = Some(wake);
+    assert_eq!(pollers.next_poll_in(Instant::now()), Duration::MAX);
+    let hold_response = fake.handles.lock().unwrap();
     pollers.step(&mut coordinator, 100);
     let path = dir.path().join("host.toml");
     coordinator.config_path = Some(path.clone());
@@ -150,5 +222,33 @@ fn named_pollers_retires_removed_forge_and_finishes() {
     coordinator.reload_config().unwrap();
     pollers.step(&mut coordinator, 200);
     assert!(coordinator.forgejo_status.is_none());
+    assert_eq!(pollers.next_poll_in(Instant::now()), Duration::MAX);
+    drop(hold_response);
+    ready.recv_timeout(Duration::from_secs(4)).unwrap();
     Box::new(pollers).finish();
+}
+
+#[tokio::test(start_paused = true)]
+async fn intake_clears_an_overdue_deadline_when_settings_disappear() {
+    use crate::forge_adapter::{ForgePolling, Forgejo};
+    use wrq_runner::clock::std_instant;
+
+    let dir = root();
+    let fake = FakeForgejo::start(&[]);
+    let config = host(&fake.url, &token_file(dir.path()), "/cfg");
+    let mut coordinator = open(dir.path(), config);
+    let (wake, ready) = std::sync::mpsc::channel();
+    coordinator.background_wake = Some(wake);
+    let mut poller = crate::forge_adapter::CiPoller::<Forgejo>::default();
+    poller.step(&mut coordinator, 1);
+    ready.recv_timeout(Duration::from_secs(4)).unwrap();
+    poller.step(&mut coordinator, 1);
+    coordinator
+        .state
+        .ledger
+        .reload(HostConfig::parse(HOST).unwrap());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    poller.step(&mut coordinator, 1001);
+    assert_eq!(poller.next_poll_in(std_instant()), Duration::MAX);
+    poller.finish();
 }

@@ -9,11 +9,13 @@ pub(crate) mod tests;
 use crate::{switch, switch_check, version_history, Manager, SqliteStore, Store, VersionRecord};
 use anyhow::{ensure, Context, Result};
 use fs2::FileExt;
+use rusqlite::{params, Connection};
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     sync::Arc,
 };
+use wrq_runner::snapshot_db;
 
 const BOOTSTRAP: &str = "the running version is only in the image; bootstrap it with `just runner-deploy` first, then apply";
 
@@ -219,7 +221,7 @@ impl PreparedApply {
         let ledger = &c.state.ledger;
         ensure!(
             !c.root.join(ROLLBACK_INTENT).try_exists()?
-                && !c.root.join("update-switch.json").try_exists()?,
+                && !c.root.join(SWITCH_INTENT).try_exists()?,
             "an update switch is awaiting settlement"
         );
         let apply = OpenApply {
@@ -237,11 +239,9 @@ impl PreparedApply {
         let intent = if self.rollback {
             ROLLBACK_INTENT
         } else {
-            "update-switch.json"
+            SWITCH_INTENT
         };
-        let file = apply.synced_temp(&c.root)?;
-        file.persist_noclobber(c.root.join(intent))?;
-        File::open(&c.root)?.sync_all()?;
+        snapshot_db::publish_noclobber(&c.root.join(intent), |db| apply.write(db))?;
         drop(quiet);
         c.switch_backup_guard = Some(backup_guard);
         c.switching_to = Some(self.target);
@@ -254,7 +254,8 @@ fn rollback_store(root: &Path) -> Result<SqliteStore> {
         .map_err(|error| anyhow::anyhow!("rollback refused: {error:#}"))
 }
 
-const ROLLBACK_INTENT: &str = "update-rollback.json";
+const SWITCH_INTENT: &str = "update-switch.sqlite";
+const ROLLBACK_INTENT: &str = "update-rollback.sqlite";
 const OPERATOR_ROLLBACK: &str = "requested by operator via update rollback";
 
 /// Settle manual rollback at authenticated launcher readiness, or before reselection.
@@ -287,8 +288,7 @@ pub fn settle_manual_rollback(root: &Path, ready: Option<&str>) -> Result<()> {
                 return Ok(());
             }
             intent.interrupted = true;
-            intent.synced_temp(root)?.persist(&path)?;
-            File::open(root)?.sync_all()?;
+            snapshot_db::publish(&path, |db| intent.write(db))?;
         }
         Some("runner restarted before the switch completed".into())
     };
@@ -337,7 +337,7 @@ fn check_destination(root: &Path, target: &str, rollback: bool) -> Result<()> {
 /// Refuses if the state lock is held, settlement fails, or rollback is incompatible with the
 /// committed ledger schema. Does not open the ledger for migration or restore a backup.
 pub fn settle_apply_before_launch(root: &Path, selected: &str) -> Result<bool> {
-    if !root.join("update-switch.json").try_exists()? {
+    if !root.join(SWITCH_INTENT).try_exists()? {
         return Ok(false);
     }
     let _lock = crate::service::lock_state(root)?;
@@ -357,7 +357,7 @@ pub fn settle_apply_startup_failure(
     snapshot_disposition: &str,
     published: bool,
 ) -> Result<bool> {
-    if !root.join("update-switch.json").try_exists()? {
+    if !root.join(SWITCH_INTENT).try_exists()? {
         return Ok(false);
     }
     let _lock = crate::service::lock_state(root)?;
@@ -446,35 +446,82 @@ pub(crate) fn persist_failure(root: &Path, target: &str, reason: &str) -> Result
     Ok(File::open(directory)?.sync_all()?)
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct OpenApply {
     previous: String,
     target: String,
     schema: u32,
-    #[serde(default)]
     interrupted: bool,
     admitted: Vec<String>,
 }
 
 impl OpenApply {
-    fn synced_temp(&self, root: &Path) -> Result<tempfile::NamedTempFile> {
-        let mut file = tempfile::NamedTempFile::new_in(root)?;
-        serde_json::to_writer(&mut file, self)?;
-        file.as_file().sync_all()?;
-        Ok(file)
+    fn write(&self, db: &Connection) -> rusqlite::Result<()> {
+        db.execute_batch("CREATE TABLE intent(
+            id INTEGER PRIMARY KEY CHECK(id=1), previous TEXT NOT NULL, target TEXT NOT NULL,
+            ledger_schema INTEGER NOT NULL, interrupted INTEGER NOT NULL CHECK(interrupted IN (0,1)),
+            admitted_count INTEGER NOT NULL CHECK(admitted_count >= 0)
+        ) STRICT;
+        CREATE TABLE admitted(
+            position INTEGER PRIMARY KEY CHECK(position >= 0), job_id TEXT NOT NULL UNIQUE
+        ) STRICT")?;
+        db.execute(
+            "INSERT INTO intent VALUES(1,?,?,?,?,?)",
+            params![
+                self.previous,
+                self.target,
+                self.schema,
+                self.interrupted,
+                self.admitted.len()
+            ],
+        )?;
+        let mut stmt = db.prepare("INSERT INTO admitted VALUES(?,?)")?;
+        for (position, id) in self.admitted.iter().enumerate() {
+            stmt.execute(params![position, id])?;
+        }
+        Ok(())
     }
 
     pub(crate) fn read(root: &Path) -> Result<Option<Self>> {
-        Self::read_at(&root.join("update-switch.json"))
+        Self::read_at(&root.join(SWITCH_INTENT))
     }
 
     fn read_at(path: &Path) -> Result<Option<Self>> {
-        let file = match File::open(path) {
-            Ok(file) => file,
+        let db = match snapshot_db::open(path) {
+            Ok(db) => db,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        Ok(Some(serde_json::from_reader(file)?))
+        let (mut apply, count) = db.query_row(
+            "SELECT previous, target, ledger_schema, interrupted, admitted_count FROM intent WHERE id=1",
+            [],
+            |row| Ok((Self {
+                previous: row.get(0)?,
+                target: row.get(1)?,
+                schema: row.get(2)?,
+                interrupted: row.get(3)?,
+                admitted: Vec::new(),
+            }, row.get::<_,usize>(4)?))
+        )?;
+        ensure!(
+            crate::volume_version_name(&apply.previous)
+                && crate::volume_version_name(&apply.target),
+            "invalid update intent version"
+        );
+        let mut stmt = db.prepare("SELECT position, job_id FROM admitted ORDER BY position")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            ensure!(
+                row.get::<_, usize>(0)? == apply.admitted.len(),
+                "incomplete admitted job list"
+            );
+            apply.admitted.push(row.get(1)?);
+        }
+        ensure!(
+            apply.admitted.len() == count,
+            "incomplete admitted job list"
+        );
+        Ok(Some(apply))
     }
 
     fn for_switch(root: &Path, previous: &str, target: &str) -> Result<Option<Self>> {
@@ -589,7 +636,7 @@ fn survived(job: &crate::Job) -> bool {
 }
 
 fn close_apply(root: &Path) -> Result<()> {
-    fs::remove_file(root.join("update-switch.json"))?;
+    fs::remove_file(root.join(SWITCH_INTENT))?;
     Ok(File::open(root)?.sync_all()?)
 }
 

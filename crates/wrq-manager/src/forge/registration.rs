@@ -5,7 +5,7 @@
 use super::{bootstrap, registration_store as store};
 use crate::{forgejo_job::SecretBytes, Job};
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use rusqlite::{params, Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -20,41 +20,48 @@ pub(crate) enum Availability {
     Retired,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Pool {
-    key: String,
-    entries: Vec<Entry>,
+#[path = "gitea_identity.rs"]
+pub(super) mod gitea;
+#[path = "github_identity.rs"]
+pub(super) mod github;
+
+const SCHEMA: &str = include_str!("registration.sql");
+
+pub(super) enum Identity {
+    Github(Box<github::Runner>),
+    Gitea(gitea::Runner),
 }
 
-#[derive(Serialize, Deserialize)]
-struct Entry {
-    runner_id: u64,
-    name: String,
-    credential: SecretBytes,
-    state: State,
-}
+impl Identity {
+    fn identity(&self) -> (u64, &str) {
+        match self {
+            Self::Github(runner) => runner.identity(),
+            Self::Gitea(runner) => (runner.id, &runner.name),
+        }
+    }
 
-// A missing or malformed state must never deserialize as an available identity.
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
-enum State {
-    Idle,
-    Leased(Owner),
-}
+    fn insert(&self, db: &Connection, entry: i64) -> Result<()> {
+        match self {
+            Self::Github(runner) => runner.insert(db, entry),
+            Self::Gitea(runner) => runner.insert(db, entry),
+        }
+    }
 
-#[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
-struct Owner {
-    attempt: String,
-    nonce: String,
+    pub(super) fn secret(&self) -> Result<SecretBytes> {
+        match self {
+            Self::Github(runner) => runner.secret(),
+            Self::Gitea(runner) => runner.secret(),
+        }
+    }
 }
 
 /// Non-secret claim evidence. Keep it after release for a repeated settlement read.
-#[derive(Serialize, Deserialize)]
 pub(crate) struct Receipt {
     pub(crate) runner_id: u64,
     pub(crate) name: String,
-    owner: Owner,
+    attempt: String,
+    nonce: String,
     key: String,
-    #[serde(skip)]
     dir: PathBuf,
 }
 
@@ -117,102 +124,117 @@ fn root(job: &Job) -> Option<&Path> {
     job.tree.parent().and_then(Path::parent)
 }
 
-impl Pool {
-    fn open(path: &Path, key: &str) -> Result<Self> {
-        let pool = store::load::<Self>(path)?.unwrap_or_else(|| Self {
-            key: key.to_owned(),
-            entries: Vec::new(),
-        });
-        ensure!(pool.key == key, "registration pool key mismatch");
-        Ok(pool)
-    }
-
-    fn select(
-        &mut self,
-        mut validate: impl FnMut(u64, &str) -> Result<Availability>,
-        create: impl FnOnce(&str) -> Result<(u64, SecretBytes)>,
-    ) -> Result<usize> {
-        let mut index = 0;
-        while let Some(entry) = self.entries.get(index) {
-            if entry.state != State::Idle {
-                index += 1;
-                continue;
-            }
-            match validate(entry.runner_id, &entry.name)? {
-                Availability::Ready => return Ok(index),
-                // A heartbeat can still say busy after a verified completion.
-                Availability::Busy => index += 1,
-                Availability::Retired => {
-                    self.entries.swap_remove(index);
-                }
-            }
-        }
-        let name = format!("wrq-{}", Uuid::new_v4());
-        let (runner_id, credential) = create(&name)?;
-        ensure!(
-            runner_id != 0 && !credential.0.is_empty(),
-            "empty registration"
-        );
-        ensure!(
-            self.entries
-                .iter()
-                .all(|other| other.runner_id != runner_id),
-            "forge returned an already leased runner ID"
-        );
-        self.entries.push(Entry {
-            runner_id,
-            name,
-            credential,
-            state: State::Idle,
-        });
-        Ok(index)
-    }
-}
-
 /// The per-key lock spans remote validation or creation, not the job's execution.
-pub(crate) fn acquire(
+/// Do not hold a SQLite transaction while the forge is responding.
+pub(super) fn acquire(
     job: &Job,
-    validate: impl FnMut(u64, &str) -> Result<Availability>,
-    create: impl FnOnce(&str) -> Result<(u64, SecretBytes)>,
+    mut validate: impl FnMut(u64, &str) -> Result<Availability>,
+    create: impl FnOnce(&str) -> Result<Identity>,
 ) -> Result<SecretBytes> {
     bootstrap::reserve(job)?;
     let root = root(job).context("missing manager state directory")?;
     let dir = root.join("registration-leases");
     let key = key(job)?;
     let _guard = store::lock(&dir, &key)?;
-    let path = dir.join(format!("{key}.json"));
-    let mut pool = Pool::open(&path, &key)?;
-    let index = pool.select(validate, create)?;
-    let owner = Owner {
-        attempt: job.attempt_id(),
-        nonce: Uuid::new_v4().to_string(),
+    let mut db = store::open(&dir, SCHEMA)?;
+    let idle = {
+        let mut query = db.prepare(
+            "SELECT id,runner_id,name FROM registration WHERE pool_key=? AND state='idle' ORDER BY id",
+        )?;
+        let rows = query.query_map([&key], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?.cast_unsigned(),
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let entry = pool
-        .entries
-        .get_mut(index)
-        .context("missing selected registration")?;
-    let receipt = Receipt {
-        runner_id: entry.runner_id,
-        name: entry.name.clone(),
-        owner: owner.clone(),
-        key,
-        dir,
+
+    let mut retired = Vec::new();
+    let mut selected = None;
+    for (entry, id, name) in idle {
+        match validate(id, &name)? {
+            Availability::Ready => {
+                selected = Some((entry, id, name));
+                break;
+            }
+            // A heartbeat can still say busy after a verified completion.
+            Availability::Busy => {}
+            Availability::Retired => retired.push(entry),
+        }
+    }
+    let (entry, identity) = if let Some((entry, id, name)) = selected {
+        let identity = if job.github_ci.is_some() {
+            Identity::Github(Box::new(github::Runner::load(&db, entry, id, name)?))
+        } else {
+            Identity::Gitea(gitea::Runner::load(&db, entry, id, name)?)
+        };
+        (Some(entry), identity)
+    } else {
+        let name = format!("wrq-{}", Uuid::new_v4());
+        let identity = create(&name)?;
+        let (id, actual) = identity.identity();
+        ensure!(
+            id != 0
+                && actual == name
+                && matches!(identity, Identity::Github(_)) == job.github_ci.is_some(),
+            "invalid runner registration"
+        );
+        (None, identity)
     };
-    entry.state = State::Leased(owner);
-    store::save(&path, &pool)?;
+    let (runner_id, name) = identity.identity();
+    let attempt = job.attempt_id();
+    let nonce = Uuid::new_v4().to_string();
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for retired in retired {
+        ensure!(
+            tx.execute(
+                "DELETE FROM registration WHERE id=? AND pool_key=? AND state='idle'",
+                params![retired, key]
+            )? == 1,
+            "runner ownership changed"
+        );
+    }
+    if let Some(entry) = entry {
+        ensure!(
+            tx.execute(
+                "UPDATE registration SET state='leased',attempt=?,nonce=?
+             WHERE id=? AND pool_key=? AND runner_id=? AND name=? AND state='idle'",
+                params![attempt, nonce, entry, key, runner_id.cast_signed(), name]
+            )? == 1,
+            "runner ownership changed"
+        );
+    } else {
+        ensure!(
+            tx.execute(
+                "INSERT INTO registration(pool_key,runner_id,name,state,attempt,nonce)
+             VALUES (?,?,?,'leased',?,?) ON CONFLICT(pool_key,runner_id) DO NOTHING",
+                params![key, runner_id.cast_signed(), name, attempt, nonce]
+            )? == 1,
+            "forge returned an already leased runner ID"
+        );
+        identity.insert(&tx, tx.last_insert_rowid())?;
+    }
+    tx.commit()?;
     // Also persist the directory entry if another process won the mkdir race.
     File::open(root)?.sync_all()?;
-    bootstrap::record(job, &receipt)?;
-    Ok(pool.entries.swap_remove(index).credential)
+    bootstrap::record(job, runner_id, Some((name, &key, &nonce)))?;
+    identity.secret()
 }
 
 pub(crate) fn receipt(job: &Job) -> Option<Receipt> {
-    let mut receipt: Receipt = bootstrap::recorded(job)?;
-    if receipt.owner.attempt != job.attempt_id() || receipt.key != key(job).ok()? {
-        return None;
-    }
-    receipt.dir = root(job)?.join("registration-leases");
-    Some(receipt)
+    let key = key(job).ok()?;
+    let (runner_id, name, nonce) = bootstrap::lease(job, &key)?;
+    Uuid::try_parse(&nonce).ok()?;
+    Some(Receipt {
+        runner_id,
+        name,
+        key,
+        nonce,
+        attempt: job.attempt_id(),
+        dir: root(job)?.join("registration-leases"),
+    })
 }
 
 impl Receipt {
@@ -220,16 +242,12 @@ impl Receipt {
     /// Only the exact original lease may become idle.
     pub(crate) fn release(&self) -> Result<()> {
         let _guard = store::lock(&self.dir, &self.key)?;
-        let path = self.dir.join(format!("{}.json", self.key));
-        let mut pool = Pool::open(&path, &self.key)?;
-        if let Some(entry) = pool.entries.iter_mut().find(|entry| {
-            entry.runner_id == self.runner_id
-                && entry.name == self.name
-                && matches!(&entry.state, State::Leased(owner) if owner == &self.owner)
-        }) {
-            entry.state = State::Idle;
-            store::save(&path, &pool)?;
-        }
+        let db = store::open(&self.dir, SCHEMA)?;
+        db.execute(
+            "UPDATE registration SET state='idle',attempt=NULL,nonce=NULL
+             WHERE pool_key=? AND runner_id=? AND name=? AND state='leased' AND attempt=? AND nonce=?",
+            params![self.key, self.runner_id.cast_signed(), self.name, self.attempt, self.nonce],
+        )?;
         Ok(())
     }
 }

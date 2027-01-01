@@ -1,8 +1,11 @@
 //! The attribution record for an in-place exec under the runner launcher.
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::Path};
+use rusqlite::{params, Connection};
+use std::{fs, path::Path};
 use uuid::Uuid;
+use wrq_runner::snapshot_db;
+
+const JOURNAL: &str = "handover.sqlite";
 
 #[cfg(test)]
 #[path = "tests/handover_tests.rs"]
@@ -40,8 +43,7 @@ pub(crate) fn release(root: &Path, version: &str) -> Result<()> {
     }
 }
 
-/// One attempted exec by the supervised child, in the atomic `handover.json` journal.
-#[derive(Deserialize, Serialize)]
+/// One attempted exec by the supervised child, in the atomic `handover.sqlite` journal.
 pub struct Handover {
     /// Record format, independent of the client protocol.
     pub format: u32,
@@ -64,9 +66,28 @@ impl Handover {
     /// # Errors
     /// Returns an error if the journal cannot be read or decoded.
     pub fn read(root: &Path) -> Result<Vec<Self>> {
-        Ok(serde_json::from_slice(&fs::read(
-            root.join("handover.json"),
-        )?)?)
+        let db = snapshot_db::open(&root.join(JOURNAL))?;
+        let mut stmt = db.prepare(
+            "SELECT seq, format, token, pid, id, source, target, exec_failed FROM handovers ORDER BY seq"
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next()? {
+            ensure!(
+                row.get::<_, usize>(0)? == records.len() + 1,
+                "incomplete handover journal"
+            );
+            records.push(Self {
+                format: row.get(1)?,
+                token: row.get(2)?,
+                pid: row.get(3)?,
+                id: row.get(4)?,
+                source: row.get(5)?,
+                target: row.get(6)?,
+                exec_failed: row.get(7)?,
+            });
+        }
+        Ok(records)
     }
 
     pub(crate) fn begin(root: &Path, source: &str, target: &str) -> Result<Option<Self>> {
@@ -84,30 +105,53 @@ impl Handover {
         };
         record
             .publish(root, std::env::var(ID_ENV).ok().as_deref())
-            .context("cannot publish handover.json; switch refused")?;
+            .context("cannot publish handover.sqlite; switch refused")?;
         Ok(Some(record))
     }
 
     pub(crate) fn publish(&self, root: &Path, previous: Option<&str>) -> Result<()> {
-        let records = if let Some(id) = previous {
-            let mut records = Self::read(root)?;
-            ensure!(
-                records.last().is_some_and(|last| last.id == id
-                    && last.pid == self.pid
-                    && last.token == self.token),
-                "handover journal does not end at {id}"
-            );
-            if id == self.id {
-                records.pop(); // Supersede the failed exec without losing its place in the log.
-            }
-            records
+        let path = root.join(JOURNAL);
+        if let Some(id) = previous {
+            // Only the supervised process can extend its journal, including after exec.
+            snapshot_db::update(&path, |db| {
+                let seq: i64 = db.query_row(
+                    "SELECT seq FROM handovers WHERE id=? AND pid=? AND token=?
+                     AND seq=(SELECT max(seq) FROM handovers)
+                     AND seq=(SELECT count(*) FROM handovers)",
+                    params![id, self.pid, self.token],
+                    |row| row.get(0),
+                )?;
+                if id == self.id {
+                    db.execute(
+                        "UPDATE handovers SET exec_failed=? WHERE seq=?",
+                        params![self.exec_failed, seq],
+                    )?;
+                    Ok(())
+                } else {
+                    self.insert(db)
+                }
+            })
+            .with_context(|| format!("cannot extend handover journal at {id}"))?;
         } else {
-            Vec::new()
-        };
-        let mut temp = tempfile::NamedTempFile::new_in(root)?;
-        let entries: Vec<_> = records.iter().chain([self]).collect();
-        temp.write_all(&serde_json::to_vec(&entries)?)?;
-        temp.persist(root.join("handover.json"))?;
+            snapshot_db::publish(&path, |db| {
+                db.execute_batch(
+                    "CREATE TABLE handovers(
+                    seq INTEGER PRIMARY KEY, format INTEGER NOT NULL, token TEXT NOT NULL,
+                    pid INTEGER NOT NULL, id TEXT NOT NULL UNIQUE, source TEXT NOT NULL,
+                    target TEXT NOT NULL, exec_failed TEXT
+                ) STRICT",
+                )?;
+                self.insert(db)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn insert(&self, db: &Connection) -> rusqlite::Result<()> {
+        db.execute(
+            "INSERT INTO handovers(format,token,pid,id,source,target,exec_failed) VALUES(?,?,?,?,?,?,?)",
+            params![self.format, self.token, self.pid, self.id, self.source, self.target, self.exec_failed]
+        )?;
         Ok(())
     }
 }

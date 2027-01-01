@@ -8,7 +8,7 @@ fn opening_the_store_propagates_image_schedule_and_database_errors() {
     assert!(!root.path().join("state.sqlite").exists());
     drop(store);
     std::fs::create_dir(root.path().join("versions")).unwrap();
-    std::fs::write(root.path().join("versions/image-prune-schedule"), "invalid").unwrap();
+    std::fs::write(root.path().join("versions/image-prune-schedule.sqlite"), "invalid").unwrap();
     assert!(crate::service::open_store_with_image_schedule(
         root.path(),
         &ledger,

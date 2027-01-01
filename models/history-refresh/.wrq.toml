@@ -1,0 +1,19 @@
+[jobs.model-history-refresh]
+kind = "quint"
+model = "history-refresh.qnt"
+module = "history_refresh"
+init = "init"
+step = "step"
+invariants = ["inv_safety"]
+engine = "tlx"
+size = "small"
+timeout = "10m"
+
+[jobs.model-history-refresh-tla]
+kind = "tla"
+model_dir = "tla"
+spec = "HistoryRefresh"
+cfgs = ["HistoryRefresh.cfg", "HistoryRefresh_single.cfg", "HistoryRefresh_reach_late.cfg", "HistoryRefresh_reach_recovery.cfg"]
+engine = "tlc"
+size = "small"
+timeout = "5m"

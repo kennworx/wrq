@@ -6,17 +6,13 @@ use crate::{
     container_api_proxy::TASK_OWNER_LABEL,
     docker::{self, Docker},
     runner::{Result, Runner},
-    Error,
+    snapshot_db, Error,
 };
 
-use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path, time::Duration};
+use std::{io, path::Path, time::Duration};
 
-#[derive(Serialize, Deserialize)]
 struct Placement {
     generation: u64,
-    cpus: Vec<u32>,
-    #[serde(default)]
     lent: bool,
     applied: bool,
     // A Docker CLI failure does not prove that the engine finished the mutation.
@@ -24,23 +20,94 @@ struct Placement {
 }
 
 impl Placement {
-    fn load(dir: &Path) -> Result<Option<Self>> {
-        match fs::read(dir.join("placement.json")) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
+    fn load(dir: &Path) -> Result<Option<(Self, Vec<u32>)>> {
+        let db = match snapshot_db::open(&dir.join("placement.sqlite")) {
+            Ok(db) => db,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let (placement, count) = db.query_row(
+            "SELECT generation, lent, applied, update_pending, cpu_count
+             FROM placement WHERE singleton=1",
+            [],
+            |row| {
+                Ok((
+                    Self {
+                        generation: row.get::<_, i64>(0)?.cast_unsigned(),
+                        lent: row.get(1)?,
+                        applied: row.get(2)?,
+                        update_pending: row.get(3)?,
+                    },
+                    row.get::<_, usize>(4)?,
+                ))
+            },
+        )?;
+        let mut stmt = db.prepare("SELECT position, cpu FROM placement_cpus ORDER BY position")?;
+        let mut rows = stmt.query([])?;
+        let mut cpus = Vec::new();
+        while let Some(row) = rows.next()? {
+            if row.get::<_, usize>(0)? != cpus.len() {
+                return Err(Error::Invalid("invalid placement CPU position".into()));
+            }
+            cpus.push(row.get(1)?);
         }
+        if cpus.is_empty() || cpus.len() != count {
+            return Err(Error::Invalid("incomplete placement CPU list".into()));
+        }
+        Ok(Some((placement, cpus)))
     }
 
-    fn save(&self, dir: &Path) -> Result<()> {
-        let file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(file.as_file(), self)?;
-        file.as_file().sync_all()?;
-        file.persist(dir.join("placement.json"))
-            .map_err(|error| error.error)?;
-        fs::File::open(dir)?.sync_all()?;
+    fn save(&self, dir: &Path, cpus: &[u32]) -> Result<()> {
+        snapshot_db::publish(&dir.join("placement.sqlite"), |db| {
+            db.execute_batch(
+                "CREATE TABLE placement (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    generation INTEGER NOT NULL CHECK(generation<>0),
+                    lent INTEGER NOT NULL CHECK(lent IN (0,1)),
+                    applied INTEGER NOT NULL CHECK(applied IN (0,1)),
+                    update_pending INTEGER NOT NULL CHECK(update_pending IN (0,1)),
+                    cpu_count INTEGER NOT NULL CHECK(cpu_count>0),
+                    CHECK(NOT (applied AND update_pending))
+                 ) STRICT;
+                 CREATE TABLE placement_cpus (
+                    position INTEGER PRIMARY KEY CHECK(position>=0),
+                    cpu INTEGER NOT NULL CHECK(cpu BETWEEN 0 AND 4294967295)
+                 ) STRICT;",
+            )?;
+            db.execute(
+                "INSERT INTO placement VALUES(1,?1,?2,?3,?4,?5)",
+                rusqlite::params![
+                    self.generation.cast_signed(),
+                    self.lent,
+                    self.applied,
+                    self.update_pending,
+                    cpus.len()
+                ],
+            )?;
+            let mut insert = db.prepare("INSERT INTO placement_cpus VALUES(?1,?2)")?;
+            for (position, cpu) in cpus.iter().enumerate() {
+                insert.execute(rusqlite::params![position, cpu])?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(crate) fn save_applied_placement(
+    dir: &Path,
+    generation: u64,
+    cpus: &[u32],
+    lent: bool,
+) -> Result<()> {
+    Placement {
+        generation,
+        lent,
+        applied: true,
+        update_pending: false,
+    }
+    .save(dir, cpus)
 }
 
 /// How long one `docker update` may take; the coordinator's tick waits for it.
@@ -96,7 +163,7 @@ impl Runner {
     pub(crate) fn remote_sample_pool(
         dir: &Path,
     ) -> Result<Option<Option<crate::sample_pool::SamplePool>>> {
-        Ok(Placement::load(dir)?.map(|record| {
+        Ok(Placement::load(dir)?.map(|(record, _)| {
             use crate::sample_pool::SamplePool;
             record
                 .applied
@@ -126,12 +193,12 @@ impl Runner {
             ));
         }
         let dir = self.directory(id);
-        if let Some(previous) = Placement::load(&dir)? {
+        if let Some((previous, previous_cpus)) = Placement::load(&dir)? {
             if generation < previous.generation {
                 return Err(Error::Invalid("stale placement generation".into()));
             }
             if generation == previous.generation {
-                if cpus != previous.cpus || lent != previous.lent {
+                if cpus != previous_cpus || lent != previous.lent {
                     return Err(Error::Invalid(
                         "conflicting CPUs for placement generation".into(),
                     ));
@@ -151,20 +218,19 @@ impl Runner {
             .join(",");
         let mut placement = Placement {
             generation,
-            cpus: cpus.to_vec(),
             lent,
             applied: false,
             update_pending: false,
         };
         // Fence older requests even if this operation only partially takes effect.
-        placement.save(&dir)?;
+        placement.save(&dir, cpus)?;
         if attempt.forgejo_cleanup.is_some() {
             self.set_ci_cpuset(id, &cpuset)?;
         } else {
             let live = self.live_cpuset_ids(id)?;
             if !live.is_empty() {
                 placement.update_pending = true;
-                placement.save(&dir)?;
+                placement.save(&dir, cpus)?;
                 for id in live {
                     if let Err(error) = update_one(&id, &cpuset) {
                         // An update cannot land later on an ID the engine confirms is gone.
@@ -177,7 +243,7 @@ impl Runner {
         }
         placement.update_pending = false;
         placement.applied = true;
-        placement.save(&dir)
+        placement.save(&dir, cpus)
     }
 
     /// Move one-job and all of its task containers, including creates without Forgejo labels.

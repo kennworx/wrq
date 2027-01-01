@@ -30,12 +30,10 @@ fn claimed_start_checks_acceptance_evidence_without_maintenance() {
         client.read_to_end(&mut bytes).unwrap();
         serde_json::from_slice::<crate::runner_transport::RunnerReply>(&bytes).unwrap()
     };
-    let accepted = attempts.join("accepted-attempts.json");
+    let store = runner.retention_store().unwrap();
     assert!(call().not_accepted, "genuinely absent acceptance evidence");
-    crate::runner_service::protect_attempt(&root, &job.id).unwrap();
-    let ids: std::collections::BTreeSet<String> =
-        serde_json::from_slice(&fs::read(&accepted).unwrap()).unwrap();
-    assert!(ids.contains(&job.id));
+    store.number_start(&job.id).unwrap();
+    assert!(store.accepted_start(&job.id).unwrap());
     assert!(!crate::runner_service::recorded_attempt(&attempts, &job.id).unwrap());
     let assert_uncertain = |reply: crate::runner_transport::RunnerReply| {
         assert!(!reply.not_accepted && !reply.safe_to_release);
@@ -46,8 +44,10 @@ fn claimed_start_checks_acceptance_evidence_without_maintenance() {
             .starts_with("cannot recover the recorded attempt"));
     };
     assert_uncertain(call());
-    fs::remove_file(&accepted).unwrap();
-    std::os::unix::fs::symlink("missing", &accepted).unwrap();
+    rusqlite::Connection::open(attempts.join("attempts.sqlite"))
+        .unwrap()
+        .execute("DROP TABLE accepted_starts", [])
+        .unwrap();
     assert_uncertain(call());
 }
 
@@ -55,7 +55,7 @@ fn claimed_start_checks_acceptance_evidence_without_maintenance() {
 fn claimed_start_record_probe_distinguishes_absence_from_metadata_error() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     assert!(!crate::runner_service::recorded_attempt(root.path(), "job").unwrap());
-    fs::write(root.path().join("expired"), b"not a directory").unwrap();
+    fs::write(root.path().join("expired.sqlite"), b"corrupt").unwrap();
     let error = crate::runner_service::recorded_attempt(root.path(), "job").unwrap_err();
     assert!(error.to_string().contains("check attempt record"));
 }
@@ -64,52 +64,29 @@ fn assert_runner_retention_updates(
     runner_root: &std::path::Path,
     call: &impl Fn(&RunnerRequest) -> crate::runner_transport::RunnerReply,
 ) {
+    use wrq_runner::RetentionStore;
+    let store = wrq_runner::SqliteAttemptDb::open(&runner_root.join("attempts")).unwrap();
     let mut retain = RunnerRequest::new("runner-retain", "");
     retain.checkpoint_refs = std::collections::BTreeSet::from(["checkpoint-1".into()]);
     retain.live_attempts = std::collections::BTreeSet::from(["live-1".into()]);
     assert!(call(&retain).error.is_none());
+    let saved = store.retention_state().unwrap();
     assert_eq!(
-        serde_json::from_slice::<std::collections::BTreeSet<String>>(
-            &fs::read(runner_root.join("attempts/checkpoint-references.json")).unwrap()
-        )
-        .unwrap(),
-        retain.checkpoint_refs
+        saved.checkpoint_refs.as_ref(),
+        Some(&retain.checkpoint_refs)
     );
-    assert_eq!(
-        serde_json::from_slice::<std::collections::BTreeSet<String>>(
-            &fs::read(runner_root.join("attempts/live-attempts.json")).unwrap()
-        )
-        .unwrap(),
-        retain.live_attempts
-    );
+    assert_eq!(saved.live, retain.live_attempts);
+
     retain.checkpoint_refs.clear();
     retain.live_attempts.clear();
     retain.retired_attempts = std::collections::BTreeSet::from(["checkpoint-1".into()]);
     assert!(call(&retain).error.is_none());
-    for (name, expected) in [
-        ("live-attempts", &retain.live_attempts),
-        ("retired-attempts", &retain.retired_attempts),
-    ] {
-        assert_eq!(
-            &serde_json::from_slice::<std::collections::BTreeSet<String>>(
-                &fs::read(runner_root.join(format!("attempts/{name}.json"))).unwrap()
-            )
-            .unwrap(),
-            expected
-        );
-    }
+    let saved = store.retention_state().unwrap();
+    assert_eq!(saved.checkpoint_refs, Some(retain.checkpoint_refs));
+    assert_eq!(saved.live, retain.live_attempts);
+    assert_eq!(saved.retired, retain.retired_attempts);
     assert_eq!(
-        serde_json::from_slice::<std::collections::BTreeSet<String>>(
-            &fs::read(runner_root.join("attempts/checkpoint-references.json")).unwrap()
-        )
-        .unwrap(),
-        retain.checkpoint_refs
-    );
-    assert_eq!(
-        serde_json::from_slice::<std::collections::BTreeSet<String>>(
-            &fs::read(runner_root.join("attempts/accepted-attempts.json")).unwrap()
-        )
-        .unwrap(),
-        std::collections::BTreeSet::from(["future-start".into()])
+        saved.accepted.into_keys().collect::<Vec<_>>(),
+        ["future-start"]
     );
 }

@@ -30,6 +30,18 @@ manager admit jobs based on measured load. It evaluates each pool on that
 runner separately. It does not use host-wide CPU pressure or another runner's
 load.
 
+Runners with a tests pool sample CPU load once a second. Over QUIC or iroh,
+the manager acknowledges each reading before the runner sends the next one.
+This accounts for delays without comparing host clocks. A stalled stream
+cannot refresh an old reading. On an exec connection the manager requests
+a reading every second.
+
+When the queue is idle, the manager can let a runner skip one reading in
+three. Both averages on every CPU must stay below 5% and within half a
+percentage point of the last report. A change to or from exact idle, a CPU
+change or a lower admission or brake threshold keeps the normal cadence.
+Skipping a reading never extends the five-second freshness limit.
+
 ### When a job can start
 
 The same thresholds apply to a pool and to `wrq serve`:
@@ -231,7 +243,7 @@ reservations and history still name them.
 ### Split a combined state
 
 `split-state` changes the layout, not the database format. The snapshot
-must already use schema 22 and compatible runner and metric stores. For
+must already use schema 23 and compatible runner and metric stores. For
 older state, follow [Switching from an older database format](#switching-from-an-older-database-format)
 instead. A fresh installation does not import the old queue.
 
@@ -301,6 +313,19 @@ Only a reply attributable to the requested host counts as contact. Its own
 error reply counts, but a transport timeout or a report of stalled engine
 polling does not.
 
+The manager normally requests inventory every five seconds. While the pool is
+idle, connected runners can signal starts, exits, completed maintenance and
+image sweeps, and changes in engine responsiveness. These signals prompt a
+refresh but do not count as contact.
+
+With notifications, the manager still checks for external changes, such as a
+manually removed volume, at least every 15 seconds. Shorter `silent_after`
+settings shorten that interval in five-second steps. When work arrives, the
+manager refreshes any deferred inventory before placing jobs on that host.
+A standalone runner still samples CPU load every second. While idle it waits
+for work, a shutdown signal or the next maintenance or engine health check.
+It does not need a repeating shutdown timer.
+
 #### `cluster.host-silence`
 
 After `[contact] silent_after` without contact (default `30s`), the manager
@@ -350,14 +375,34 @@ their final paused outcome and checkpoint remain available through the manager.
 ## Placement leases and independent expiry
 
 The example [`wrq-watchdog.container`](https://github.com/martynovs/wrq/blob/main/examples/job-host/wrq-watchdog.container)
-runs `wrq placement-expiry` as a separate Podman Quadlet container service. It must not stop or
-restart with `wrq runner`: runner restarts deliberately leave sibling job
+runs `wrqd watchdog` as a separate Podman Quadlet container service. It must not stop or
+restart with `wrqd runner`: runner restarts deliberately leave sibling job
 containers running.
 
 - Install the Quadlet unit under `~/.config/containers/systemd/wrq-watchdog.container`,
   mounting the same local Podman socket and `wrq-state` volume (or private `placement-expiry`
   directory) that `wrq-runner` uses. Use one directory/volume per runner; it must not be writable
   by jobs.
+- On a **new host**, start the runner first. Bind its private lease directory
+  once, before enabling the watchdog. For an upgrade, first drain all leased
+  attempts and preparations and confirm that the original state volume is
+  mounted. If it already has a binding, leave it in place.
+
+  ```sh
+  podman exec wrq-runner sh -ec '
+    cd /var/lib/wrq
+    test -s attempts/runner-id
+    umask 077
+    mkdir -p placement-expiry
+    set -C
+    cat attempts/runner-id > placement-expiry/runner-id
+  '
+  ```
+
+  Never run this as a startup hook. After a disk rebuild, restore the **entire
+  original lease directory**, not just `runner-id`. Copying the ID alone
+  hides outstanding grants. If the records are lost, keep the host out of
+  service until you have stopped and verified the old containers.
 - From the engine-owning user account, use `systemctl --user daemon-reload`
   and `systemctl --user enable --now wrq-watchdog.service`.
   Ensure the user service manager stays up when the operator logs out. Check
@@ -366,8 +411,12 @@ containers running.
 #### `cluster.placement-readiness`
 
 A runner can advertise settlement support and launch leased work only while the
-continuous enforcer holds its `settlement-ready` lock and both processes see the
-same absolute engine storage root (`DockerRootDir`, Podman's graph root).
+continuous enforcer holds its `settlement-ready` lock, the runner instance
+in that marker matches the runner's own ID and both processes see the same
+absolute engine storage root (`DockerRootDir`, Podman's graph root).
+The enforcer reads `placement-expiry/runner-id` at startup. A missing or
+malformed ID prevents publication; another runner's ID cannot authorize
+a grant, renewal or launch.
 
 Use distinct storage
 roots for separate engines on the host; do not pair endpoints in namespaces that
@@ -530,6 +579,11 @@ The watchdog rechecks the deadline before sealing an expired lease. Without
 a valid settlement grant it force-removes the attempt's containers even if the
 runner is down, leaving other runners' containers alone.
 
+On Linux the watchdog checks the lease directory at startup and every 200 ms
+while leases are present. When it finds no leases, it checks for filesystem
+notifications and directory changes on the same schedule and scans at least
+once a second. If notifications are unavailable, it scans every 200 ms.
+
 #### `cluster.placement-stop-proof`
 
 Only a fresh listing on the same engine showing no containers with the
@@ -612,6 +666,35 @@ The configured runner image is protected if present but is not required for
 startup or version-image recording. Before enabling launches, review
 [how GitHub assigns a waiting job to a runner](github-ci-launch-and-claim.md).
 
+### Use webhooks for job discovery
+
+A [forge webhook](../reference/glossary.md#forge-webhook) lets the manager check
+for new work promptly without polling every few seconds. Keep the existing
+`poll_interval` until you have tested delivery.
+
+1. Choose a separate random secret for each forge. Do not reuse the API token.
+   Mount the secret as a mode-`0600` file in the manager's state directory at
+   `webhooks/<name>`, for example `webhooks/cloud` for `[forges.cloud]`.
+   Use letters, digits, hyphens, underscores or dots in the name, without a leading dot.
+2. Forward only `POST /hooks/forges/cloud` over HTTPS to the manager. Preserve the
+   request body and signature headers. Do not expose the rest of the manager
+   listener. For a private manager, use a trusted relay or keep polling.
+3. Register the URL and the same secret with the forge. Subscribe to job events
+   (for example `workflow_job` on GitHub), including new attempts and cancellations.
+   Send a test delivery, then queue a real job to confirm discovery.
+4. Set `poll_interval = "2m"` in the forge table and reload the manager. A missed
+   notification can delay discovery until the next poll. Choose a shorter interval
+   if two minutes is too long.
+
+The endpoint accepts bodies up to 1 MiB. It verifies `X-Hub-Signature-256` for
+GitHub, `X-Gitea-Signature` or `X-Forgejo-Signature` for the corresponding
+integration, and `X-Gitlab-Token` for GitLab. An unknown name, missing secret
+or invalid proof returns `403`. Replace the secret file to rotate it.
+
+`202` means the manager accepted the notification, not that it admitted a job.
+It checks the forge API and applies the usual [routing rules](supported-forges.md#cirouting-label).
+A delivery cannot bypass a rate limit or a queue hold.
+
 ### Place jobs with a runner registration
 
 These steps apply only to integrations that use a stored runner registration,
@@ -671,7 +754,8 @@ default, set `WRQ_HTTP_LOG_CACHE_MAX_AGE` to a positive duration such as `1d`.
 
 ### Switching from an older database format
 
-**Schema 22 requires a fresh ledger for both combined services and pools.**
+**Schema 23 requires a fresh ledger for both combined services and pools.**
+It adds columns for the GitHub KVM image and each job's device access.
 Neither `just runner-deploy` nor `wrq split-state` converts an older ledger.
 A new queue has no history, reservations, holds or checkpoints from the
 previous installation. If you need that state, keep the old deployment.

@@ -11,7 +11,7 @@ fn startup_is_ready_before_recording_a_slow_large_image_inventory() {
     );
     let root = fixture.root().join("state");
     let version = wrq_manager::running_version();
-    let record = root.join(format!("versions/{version}.json"));
+    let record = root.join(format!("versions/{version}.sqlite"));
     Fixture::wait_for(&root.join("inventory-entered"));
     assert!(!record.exists());
     let error = wrq_runner::retention_records(&root, &[version])
@@ -99,7 +99,7 @@ fn startup_reports_only_the_first_id_of_a_twice_failed_batch() {
         "100\n100\n100\n"
     );
     assert!(!root
-        .join(format!("versions/{}.json", wrq_manager::running_version()))
+        .join(format!("versions/{}.sqlite", wrq_manager::running_version()))
         .exists());
 }
 
@@ -115,11 +115,17 @@ fn runner_version_shows_the_startup_step() {
 #[test]
 fn rejected_second_start_preserves_the_lock_holders_startup_report() {
     let fixture = Fixture::with_env(TWO_CPUS, "8", &[]);
-    let path = fixture.root().join("state/startup.json");
+    let root = fixture.root().join("state");
     let report = || {
-        let mut report: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        report.as_object_mut().unwrap().remove("image_recording");
+        let evidence = Command::new(env!("CARGO_BIN_EXE_wrqd"))
+            .arg("--startup-evidence")
+            .env("WRQ_ROOT", &root)
+            .output()
+            .unwrap();
+        assert!(evidence.status.success(), "{evidence:?}");
+        let mut report: wrq_manager::Startup = serde_json::from_slice(&evidence.stdout).unwrap();
+        assert_eq!(report.step, "service up");
+        report.image_recording = None;
         report
     };
     let original = report();

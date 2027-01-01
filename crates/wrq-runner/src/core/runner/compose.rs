@@ -72,13 +72,13 @@ impl Runner {
         exec: &crate::ExecRequest,
         checkpoint: Option<&crate::Checkpoint>,
     ) -> Result<()> {
-        let input = self.directory(id).join("exec.json");
-        fs::write(&input, serde_json::to_vec(exec)?)?;
+        let input = self.directory(id).join("exec.sqlite");
+        exec.publish(&input)?;
         let containers = self.resources(id)?;
         let main = containers
             .first()
             .ok_or_else(|| Error::Invalid("TLA container missing after create".into()))?;
-        let mut files = vec![(tree.join("."), "/job"), (input, "/job/exec.json")];
+        let mut files = vec![(tree.join("."), "/job"), (input, "/job/exec.sqlite")];
         // A configured supervisor replaces the one baked into the engine image, which may be older.
         if let Some(supervisor) = &self.config.supervisor {
             files.push((supervisor.clone(), "/usr/local/bin/wrq"));

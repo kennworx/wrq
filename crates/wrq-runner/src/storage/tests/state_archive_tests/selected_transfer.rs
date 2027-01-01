@@ -52,24 +52,34 @@ fn selected_transfer_rejects_invalid_and_missing_checkpoints() {
     );
     fake.mark_exited("c");
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let facts = root.path().join("facts.json");
+    let facts = root.path().join("facts.sqlite");
     for (number, path, kind) in [
         (1, "../outside", io::ErrorKind::InvalidData),
         (2, "unrelated", io::ErrorKind::InvalidData),
         (3, "scratch/missing", io::ErrorKind::NotFound),
     ] {
-        fs::write(&facts, format!(r#"{{"tla":{{"checkpoint":"{path}"}}}}"#)).unwrap();
+        publish_facts(&facts, Some(path));
         assert_eq!(
-            fake.docker(&["cp", facts.to_str().unwrap(), "c:/job/state/facts.json"])
+            fake.docker(&["cp", facts.to_str().unwrap(), "c:/job/state/facts.sqlite"])
                 .code,
             0
         );
         let output = root.path().join(format!("out-{number}"));
-        let error =
-            crate::state_select::copy("c:/job/state", &output, 4096, Duration::from_secs(2))
-                .unwrap_err();
+        let error = crate::state_select::copy(
+            "c:/job/state",
+            &output,
+            RECORD_COPY_CAP,
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), kind);
-        assert!(!output.join("state").exists());
+        if kind == io::ErrorKind::NotFound {
+            let saved = crate::ExecFacts::load(&output.join("state/facts.sqlite")).unwrap();
+            assert_eq!(saved.tla.checkpoint, Some(path.into()));
+            assert!(!output.join("state/scratch").exists());
+        } else {
+            assert!(!output.join("state").exists());
+        }
     }
     assert_eq!(fake.docker(&["rm", "--force", "c"]).code, 0);
 }
@@ -130,6 +140,42 @@ fn selected_archive_preserves_internal_hard_links_and_counts_each_copy() {
 }
 
 #[test]
+fn corrupt_pointer_never_falls_back_to_unpublished_scratch() {
+    let fake = crate::MockEngine::install();
+    assert_eq!(
+        fake.docker(&["create", "--name", "c", "alpine:3.20"]).code,
+        0
+    );
+    fake.mark_exited("c");
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let state = root.path().join("source");
+    fs::create_dir_all(state.join("scratch/checkpoint")).unwrap();
+    fs::write(state.join("scratch/checkpoint/MANIFEST"), "partial").unwrap();
+    let pointer = state.join("snapshot.sqlite");
+    publish_pointer(&pointer, Some(1));
+    rusqlite::Connection::open(pointer)
+        .unwrap()
+        .execute("DELETE FROM checkpoint_pointer", [])
+        .unwrap();
+    assert_eq!(
+        fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
+            .code,
+        0
+    );
+    let out = root.path().join("out");
+    crate::state_select::copy(
+        "c:/job/state",
+        &out,
+        RECORD_COPY_CAP,
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(!out.join("state").exists());
+    assert!(!fake.calls().iter().any(|op| op == "diff c"));
+    assert_eq!(fake.docker(&["rm", "--force", "c"]).code, 0);
+}
+
+#[test]
 fn selected_transfer_keeps_the_pointer_read_before_publication() {
     let fake = crate::MockEngine::install();
     assert_eq!(
@@ -141,13 +187,9 @@ fn selected_transfer_keeps_the_pointer_read_before_publication() {
     let state = root.path().join("source");
     fs::create_dir_all(state.join("snapshot-1/checkpoint")).unwrap();
     fs::write(state.join("snapshot-1/checkpoint/MANIFEST"), "first").unwrap();
-    fs::write(
-        state.join("snapshot.json"),
-        r#"{"format":2,"generation":1,"elapsed_ms":0}"#,
-    )
-    .unwrap();
-    let newer = root.path().join("new-pointer");
-    fs::write(&newer, r#"{"format":2,"generation":2,"elapsed_ms":0}"#).unwrap();
+    publish_pointer(&state.join("snapshot.sqlite"), Some(1));
+    let newer = root.path().join("new-pointer.sqlite");
+    publish_pointer(&newer, Some(2));
     assert_eq!(
         fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
             .code,
@@ -162,7 +204,7 @@ fn selected_transfer_keeps_the_pointer_read_before_publication() {
             let _ = engine.docker(&[
                 "cp",
                 newer_hook.to_str().unwrap(),
-                "c:/job/state/snapshot.json",
+                "c:/job/state/snapshot.sqlite",
             ]);
         }
         None
@@ -170,15 +212,14 @@ fn selected_transfer_keeps_the_pointer_read_before_publication() {
     crate::state_select::copy(
         "c:/job/state",
         &root.path().join("out"),
-        1000,
+        RECORD_COPY_CAP,
         Duration::from_secs(2),
     )
     .unwrap();
-    assert!(
-        fs::read_to_string(root.path().join("out/state/snapshot.json"))
-            .unwrap()
-            .contains("\"generation\":1")
-    );
+    let pointer = crate::supervisor_snapshot::Snapshot::read(&root.path().join("out/state"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pointer.directory(), PathBuf::from("snapshot-1"));
     assert!(root
         .path()
         .join("out/state/snapshot-1/checkpoint/MANIFEST")
@@ -198,11 +239,7 @@ fn selected_scratch_root_does_not_copy_discarded_siblings() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let state = root.path().join("source");
     fs::create_dir_all(state.join("scratch/checkpoint")).unwrap();
-    fs::write(
-        state.join("facts.json"),
-        r#"{"tla":{"checkpoint":"scratch"}}"#,
-    )
-    .unwrap();
+    publish_facts(&state.join("facts.sqlite"), Some("scratch"));
     fs::write(state.join("scratch/checkpoint/MANIFEST"), "ok").unwrap();
     assert_eq!(
         fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
@@ -221,7 +258,7 @@ fn selected_scratch_root_does_not_copy_discarded_siblings() {
     crate::state_select::copy(
         "c:/job/state",
         &root.path().join("out"),
-        1000,
+        RECORD_COPY_CAP,
         Duration::from_secs(2),
     )
     .unwrap();
@@ -244,11 +281,7 @@ fn selected_transfer_counts_all_files_against_one_cap() {
     let root = tempfile::tempdir_in("../../tmp").unwrap();
     let state = root.path().join("source");
     fs::create_dir_all(state.join("snapshot-1/checkpoint")).unwrap();
-    fs::write(
-        state.join("snapshot.json"),
-        r#"{"format":2,"generation":1,"elapsed_ms":0}"#,
-    )
-    .unwrap();
+    publish_pointer(&state.join("snapshot.sqlite"), Some(1));
     fs::write(state.join("snapshot-1/checkpoint/MANIFEST"), "12345").unwrap();
     assert_eq!(
         fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
@@ -258,12 +291,12 @@ fn selected_transfer_counts_all_files_against_one_cap() {
     let error = crate::state_select::copy(
         "c:/job/state",
         &root.path().join("out"),
-        29,
+        fs::metadata(state.join("snapshot.sqlite")).unwrap().len() + 4,
         Duration::from_secs(2),
     )
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
-    assert!(!root.path().join("out/state/snapshot.json").exists());
+    assert!(!root.path().join("out/state/snapshot.sqlite").exists());
     assert_eq!(fake.docker(&["rm", "--force", "c"]).code, 0);
 }
 
@@ -276,11 +309,15 @@ fn selected_transfer_uses_one_deadline_for_all_requests() {
     );
     fake.mark_exited("c");
     let root = tempfile::tempdir_in("../../tmp").unwrap();
-    let input = root.path().join("pointer");
-    fs::write(&input, "null").unwrap();
+    let input = root.path().join("snapshot.sqlite");
+    publish_pointer(&input, None);
     assert_eq!(
-        fake.docker(&["cp", input.to_str().unwrap(), "c:/job/state/snapshot.json"])
-            .code,
+        fake.docker(&[
+            "cp",
+            input.to_str().unwrap(),
+            "c:/job/state/snapshot.sqlite"
+        ])
+        .code,
         0
     );
     fake.on_call(|_engine, _op| {
@@ -290,7 +327,7 @@ fn selected_transfer_uses_one_deadline_for_all_requests() {
     let error = crate::state_select::copy(
         "c:/job/state",
         &root.path().join("out"),
-        1000,
+        RECORD_COPY_CAP,
         Duration::from_millis(130),
     )
     .unwrap_err();
@@ -359,11 +396,7 @@ fn settlement_does_not_stream_discarded_scratch() {
     fs::create_dir_all(state.join("scratch")).unwrap();
     fs::write(state.join("scratch/large"), "discard").unwrap();
     fs::write(state.join("snapshot-1/checkpoint/MANIFEST"), "complete").unwrap();
-    fs::write(
-        state.join("snapshot.json"),
-        r#"{"format":2,"generation":1,"elapsed_ms":0}"#,
-    )
-    .unwrap();
+    publish_pointer(&state.join("snapshot.sqlite"), Some(1));
     assert_eq!(
         fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
             .code,
@@ -380,7 +413,13 @@ fn settlement_does_not_stream_discarded_scratch() {
     });
     let output = root.path().join("out");
     fs::create_dir(&output).unwrap();
-    crate::state_select::copy("c:/job/state", &output, 1000, Duration::from_secs(2)).unwrap();
+    crate::state_select::copy(
+        "c:/job/state",
+        &output,
+        RECORD_COPY_CAP,
+        Duration::from_secs(2),
+    )
+    .unwrap();
     assert_eq!(
         fs::read_to_string(output.join("state/snapshot-1/checkpoint/MANIFEST")).unwrap(),
         "complete"
@@ -429,11 +468,7 @@ fn check_changed_container(running_after: bool) {
     let state = root.path().join("source");
     fs::create_dir_all(state.join("snapshot-1")).unwrap();
     fs::write(state.join("snapshot-1/queue.chkpt"), "checkpoint").unwrap();
-    fs::write(
-        state.join("tlc-snapshot.json"),
-        r#"{"format":2,"generation":1,"elapsed_ms":1}"#,
-    )
-    .unwrap();
+    publish_pointer(&state.join("tlc-snapshot.sqlite"), Some(1));
     assert_eq!(
         fake.docker(&["cp", state.to_str().unwrap(), "c:/job/state"])
             .code,
@@ -460,8 +495,13 @@ fn check_changed_container(running_after: bool) {
         None
     });
     let out = root.path().join("out");
-    let error =
-        crate::state_select::copy("c:/job/state", &out, 10000, Duration::from_secs(3)).unwrap_err();
+    let error = crate::state_select::copy(
+        "c:/job/state",
+        &out,
+        RECORD_COPY_CAP,
+        Duration::from_secs(3),
+    )
+    .unwrap_err();
     fake.clear_hook();
     fake.set_inspect_override(None);
     assert_eq!(fake.docker(&["rm", "--force", "c"]).code, 0);

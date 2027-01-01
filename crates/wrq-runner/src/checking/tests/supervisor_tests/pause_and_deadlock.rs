@@ -15,8 +15,7 @@ fn a_pause_request_stops_the_engine_at_its_next_checkpoint() {
     let mut command = Command::new("sh");
     command.args(["-c", "sleep 0.2; mkdir -p state/scratch/checkpoint; touch state/scratch/checkpoint/MANIFEST; echo 'Checkpointing completed.'; exec sleep 5"]);
     crate::supervisor::supervise(&request, root.path(), &mut command).unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
     assert!(
         facts.cap_exhausted,
         "a pause is a cap that is already reached"
@@ -54,9 +53,7 @@ fn the_first_of_a_pause_request_and_the_cap_names_the_stop() {
         let mut command = Command::new("sh");
         command.args(["-c", &script]);
         crate::supervisor::supervise(&request, root.path(), &mut command).unwrap();
-        let facts: crate::ExecFacts =
-            serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap())
-                .unwrap();
+        let facts = crate::ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
         assert!(facts.cap_exhausted);
         assert_eq!(facts.pause_kind, Some(kind), "{script}");
         assert!(facts.cap_reason.unwrap().starts_with(text), "{script}");
@@ -93,14 +90,9 @@ fn fake_quint_run(extra: &str, tlx_body: &str) -> (crate::Outcome, crate::ExecFa
     for program in ["quint", "tlx"] {
         fs::set_permissions(engines.join(program), fs::Permissions::from_mode(0o755)).unwrap();
     }
-    fs::write(
-        dir.join("exec.json"),
-        serde_json::to_vec(&expansion.exec).unwrap(),
-    )
-    .unwrap();
+    expansion.exec.publish(&dir.join("exec.sqlite")).unwrap();
     crate::exec(&dir, &engines).unwrap();
-    let facts: crate::ExecFacts =
-        serde_json::from_slice(&fs::read(dir.join("state/facts.json")).unwrap()).unwrap();
+    let facts = crate::ExecFacts::load(&dir.join("state/facts.sqlite")).unwrap();
     let outcome =
         crate::tla_result::settle_tla(facts.exit_status, &job.checker_expectation(), &facts.tla);
     let args = fs::read_to_string(dir.join("state/args")).unwrap();

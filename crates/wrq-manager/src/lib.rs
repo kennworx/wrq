@@ -263,7 +263,10 @@ pub use enrollment::{
     ElasticHostPhase, EnrolledHost, EnrolledHosts, EnrollmentAuthority, EnrollmentVerifier,
     GceJwtVerifier, VerifiedInstance, GOOGLE_JWKS_URL,
 };
-pub use fallback_pins::{fallback_pins_require_support, FallbackPins, STARTUP_FALLBACK_FILE};
+pub use fallback_pins::{
+    fallback_pins_require_support, FallbackDecision, FallbackHistory, FallbackPins,
+    STARTUP_FALLBACK_FILE,
+};
 pub use gce_provider::{GceProvider, DEFAULT_GCE_API_BASE, DEFAULT_TOKEN_URI};
 pub use handover::{
     check_version_layout, version_directory, volume_version_name, Handover, HANDOVER_PENDING,
@@ -345,7 +348,7 @@ pub use runner_service::{
     serve_runner, serve_runner_with_quic, IrohRunnerOptions, QuicRunnerOptions,
 };
 pub use runner_transport::Remote as RunnerExec;
-pub use service::{proxy, serve};
+pub use service::{proxy, serve, ServiceShutdown};
 pub use startup::{startup_fallback_committed, Startup};
 pub use store::{SqliteStore, Store};
 pub use switch::{binary_of, built_version, running_version, Switch};

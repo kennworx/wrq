@@ -13,8 +13,8 @@ use crate::{
         Attempt, AttemptEnd, CiTaskCleanup, CiTaskVolume, ContainerIdentity, FreezeIntent,
         FreezeTime, HostPressureSegment, Outcome, ResourceUse, Signal, WireSample,
     },
-    Checkpoint, ClaimToken, ContainerMemory, Counts, ExecFacts, LevelRecord, LevelResources, Pause,
-    Probe, Recovery, RunnerFact, TlaFacts,
+    Checkpoint, ClaimToken, ContainerMemory, Counts, ExecFacts, Pause, Probe, Recovery, RunnerFact,
+    TlaFacts,
 };
 use rusqlite::{Connection, OptionalExtension, Row};
 use std::path::PathBuf;
@@ -41,11 +41,10 @@ pub(in super::super) fn read(
     include_running: bool,
 ) -> rusqlite::Result<Option<Attempt>> {
     let Some((phase, cleaned)) = db
-        .query_row(
-            "SELECT phase, cleaned FROM attempts WHERE id = ?1",
-            [id],
-            |row| Ok((phase::decode(row.get_ref(0)?.as_str()?)?, row.get(1)?)),
-        )
+        .prepare_cached("SELECT phase, cleaned FROM attempts WHERE id = ?1")?
+        .query_row([id], |row| {
+            Ok((phase::decode(row.get_ref(0)?.as_str()?)?, row.get(1)?))
+        })
         .optional()?
     else {
         return Ok(None);
@@ -277,7 +276,7 @@ pub(in super::super) fn read(
         let mut levels = db.prepare_cached(LEVELS.select)?;
         let mut rows = levels.query([id])?;
         while let Some(row) = rows.next()? {
-            let record = read_level(row)?;
+            let record = crate::series::rows::record(row)?;
             if row.get("series")? {
                 a.level_series.push(record);
             } else {
@@ -362,42 +361,6 @@ fn read_supervisor(db: &Connection, id: &str, r: &Row<'_>) -> rusqlite::Result<E
             errors: SUPERVISOR_ERRORS.each(db, id, |r| r.get("error"))?,
             out_of_memory: r.get("out_of_memory")?,
             checkpoint: read_path(r, "checkpoint")?,
-        },
-    })
-}
-
-fn read_level(r: &Row<'_>) -> rusqlite::Result<LevelRecord> {
-    Ok(LevelRecord {
-        kind: r.get("kind")?,
-        from_depth: u(r, "from_depth")?,
-        to_depth: u(r, "to_depth")?,
-        size: u(r, "size")?,
-        counts: Counts {
-            depth: u(r, "depth")?,
-            generated: u(r, "generated")?,
-            distinct: u(r, "distinct_states")?,
-            queue: u(r, "queue")?,
-        },
-        level_baseline: Counts {
-            depth: u(r, "baseline_depth")?,
-            generated: u(r, "baseline_generated")?,
-            distinct: u(r, "baseline_distinct")?,
-            queue: u(r, "baseline_queue")?,
-        },
-        counts_known: r.get("counts_known")?,
-        running_ms: u(r, "running_ms")?,
-        resolution_ms: u(r, "resolution_ms")?,
-        coarse: r.get("coarse")?,
-        merged: r.get("merged")?,
-        resumes: u(r, "resumes")?,
-        wall_ms: u(r, "wall_ms")?,
-        resources: LevelResources {
-            memory_current: opt_u(r, "memory_current")?,
-            memory_peak: opt_u(r, "memory_peak")?,
-            engine_rss: opt_u(r, "engine_rss")?,
-            engine_accounted: opt_u(r, "engine_accounted")?,
-            disk_bytes: u(r, "disk_bytes")?,
-            disk_incomplete: r.get("disk_incomplete")?,
         },
     })
 }

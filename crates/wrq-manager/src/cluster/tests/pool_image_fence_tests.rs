@@ -16,9 +16,8 @@ impl RunnerClient for Runner {
         match request.verb.as_str() {
             BIND => assert!(!self.root.join(JOURNAL).exists()),
             RESERVE_BOUND => {
-                let entries: BTreeMap<String, Reservation> =
-                    read(&self.root.join(JOURNAL))?.unwrap();
-                let entry = &entries[&request.id];
+                let fence = PoolFence::load(&self.root)?;
+                let entry = &fence.entries[&request.id];
                 assert_eq!(entry.epochs.get("one"), request.image_reservation.as_ref());
                 assert_eq!(entry.epochs.len(), 1);
                 assert!(entry.unconfirmed);
@@ -99,6 +98,16 @@ fn progress(fence: &mut PoolFence, root: &Path, remotes: &Runners) {
         thread::yield_now();
     }
     fence.progress(root, remotes).unwrap();
+}
+
+#[test]
+fn pool_fence_rejects_a_binding_without_its_host_epochs_on_restart() {
+    let dir = tempfile::tempdir_in("../../tmp").unwrap();
+    seed_binding(dir.path(), "job", &[("one", "epoch")], false);
+    let db = rusqlite::Connection::open(dir.path().join(JOURNAL)).unwrap();
+    db.execute("DELETE FROM pool_epoch WHERE attempt='job'", [])
+        .unwrap();
+    assert!(PoolFence::load(dir.path()).is_err());
 }
 
 #[test]

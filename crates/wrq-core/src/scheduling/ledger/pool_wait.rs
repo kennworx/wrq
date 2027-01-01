@@ -82,7 +82,7 @@ impl Ledger {
     }
 
     pub(super) fn lent_ineligible(&self, job: &Waiting, ids: &[CpuId]) -> Option<&'static str> {
-        if self.excludes_from_lent(job) {
+        if self.excludes_from_lent(job.ci) {
             Some("CI lending disabled")
         } else if !self.lent_kind_fits(job, ids) {
             Some("CPU kind not eligible")

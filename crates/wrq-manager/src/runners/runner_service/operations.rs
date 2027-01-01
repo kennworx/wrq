@@ -2,9 +2,9 @@
 //! Applies controls and image work while preserving attempt and retention evidence.
 
 use super::{
-    attempt_lock, ensure, fs, inventory, retain_with_inputs, retire_attempts,
-    save_checkpoint_references, save_reference_set, start, start_reply, Arc, ArchiveLimits,
-    AttemptLocks, Context, Path, PathBuf, Result, Runner, RunnerReply, RunnerRequest, RwLock, Weak,
+    attempt_lock, ensure, fs, inventory, retain_with_inputs, start, start_reply, Arc,
+    ArchiveLimits, AttemptLocks, Context, Path, PathBuf, Result, Runner, RunnerReply,
+    RunnerRequest, RwLock, Weak,
 };
 use wrq_core::UnixMillis;
 
@@ -40,18 +40,38 @@ pub(super) fn placement_report(
     Ok(())
 }
 
-#[derive(serde::Deserialize)]
-struct QuarantineEvidence {
-    path: std::path::PathBuf,
-    error: String,
-    #[serde(rename = "observed_at")]
-    _observed_at: u64,
+// Sample before recovery so a concurrent save can only cause an extra refresh.
+// Live recovery still works without a stamp, but only a successful read can prove absence.
+pub(super) fn recovery_version(
+    root: &Path,
+    runner: &Runner,
+    request: &RunnerRequest,
+) -> Result<Option<crate::runner_transport::AttemptVersion>> {
+    if request.verb != "runner-recover" {
+        return Ok(None);
+    }
+    let attempts = root.join("attempts");
+    let stamp = if request.retention_refresh {
+        wrq_runner::try_attempt_version_readonly(&attempts, &request.id)?
+    } else {
+        wrq_runner::attempt_version_readonly(&attempts, &request.id)
+    };
+    Ok(stamp.map(
+        |(updated_ms, log_count)| crate::runner_transport::AttemptVersion {
+            instance: runner.instance().into(),
+            stamp: Some(crate::runner_transport::AttemptStamp {
+                updated_ms,
+                log_count,
+            }),
+        },
+    ))
 }
 
 pub(super) fn settled_history(
     root: &Path,
     runner: &Runner,
     request: &RunnerRequest,
+    version: Option<crate::runner_transport::AttemptVersion>,
 ) -> Result<RunnerReply> {
     let attempt = runner.recover_attempt(&request.id)?;
     ensure!(
@@ -63,11 +83,14 @@ pub(super) fn settled_history(
         "placement history is not settled"
     );
     let mut reply = RunnerReply {
-        expired: root.join("attempts/expired").join(&request.id).is_file(),
+        expired: wrq_runner::expired::contains(&root.join("attempts"), &request.id)?,
         ..Default::default()
     };
     match request.verb.as_str() {
-        "runner-recover" => reply.attempt = Some(attempt),
+        "runner-recover" => {
+            reply.attempt_version = version;
+            reply.attempt = Some(attempt);
+        }
         "runner-logs" => {
             let page = runner.log_page(&request.id, request.after)?;
             reply.logs = page.lines;
@@ -120,15 +143,16 @@ pub(crate) fn quarantine_reason(runner: &Runner, id: &str) -> Option<String> {
     if !entry.file_type().ok()?.is_dir() {
         return None;
     }
-    let evidence: QuarantineEvidence =
-        serde_json::from_slice(&fs::read(entry.path().join("unreadable-error.json")).ok()?).ok()?;
-    (evidence.path == expected).then(|| {
-        format!(
-            "unreadable attempt at {}: {}",
-            evidence.path.display(),
-            evidence.error
+    let path = expected.to_str()?;
+    let error: String = wrq_runner::snapshot_db::load(&entry.path().join("unreadable-error.sqlite"), |db| {
+        db.query_row(
+            "SELECT error FROM unreadable_attempt
+             WHERE id = 1 AND path = ?1 AND typeof(observed_at_ms) = 'integer' AND observed_at_ms >= 0",
+            [path],
+            |row| row.get(0),
         )
-    })
+    }).ok()?;
+    Some(format!("unreadable attempt at {path}: {error}"))
 }
 
 pub(crate) fn protected_image_names(mut names: Vec<String>) -> Vec<String> {
@@ -184,22 +208,22 @@ pub(crate) fn answer_runner_info(
 }
 
 pub(crate) fn check_log(root: &Path, id: &str) -> Result<crate::historical_cache::Remote> {
-    check_log_with(root, id, Path::try_exists)
+    check_log_with(root, id, wrq_runner::expired::contains)
 }
 
 pub(crate) fn check_log_with(
     root: &Path,
     id: &str,
-    mut exists: impl FnMut(&Path) -> std::io::Result<bool>,
+    mut expired: impl FnMut(&Path, &str) -> Result<bool, wrq_runner::Error>,
 ) -> Result<crate::historical_cache::Remote> {
     crate::manager::valid_id(id)?;
     let attempts = root.join("attempts");
-    if exists(&attempts.join("expired").join(id))? {
+    if expired(&attempts, id)? {
         return Ok(crate::historical_cache::Remote::Expired);
     }
     if wrq_runner::attempt_version_readonly(&attempts, id).is_some() {
         Ok(crate::historical_cache::Remote::Kept)
-    } else if exists(&attempts.join("expired").join(id))? {
+    } else if expired(&attempts, id)? {
         Ok(crate::historical_cache::Remote::Expired)
     } else {
         Ok(crate::historical_cache::Remote::Missing)
@@ -408,7 +432,7 @@ fn complete_attempt_reply(
     request: &RunnerRequest,
     mut reply: RunnerReply,
 ) -> Result<RunnerReply> {
-    reply.expired = root.join("attempts/expired").join(&request.id).is_file();
+    reply.expired = wrq_runner::expired::contains(&root.join("attempts"), &request.id)?;
     if reply.expired && reply.attempt.is_some() {
         reply.attempt = Some(runner.recover_attempt(&request.id)?);
     }
@@ -437,11 +461,12 @@ fn retain_reply(
     let _archive = archives
         .lock()
         .map_err(|_| anyhow::anyhow!("archive lock poisoned"))?;
-    save_checkpoint_references(root, &request.checkpoint_refs)?;
-    save_reference_set(root, "live-attempts", &request.live_attempts)?;
-    save_reference_set(root, "retired-attempts", &request.retired_attempts)?;
-    wrq_runner::save_coverage(&root.join("attempts"), request.coverage.as_ref())?;
-    retire_attempts(root, &request.retired_attempts)?;
+    let highest = runner.retention_store()?.save_retention(
+        &request.checkpoint_refs,
+        &request.live_attempts,
+        &request.retired_attempts,
+        request.coverage.as_ref(),
+    )?;
     let removed = retain_with_inputs(root, runner, image_inputs(locks)?)?;
     if let Some(line) = crate::archive::report_sweep(None, removed) {
         eprintln!("{line}");
@@ -450,11 +475,35 @@ fn retain_reply(
     if let Some(coverage) = &request.claim_coverage {
         claims.reconcile(coverage, &request.retained_claims)?;
     }
+    let changed_attempts = if request.cached_attempts.is_empty() {
+        Vec::new()
+    } else {
+        let mut changed = wrq_runner::changed_attempts(
+            &root.join("attempts"),
+            request
+                .cached_attempts
+                .iter()
+                .filter(|(_, version)| version.instance == runner.instance())
+                .map(|(id, version)| {
+                    let stamp = version.stamp.as_ref().map(|s| (s.updated_ms, s.log_count));
+                    (id.as_str(), stamp)
+                }),
+        )?;
+        changed.extend(
+            request
+                .cached_attempts
+                .iter()
+                .filter(|(_, version)| version.instance != runner.instance())
+                .map(|(id, _)| id.clone()),
+        );
+        changed
+    };
     Ok(RunnerReply {
+        changed_attempts,
         // Measured under the lock every start takes.
         coverage: Some(wrq_runner::Coverage {
             instance: runner.instance().into(),
-            number: wrq_runner::highest_number(&root.join("attempts"))?,
+            number: highest,
         }),
         claim_coverage: Some(claims.coverage()?),
         host: Some(runner.config().host.clone()),

@@ -44,15 +44,22 @@ fn sealed_pool_attempt_reports_cleanup_without_settling() {
         .acknowledged = 0;
     let expiry = rig.root.path().join("placement-expiry");
     std::fs::create_dir(&expiry).unwrap();
-    std::fs::write(
-        expiry.join("job.json"),
-        serde_json::json!({
-            "host": "0", "instance": runner.instance(), "deadline_ms": grant.deadline_ms,
-            "sealed": true, "settlement_stop_ms": now
-        })
-        .to_string(),
+    let lease = wrq_runner::Runner::write_placement_lease_fixture(
+        &expiry,
+        "job",
+        "0",
+        runner.instance(),
+        "/engine",
+        grant.deadline_ms,
     )
     .unwrap();
+    rusqlite::Connection::open(lease)
+        .unwrap()
+        .execute(
+            "UPDATE placement_lease SET sealed=1, settlement_stop_ms=?1",
+            [now.cast_signed()],
+        )
+        .unwrap();
     let mut ended = crate::pool_service_tests::ended_attempt();
     ended.id = "job".into();
     ended.host = "0".into();
@@ -73,7 +80,12 @@ fn sealed_pool_attempt_reports_cleanup_without_settling() {
     for (field, value) in [
         ("instance", "other".into()),
         ("placement_cleaning_up", "other-attempt".into()),
-        ("placement_stopped_at", serde_json::json!(wrq_core::UnixMillis::from_millis(grant.deadline_ms).to_utc_text().unwrap())),
+        (
+            "placement_stopped_at",
+            serde_json::json!(wrq_core::UnixMillis::from_millis(grant.deadline_ms)
+                .to_utc_text()
+                .unwrap()),
+        ),
     ] {
         let mut wrong = reply.clone();
         wrong[field] = value;
@@ -180,7 +192,7 @@ fn settled_placement_relays_logs_and_refreshes_retention_after_grant_expiry() {
     peer.logs_checked(rig.job("job"), 0).unwrap();
     peer.0.lock().unwrap().history_expired = true;
     rig.step(60_001);
-    assert!(rig.root.path().join("attempts/expired/job").is_file());
+    assert!(wrq_runner::expired::contains(&rig.root.path().join("attempts"), "job").unwrap());
     assert_eq!(rig.job("job").outcome, Some(Outcome::Passed));
     let peer = peer.0.lock().unwrap();
     for verb in ["runner-logs", "runner-recover"] {

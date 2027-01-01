@@ -1,10 +1,10 @@
 use super::{
     bootstrap,
-    registration::{acquire, receipt, Availability},
+    registration::{acquire, gitea, github, receipt, Availability, Identity},
 };
 use crate::{
-    forgejo_job::SecretBytes, gitea::launch::GiteaCiRequest, github_launch::GithubCiRequest,
-    runner_transport::RunnerRequest, Job, Manager, SqliteStore,
+    gitea::launch::GiteaCiRequest, github_launch::GithubCiRequest, runner_transport::RunnerRequest,
+    Job, Manager, SqliteStore,
 };
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Barrier, thread};
 use wrq_core::HostConfig;
@@ -47,15 +47,19 @@ job_image='wrq-job:current'
         .unwrap();
     let labels = vec!["wrq-ci".into(), "cpu-2".into()];
     if github {
+        let config = host.forges["hub"].as_github().unwrap();
         job.github_ci = Some(
             GithubCiRequest::from_waiting(
-                host.forges["hub"].as_github().unwrap(),
+                config,
                 "org/repo",
                 11,
                 12,
                 labels,
-                2,
-                4096,
+                crate::forgejo_job::CiProfile {
+                    cpus: 2,
+                    memory_mib: 4096,
+                },
+                crate::github::RunnerImage::Ordinary(&config.image),
             )
             .unwrap(),
         );
@@ -79,22 +83,49 @@ fn next(job: &Job, number: u64) -> Job {
     job
 }
 
-fn identity(id: u64) -> (u64, SecretBytes) {
-    (
-        id,
-        SecretBytes(format!("private-credential-{id}").into_bytes()),
-    )
+pub(super) fn identity(job: &Job, id: u64, name: &str) -> Identity {
+    if job.github_ci.is_some() {
+        let root = tempfile::tempdir_in("../../tmp").unwrap();
+        let dir = root.path();
+        let settings = serde_json::json!({
+            "agentId": id, "agentName": name, "poolId": 1, "gitHubUrl": "https://github.com/o/r",
+            "disableUpdate": true, "useV2Flow": true, "serverUrlV2": "https://runner.example",
+            "workFolder": "_work"
+        });
+        fs::write(dir.join(".runner"), settings.to_string()).unwrap();
+        fs::write(dir.join(".credentials"), format!(
+            r#"{{"scheme":"OAuth","data":{{"clientId":"private-credential-{id}","authorizationUrl":"https://auth.example"}}}}"#
+        )).unwrap();
+        fs::write(dir.join(".credentials_rsaparams"),
+            r#"{"d":"ZA==","dp":"ZHA=","dq":"ZHE=","exponent":"AQAB","inverseQ":"aXE=","modulus":"bQ==","p":"cA==","q":"cQ=="}"#).unwrap();
+        let runner = github::Runner::read(dir, name, 1, "https://github.com/o/r").unwrap();
+        Identity::Github(Box::new(runner))
+    } else {
+        Identity::Gitea(gitea::Runner {
+            id,
+            name: name.into(),
+            address: "https://git.example.test".into(),
+            uuid: format!("uuid-{id}"),
+            token: format!("private-credential-{id}"),
+            labels: vec![
+                "wrq-ci:docker://image".into(),
+                "cpu-2:docker://image".into(),
+            ],
+            ephemeral: false,
+        })
+    }
 }
 
 fn fresh(job: &Job, id: u64) {
     let secret = acquire(
         job,
         |_, _| panic!("expected no reusable identities"),
-        |_| Ok(identity(id)),
+        |name| Ok(identity(job, id, name)),
     )
     .unwrap();
-    assert_eq!(secret, identity(id).1);
-    assert_eq!(receipt(job).unwrap().runner_id, id);
+    let claim = receipt(job).unwrap();
+    assert_eq!(claim.runner_id, id);
+    assert_eq!(secret, identity(job, id, &claim.name).secret().unwrap());
 }
 
 fn reuse(job: &Job, id: u64) {
@@ -107,8 +138,9 @@ fn reuse(job: &Job, id: u64) {
         |_| panic!("created instead of reusing"),
     )
     .unwrap();
-    assert_eq!(secret, identity(id).1);
-    assert_eq!(receipt(job).unwrap().runner_id, id);
+    let claim = receipt(job).unwrap();
+    assert_eq!(claim.runner_id, id);
+    assert_eq!(secret, identity(job, id, &claim.name).secret().unwrap());
 }
 
 #[test]
@@ -163,32 +195,40 @@ fn registration_skips_busy_and_retires_only_on_definitive_loss() {
     .unwrap_err();
     assert!(error.to_string().contains("lookup unavailable"));
     let second = next(&first, 2);
-    assert_eq!(
-        acquire(&second, |_, _| Ok(Availability::Busy), |_| Ok(identity(8))).unwrap(),
-        identity(8).1
-    );
+    let busy = acquire(
+        &second,
+        |_, _| Ok(Availability::Busy),
+        |name| Ok(identity(&second, 8, name)),
+    )
+    .unwrap();
+    let claim = receipt(&second).unwrap();
+    assert_eq!(busy, identity(&second, 8, &claim.name).secret().unwrap());
     let third = next(&first, 3);
     reuse(&third, 7);
     receipt(&third).unwrap().release().unwrap();
     let replacement = next(&first, 4);
+    let replaced = acquire(
+        &replacement,
+        |_, _| Ok(Availability::Retired),
+        |name| Ok(identity(&replacement, 9, name)),
+    )
+    .unwrap();
+    let claim = receipt(&replacement).unwrap();
     assert_eq!(
-        acquire(
-            &replacement,
-            |_, _| Ok(Availability::Retired),
-            |_| Ok(identity(9))
-        )
-        .unwrap(),
-        identity(9).1
+        replaced,
+        identity(&replacement, 9, &claim.name).secret().unwrap()
     );
     // The removed key cannot reappear when an old observation is replayed.
     receipt(&first).unwrap().release().unwrap();
     fresh(&next(&first, 5), 10);
-    assert!(
-        acquire(&next(&first, 6), |_, _| unreachable!(), |_| Ok(identity(8)))
-            .unwrap_err()
-            .to_string()
-            .contains("already leased")
-    );
+    assert!(acquire(
+        &next(&first, 6),
+        |_, _| unreachable!(),
+        |name| Ok(identity(&first, 8, name))
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("already leased"));
 }
 
 #[test]
@@ -232,12 +272,12 @@ fn registration_lost_create_and_failed_receipt_do_not_dispatch_or_replay() {
     let failed = acquire(
         &interrupted,
         |_, _| unreachable!(),
-        |_| {
+        |name| {
             // Fail receipt replacement after the lease itself has been durably saved.
             let path = bootstrap::path(&interrupted);
             fs::remove_file(&path)?;
             fs::create_dir(path)?;
-            Ok(identity(21))
+            Ok(identity(&interrupted, 21, name))
         },
     );
     assert!(failed.is_err());
@@ -251,11 +291,7 @@ fn registration_rejects_exposed_credentials_and_malformed_ownership() {
     let job = fixture(root.path(), false);
     fresh(&job, 7);
     let dir = root.path().join("registration-leases");
-    let record = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.extension().is_some_and(|ext| ext == "json"))
-        .unwrap();
+    let record = dir.join("registrations.sqlite");
     assert_eq!(
         fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
         0o700
@@ -275,11 +311,45 @@ fn registration_rejects_exposed_credentials_and_malformed_ownership() {
     fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
     // A failed release must not make the credential available on the next admission.
     fresh(&next(&job, 2), 8);
-    let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
-    data["entries"][0]["state"] = "private-credential-7".into();
-    fs::write(&record, serde_json::to_vec(&data).unwrap()).unwrap();
+    let db = rusqlite::Connection::open(record).unwrap();
+    db.execute_batch(
+        "PRAGMA ignore_check_constraints=ON;
+                      UPDATE registration SET state='private-credential-7' WHERE runner_id=7;",
+    )
+    .unwrap();
+    drop(db);
     let error = acquire(&next(&job, 1), |_, _| unreachable!(), |_| unreachable!()).unwrap_err();
     assert!(!format!("{error:#}").contains("private-credential-7"));
+}
+
+#[test]
+fn incomplete_runner_credentials_fail_closed_after_restart() {
+    for github in [true, false] {
+        let root = tempfile::tempdir_in("../../tmp").unwrap();
+        let job = fixture(root.path(), github);
+        fresh(&job, u64::MAX);
+        receipt(&job).unwrap().release().unwrap();
+        let path = root.path().join("registration-leases/registrations.sqlite");
+        let db = rusqlite::Connection::open(path).unwrap();
+        let remove = if github {
+            "DELETE FROM github_key"
+        } else {
+            "DELETE FROM gitea_label WHERE position=1"
+        };
+        assert_eq!(db.execute(remove, []).unwrap(), 1);
+        drop(db);
+        let retry = next(&job, 1);
+        let result = acquire(
+            &retry,
+            |id, _| {
+                assert_eq!(id, u64::MAX);
+                Ok(Availability::Ready)
+            },
+            |_| panic!("incomplete credential must not trigger registration"),
+        );
+        assert!(result.is_err());
+        assert!(receipt(&retry).is_none());
+    }
 }
 
 #[test]
@@ -287,9 +357,19 @@ fn registration_lease_only_reaches_a_one_job_capable_host() {
     for github in [false, true] {
         let root = tempfile::tempdir_in("../../tmp").unwrap();
         let mut job = fixture(root.path(), github);
-        let secret = acquire(&job, |_, _| unreachable!(), |_| Ok(identity(41))).unwrap();
-        let claim = fs::read_to_string(bootstrap::path(&job)).unwrap();
-        assert!(!claim.contains("credential"));
+        let secret = acquire(
+            &job,
+            |_, _| unreachable!(),
+            |name| Ok(identity(&job, 41, name)),
+        )
+        .unwrap();
+        let claim = fs::read(bootstrap::path(&job)).unwrap();
+        assert!(!claim
+            .windows(b"private-credential".len())
+            .any(|part| part == b"private-credential"));
+        let expected = identity(&job, 41, &receipt(&job).unwrap().name)
+            .secret()
+            .unwrap();
         bootstrap::restore(&mut job, "/manager/api-token".into(), Some(secret));
         let mut request = RunnerRequest::new("runner-start", &job.id);
         request.job = Some(job);
@@ -310,6 +390,6 @@ fn registration_lease_only_reaches_a_one_job_capable_host() {
         bootstrap::receive(&mut legacy, &decoded);
         assert!(bootstrap::strip(&mut legacy).1.is_none());
         bootstrap::receive(&mut job, &decoded);
-        assert_eq!(bootstrap::strip(&mut job).1, Some(identity(41).1));
+        assert_eq!(bootstrap::strip(&mut job).1, Some(expected));
     }
 }

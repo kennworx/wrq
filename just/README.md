@@ -150,7 +150,7 @@ the next gate stops with exit 64 and "speaks another protocol". Run `wrq self-up
 `WRQ_CI_SELF_UPDATE=1` to let the gate update the client and continue.
 Do not use `just runner-deploy` to convert a ledger. Both combined services
 and pools require an [offline cutover](../mdbook/operating/pool-operator.md#switching-from-an-older-database-format)
-to fresh storage when moving to schema 22 from an older schema.
+to fresh storage when moving to schema 23 from an older schema.
 
 If no client is available, the script builds one locally with `cargo build --release -p wrq-cli`
 using the toolchain in `rust-toolchain.toml` and the checkout's `target/` or `CARGO_TARGET_DIR`.

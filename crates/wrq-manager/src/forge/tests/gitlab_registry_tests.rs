@@ -78,11 +78,7 @@ impl Registry {
     }
 
     fn record(&self) -> PathBuf {
-        fs::read_dir(self.root.path().join("gitlab-runners"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| path.extension().is_some_and(|ext| ext == "json"))
-            .unwrap()
+        self.root.path().join("gitlab-runners/registrations.sqlite")
     }
 
     fn create(&self, id: u64) -> String {
@@ -93,9 +89,16 @@ impl Registry {
         assert_eq!(body["locked"], true);
         assert_eq!(body["run_untagged"], false);
         let description = body["description"].as_str().unwrap();
-        let intent = fs::read_to_string(self.record()).unwrap();
-        assert!(intent.contains(description));
-        assert!(!intent.contains(API_TOKEN));
+        let intent = rusqlite::Connection::open(self.record())
+            .unwrap()
+            .query_row(
+                "SELECT state='intent' AND runner_id IS NULL AND token IS NULL
+             FROM gitlab_registration WHERE description=?",
+                [description],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap();
+        assert!(intent);
         reply(req, 201, json!({"id": id, "token": RUNNER_TOKEN}));
         description.to_owned()
     }
@@ -159,9 +162,16 @@ fn concurrent_jobs_share_one_private_registration_across_reordered_tags() {
         record.metadata().unwrap().permissions().mode() & 0o777,
         0o600
     );
-    let contents = fs::read_to_string(record).unwrap();
-    assert!(contents.contains(RUNNER_TOKEN));
-    assert!(!contents.contains(API_TOKEN));
+    let db = rusqlite::Connection::open(record).unwrap();
+    let ready = db.query_row(
+        "SELECT count(*)=1 AND state='ready' AND runner_id=77 AND token=? FROM gitlab_registration",
+        [RUNNER_TOKEN], |row| row.get::<_, bool>(0),
+    ).unwrap();
+    assert!(ready);
+    assert!(!fs::read(reg.record())
+        .unwrap()
+        .windows(API_TOKEN.len())
+        .any(|part| part == API_TOKEN.as_bytes()));
 }
 
 #[test]
@@ -412,9 +422,12 @@ fn unsafe_or_malformed_registry_never_exposes_secrets_or_recreates() {
     let error = acquire(reg.root.path(), &reg.ci, API_TOKEN).unwrap_err();
     assert!(error.to_string().contains("mode 600"));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["state"] = json!(RUNNER_TOKEN);
-    fs::write(&path, record.to_string()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA ignore_check_constraints=ON")
+        .unwrap();
+    db.execute("UPDATE gitlab_registration SET state=?", [RUNNER_TOKEN])
+        .unwrap();
+    drop(db);
     let error = acquire(reg.root.path(), &reg.ci, API_TOKEN).unwrap_err();
     assert!(!format!("{error:#}").contains(RUNNER_TOKEN));
     assert!(reg.server.try_recv().unwrap().is_none());

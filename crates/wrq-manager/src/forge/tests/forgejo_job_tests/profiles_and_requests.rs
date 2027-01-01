@@ -38,7 +38,7 @@ fn the_request_runs_one_job_in_the_runner_image() {
             "h-1"
         ]
     );
-    let compose: serde_json::Value = serde_json::from_str(&request.compose()).unwrap();
+    let compose: serde_json::Value = serde_norway::from_str(&request.compose()).unwrap();
     assert_eq!(
         compose["services"]["job"]["command"],
         serde_json::json!(request.command)

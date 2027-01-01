@@ -25,7 +25,7 @@ async fn image_recording_releases_handover_after_a_stuck_commit() {
     };
     let version = crate::running_version();
     crate::image_retention::observe_version(dir.path(), &version).unwrap();
-    let schedule = dir.path().join("versions/image-prune-schedule");
+    let schedule = dir.path().join("versions/image-prune-schedule.sqlite");
     let before = fs::read(&schedule).unwrap();
     let just_before = Duration::from_millis(1);
     tokio::time::advance(super::SWITCH_WAIT - just_before).await;
@@ -95,9 +95,9 @@ fn due_upkeep_waits_for_recording_then_uses_the_configured_batch() {
     coordinator.publish_image_config(Some(&mut runner.try_reload_images().unwrap()));
     let version = crate::running_version();
     crate::image_retention::observe_version(&root, &version).unwrap();
-    let schedule = root.join("versions/image-prune-schedule");
+    let schedule = root.join("versions/image-prune-schedule.sqlite");
     let before = fs::read(&schedule).unwrap();
-    let record = root.join(format!("versions/{version}.json"));
+    let record = root.join(format!("versions/{version}.sqlite"));
     let (send, receive) = mpsc::channel();
     let work_root = root.clone();
     let batch = config.image_inspect_batch;
@@ -162,10 +162,9 @@ fn due_upkeep_waits_for_recording_then_uses_the_configured_batch() {
 #[test]
 fn github_forge_image_is_not_a_required_version_record_input() {
     let host = wrq_core::HostConfig::parse(
-        "[cpus]\ngeneral=[0]\ntla=[1]\n[memory]\ntotal='8GiB'\nreserve='1GiB'\n[forges.cloud]\nkind='github'\nrepositories=['owner/repo']\ntoken_file='/unused'\njob_label='wrq-ci'\nimage='example.invalid/actions-runner:current'\n",
+        "[cpus]\ngeneral=[0]\ntla=[1]\n[memory]\ntotal='8GiB'\nreserve='1GiB'\n[forges.cloud]\nkind='github'\nrepositories=['owner/repo']\ntoken_file='/unused'\njob_label='wrq-ci'\nimage='example.invalid/actions-runner:current'\nkvm_image='example.invalid/actions-kvm:1'\n",
     )
     .unwrap();
-    let image = "example.invalid/actions-runner:current";
     let dir = tempfile::tempdir_in("../../tmp").unwrap();
     let runner = wrq_runner::Runner::open(
         dir.path().join("attempts"),
@@ -181,18 +180,19 @@ fn github_forge_image_is_not_a_required_version_record_input() {
         .image_names
         .iter()
         .any(|name| name == "wrq-job:current"));
-    assert!(!runner.config().image_names.iter().any(|name| name == image));
-    assert!(runner
-        .configured_images()
-        .unwrap()
-        .iter()
-        .any(|name| name == image));
-
+    let protected = runner.configured_images().unwrap();
     let mut coordinator = crate::fixtures::basic(dir.path()).unwrap();
     coordinator.state.ledger.reload(host);
     let mut accepted = Vec::new();
     coordinator.publish_image_config(Some(&mut accepted));
-    assert!(accepted.iter().any(|name| name == image));
+    for image in [
+        "example.invalid/actions-runner:current",
+        "example.invalid/actions-kvm:1",
+    ] {
+        assert!(!runner.config().image_names.iter().any(|name| name == image));
+        assert!(protected.iter().any(|name| name == image));
+        assert!(accepted.iter().any(|name| name == image));
+    }
 }
 
 #[test]

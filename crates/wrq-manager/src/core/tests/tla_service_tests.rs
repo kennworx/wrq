@@ -147,10 +147,8 @@ fn overlapping_quint_starts_use_their_own_compose_files() {
             .unwrap()
             .contains("ghcr.io/martynovs/wrq-model-check:"));
         assert_compose_calls(&docker.cgroup_root(), &saved.project_name, &tree, &base);
-        let exec: wrq_runner::ExecRequest = serde_json::from_slice(
-            &fs::read(runner.directory(&input.id).join("exec.json")).unwrap(),
-        )
-        .unwrap();
+        let exec = wrq_runner::ExecRequest::load(&runner.directory(&input.id).join("exec.sqlite"))
+            .unwrap();
         assert_eq!(exec.engine, *engine);
         assert_eq!(exec.quint.unwrap().invariants, [*invariant]);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -466,7 +464,10 @@ fn resubmission_after_restart(expired: bool, previous: Option<Outcome>) {
     runner.maintain().unwrap();
     coordinator.local_runner = Some(Arc::new(runner));
     coordinator.retain_archives().unwrap();
-    assert_eq!(root.join("attempts/expired").join(&id).exists(), expired);
+    assert_eq!(
+        wrq_runner::expired::contains(&root.join("attempts"), &id).unwrap(),
+        expired
+    );
     drop(coordinator);
     // Commit the resubmission, then restart before admission or creation of its new attempt.
     let mut reopened = open(&root);

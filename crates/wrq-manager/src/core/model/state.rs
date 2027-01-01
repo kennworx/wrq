@@ -355,7 +355,11 @@ impl State {
     /// What a waiting job cannot get yet: the ledger's reason on a single host, and on a pool
     /// the reason on each host that has one.
     pub(crate) fn waiting_for(&self, id: &wrq_core::JobId) -> Option<String> {
-        waiting_for(&self.ledger, self.pool.as_ref(), id, None)
+        let selected = self
+            .pool
+            .as_ref()
+            .and_then(|_| self.jobs.get(&id.to_string())?.image_host());
+        waiting_for(&self.ledger, self.pool.as_ref(), id, None, selected)
     }
 
     pub(crate) fn queued_reason(&self, job: &Job) -> Option<String> {

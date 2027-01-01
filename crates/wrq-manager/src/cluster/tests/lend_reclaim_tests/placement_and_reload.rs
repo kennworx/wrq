@@ -36,7 +36,8 @@ fn published_pool_membership_is_invalid_between_container_updates() {
     let store =
         crate::sample_store::SqliteSampleStore::open(&dir.path().join("recorded.sqlite")).unwrap();
     let record = |snapshot, time| {
-        crate::allocation_recorder::record_tick(&store, snapshot, "fixture", time).unwrap();
+        let rows = crate::allocation_snapshot::capture_snapshot(snapshot, "fixture", time);
+        store.record_allocation(&rows).unwrap();
         store
             .read_allocations(i64::try_from(time).unwrap(), i64::try_from(time).unwrap())
             .unwrap()
@@ -88,11 +89,7 @@ fn staged_borrower_settles_using_tests_load_without_container_pressure() {
     });
     let snapshot = crate::allocation_snapshot::capture(&c.state, &attempt.host, 5_000);
     let store = c.samples.as_ref().unwrap();
-    store
-        .lock()
-        .unwrap()
-        .record_allocation(&snapshot[0])
-        .unwrap();
+    store.lock().unwrap().record_allocation(&snapshot).unwrap();
     c.observed("job-3", Ok(attempt), false).unwrap();
     let figures = c
         .samples

@@ -210,7 +210,7 @@ impl Runner {
             ));
         }
         phase_mark(request.id, "runner_start", crate::clock::now_unix());
-        if self.expired_path(request.id).try_exists()? {
+        if crate::expired::contains(&self.root, request.id)? {
             return Err(Error::Invalid(
                 "job id was already used by an expired attempt".into(),
             ));
@@ -321,7 +321,6 @@ impl Runner {
             // Persist the directory entry too, before Docker can create containers.
             fs::File::open(&self.root)?.sync_all()?;
         }
-        self.sampled.start(request.id);
         if let Some(share) = request.tests_pool {
             self.keep_sample_pool(request.id, share.lent);
         }

@@ -99,10 +99,17 @@ fn direct_client_wait_observes_completion_during_pool_idle() {
     job.phase = wrq_runner::Phase::Ended;
     job.outcome = Some(wrq_runner::Outcome::Passed);
     http.publish_list_snapshot(&mut coordinator);
+    let wake = http.wake_sender();
+    let receive = http.take_wake();
+    // The wake returns control before the listener finishes writing the reply.
+    let mut server = Some(http);
     crate::pool_service::idle(
-        &mut Some(http),
+        &mut server,
         &mut coordinator,
         &mut crate::service::PassTiming::new(),
+        &receive,
+        &wake,
+        Duration::from_millis(500),
     )
     .unwrap();
     let (status, _, body) = reply(&mut client);
@@ -114,15 +121,20 @@ fn direct_client_wait_observes_completion_during_pool_idle() {
     );
     assert_eq!(result.exit_code, Some(0));
 
-    // Without an HTTP listener the pool keeps the same idle interval.
+    // Without HTTP a socket request between the tick and the wait must still wake it.
+    let (wake, receive) = std::sync::mpsc::channel();
+    wake.send(()).unwrap();
     let started = Instant::now();
     crate::pool_service::idle(
         &mut None,
         &mut coordinator,
         &mut crate::service::PassTiming::new(),
+        &receive,
+        &wake,
+        Duration::from_secs(3),
     )
     .unwrap();
-    assert!(started.elapsed() >= Duration::from_millis(100));
+    assert!(started.elapsed() < Duration::from_secs(1));
 }
 
 fn wait_ms(headers: &[(String, String)]) -> f64 {

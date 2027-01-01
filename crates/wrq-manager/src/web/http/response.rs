@@ -486,14 +486,13 @@ fn prepare_stream(request: &LegacyRequest, context: &ContextData) -> Result<Opti
         return Err(fault(405, "method not allowed"));
     }
     let job = context.job(id).map_err(job_read_fault)?;
-    let mut file = log_file(context, &job)?;
+    let file = log_file(context, &job)?;
     let query: BTreeMap<String, String> = form_urlencoded::parse(query.as_bytes())
         .into_owned()
         .collect();
     if suffix == "log/raw" {
-        if let Some(file) = &mut file {
-            crate::http_logs::scan(file.try_clone()?, |_, _| Ok(()))?;
-            file.rewind()?;
+        if let Some(file) = &file {
+            crate::http_logs::scan_reusing(file, |_, _| Ok(()))?;
         }
         let stream = query.get("stream").cloned();
         if stream
@@ -509,16 +508,9 @@ fn prepare_stream(request: &LegacyRequest, context: &ContextData) -> Result<Opti
         }))
     } else {
         let filter = log_filter(&query)?;
-        let snapshot = file
-            .as_ref()
-            .map(crate::http_logs::LogSource::try_clone)
-            .transpose()?;
-        let total = crate::http_logs::window_stream(snapshot, 0, 0, None, &filter)?["total"]
+        let total = crate::http_logs::window_stream(file.as_ref(), 0, 0, None, &filter)?["total"]
             .as_u64()
             .unwrap_or(0);
-        if let Some(file) = &mut file {
-            file.rewind()?;
-        }
         let requested = number(&query, "from", total)?;
         let from = if query.contains_key("after") {
             requested
@@ -528,7 +520,7 @@ fn prepare_stream(request: &LegacyRequest, context: &ContextData) -> Result<Opti
         let after = if query.contains_key("after") {
             Some(number(&query, "after", 0)?)
         } else if from > 0 {
-            crate::http_logs::window_stream(file, from - 1, 1, None, &filter)?["sequences"]
+            crate::http_logs::window_stream(file.as_ref(), from - 1, 1, None, &filter)?["sequences"]
                 .get(0)
                 .and_then(serde_json::Value::as_u64)
         } else {
@@ -557,7 +549,7 @@ fn raw(
     wrq_runner::io_runtime().spawn_blocking(move || {
         if let Some(file) = file {
             let mut chunk = Vec::new();
-            let result = crate::http_logs::scan(file, |_, line| {
+            let result = crate::http_logs::scan_reusing(&file, |_, line| {
                 if stream
                     .as_ref()
                     .is_none_or(|stream| stream == crate::http_logs::stream(line.stream))
@@ -632,7 +624,8 @@ fn tail(
                 move || -> Result<(Vec<u8>, u64, Option<u64>, bool, bool)> {
                     let file = crate::http_logs::open(&ctx.root, &att_id)?;
                     let missing = file.is_none();
-                    let mut page = crate::http_logs::window_stream(file, from, 2000, after, &flt)?;
+                    let mut page =
+                        crate::http_logs::window_stream(file.as_ref(), from, 2000, after, &flt)?;
                     if missing {
                         let job = ctx.job(&job_id)?;
                         let replaced = job.attempt_id() != att_id;

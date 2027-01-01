@@ -1,8 +1,9 @@
-//! Versioned runner records over the existing Docker-context exec transport.
+//! Versioned runner requests and replies over QUIC or Docker-context exec.
+//! The pool chooses the transport when it registers each runner.
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{Seek, Write},
     process::{Command, Stdio},
 };
@@ -36,6 +37,20 @@ pub(crate) const PLACEMENT_PREPARE: &str = "runner-placement-prepare";
 pub(crate) const PLACEMENT_LAUNCH: &str = "runner-placement-launch";
 pub(crate) const PLACEMENT_RENEW: &str = "runner-placement-renew";
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AttemptVersion {
+    pub instance: String,
+    #[serde(flatten)]
+    pub stamp: Option<AttemptStamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AttemptStamp {
+    #[serde(rename = "updated_at", with = "wrq_core::utc_millis")]
+    pub updated_ms: u64,
+    pub log_count: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct RunnerRequest {
     pub version: u32,
@@ -67,6 +82,8 @@ pub(crate) struct RunnerRequest {
     pub retired_attempts: BTreeSet<String>,
     #[serde(default)]
     pub live_attempts: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub cached_attempts: BTreeMap<String, AttemptVersion>,
     /// Additional image references protected by the host configuration.
     #[serde(default)]
     pub protected_images: Vec<String>,
@@ -111,6 +128,8 @@ pub(crate) struct RunnerRequest {
     pub placement_cleanup: Option<PlacementGrant>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settled_history: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retention_refresh: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freeze_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,14 +142,13 @@ pub(crate) struct RunnerRequest {
     /// Include Docker-reported dangling images.
     #[serde(default)]
     pub dangling: bool,
-    /// The last `runner-retain` reply the coordinator received from this runner, echoed with the
-    /// snapshot above; absent before the first reply and after a coordinator restart.
+    /// Last `runner-retain` coverage, absent on manager restart.
     #[serde(default)]
     pub coverage: Option<wrq_runner::Coverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_coverage: Option<wrq_runner::ClaimToken>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub retained_claims: std::collections::BTreeMap<String, wrq_runner::ClaimToken>,
+    pub retained_claims: BTreeMap<String, wrq_runner::ClaimToken>,
     /// Target version name for `runner-stage-update`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_version: Option<String>,
@@ -230,6 +248,7 @@ impl RunnerRequest {
             checkpoint_refs: BTreeSet::new(),
             retired_attempts: BTreeSet::new(),
             live_attempts: BTreeSet::new(),
+            cached_attempts: BTreeMap::new(),
             protected_images: Vec::new(),
             image_ids: Vec::new(),
             expected_host: None,
@@ -242,6 +261,7 @@ impl RunnerRequest {
             placement_grant: None,
             placement_cleanup: None,
             settled_history: false,
+            retention_refresh: false,
             freeze_revision: None,
             placement_move: None,
             check_lent_create: false,
@@ -335,21 +355,26 @@ pub(crate) struct RunnerReply {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lent_create_settled: bool,
     pub expired: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_version: Option<AttemptVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_attempt: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_attempts: Vec<String>,
     #[serde(default)]
     pub log_state: Option<crate::historical_cache::Remote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_coverage: Option<wrq_runner::ClaimToken>,
-    /// A `runner-retain` reply names the runner instance and the highest start number it gave.
+    /// Runner instance and highest start number.
     #[serde(default)]
     pub coverage: Option<wrq_runner::Coverage>,
-    /// Volume inventory error when the container engine timed out or failed; `volumes` is then empty and the coordinator keeps its last inventory.
+    /// On engine failure `volumes` is empty; keep the last inventory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes_error: Option<String>,
     /// Running `wrq` version reported by this runner in `runner-info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_version: Option<String>,
-    /// A `runner-info` reply holds the free space of the filesystems the runner writes to; an
-    /// older runner sends none, and the ledger then has no disk guard for its host.
+    /// Free space on writable filesystems. Older runners have no disk guard.
     #[serde(default)]
     pub disk: Vec<wrq_core::DiskSpace>,
     /// Last state volume scan, absent before measurement or on older runners.
@@ -397,8 +422,7 @@ pub(crate) struct RunnerReply {
 }
 
 impl RunnerReply {
-    /// The host the replying runner names: its own field, else the host of the attempt it reports
-    /// (older runners name no host on an attempt reply).
+    /// Older replies name the host only on the attempt.
     pub(crate) fn named_host(&self) -> Option<&str> {
         self.host
             .as_deref()
@@ -438,10 +462,24 @@ impl From<&wrq_core::PoolHost> for Remote {
     }
 }
 
-/// Where the coordinator's runner calls go: a [`Remote`] in service, a fake in tests.
+/// The transport selected for one pool runner.
 pub(crate) trait RunnerClient: Send + Sync {
     /// Send one request and read the reply; a reply that carries an error is a [`RunnerFault`].
     fn call(&self, request: &RunnerRequest) -> Result<RunnerReply>;
+
+    /// A persistent link is known to be down. On-demand transports have no such signal.
+    fn disconnected(&self) -> bool {
+        false
+    }
+
+    fn inventory_changes(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        None
+    }
+
+    /// Connected runners can supply load without a separate RPC or contact update.
+    fn load_stream(&self) -> Option<crate::runner_quic::load::Inbox> {
+        None
+    }
 
     /// Read job logs along with whether the replying runner reported responsive engine polling.
     fn logs_checked(&self, job: &crate::Job, after: u64) -> Result<(wrq_runner::LogPage, bool)> {
@@ -483,7 +521,7 @@ pub(crate) trait RunnerClient: Send + Sync {
 }
 
 /// One runner per host, by host name.
-pub(crate) type Runners = std::collections::BTreeMap<String, std::sync::Arc<dyn RunnerClient>>;
+pub(crate) type Runners = BTreeMap<String, std::sync::Arc<dyn RunnerClient>>;
 
 impl RunnerClient for Remote {
     fn call(&self, request: &RunnerRequest) -> Result<RunnerReply> {
@@ -491,22 +529,28 @@ impl RunnerClient for Remote {
     }
 }
 
-/// Routes runner requests over [`crate::runner_quic::QuicRunnerHub`] when the host has an active
-/// QUIC connection, falling back to [`Remote`] (Docker exec) otherwise.
+/// Routes requests only over the runner's authenticated LAN or Iroh connection.
 pub(crate) struct QuicRemote {
     pub host: String,
     pub hub: std::sync::Arc<crate::runner_quic::QuicRunnerHub>,
-    pub fallback: Remote,
 }
 
 impl RunnerClient for QuicRemote {
+    fn disconnected(&self) -> bool {
+        !self.hub.is_connected(&self.host)
+    }
+
+    fn inventory_changes(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.hub.inventory_changes(&self.host)
+    }
+
+    fn load_stream(&self) -> Option<crate::runner_quic::load::Inbox> {
+        self.hub.load_stream(&self.host)
+    }
+
     fn call(&self, request: &RunnerRequest) -> Result<RunnerReply> {
-        if self.hub.is_connected(&self.host) {
-            let payload = serde_json::to_vec(request)?;
-            decode_runner_reply(request, self.hub.exchange_blocking(&self.host, payload))
-        } else {
-            self.fallback.call(request)
-        }
+        let payload = serde_json::to_vec(request)?;
+        decode_runner_reply(request, self.hub.exchange_blocking(&self.host, payload))
     }
 }
 

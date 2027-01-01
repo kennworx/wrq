@@ -31,7 +31,7 @@ fn tlc_publishes_during_a_running_attempt() {
         .unwrap();
     });
     let started = Instant::now();
-    while !state.join("tlc-snapshot.json").exists() {
+    while !state.join(crate::supervisor_tlc_snapshot::POINTER).exists() {
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "live publication timed out"
@@ -63,8 +63,7 @@ fn tlc_failed_first_publication_keeps_legacy_checkpoint_at_cap() {
         "mkdir state/tlc-snapshot.new.1; echo 'Checkpointing completed.'; exec sleep 5",
     ]);
     supervise(&short, root.path(), &mut command).unwrap();
-    let facts: ExecFacts =
-        serde_json::from_slice(&fs::read(state.join("facts.json")).unwrap()).unwrap();
+    let facts = ExecFacts::load(&state.join("facts.sqlite")).unwrap();
     assert!(facts.cap_exhausted);
     assert_eq!(facts.tla.checkpoint, Some("scratch/tlc-run".into()));
     assert!(facts.cap_reason.unwrap().contains("scratch/tlc-run"));
@@ -83,11 +82,16 @@ fn tlc_publication_retains_checkpoint_at_stop() {
     let mut command = Command::new("sh");
     command.args(["-c", "echo 'Checkpointing completed.'; exec sleep 5"]);
     supervise(&short, root.path(), &mut command).unwrap();
-    let facts: ExecFacts =
-        serde_json::from_slice(&fs::read(root.path().join("state/facts.json")).unwrap()).unwrap();
+    let facts = ExecFacts::load(&root.path().join("state/facts.sqlite")).unwrap();
     assert!(facts.cap_exhausted);
     assert_eq!(facts.signal, Some(9));
     assert_eq!(facts.tla.checkpoint, Some("snapshot-1".into()));
-    assert!(root.path().join("state/tlc-snapshot.json").exists());
+    assert_eq!(
+        crate::supervisor_tlc_snapshot::read_snapshot(&root.path().join("state"))
+            .unwrap()
+            .unwrap()
+            .directory(),
+        Path::new("snapshot-1")
+    );
     assert!(root.path().join("state/snapshot-1/queue.chkpt").exists());
 }

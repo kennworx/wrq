@@ -129,7 +129,7 @@ impl Ledger {
                     let (shared, _) = self.cpu_limits(
                         job.side,
                         resolved.may_borrow,
-                        self.excludes_from_lent(job),
+                        self.excludes_from_lent(job.ci),
                     );
                     resolved.cpus as usize <= shared
                 },

@@ -274,10 +274,12 @@ fn service_loop_returns_failed_readiness_publication() {
             )
         });
         at_loop.recv_timeout(Duration::from_secs(2)).unwrap();
-        fs::create_dir(root.join(format!("startup.{}.tmp", std::process::id()))).unwrap();
+        assert_eq!(crate::Startup::read(&root).unwrap().step, "reconcile");
+        fs::remove_file(root.join("startup.sqlite")).unwrap();
+        fs::create_dir(root.join("startup.sqlite")).unwrap();
         resume.send(()).unwrap();
         let error = service.join().unwrap().err().unwrap();
         assert_eq!(error.to_string(), "cannot publish startup readiness");
     });
-    assert_eq!(crate::Startup::read(&root).unwrap().step, "reconcile");
+    assert!(crate::Startup::read(&root).is_none());
 }

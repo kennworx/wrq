@@ -238,7 +238,7 @@ fn pool_fence_release_before_reserve_closes_the_epoch() {
     let mut released = request("runner-images-release", "late");
     released.image_reservation = Some("late-epoch".into());
     assert!(call(&released).error.is_none());
-    fs::write(root.path().join("batch-images"), r#"{"state":"ambiguous","versions":["localhost/tool:old"],"epoch":1,"owner":"test","at_ms":0}"#).unwrap();
+    crate::image_fence::Fence::seed_batch("images", "localhost/tool:old", "ambiguous");
     assert!(send("runner-images-reserve").error.is_some());
     for verb in ["runner-start", "runner-image-check"] {
         let mut delayed = request(verb, "late");
@@ -266,10 +266,13 @@ fn pool_fence_release_before_reserve_closes_the_epoch() {
         call(&req)
     };
     assert!(clearance("runner-images-reserve").error.is_none());
-    let path = engine.join("pool-abandoned-epoch");
-    let mut saved: serde_json::Value = crate::image_fence::read(&path).unwrap().unwrap();
-    saved["build_pending"] = true.into(); // No retained build handles after restart.
-    crate::image_fence::record(&path, &saved).unwrap();
+    // No retained build handles after restart.
+    let db = rusqlite::Connection::open(engine.join("image-fence.sqlite")).unwrap();
+    db.execute(
+        "UPDATE pool_reservation SET build_pending=1 WHERE token='abandoned-epoch'",
+        [],
+    )
+    .unwrap();
     assert!(clearance(known)
         .error
         .unwrap()
@@ -298,8 +301,14 @@ fn pool_fence_release_before_reserve_closes_the_epoch() {
     assert!(call(&clear).error.unwrap().contains("running job ci-1"));
     compose("down");
     assert!(call(&clear).error.is_none());
-    let saved: serde_json::Value = crate::image_fence::read(&path).unwrap().unwrap();
-    assert!(saved["cleared_at_ms"].is_u64());
+    let cleared: i64 = db
+        .query_row(
+            "SELECT cleared_at_ms FROM pool_reservation WHERE token='abandoned-epoch'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(cleared > 0);
     assert!(call(&clear).error.unwrap().contains("already"));
     assert!(clearance(known).error.is_none());
     assert!(clearance(crate::runner_image_fence::RESERVE_BOUND)

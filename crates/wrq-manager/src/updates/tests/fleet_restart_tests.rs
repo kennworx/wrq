@@ -412,19 +412,20 @@ fn runner_stage_update_and_restart_rpcs_install_idempotently_and_trigger_restart
     let locks = crate::runner_service::AttemptLocks::default();
     let maintenance = RwLock::new(());
     let restart = AtomicBool::new(false);
+    let (wake, receive) = std::sync::mpsc::channel();
 
     let send_rpc = |req: &RunnerRequest| -> RunnerReply {
         let (mut client, server) = UnixStream::pair().unwrap();
         let line = format!("{}\n{}\n", req.verb, serde_json::to_string(req).unwrap());
         client.write_all(line.as_bytes()).unwrap();
-        crate::runner_service::respond_with_restart(
+        crate::runner_service::respond_with_wake(
             root,
             &runner,
             &locks,
             &maintenance,
             server,
             crate::ArchiveLimits::default(),
-            Some(&restart),
+            Some((&restart, &wake)),
         );
         let mut resp = String::new();
         BufReader::new(client).read_line(&mut resp).unwrap();
@@ -443,11 +444,13 @@ fn runner_stage_update_and_restart_rpcs_install_idempotently_and_trigger_restart
     // Second STAGE_UPDATE hits the idempotent fast path.
     let reply2 = send_rpc(&stage);
     assert_eq!(reply2.error, None);
+    assert!(receive.try_recv().is_err());
 
     // RUNNER_RESTART replies cleanly and sets the restart flag.
     let restart_reply = send_rpc(&RunnerRequest::new(RUNNER_RESTART, ""));
     assert_eq!(restart_reply.error, None);
     assert!(restart.load(Ordering::Relaxed));
+    receive.try_recv().expect("restart must wake the runner");
 }
 
 #[test]

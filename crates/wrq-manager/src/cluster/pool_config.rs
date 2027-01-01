@@ -545,6 +545,10 @@ impl<S: crate::Store> crate::Manager<S> {
                 }
             }
         }
+        let revoked = crate::github::revoked_kvm_jobs(&coordinator.state, |name| {
+            let host = pool.hosts.get(name?)?;
+            Some((host.ledger.config(), host.accept.as_ref()))
+        });
         if let Some(saved) = &mut coordinator.state.pool {
             let enrolled = &coordinator.state.enrolled_hosts;
             if pool.hosts.is_empty() {
@@ -621,6 +625,7 @@ impl<S: crate::Store> crate::Manager<S> {
             coordinator.state.legacy_ci = crate::forge_adapter::LegacyCi::Unassigned;
         }
         coordinator.state.assign_legacy_ci();
+        coordinator.withdraw_revoked_kvm_jobs(revoked, crate::service::now_unix())?;
         if coordinator.unsaved || serde_json::to_vec(&coordinator.state.pool)? != before {
             coordinator.store.save_as(&coordinator.state, "pool_open")?;
             coordinator.unsaved = false;

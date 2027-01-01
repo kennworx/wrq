@@ -33,12 +33,7 @@ pub(crate) fn resolve_registration(
     request: &mut CiJobRequest,
     tree: &Path,
 ) -> Result<Registration> {
-    if let Some((path, text)) = request.read_registration_snapshot(tree)? {
-        let registration =
-            Registration::parse_for_start(&text, "the Forgejo registration snapshot")?;
-        request.registration_file = path;
-        return Ok(registration);
-    }
+    request.load_registration_for_runner(tree)?;
     if let Some(secret) = &request.registration_bytes {
         let text = std::str::from_utf8(&secret.0)
             .map_err(|_error| anyhow::anyhow!("inline Forgejo registration is not valid UTF-8"))?;

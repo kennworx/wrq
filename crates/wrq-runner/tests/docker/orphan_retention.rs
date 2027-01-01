@@ -89,7 +89,7 @@ fn docker_orphans_grace_and_retention() {
 fn docker_sweep_preserves_coordinator_live_attempt_without_local_state() {
     let _docker = wrq_runner::MockEngine::install();
     let (_first_dir, first_runner, _) = fixture("true");
-    let (dir, runner, _) = fixture("true");
+    let (_dir, runner, _) = fixture("true");
     let host = format!("wrq.host={}", runner.config().host);
     let own = format!("wrq.runner={}", runner.instance());
     let first_host = format!("wrq.host={}", first_runner.config().host);
@@ -178,11 +178,12 @@ fn docker_sweep_preserves_coordinator_live_attempt_without_local_state() {
             &name,
         ]);
     }
-    fs::write(
-        dir.path().join("attempts/live-attempts.json"),
-        r#"["live"]"#,
-    )
-    .unwrap();
+    let empty = std::collections::BTreeSet::new();
+    runner
+        .retention_store()
+        .unwrap()
+        .save_retention(&empty, &["live".into()].into(), &empty, None)
+        .unwrap();
     runner.maintain().unwrap();
     let remaining = docker(&[
         "container",
@@ -256,11 +257,12 @@ fn docker_sweep_removes_attempt_retired_by_coordinator() {
     let (dir, runner, job) = fixture("sleep 300");
     start(&dir, &runner, &job);
     assert!(!runner.resources("acceptance").unwrap().is_empty());
-    fs::write(
-        dir.path().join("attempts/retired-attempts.json"),
-        r#"["acceptance"]"#,
-    )
-    .unwrap();
+    let empty = std::collections::BTreeSet::new();
+    runner
+        .retention_store()
+        .unwrap()
+        .save_retention(&empty, &empty, &["acceptance".into()].into(), None)
+        .unwrap();
     let mut config = runner.config().clone();
     config.orphan_grace = Duration::ZERO;
     let runner = Runner::new(dir.path().join("attempts"), config).unwrap();

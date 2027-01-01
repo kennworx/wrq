@@ -1,3 +1,6 @@
+//! Host CPU pressure from Linux PSI and loadavg.
+//! Live pressure uses the same host CPU snapshot as the busy-time windows.
+
 use std::{fs, path::Path, str::FromStr, time::Instant};
 use wrq_core::CpuPressure;
 use wrq_core::UnixMillis;
@@ -17,18 +20,21 @@ pub(crate) fn some_field<T: FromStr>(text: &str, key: &str) -> Option<T> {
     })
 }
 
-pub(crate) fn host(proc: &Path) -> Option<(CpuPressure, u64)> {
-    let psi = fs::read_to_string(proc.join("pressure/cpu")).ok()?;
-    let load = fs::read_to_string(proc.join("loadavg")).ok()?;
-    let stat = fs::read_to_string(proc.join("stat")).ok()?;
-    // Count the host's online CPUs, not the runner's affinity or quota.
-    let cpus = u32::try_from(
+// Count the host's online CPUs, not the runner's affinity or quota. An unreadable
+// counter on a CPU line invalidates its busy time, not its presence on the host.
+pub(crate) fn online_cpus(stat: &str) -> Option<u32> {
+    u32::try_from(
         stat.lines()
             .skip(1)
             .take_while(|line| line.starts_with("cpu"))
             .count(),
     )
-    .ok()?;
+    .ok()
+}
+
+pub(crate) fn host(proc: &Path, cpus: u32) -> Option<(CpuPressure, u64)> {
+    let psi = fs::read_to_string(proc.join("pressure/cpu")).ok()?;
+    let load = fs::read_to_string(proc.join("loadavg")).ok()?;
     let load1: f64 = load.split_whitespace().next()?.parse().ok()?;
     Some((
         CpuPressure {

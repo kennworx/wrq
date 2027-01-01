@@ -8,6 +8,7 @@ pub(super) fn waiting_for(
     pool: Option<&wrq_core::Pool>,
     id: &wrq_core::JobId,
     waits: Option<&BTreeMap<wrq_core::JobId, String>>,
+    selected: Option<&str>,
 ) -> Option<String> {
     let Some(pool) = pool else {
         return ledger.waiting_reason(id);
@@ -18,6 +19,7 @@ pub(super) fn waiting_for(
     let reasons: Vec<_> = pool
         .hosts
         .keys()
+        .filter(|host| selected.is_none_or(|name| name == host.as_str()))
         .filter_map(|host| {
             let reason = pool.waiting_reason(host, id);
             let service = waits.and_then(|waits| {
@@ -156,7 +158,7 @@ pub(crate) fn queued_reason(
                     return Some(build);
                 }
             }
-            return waiting_for(ledger, Some(pool), &id, Some(waits));
+            return waiting_for(ledger, Some(pool), &id, Some(waits), job.image_host());
         }
         let reason = ledger.waiting_reason(&id);
         if reason.as_deref().is_some_and(|text| !is_admission(text)) {

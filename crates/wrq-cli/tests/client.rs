@@ -44,5 +44,7 @@ include!("client/startup_failures.rs");
 include!("client/startup_inventory.rs");
 include!("client/handover.rs");
 
+#[path = "support/build_feed.rs"]
+mod build_feed;
 #[path = "support/local_image_build.rs"]
 mod local_image_build;

@@ -119,16 +119,9 @@ impl RunnerConfig {
         config
             .forges
             .values()
-            .flat_map(|forge| match forge {
-                wrq_core::ForgeConfig::Github(config) => vec![config.image.clone()],
-                wrq_core::ForgeConfig::Gitlab(config) => {
-                    vec![config.image.clone(), config.default_job_image.clone()]
-                }
-                wrq_core::ForgeConfig::Gitea(config) => {
-                    vec![config.image.clone(), config.job_image.clone()]
-                }
-                wrq_core::ForgeConfig::Forgejo(_) => Vec::new(),
-            })
+            .filter(|forge| !matches!(forge, wrq_core::ForgeConfig::Forgejo(_)))
+            .flat_map(wrq_core::ForgeConfig::image_names)
+            .map(str::to_owned)
             .collect()
     }
 }
@@ -400,7 +393,10 @@ pub(crate) enum PlacementPreparation {
     Prepared,
 }
 
-record_time::attempt_formats! {
+/// An attempt, including bounded logs and Docker replay positions.
+/// Its outcome precedes cleanup so restart repeats interrupted cleanup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
     #[serde(default)]
     pub(crate) forgejo_cleanup: Option<CiTaskCleanup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -456,26 +452,27 @@ record_time::attempt_formats! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) placement_preparation: Option<PlacementPreparation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    @[serde(rename = "placement_prepare_until", with = "wrq_core::optional_utc_text")]
+    #[serde(
+        rename = "placement_prepare_until",
+        with = "wrq_core::optional_utc_text"
+    )]
     pub(crate) placement_prepare_until_ms: Option<UnixMillis>,
     pub outcome: Option<Outcome>,
     /// End evidence captured before cleanup, absent in older attempts.
     #[serde(default)]
-    ~{serde(with = "record_time::end")}
     pub end: Option<AttemptEnd>,
-    @[serde(rename = "started_at", with = "wrq_core::utc_millis")]
-    ~{serde(default)}
+    #[serde(rename = "started_at", with = "wrq_core::utc_millis")]
     pub started_ms: u64,
-    @[serde(default, rename = "ended_at", with = "wrq_core::utc_millis::optional")]
+    #[serde(default, rename = "ended_at", with = "wrq_core::utc_millis::optional")]
     pub ended_ms: Option<u64>,
-    @[serde(rename = "timeout", with = "wrq_core::duration_text::millis")]
+    #[serde(rename = "timeout", with = "wrq_core::duration_text::millis")]
     pub timeout_ms: u64,
     pub boot_id: String,
     pub outputs: Vec<PathBuf>,
     pub stop_reason: Option<Outcome>,
     /// First cap stop request time, retained across retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    @[serde(rename = "cap_stop_requested_at", with = "wrq_core::optional_utc_text")]
+    #[serde(rename = "cap_stop_requested_at", with = "wrq_core::optional_utc_text")]
     pub(crate) cap_stop_requested_ms: Option<UnixMillis>,
     /// Signal requested for the main container by Docker stop, if known.
     #[serde(default)]
@@ -485,13 +482,11 @@ record_time::attempt_formats! {
     pub frozen: bool,
     /// Container-job freeze time, retained across runner restarts.
     #[serde(default)]
-    ~{serde(with = "record_time::StoredFreezeTime")}
     pub overload_freeze: FreezeTime,
     /// Identity attached by the coordinator after validating a pool observation.
     #[serde(skip)]
     pub observed_instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    ~{serde(with = "record_time::intent")}
     pub(crate) freeze_intent: Option<FreezeIntent>,
     /// This reply came from a successful explicit unfreeze, not a lifecycle observation.
     #[serde(skip)]
@@ -528,29 +523,27 @@ record_time::attempt_formats! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_bytes: Option<u64>,
     pub usage: ResourceUse,
-    @[serde(default, rename = "last_output_at", with = "wrq_core::utc_millis::optional")]
+    #[serde(
+        default,
+        rename = "last_output_at",
+        with = "wrq_core::utc_millis::optional"
+    )]
     pub last_output_ms: Option<u64>,
-    ~{serde(with = "record_time::steps")}
     pub steps: Vec<Step>,
     pub diagnostics: Vec<String>,
-    ~{serde(serialize_with = "record_time::empty_log", skip_deserializing)}
     pub(crate) log: Vec<LogLine>,
     #[serde(default)]
     pub(crate) next_log_sequence: u64,
     /// Cursor positions used for omitted middles, not whole output records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) truncated_lines: Option<u64>,
-    ~{serde(skip)}
     pub(crate) omitted: u64,
-    ~{serde(skip)}
     pub(crate) seen: BTreeMap<String, [usize; 2]>,
     /// Per-stream timestamp cursor for incremental Docker log requests (`&since=`).
-    @[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    ~{serde(skip)}
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) log_cursors: BTreeMap<String, [crate::logs::LogCursor; 2]>,
     /// File generation to which the engine log counts belong, for tmpfs logs only.
-    @[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    ~{serde(skip)}
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) log_generations: BTreeMap<String, crate::job_logs::Generation>,
 }
 

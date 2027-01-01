@@ -170,7 +170,7 @@ fn pool_load_settles_contention_without_container_pressure() {
                 .unwrap()
                 .lock()
                 .unwrap()
-                .record_allocation(&snapshot[0])
+                .record_allocation(&snapshot)
                 .unwrap();
         }
         if unavailable_pool_loads {

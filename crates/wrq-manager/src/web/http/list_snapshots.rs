@@ -25,13 +25,14 @@ impl ContextData {
         let (update_switch, update_switches) = mpsc::sync_channel(1);
         let (fleet_action, fleet_actions) = mpsc::sync_channel(4);
         let (wake_send, wake) = mpsc::channel();
-        let (host_snapshot, wait_changes) = {
+        let (host_snapshot, wait_changes, idle) = {
             let snapshots = list_snapshots
                 .lock()
                 .map_err(|_poison| anyhow::anyhow!("list snapshot lock poisoned"))?;
             (
                 Arc::clone(&snapshots.snapshot),
                 Arc::clone(&snapshots.wait_changes),
+                Arc::clone(&snapshots.idle),
             )
         };
         let context = Arc::new(Self {
@@ -39,6 +40,7 @@ impl ContextData {
             ended_reader: Arc::new(crate::storage::SqliteEndedJobReader::new(root.into())),
             historical,
             figures_store,
+            idle,
             figures_error_logged: AtomicBool::new(false),
             host: host.into(),
             host_snapshot,
@@ -51,6 +53,7 @@ impl ContextData {
             loaded_ms: crate::service::now_unix(),
             send,
             wake: wake_send,
+            forge_wakes: Mutex::default(),
             stop: AtomicBool::new(false),
             recovering: AtomicUsize::new(0),
             #[cfg(test)]
@@ -168,6 +171,12 @@ impl ContextData {
                 job.progress.clone()
             };
             let source = reference.map(|r| job.source.with_reference(&r.source));
+            let waiting = (job.phase == wrq_runner::Phase::Queued)
+                .then(|| snapshot.waiting.get(&job.id))
+                .flatten();
+            let truncated = waiting.is_some_and(|records| {
+                crate::client_waiting::hosts_omitted(snapshot.pool.as_ref(), records)
+            });
             let mut value = serde_json::json!({
                 "id": job.id, "name": reference.map_or(&job.name, |r| &r.name),
                 "source": source.as_ref().unwrap_or(&job.source),
@@ -182,8 +191,8 @@ impl ContextData {
                 "attempt": job.attempt.as_ref().map(|a| serde_json::json!({"last_output_at": a.last_output_at.and_then(wrq_core::UnixMillis::to_utc_text), "written_bytes": a.usage.written_bytes, "scratch_dir": a.scratch_dir})),
                 "priority": job.priority, "held": job.held, "frozen": job.frozen,
                 "pause_requested": job.pause_requested, "progress": progress,
-                "waiting": (job.phase == wrq_runner::Phase::Queued).then(|| snapshot.waiting.get(&job.id)).flatten(),
-                "waiting_truncated": (job.phase == wrq_runner::Phase::Queued && snapshot.waiting.contains_key(&job.id) && crate::client_waiting::hosts_omitted(snapshot.pool.as_ref())).then_some(true),
+                "waiting": waiting,
+                "waiting_truncated": truncated.then_some(true),
                 "contact": job.contact, "grace_left_secs": job.grace_left_secs
             });
             if job.is_cleaning_up() {
@@ -250,8 +259,9 @@ pub(crate) struct ListSnapshots {
     host: String,
     retention_policies: BTreeMap<String, crate::historical_log::RetentionPolicy>,
     pub(crate) snapshot: Arc<arc_swap::ArcSwapOption<crate::jobs::ListSnapshot>>,
+    pub(crate) idle: Arc<crate::telemetry::idle::History>,
     pub(super) wait_changes: Arc<tokio::sync::watch::Sender<()>>,
-    last_revision: Option<(u64, u64)>,
+    last_revision: Option<(u64, u64, u64)>,
     last_published: Option<Instant>,
     #[cfg(test)]
     pub(crate) publications: usize,
@@ -264,6 +274,7 @@ impl ListSnapshots {
             host: host.to_owned(),
             retention_policies: BTreeMap::new(),
             snapshot: Arc::new(arc_swap::ArcSwapOption::empty()),
+            idle: Arc::default(),
             wait_changes: Arc::new(tokio::sync::watch::channel(()).0),
             last_revision: None,
             last_published: None,
@@ -280,26 +291,45 @@ impl ListSnapshots {
     }
 
     pub(super) fn publish_if_due<S: Store>(&mut self, coordinator: &mut Manager<S>) -> bool {
-        let rev = (coordinator.revision, coordinator.lease_revision);
-        if self.last_revision == Some(rev)
-            && !coordinator.state.jobs.has_dirty()
-            && self
+        let rev = (
+            coordinator.revision,
+            coordinator.lease_revision,
+            coordinator.state.jobs.version(),
+        );
+        if self.last_revision == Some(rev) && !coordinator.state.jobs.has_dirty() {
+            if self
                 .last_published
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
-        {
-            return false;
+            {
+                return false;
+            }
+            if let Some(previous) = self
+                .snapshot
+                .load_full()
+                .filter(|s| !s.has_work() && s.replay_jobs.is_empty())
+            {
+                // Keep host readings and the snapshot age live without scanning retained jobs
+                // or notifying clients waiting for a job phase change.
+                let mut snapshot =
+                    self.cache
+                        .capture(&coordinator.state, &self.host, Some(&previous));
+                self.refresh_metadata(coordinator, &mut snapshot);
+                self.snapshot.store(Some(Arc::new(snapshot)));
+                return true;
+            }
         }
         self.publish(coordinator);
         true
     }
 
     pub(super) fn publish<S: Store>(&mut self, coordinator: &mut Manager<S>) {
-        self.last_revision = Some((coordinator.revision, coordinator.lease_revision));
-        self.last_published = Some(Instant::now());
-        self.retention_policies
-            .clone_from(&coordinator.retention_policies);
+        self.last_revision = Some((
+            coordinator.revision,
+            coordinator.lease_revision,
+            coordinator.state.jobs.version(),
+        ));
         let mut snapshot = self.cache.publish(&mut coordinator.state, &self.host);
-        for job in &mut snapshot.client_jobs {
+        for job in Arc::get_mut(&mut snapshot.client_jobs).expect("new job rows") {
             if job.lease.is_some()
                 && !matches!(
                     job.phase,
@@ -325,8 +355,7 @@ impl ListSnapshots {
                 )
                 .collect()
         });
-        snapshot.recovering = coordinator.recovering;
-        snapshot.recovery_checked = coordinator.recovery_checked;
+        self.refresh_metadata(coordinator, &mut snapshot);
         let snapshot = Arc::new(snapshot);
         let previous = self.snapshot.swap(Some(Arc::clone(&snapshot)));
         publish_attempt_views(&coordinator.root, previous.as_deref(), &snapshot);
@@ -336,7 +365,24 @@ impl ListSnapshots {
             self.publications += 1;
         }
     }
+
+    fn refresh_metadata<S: Store>(
+        &mut self,
+        coordinator: &Manager<S>,
+        snapshot: &mut crate::jobs::ListSnapshot,
+    ) {
+        self.last_published = Some(Instant::now());
+        self.retention_policies
+            .clone_from(&coordinator.retention_policies);
+        snapshot.recovering = coordinator.recovering;
+        snapshot.recovery_checked = coordinator.recovery_checked;
+        self.idle.published(snapshot);
+    }
 }
+
+#[cfg(test)]
+#[path = "../tests/http_tests/idle_snapshots.rs"]
+mod idle_snapshots;
 
 fn publish_attempt_views(
     root: &Path,

@@ -275,8 +275,8 @@ fn failed_image_build_stays_queued_until_its_records_are_published() {
     request.submission = Some(submission);
     coordinator.handle(&request, 0).unwrap();
 
-    let staging = root.join(format!("attempts/image-builds/{id}.job-build-new"));
-    fs::create_dir_all(&staging).unwrap();
+    let blocked = crate::build_log::path(root, &id);
+    fs::create_dir_all(&blocked).unwrap();
     let message = "image build failed: fixture";
     let task = thread::spawn(move || {
         Ok((
@@ -308,23 +308,28 @@ fn failed_image_build_stays_queued_until_its_records_are_published() {
     let job = &coordinator.state.jobs[&id];
     assert_eq!(job.phase, Phase::Queued);
     assert_eq!(job.outcome, None);
-    assert!(!staging.with_extension("job-build").exists());
+    assert!(blocked.is_dir());
     assert!(matches!(
         coordinator.image_checks.publishing.get(&id),
         Some(((Check::Failed(_), _, _), _))
     ));
 
-    fs::remove_dir(staging).unwrap();
+    fs::remove_dir(blocked).unwrap();
     refresh(&mut coordinator, no_probe, 2).unwrap();
     let saved = BuildLog::read(root, &id).unwrap();
     assert_eq!(saved.lines.len(), 1);
     assert_eq!(saved.lines[0].text, "final build record");
     assert_eq!(saved.retention_age_secs, Some(60));
-    let tail: serde_json::Value = serde_json::from_slice(
-        &fs::read(root.join(format!("attempts/image-builds/{id}.job-tail"))).unwrap(),
-    )
+    let tail = root.join(format!("attempts/image-builds/{id}.job-tail.sqlite"));
+    let age = wrq_runner::snapshot_db::load(&tail, |db| {
+        db.query_row(
+            "SELECT retention_age_secs FROM failure WHERE job=?",
+            [&id],
+            |row| row.get::<_, i64>(0),
+        )
+    })
     .unwrap();
-    assert_eq!(tail["retention_age_secs"], 60);
+    assert_eq!(age, 60);
     let job = &coordinator.state.jobs[&id];
     assert_eq!(job.phase, Phase::Ended);
     assert_eq!(job.outcome, Some(Outcome::Error(message.into())));
@@ -353,7 +358,7 @@ fn pool_pin_release_keeps_unpublished_build_records() {
     assert!(coordinator.handle(&request, 0).unwrap().error.is_none());
     let pool = coordinator.state.pool.as_mut().unwrap();
     pool.admit_selected(|_, _| false);
-    assert_eq!(pool.pinned_host(&job_id), None);
+    assert_eq!(pool.pinned_host(&job_id), Some("0"));
     let old = "0".to_owned();
     let other = "1";
     coordinator
@@ -385,8 +390,8 @@ fn pool_pin_release_keeps_unpublished_build_records() {
                 .collect(),
         )]
     };
-    let staging = root.join(format!("attempts/image-builds/{id}.job-build-new"));
-    fs::create_dir_all(&staging).unwrap();
+    let blocked = crate::build_log::path(root, &id);
+    fs::create_dir_all(&blocked).unwrap();
     coordinator.image_checks.publishing.insert(
         id.clone(),
         (
@@ -407,7 +412,8 @@ fn pool_pin_release_keeps_unpublished_build_records() {
         1,
     )
     .unwrap();
-    assert!(BuildLog::read(root, &id).unwrap().lines.is_empty());
+    assert!(BuildLog::read(root, &id).is_err());
+    assert!(coordinator.image_checks.publishing.contains_key(&id));
 
     // Advance only the old host past its contact deadline while storage remains blocked.
     coordinator.host_answered(&old, 1);
@@ -415,7 +421,7 @@ fn pool_pin_release_keeps_unpublished_build_records() {
     coordinator.contact_tick(120_001).unwrap();
     let released = coordinator.image_checks.release_host(&old);
     assert_eq!(released, vec![id.clone()]);
-    fs::remove_dir(&staging).unwrap();
+    fs::remove_dir(&blocked).unwrap();
     refresh(
         &mut coordinator,
         |_, _, _, _| panic!("old placement must not retry"),
@@ -427,8 +433,9 @@ fn pool_pin_release_keeps_unpublished_build_records() {
     assert_eq!(BuildLog::read(root, &id).unwrap().retention_age_secs, None);
 
     let pool = coordinator.state.pool.as_mut().unwrap();
+    assert_eq!(pool.release_ineligible_image_pins(), vec![job_id.clone()]);
     pool.admit_selected(|_, _| false);
-    assert_eq!(pool.pinned_host(&job_id), None);
+    assert_eq!(pool.pinned_host(&job_id), Some(other));
     coordinator
         .image_checks
         .probe_hosts
@@ -448,9 +455,7 @@ fn pool_pin_release_keeps_unpublished_build_records() {
     assert_eq!(saved.cursors["key/new"], 20);
     assert_eq!(saved.lines.last().unwrap().sequence, 21);
     assert_eq!(saved.lines.last().unwrap().text, "new");
-    let retained = fs::metadata(staging.with_extension("job-build"))
-        .unwrap()
-        .len();
+    let retained = saved.retained_bytes();
     assert!(
         retained <= 512,
         "retained {retained} bytes, expected at most 512"

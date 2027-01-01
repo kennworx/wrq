@@ -2,6 +2,7 @@
 //! Owns socket and placement lifecycle; child modules enforce create policy and stream requests.
 
 mod policy;
+mod policy_db;
 use policy::{canonicalize_fields, enforce_github_policy, rewrite_create};
 mod transport;
 #[cfg(test)]
@@ -37,20 +38,14 @@ const DIRECTORY: &str = "socket";
 const OWNER: &str = "ci-task-owner";
 pub(crate) const TASK_OWNER_LABEL: &str = "wrq.ci.task-owner";
 const MUTATION_MARKER: &str = "placement-pending";
-const GITEA_LIMITS: &str = "gitea-limits.json";
-const GITHUB_POLICY: &str = "github-policy.json";
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "PascalCase")]
 struct GiteaLimits {
     nano_cpus: u64,
     memory: u64,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
 struct GithubProxyPolicy {
     valid_volumes: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     gitlab_project_id: Option<u64>,
 }
 #[cfg(not(test))]
@@ -127,6 +122,12 @@ impl Runner {
         self.container_api_proxies
             .open(id, &dir, &upstream, self.directory(id), || {
                 fs::create_dir_all(&socket_dir)?;
+                // Never reset an existing grant, or turn a lost policy into an unrestricted one.
+                if !dir.join("ci-upstream").try_exists()?
+                    && !dir.join(policy_db::FILE).try_exists()?
+                {
+                    policy_db::publish(&dir, None, None, None)?;
+                }
                 fs::write(dir.join(OWNER), format!("{}/{id}", self.instance))?;
                 fs::write(
                     dir.join("ci-upstream"),
@@ -200,11 +201,7 @@ impl Runner {
             memory,
         };
         self.move_ci_placement(id, &cpuset, |owner, placement| {
-            let staged = placement.dir.join("gitea-limits.new");
-            fs::write(&staged, serde_json::to_vec(&limits)?)?;
-            fs::File::open(&staged)?.sync_all()?;
-            fs::rename(staged, placement.dir.join(GITEA_LIMITS))?;
-            fs::File::open(&placement.dir)?.sync_all()?;
+            policy_db::update_limits(&placement.dir, &limits)?;
             let mut containers = crate::cpuset::ci_task_ids(owner)?;
             // The daemon container is part of the grant too. A socket may be staged before
             // Compose starts, but only the claim path calls this for a live production attempt.
@@ -263,12 +260,7 @@ impl Runner {
             nano_cpus: u64::from(cpus).saturating_mul(1_000_000_000),
             memory,
         };
-        let policy = GithubProxyPolicy {
-            valid_volumes: valid_volumes.to_vec(),
-            gitlab_project_id,
-        };
-        fs::write(dir.join(GITEA_LIMITS), serde_json::to_vec(&limits)?)?;
-        fs::write(dir.join(GITHUB_POLICY), serde_json::to_vec(&policy)?)?;
+        policy_db::publish(&dir, Some(&limits), Some(valid_volumes), gitlab_project_id)?;
         Ok(())
     }
 
@@ -335,7 +327,7 @@ impl Runner {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
             let kind = entry.file_type()?;
-            if kind.is_file() && entry.file_name() == "unreadable-error.json" {
+            if kind.is_file() && entry.file_name() == crate::retention::UNREADABLE_EVIDENCE {
                 continue;
             }
             let name = entry.file_name();
@@ -574,25 +566,6 @@ impl Placement {
         Ok(())
     }
 
-    fn apply_gitea_limits(&self, host: &mut Value) -> RunnerResult<()> {
-        let bytes = match fs::read(self.dir.join(GITEA_LIMITS)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
-        };
-        let limits: GiteaLimits = serde_json::from_slice(&bytes)?;
-        let host = host
-            .as_object_mut()
-            .ok_or_else(|| Error::Invalid("HostConfig must be an object".into()))?;
-        canonicalize_fields(host, &["NanoCpus", "Memory", "CpuPeriod", "CpuQuota"])
-            .map_err(Error::Invalid)?;
-        host.remove("CpuPeriod");
-        host.remove("CpuQuota");
-        host.insert("NanoCpus".into(), limits.nano_cpus.into());
-        host.insert("Memory".into(), limits.memory.into());
-        Ok(())
-    }
-
     pub(crate) fn update(&self, id: &str, cpuset: &str) -> RunnerResult<()> {
         self.update_limits(id, cpuset, None)
     }
@@ -652,6 +625,19 @@ impl Placement {
         }
         Ok(())
     }
+}
+
+fn apply_gitea_limits(host: &mut Value, limits: &GiteaLimits) -> RunnerResult<()> {
+    let host = host
+        .as_object_mut()
+        .ok_or_else(|| Error::Invalid("HostConfig must be an object".into()))?;
+    canonicalize_fields(host, &["NanoCpus", "Memory", "CpuPeriod", "CpuQuota"])
+        .map_err(Error::Invalid)?;
+    host.remove("CpuPeriod");
+    host.remove("CpuQuota");
+    host.insert("NanoCpus".into(), limits.nano_cpus.into());
+    host.insert("Memory".into(), limits.memory.into());
+    Ok(())
 }
 
 // Podman can accept the update but ignore NanoCpus. Check the engine's reported quota, not the

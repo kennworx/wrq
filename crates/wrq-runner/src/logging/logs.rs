@@ -581,7 +581,7 @@ pub const CHECK_LOG_RETENTION: u64 = u64::MAX;
 /// published expiry marker wins even while retention is still removing the attempt directory.
 pub fn log_retained(attempts: &std::path::Path, id: &str) -> Result<bool> {
     crate::runner::valid_id(id)?;
-    if attempts.join("expired").join(id).try_exists()? {
+    if crate::expired::contains(attempts, id)? {
         return Ok(false);
     }
     if crate::attempt_db::attempt_version_readonly(attempts, id).is_some() {

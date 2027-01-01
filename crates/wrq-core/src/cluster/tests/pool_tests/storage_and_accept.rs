@@ -301,6 +301,6 @@ fn pool_keeps_model_and_ci_pins_when_host_accept_policy_changes() {
         kinds: Some(vec![]),
         ..Default::default()
     });
-    assert!(pool.clear_direct_container_pins().is_empty());
+    assert!(pool.release_ineligible_image_pins().is_empty());
     assert!(pool.admit_next(|_| true).is_none());
 }

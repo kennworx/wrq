@@ -124,11 +124,24 @@ pub(super) async fn create_request(
             Err(error) => return reply(StatusCode::BAD_REQUEST, &error),
         };
     if let Some(host) = body.get_mut("HostConfig") {
-        if let Err(error) = enforce_github_policy(&placement.dir, host) {
-            return reply(StatusCode::BAD_REQUEST, &error);
+        let (limits, policy) = match super::policy_db::load(&placement.dir) {
+            Ok(policy) => policy,
+            Err(error) => {
+                return reply(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("cannot read CI policy: {error}"),
+                )
+            }
+        };
+        if let Some(policy) = policy {
+            if let Err(error) = enforce_github_policy(&policy, host) {
+                return reply(StatusCode::BAD_REQUEST, &error);
+            }
         }
-        if let Err(error) = placement.apply_gitea_limits(host) {
-            return reply(StatusCode::BAD_GATEWAY, &error.to_string());
+        if let Some(limits) = limits {
+            if let Err(error) = super::apply_gitea_limits(host, &limits) {
+                return reply(StatusCode::BAD_GATEWAY, &error.to_string());
+            }
         }
         if has_tools_volume(host) {
             if let Err(error) = placement.mount_tools(host).await {

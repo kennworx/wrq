@@ -91,14 +91,19 @@ fn a_paused_attempt_keeps_its_input_until_the_coordinator_releases_it() {
     let paused = Some(Outcome::Paused("at cap".into()));
     let mut attempt = record(&runner, "job-1", &tree, Phase::Ended, paused);
     with_checkpoint(&runner, &mut attempt);
-    crate::runner_service::protect_attempt(&root, "job-1").unwrap();
-    crate::runner_service::save_checkpoint_references(&root, &BTreeSet::from(["job-1".into()]))
+    let store = runner.retention_store().unwrap();
+    store.number_start("job-1").unwrap();
+    let empty = BTreeSet::new();
+    let checkpoint = BTreeSet::from(["job-1".into()]);
+    store
+        .save_retention(&checkpoint, &empty, &empty, None)
         .unwrap();
     pass(&root, &runner);
     assert!(present(&tree), "a paused job resumes from its input");
     // `wrq cancel` of the paused job: the coordinator names no checkpoint and retires the attempt.
-    crate::runner_service::save_checkpoint_references(&root, &BTreeSet::new()).unwrap();
-    crate::runner_service::retire_attempts(&root, &BTreeSet::from(["job-1".into()])).unwrap();
+    store
+        .save_retention(&empty, &empty, &checkpoint, None)
+        .unwrap();
     pass(&root, &runner);
     assert!(!tree.exists(), "cancelling a paused job ends it");
     assert!(!tree.with_extension("tar.gz").exists());

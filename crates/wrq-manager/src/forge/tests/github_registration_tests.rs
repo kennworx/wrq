@@ -33,8 +33,11 @@ fn request(host: &HostConfig) -> GithubCiRequest {
         42,
         99,
         vec!["wrq-ci".into(), "cpu-4".into()],
-        4,
-        8192,
+        crate::forgejo_job::CiProfile {
+            cpus: 4,
+            memory_mib: 8192,
+        },
+        crate::github::RunnerImage::Ordinary(&config.image),
     )
     .unwrap()
 }
@@ -103,9 +106,9 @@ fn configure_only_in_private_directory_and_start_one_job_with_allowlisted_files(
         test "$*" = "configure --unattended --disableupdate --no-default-labels --url $6 --name wrq-stable"
         printf '\357\273\277{"agentId":88,"agentName":"%s","poolId":7,"gitHubUrl":"%s"}' "$8" "$6" > .runner
         cp .runner .runner_migrated
-        echo private-key > .credentials_rsaparams
-        echo oauth > .credentials
-        echo migrated > .credentials_migrated
+        echo '{"d":"ZA==","dp":"ZHA=","dq":"ZHE=","exponent":"AQAB","inverseQ":"aXE=","modulus":"bQ==","p":"cA==","q":"cQ=="}' > .credentials_rsaparams
+        echo '{"scheme":"OAuth","data":{"clientId":"private-key","authorizationUrl":"https://auth.example","requireFipsCryptography":"True"}}' > .credentials
+        echo '{"scheme":"OAuth","data":{"clientId":"migrated","authorizationUrl":"https://auth.example"}}' > .credentials_migrated
         mkdir _diag
         echo "$ACTIONS_RUNNER_INPUT_TOKEN" > _diag/trace
         echo "$ACTIONS_RUNNER_INPUT_TOKEN" > .env
@@ -124,8 +127,9 @@ fn configure_only_in_private_directory_and_start_one_job_with_allowlisted_files(
             ("200 OK", registered.to_string()),
         ],
     );
-    let (id, config) = create(&ci, "api-only", "wrq-stable", &install, scratch.path()).unwrap();
-    assert_eq!(id, 88);
+    let configured = create(&ci, "api-only", "wrq-stable", &install, scratch.path()).unwrap();
+    assert_eq!(configured.identity().0, 88);
+    let config = configured.secret().unwrap();
     let paths: Vec<_> = server
         .join()
         .unwrap()
@@ -170,9 +174,9 @@ fn configure_only_in_private_directory_and_start_one_job_with_allowlisted_files(
             test ! -e .wrq-registration.tar
             test ! -e .env
             test ! -e _diag
-            test "$(cat .credentials)" = oauth
-            test "$(cat .credentials_migrated)" = migrated
-            test "$(cat .credentials_rsaparams)" = private-key
+            grep -q '"clientId":"private-key"' .credentials
+            grep -q '"clientId":"migrated"' .credentials_migrated
+            grep -q '"exponent":"AQAB"' .credentials_rsaparams
             cmp .runner .runner_migrated
             echo "$*" >> invocations
         "#,
@@ -210,7 +214,9 @@ fn configuration_failure_does_not_forward_diagnostics_or_follow_credential_links
     fs::create_dir(dir.join("bin")).unwrap();
     script(&dir.join("bin/Runner.Listener"), "exit 1");
     let scratch = tempfile::tempdir_in(&dir).unwrap();
-    let error = create(&ci, "api", "mine", &dir, scratch.path()).unwrap_err();
+    let error = create(&ci, "api", "mine", &dir, scratch.path())
+        .err()
+        .unwrap();
     assert!(error.to_string().contains("default group"));
     assert!(scratch.path().read_dir().unwrap().next().is_none());
     let mut command = Command::new("sh");
@@ -228,16 +234,18 @@ fn configuration_failure_does_not_forward_diagnostics_or_follow_credential_links
         r#"{"agentId":88,"agentName":"mine","poolId":1,"gitHubUrl":"https://github.com/o/r"}"#,
     )
     .unwrap();
-    fs::write(dir.join(".credentials"), "oauth").unwrap();
-    let collect = |name| bundle(&dir, name, 1, "https://github.com/o/r");
+    fs::write(dir.join(".credentials"),
+        r#"{"scheme":"OAuth","data":{"clientId":"test","authorizationUrl":"https://auth.example"}}"#).unwrap();
+    let collect = |name| ConfiguredRunner::read(&dir, name, 1, "https://github.com/o/r");
     assert!(collect("mine").is_err());
     let key = dir.join(".credentials_rsaparams");
     symlink(dir.join("gh-token"), &key).unwrap();
     assert!(collect("mine").is_err());
     fs::remove_file(&key).unwrap();
-    fs::write(key, "private-key").unwrap();
+    fs::write(key,
+        r#"{"d":"ZA==","dp":"ZHA=","dq":"ZHE=","exponent":"AQAB","inverseQ":"aXE=","modulus":"bQ==","p":"cA==","q":"cQ=="}"#).unwrap();
     assert!(collect("other").is_err());
-    assert_eq!(collect("mine").unwrap().0, 88);
+    assert_eq!(collect("mine").unwrap().identity().0, 88);
 }
 
 #[test]
@@ -356,7 +364,7 @@ fn only_a_cleaned_exact_terminal_claim_can_release_a_github_lease() {
     let secret = registration::acquire(
         &first,
         |_, _| anyhow::bail!("unexpected runner"),
-        |_| Ok((88, SecretBytes(b"private-key".to_vec()))),
+        |name| Ok(crate::forge::registration_tests::identity(&first, 88, name)),
     )
     .unwrap();
     let receipt = registration::receipt(&first).unwrap();

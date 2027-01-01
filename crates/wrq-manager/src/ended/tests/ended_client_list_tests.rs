@@ -311,9 +311,7 @@ fn compare_client_pages(pages: std::ops::Range<usize>) {
     let legacy_jobs = &jobs[cursor_index.unwrap_or(0)..end.min(jobs.len())];
     let mut snapshot =
         crate::jobs::ListViewCache::default().publish(&mut coordinator.state, "fixture");
-    snapshot
-        .client_jobs
-        .extend(legacy_jobs.iter().cloned().map(Arc::new));
+    Arc::make_mut(&mut snapshot.client_jobs).extend(legacy_jobs.iter().cloned().map(Arc::new));
     snapshots
         .lock()
         .unwrap()
@@ -444,7 +442,7 @@ fn ended_client_list_reads_zero_payload_bytes_over_100000_ready_rows() {
         .unwrap_err();
     let mut snapshot =
         crate::jobs::ListViewCache::default().publish(&mut coordinator.state, "fixture");
-    snapshot.client_jobs.clear();
+    snapshot.client_jobs = std::sync::Arc::default();
     let request = Request::new("ls");
     let tx = read.unchecked_transaction().unwrap();
     let rows = ended_list::rows(

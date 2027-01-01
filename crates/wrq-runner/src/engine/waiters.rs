@@ -36,6 +36,17 @@ impl Waiters {
         *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(wake);
     }
 
+    pub(crate) fn wake_service(&self) {
+        if let Some(wake) = self
+            .wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let _sent = wake.send(());
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn set_engine(&self, engine: Arc<dyn ContainerEngine>) {
         *self.engine.lock().unwrap_or_else(PoisonError::into_inner) = Some(engine);

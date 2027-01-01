@@ -10,25 +10,14 @@ fn expected() -> Vec<String> {
         .collect()
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "fixtures construct JSON inline"
-)]
-fn recorded_fixture(expected: Option<Vec<String>>, needed: serde_json::Value) -> bool {
-    let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
-    std::fs::create_dir(root.path().join("versions")).unwrap();
-    let mut record =
-        serde_json::json!({"format": 2, "version": "1.0.0", "recorded_at": 1, "needed": needed});
-    if let Some(expected) = expected {
-        record["expected"] = serde_json::json!(expected);
-    }
-    std::fs::write(root.path().join("versions/1.0.0.json"), record.to_string()).unwrap();
-    recorded_versions(root.path()).unwrap().contains("1.0.0")
-}
-
-fn complete_needed() -> serde_json::Value {
+fn fixture(root: &std::path::Path, version: &str, names: &[String]) -> String {
     let id = format!("sha256:{}", "a".repeat(64));
-    serde_json::json!({"wrq-job:current": id, "wrq-tla:1": id, "wrq-quint:1": id, "wrq-launcher": id})
+    let images: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), id.as_str()))
+        .collect();
+    crate::MockEngine::record_version_images(root, version, &id, &images).unwrap();
+    id
 }
 
 #[test]
@@ -41,50 +30,44 @@ fn unusable_or_mismatched_records_are_rejected() {
     std::fs::remove_file(root.path().join("versions")).unwrap();
     std::fs::create_dir(root.path().join("versions")).unwrap();
     std::fs::write(root.path().join("versions/ignore"), "ignored").unwrap();
-    let path = root.path().join("versions/1.0.0.json");
+    let path = root.path().join("versions/1.0.0.sqlite");
     std::fs::write(&path, "invalid").unwrap();
     assert!(expected_for_version(root.path(), "1.0.0").is_err());
-    for (format, version, needed) in [
-        (1, "1.0.0", complete_needed()),
-        (2, "2.0.0", complete_needed()),
-        (2, "1.0.0", serde_json::json!({})),
+    assert!(recorded_versions(root.path()).unwrap().is_empty());
+}
+
+#[test]
+fn incomplete_or_corrupt_identities_cannot_make_a_version_eligible() {
+    for statement in [
+        "UPDATE version_record SET version='2.0.0'",
+        "UPDATE version_record SET launcher_id=''",
+        "DELETE FROM version_record",
+        "DELETE FROM version_image",
+        "DELETE FROM version_image WHERE position=1",
+        "UPDATE version_image SET position=4 WHERE position=1",
+        "UPDATE version_image SET name='other' WHERE position=0",
+        "UPDATE version_image SET name='other' WHERE position=2",
+        "UPDATE version_image SET image_id=''",
+        "UPDATE version_image SET image_id=substr(image_id,8)",
+        "UPDATE version_image SET image_id=upper(image_id)",
     ] {
-        std::fs::write(&path, serde_json::json!({"format":format,"expected":expected(),"version":version,"recorded_at":1,"needed":needed}).to_string()).unwrap();
-        assert!(expected_for_version(root.path(), "1.0.0").is_err());
-        assert!(recorded_versions(root.path()).unwrap().is_empty());
+        let root = tempfile::tempdir_in("../../tmp").unwrap();
+        fixture(root.path(), "1.0.0", &expected());
+        let path = root.path().join("versions/1.0.0.sqlite");
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute(statement, [])
+            .unwrap();
+        assert!(
+            expected_for_version(root.path(), "1.0.0").is_err(),
+            "{statement}"
+        );
+        assert!(
+            recorded_versions(root.path()).unwrap().is_empty(),
+            "{statement}"
+        );
+        assert!(needed_for_versions(root.path(), &["1.0.0".into()], &expected()).is_err());
     }
-}
-
-#[test]
-fn a_record_without_expected_is_not_recorded() {
-    assert!(!recorded_fixture(None, complete_needed()));
-}
-
-#[test]
-fn a_record_without_a_launcher_is_not_recorded() {
-    let mut needed = complete_needed();
-    needed.as_object_mut().unwrap().remove("wrq-launcher");
-    assert!(!recorded_fixture(Some(expected()), needed));
-}
-
-#[test]
-fn a_record_with_a_missing_expected_name_is_not_recorded() {
-    let mut needed = complete_needed();
-    needed["wrq-tla:1"] = serde_json::Value::Null;
-    assert!(!recorded_fixture(Some(expected()), needed));
-}
-
-#[test]
-fn an_expected_list_below_the_stable_floor_is_not_recorded() {
-    assert!(!recorded_fixture(
-        Some(vec!["wrq-job:current".into()]),
-        complete_needed()
-    ));
-}
-
-#[test]
-fn a_complete_record_in_the_new_format_is_recorded() {
-    assert!(recorded_fixture(Some(expected()), complete_needed()));
 }
 
 #[test]
@@ -100,10 +83,9 @@ fn the_prune_calls_the_lookup_with_each_versions_own_expected_list() {
     let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
     std::fs::create_dir(root.path().join("versions")).unwrap();
     for (version, tla) in [("1.0.0", "wrq-tla:1"), ("2.0.0", "wrq-tla:2")] {
-        let id = format!("sha256:{}", "a".repeat(64));
-        let names = vec!["wrq-job:current", tla, "wrq-quint:1"];
-        let needed = serde_json::json!({"wrq-job:current": id, tla: id, "wrq-quint:1": id, "wrq-launcher": id});
-        std::fs::write(root.path().join(format!("versions/{version}.json")), serde_json::json!({"format":2, "expected":names, "version":version, "recorded_at":1, "needed":needed}).to_string()).unwrap();
+        let names = ["wrq-job:current", tla, "wrq-quint:1"].map(str::to_owned);
+        fixture(root.path(), version, &names);
+        assert_eq!(expected_for_version(root.path(), version).unwrap(), names);
     }
     let (needed, eligibility) =
         retention_records(root.path(), &["2.0.0".into(), "1.0.0".into()]).unwrap();
@@ -112,39 +94,9 @@ fn the_prune_calls_the_lookup_with_each_versions_own_expected_list() {
 }
 
 #[test]
-fn incomplete_and_invalid_image_records_fail_closed() {
-    let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
-    std::fs::create_dir(root.path().join("versions")).unwrap();
-    let path = root.path().join("versions/1.0.0.json");
-    let id = format!("sha256:{}", "a".repeat(64));
-    let expected = expected();
-    for needed in [
-        serde_json::json!({"wrq-job:current": id, "wrq-tla:1": id, "wrq-quint:1": id}),
-        serde_json::json!({"wrq-job:current": id, "wrq-launcher": id, "wrq-quint:1": id}),
-        serde_json::json!({"wrq-job:current": "", "wrq-launcher": id, "wrq-tla:1": id, "wrq-quint:1": id}),
-        serde_json::json!({"wrq-job:current": "a".repeat(64), "wrq-launcher": id, "wrq-tla:1": id, "wrq-quint:1": id}),
-        serde_json::json!({"wrq-job:current": format!("sha256:{}", "A".repeat(64)), "wrq-launcher": id, "wrq-tla:1": id, "wrq-quint:1": id}),
-    ] {
-        std::fs::write(
-            &path,
-            serde_json::json!({"format":2, "expected":expected, "version":"1.0.0", "recorded_at":1, "needed":needed}).to_string(),
-        )
-        .unwrap();
-        needed_for_versions(root.path(), &["1.0.0".into()], &expected).unwrap_err();
-    }
-}
-
-#[test]
 fn complete_records_with_expected_names_and_full_ids_are_loaded() {
-    let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
-    std::fs::create_dir(root.path().join("versions")).unwrap();
-    let id = format!("sha256:{}", "a".repeat(64));
-    let needed = serde_json::json!({"wrq-job:current": id, "wrq-launcher": id, "wrq-tla:1": id, "wrq-quint:1": id});
-    std::fs::write(
-        root.path().join("versions/1.0.0.json"),
-        serde_json::json!({"format":2, "expected":expected(), "version":"1.0.0", "recorded_at":1, "needed":needed}).to_string(),
-    )
-    .unwrap();
+    let root = tempfile::tempdir_in("../../tmp").unwrap();
+    let id = fixture(root.path(), "1.0.0", &expected());
     let result = needed_for_versions(root.path(), &["1.0.0".into()], &expected()).unwrap();
     assert!(result.by_version["1.0.0"].contains(&id));
     let image = wrq_core::ImageInfo {
@@ -183,7 +135,7 @@ fn launcher_identity_missing_leaves_no_record() {
     assert!(error
         .to_string()
         .contains("missing names or invalid identities"));
-    assert!(!root.path().join("versions/1.0.0.json").exists());
+    assert!(!root.path().join("versions/1.0.0.sqlite").exists());
 }
 
 #[test]
@@ -192,7 +144,7 @@ fn a_partial_inventory_leaves_no_record() {
     let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
     engine.image("wrq-job:current", root.path());
     record_with(&Local, root.path(), "1.0.0", &expected()).unwrap_err();
-    assert!(!root.path().join("versions/1.0.0.json").exists());
+    assert!(!root.path().join("versions/1.0.0.sqlite").exists());
 }
 
 #[test]
@@ -200,8 +152,8 @@ fn a_second_start_of_the_same_version_does_not_overwrite_the_record() {
     let _engine = crate::MockEngine::install();
     let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).unwrap();
     std::fs::create_dir(root.path().join("versions")).unwrap();
-    let before = serde_json::json!({"format":2,"expected":expected(),"version":"1.0.0","recorded_at":1,"needed":complete_needed()}).to_string().into_bytes();
-    std::fs::write(root.path().join("versions/1.0.0.json"), &before).unwrap();
+    fixture(root.path(), "1.0.0", &expected());
+    let before = std::fs::read(root.path().join("versions/1.0.0.sqlite")).unwrap();
     let mut changed = expected();
     changed.push("extra:tag".into());
     let error = needed_for_versions(root.path(), &["1.0.0".into()], &changed).unwrap_err();
@@ -209,7 +161,7 @@ fn a_second_start_of_the_same_version_does_not_overwrite_the_record() {
     record_with(&Local, root.path(), "1.0.0", &[]).unwrap();
     assert_eq!(
         before,
-        std::fs::read(root.path().join("versions/1.0.0.json")).unwrap()
+        std::fs::read(root.path().join("versions/1.0.0.sqlite")).unwrap()
     );
 }
 
@@ -220,7 +172,7 @@ fn an_unresolvable_image_name_leaves_no_record() {
     let mut names = expected();
     names.push("missing:tag".into());
     record_with(&Local, root.path(), "1.0.0", &names).unwrap_err();
-    assert!(!root.path().join("versions/1.0.0.json").exists());
+    assert!(!root.path().join("versions/1.0.0.sqlite").exists());
 }
 
 #[test]
@@ -230,7 +182,7 @@ fn a_missing_version_record_makes_the_lookup_fail_closed() {
     needed_for_versions(root.path(), &[], &expected()).unwrap_err();
     needed_for_versions(root.path(), &["../invalid".into()], &expected()).unwrap_err();
     std::fs::create_dir(root.path().join("versions")).unwrap();
-    std::fs::write(root.path().join("versions/1.0.0.json"), "invalid").unwrap();
+    std::fs::write(root.path().join("versions/1.0.0.sqlite"), "invalid").unwrap();
     needed_for_versions(root.path(), &["1.0.0".into()], &expected()).unwrap_err();
 }
 
@@ -242,18 +194,7 @@ fn unified_model_check_image_record_is_accepted() {
         "wrq-job:current".to_owned(),
         "ghcr.io/martynovs/wrq-model-check:1".to_owned(),
     ];
-    let id = format!("sha256:{}", "a".repeat(64));
-    let needed = serde_json::json!({
-        "wrq-job:current": id,
-        "ghcr.io/martynovs/wrq-model-check:1": id,
-        "wrq-launcher": id,
-    });
-    std::fs::write(
-        root.path().join("versions/2.0.0.json"),
-        serde_json::json!({"format":2,"expected":expected,"version":"2.0.0","recorded_at":1,"needed":needed})
-            .to_string(),
-    )
-    .unwrap();
+    fixture(root.path(), "2.0.0", &expected);
     let loaded = needed_for_versions(root.path(), &["2.0.0".into()], &expected).unwrap();
     assert_eq!(loaded.by_version["2.0.0"].len(), 1);
 }

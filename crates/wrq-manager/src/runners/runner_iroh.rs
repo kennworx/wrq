@@ -10,9 +10,9 @@ use crate::{
         ManagerTelemetryAckV1, RunnerEventLog, RunnerTelemetryBatchV1, SequencedTelemetryV1,
     },
     runner_quic::{
-        dispatch_manager_msg, record_telemetry_batch, register_runner_connection, ConnectedRunner,
-        Hello, ManagerMsg, PeerEntry, RunnerConnection, Welcome, ALPN, CAP_EXEC_V1,
-        CAP_TELEMETRY_V1, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+        dispatch_manager_msg, load, record_telemetry_batch, register_runner_connection,
+        ConnectedRunner, Hello, ManagerMsg, PeerEntry, RunnerConnection, Welcome, ALPN,
+        CAP_EXEC_V1, CAP_TELEMETRY_V1, MAX_FRAME_BYTES, PROTOCOL_VERSION,
     },
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -22,19 +22,16 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, RwLock,
-    },
-    time::Duration,
+    sync::{atomic::AtomicU64, Arc, Mutex, RwLock},
 };
 use subtle::ConstantTimeEq;
 
 /// Outbound iroh client run by a remote or cloud runner to connect to a coordinator hub.
 pub struct IrohRunnerClient {
     endpoint: Endpoint,
-    connection: iroh::endpoint::Connection,
+    pub(crate) connection: iroh::endpoint::Connection,
     runtime: tokio::runtime::Handle,
+    pub(crate) load: Option<load::LoadStream>,
 }
 
 impl IrohRunnerClient {
@@ -53,40 +50,25 @@ impl IrohRunnerClient {
             .connect(target, ALPN)
             .await
             .with_context(|| format!("connect iroh runner client to {manager_id}"))?;
-        let (mut send, mut recv) = connection.open_bi().await?;
-        write_iroh_frame(&mut send, &hello).await?;
-        send.finish()?;
-        let welcome: Welcome = read_iroh_frame(&mut recv).await?;
-        ensure!(
-            welcome.protocol_version == PROTOCOL_VERSION,
-            "unsupported manager protocol version {}",
-            welcome.protocol_version
-        );
+        let (welcome, load) = load::handshake(connection.open_bi().await?, &hello).await?;
         Ok((
             Self {
                 endpoint,
                 connection,
+                load,
                 runtime: tokio::runtime::Handle::current(),
             },
             welcome,
         ))
     }
 
-    /// Serve incoming manager commands until the connection closes or `stop` is set.
-    pub async fn serve_loop<F>(&self, handler: Arc<F>, stop: Arc<AtomicBool>) -> Result<()>
+    /// Serve manager commands until disconnection or cancellation of this future.
+    pub async fn serve_loop<F>(&self, handler: Arc<F>) -> Result<()>
     where
         F: Fn(Vec<u8>) -> Result<Vec<u8>> + Send + Sync + 'static,
     {
-        while !stop.load(Ordering::Relaxed) {
-            let stream = tokio::select! {
-                incoming = self.connection.accept_bi() => incoming,
-                () = tokio::time::sleep(Duration::from_millis(100)) => continue,
-            };
-            let (mut send, mut recv) = match stream {
-                Ok(pair) => pair,
-                Err(_) if stop.load(Ordering::Relaxed) => break,
-                Err(error) => return Err(error.into()),
-            };
+        loop {
+            let (mut send, mut recv) = self.connection.accept_bi().await?;
             let handler = Arc::clone(&handler);
             tokio::spawn(async move {
                 let frame = read_iroh_frame::<ManagerMsg>(&mut recv).await;
@@ -96,7 +78,6 @@ impl IrohRunnerClient {
                 }
             });
         }
-        Ok(())
     }
 
     /// Push a batch of sequenced telemetry events to the coordinator and return its ack `seq`.
@@ -224,7 +205,7 @@ pub(crate) async fn accept_iroh_runner(
         }
     };
 
-    let (mut send, mut recv) = connection.accept_bi().await?;
+    let (send, mut recv) = connection.accept_bi().await?;
     let hello: Hello = read_iroh_frame(&mut recv).await?;
     if hello.protocol_version != PROTOCOL_VERSION {
         connection.close(1u32.into(), b"unsupported protocol version");
@@ -248,15 +229,15 @@ pub(crate) async fn accept_iroh_runner(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.get(&host_name).copied().unwrap_or(0)
     };
-    let negotiated = hello.capabilities & (CAP_EXEC_V1 | CAP_TELEMETRY_V1);
+    let negotiated = hello.capabilities
+        & (CAP_EXEC_V1 | CAP_TELEMETRY_V1 | load::CAP_LOAD | crate::runner_quic::CAP_INVENTORY);
     let welcome = Welcome {
         protocol_version: PROTOCOL_VERSION,
         capabilities: negotiated,
         manager_id: manager_id.to_owned(),
         ack_event_seq: prior_ack,
     };
-    write_iroh_frame(&mut send, &welcome).await?;
-    send.finish()?;
+    let load = load::welcome(send, recv, &welcome).await?;
 
     let info = ConnectedRunner {
         host: host_name.clone(),
@@ -274,6 +255,7 @@ pub(crate) async fn accept_iroh_runner(
         &registration_epoch,
         RunnerConnection::Iroh(connection),
         info,
+        load,
     );
     tokio::spawn(receive_iroh_telemetry_loop(
         host_name,

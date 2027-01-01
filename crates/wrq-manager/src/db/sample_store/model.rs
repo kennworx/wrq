@@ -128,9 +128,10 @@ pub(crate) struct RecentAttempt {
 pub(crate) trait SampleStore {
     /// Store a process minute and all its thread rows atomically.
     fn write_runner_usage(&self, minute: &UsageMinute<'_>) -> Result<(), StoreError>;
+    /// Commit all hosts and ticks in the batch together.
     fn record_allocation(
         &self,
-        snapshot: &crate::allocation_snapshot::AllocationSnapshot,
+        snapshots: &[crate::allocation_snapshot::AllocationSnapshot],
     ) -> Result<(), StoreError>;
     fn read_allocations(&self, from: i64, to: i64) -> Result<Vec<AllocationRecord>, StoreError>;
     fn pool_contention(

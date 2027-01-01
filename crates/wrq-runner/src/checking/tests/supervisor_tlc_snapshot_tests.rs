@@ -167,18 +167,14 @@ fn abandoned_staging_is_removed_without_touching_current_generation() {
     let (_root, state, _) = fixture();
     for generation in [1, 2] {
         fs::create_dir(state.join(format!("tlc-snapshot.new.{generation}"))).unwrap();
-        fs::write(
-            state.join(format!("tlc-snapshot.json.new.{generation}")),
-            "pending",
-        )
-        .unwrap();
+        fs::write(state.join(format!("{POINTER}.new.{generation}")), "pending").unwrap();
     }
     fs::write(state.join("unrelated"), "keep").unwrap();
     cleanup_staging(&state, 2).unwrap();
     assert!(!state.join("tlc-snapshot.new.1").exists());
-    assert!(!state.join("tlc-snapshot.json.new.1").exists());
+    assert!(!state.join("tlc-snapshot.sqlite.new.1").exists());
     assert!(state.join("tlc-snapshot.new.2").is_dir());
-    assert!(state.join("tlc-snapshot.json.new.2").is_file());
+    assert!(state.join("tlc-snapshot.sqlite.new.2").is_file());
     assert!(state.join("unrelated").is_file());
 }
 
@@ -189,8 +185,13 @@ fn pointer_read_reports_io_and_parse_errors() {
     fs::create_dir(state.join(POINTER)).unwrap();
     read_snapshot(&state).unwrap_err();
     fs::remove_dir(state.join(POINTER)).unwrap();
-    fs::write(state.join(POINTER), "invalid json").unwrap();
+    fs::write(state.join(POINTER), "invalid database").unwrap();
     read_snapshot(&state).unwrap_err();
+    Snapshot::publish(&state.join(POINTER), None).unwrap();
+    assert_eq!(
+        read_snapshot(&state).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf, u64) {

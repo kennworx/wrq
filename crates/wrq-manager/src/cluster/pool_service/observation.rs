@@ -2,7 +2,7 @@
 //! Merges runner load, telemetry, retention and attempt facts into manager state.
 
 use super::{
-    ensure_observed_host_present, fs, load_hold_runner, proves_absence, update_runner_capabilities,
+    ensure_observed_host_present, load_hold_runner, proves_absence, update_runner_capabilities,
     Context, Duration, Manager, Path, Phase, Result, RunnerReply, Store, UnixMillis,
 };
 
@@ -13,8 +13,8 @@ pub(super) fn observe_load(
     now: UnixMillis,
     unsaved: &mut bool,
 ) {
-    // The runner measured age after we sent the call. Subtracting it from send
-    // time gives a conservative lower bound on the window end, even across hosts.
+    // Both an RPC and a stream acknowledgement precede the runner measuring age.
+    // Subtracting it from send time bounds the window end without comparing clocks.
     let end = reply
         .cpu_load_requested
         .zip(reply.cpu_load_age)
@@ -24,7 +24,10 @@ pub(super) fn observe_load(
     let lag = end.map_or(Duration::ZERO, |end| {
         Duration::from_millis(u64::try_from(end.elapsed().as_millis()).unwrap_or(u64::MAX))
     });
-    let loads = if reply.host.as_deref() == Some(name) && lag <= Duration::from_secs(5) {
+    let loads = if reply.host.as_deref() == Some(name)
+        && (reply.cpu_load_age.is_none() || end.is_some())
+        && lag <= Duration::from_secs(5)
+    {
         reply.cpu_loads
     } else {
         wrq_core::CpuLoads::new()
@@ -44,11 +47,19 @@ pub(super) fn observe<S: Store>(
 ) -> Result<()> {
     if let Some(name) = id.strip_prefix('$') {
         match result {
-            Ok(reply) => match reply.coverage {
-                Some(coverage) => coordinator.coverage.insert(name.into(), coverage),
-                None => coordinator.coverage.remove(name),
-            },
+            Ok(reply) => {
+                if let Some(versions) = coordinator.cached_attempts.get_mut(name) {
+                    for attempt in reply.changed_attempts {
+                        versions.remove(&attempt);
+                    }
+                }
+                match reply.coverage {
+                    Some(coverage) => coordinator.coverage.insert(name.into(), coverage),
+                    None => coordinator.coverage.remove(name),
+                }
+            }
             Err(error) => {
+                coordinator.last_retention.remove(name);
                 eprintln!("wrq: runner {name} retention update: {error}");
                 None
             }
@@ -267,7 +278,7 @@ pub(super) fn observe<S: Store>(
 }
 
 pub(crate) fn observe_retention<S: Store>(
-    coordinator: &Manager<S>,
+    coordinator: &mut Manager<S>,
     id: &str,
     result: Result<RunnerReply>,
 ) {
@@ -277,11 +288,39 @@ pub(crate) fn observe_retention<S: Store>(
 }
 
 fn refresh_snapshot<S: Store>(
-    coordinator: &Manager<S>,
+    coordinator: &mut Manager<S>,
     id: &str,
     result: Result<RunnerReply>,
 ) -> Result<()> {
     let reply = result?;
+    if let Some(attempt) = reply.missing_attempt {
+        // Absence is only a hint for the next retain batch, never authority to
+        // change a snapshot or release anything, even on a replacement runner.
+        let Some(job) = coordinator.state.jobs.get(id) else {
+            return Ok(());
+        };
+        let host = reply.host.context("missing history host")?;
+        let instance = reply.instance.context("missing history runner instance")?;
+        if super::retention::retention_candidate(job)
+            && !coordinator.state.retains_lost_load_hold(job)
+            && job.host.as_ref() == Some(&host)
+            && job.attempt_id() == attempt
+            && wrq_runner::try_attempt_version_readonly(
+                &coordinator.root.join("attempts"),
+                &attempt,
+            )?
+            .is_some()
+        {
+            coordinator.cached_attempts.entry(host).or_default().insert(
+                attempt,
+                crate::runner_transport::AttemptVersion {
+                    instance,
+                    stamp: None,
+                },
+            );
+        }
+        return Ok(());
+    }
     let job = coordinator
         .job_by_id(id)?
         .context("unknown refreshed job")?;
@@ -301,17 +340,26 @@ fn refresh_snapshot<S: Store>(
         &attempt.host == host,
         "runner host does not match placement"
     );
-    cache(&coordinator.root, &attempt, reply.expired)
+    cache(&coordinator.root, &attempt, reply.expired)?;
+    if let Some(version) = reply.attempt_version.filter(|version| {
+        version.stamp.is_some()
+            && !reply.expired
+            && attempt.cleaned
+            && matches!(attempt.phase, Phase::Ended | Phase::Paused)
+    }) {
+        coordinator
+            .cached_attempts
+            .entry(attempt.host)
+            .or_default()
+            .insert(attempt.id, version);
+    }
+    Ok(())
 }
 
 pub(crate) fn cache(root: &Path, attempt: &wrq_runner::Attempt, expired: bool) -> Result<()> {
     let attempts = root.join("attempts");
     if expired {
-        fs::create_dir_all(attempts.join("expired"))?;
-        fs::write(
-            attempts.join("expired").join(&attempt.id),
-            wrq_runner::encode_attempt_record(attempt)?,
-        )?;
+        wrq_runner::expired::save(&attempts, attempt)?;
         wrq_runner::delete_attempt_from_db(&attempts, &attempt.id)?;
     } else {
         wrq_runner::save_attempt_to_db(&attempts, attempt)?;
